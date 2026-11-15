@@ -14138,7 +14138,7 @@ def pane_cases():
     m=pane_home(SHORTCUT='6'); view=named(m,m.top,'scroll_view_home'); pane_nocover(m)
     m.advance(1500); assert m.closed_db
     m.paint(view); want=[(['classic_light_note'],['3 Songs']),(['classic_light_note'],['7 Songs']),(['classic_light_icon_stack'],['6 Albums']),(['classic_light_icon_folder'],[]),
-                         (['classic_light_icon_game'],['4 Games']),(['classic_light_icon_note'],['7 Songs']),(['classic_light_icon_wave'],['5 Services']),
+                         (['classic_light_icon_game'],['5 Games']),(['classic_light_icon_note'],['7 Songs']),(['classic_light_icon_wave'],['5 Services']),
                          (['classic_light_note'],['7 Songs']),(['classic_light_icon_gear'],['4.0 GB Free'])]  # Shuffle Songs: Shuffle's; Search: the Library's
     assert pane_shows(m)==want[0],pane_shows(m)
     for row in range(1,9):
@@ -15420,17 +15420,17 @@ assert m.call(address=payload_syms['home_shortcut_open'],args=(0,m.event,0,0),ga
 m.page=m.top; assert m.nodes[m.page]['name']=='games_page'
 m.close()
 sheet,chooser=games_open(); G=m.get(payload_syms['g'])
-assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks'] and not m.nodes[sheet]['visible']
+assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Sudoku'] and not m.nodes[sheet]['visible']
 rows=m.nodes[m.find('scroll_view',chooser)]['children']
 # The wheel carries over at both ends of the real chooser: a bump, then after a pause the other end.
 w=m.find('scroll_view',chooser); m.paint(w,gap=0)
-for _ in range(5):
-    if m.selected(w)!=3: assert m.call(gap=1000)==11; m.paint(w,gap=0)
-assert m.selected(w)==3
-assert m.call(gap=100)==11 and m.selected(w)==3; m.paint(w,gap=0)
+for _ in range(6):
+    if m.selected(w)!=4: assert m.call(gap=1000)==11; m.paint(w,gap=0)
+assert m.selected(w)==4
+assert m.call(gap=100)==11 and m.selected(w)==4; m.paint(w,gap=0)
 assert m.call(gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==0; m.paint(w,gap=0)
 assert m.call(PREV,gap=100)==11 and m.selected(w)==0; m.paint(w,gap=0)
-assert m.call(PREV,gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==3; m.paint(w,gap=0); passed()
+assert m.call(PREV,gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==4; m.paint(w,gap=0); passed()
 def pick(i):
     f,ctx=m.handler(rows[i],O['EVT_CLICK']); m.call(address=f,args=(ctx,m.event,0,0),gap=0); m.advance(0)
 def paint(): m.call(address=HOOKS['widget_on_paint_border'][0],args=(sheet,m.canvas,0,0),gap=0,clear=False,count=50_000_000)
@@ -15531,13 +15531,13 @@ m.close(); assert m.get(payload_syms['g'])==0 and not frames() and m.get(payload
 # 2,000,000 (docs/games-engine.md#budgets).
 CONFIG['ENGINEDEMO']='1'; m=BooksMachine({},{}); del CONFIG['ENGINEDEMO']
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
-if not manifest.get('dev'): assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks']; m.close()
+if not manifest.get('dev'): assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Sudoku']; m.close()
 else:
-    assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Engine Demo']
+    assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Sudoku','Engine Demo']
     eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
     O_ENG_RECT,O_ENG_STEPS=80,208  # struct eng's rect and steps (patch/engine.c), on MIPS
     ENG_STEP_BOUND,ENG_FRAME_BOUND,ENG_WHOLE_BOUND=600,70_000,780_000  # measured: 499, 61,511 and 703,036
-    pick(4); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==5 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
+    pick(5); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==6 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
     FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
     for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
     n=[0]; counter=m.u.hook_add(UC_HOOK_BLOCK,lambda u,a,size,x: n.__setitem__(0,n[0]+size//4),begin=BASE,end=SCRATCH-1)
@@ -15583,7 +15583,7 @@ passed()
 m=BooksMachine({},{})
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
 eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
-O_ENG_RECT,O_ENG_STATE=80,216  # struct eng's rect and the game's state after it (patch/engine.c), on MIPS
+O_ENG_RECT,O_ENG_STATE=80,232  # struct eng's rect and the game's state after it (patch/engine.c), on MIPS
 BR_X,BR_Y,BR_SPD,BR_ANG,BR_PAD,BR_TOP,BR_MODE,BR_T,BR_LEVEL,BR_LEFT,BR_SCORE,BR_CELL=0,4,8,12,16,24,32,36,40,52,68,76  # struct bricks
 BR_STEP_BOUND,BR_FRAME_BOUND,BR_KEY_BOUND,BR_FADE_BOUND,BR_WHOLE_BOUND=2_500,135_000,200_000,270_000,1_450_000  # measured: 2,093, 116,530, 173,215, 233,009 and 1,245,213
 pick(3); EN=m.get(payload_syms['en']); BR=EN+O_ENG_STATE
@@ -15632,6 +15632,71 @@ print(f'Bricks on MIPS: {step_worst} instructions for a frame\'s step at most, {
 m.u.hook_del(counter)
 # Return pauses under Games' menu; Quit frees it.
 key(O['KEY_RETURN']); assert word(G_PAUSED)==2 and not eframes() and m.get(payload_syms['wheel_raw'])==0
+key(O['KEY_NEXT']); key(O['KEY_CENTER']); m.advance(0)
+assert word(G_SCREEN)==0 and m.get(payload_syms['en'])==0 and not eframes()
+m.close(); assert m.get(payload_syms['g'])==0
+passed()
+
+# Sudoku (patch/game_sudoku.c, docs/games-engine.md#sudoku), the engine's second game: a Sharp puzzle made on the
+# device, a slice of the generator a frame with its progress rule painted, then a scripted second of entry, the whole
+# board, and the dearest frame of entry made on purpose (the cursor onto a digit every row holds, from another). Bounded
+# in the payload's instructions a little over what they measured: a slice under the brief's 150,000, a frame under
+# 600,000, the whole board under 2,000,000 and a Sharp puzzle within 180 frames (3 s) (docs/games-engine.md#budgets).
+m=BooksMachine({},{})
+sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
+eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
+SD_CLUE,SD_SOL,SD_ENT,SD_CUR,SD_MODE,SD_SEL,SD_RING,SD_PICK=4,85,166,249,452,456,460,464  # struct sudoku (and its save)
+SD_SLICE_BOUND,SD_FRAME_BOUND,SD_PLAY_BOUND,SD_WORST_BOUND,SD_WHOLE_BOUND,SD_FRAMES_BOUND=150_000,600_000,600_000,600_000,2_000_000,180
+pick(4); EN=m.get(payload_syms['en']); SD=EN+O_ENG_STATE
+assert word(G_SCREEN)==5 and EN and m.get(payload_syms['wheel_raw'])==0 and m.get(SD+SD_MODE)==0  # the levels, ticks
+FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
+for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
+n=[0]; counter=m.u.hook_add(UC_HOOK_BLOCK,lambda u,a,size,x: n.__setitem__(0,n[0]+size//4),begin=BASE,end=SCRATCH-1)
+def sframe(ms=16):  # the frame timer's pass, if it runs: the rects it invalidated, its instructions
+    m.now+=ms; m.calls=[]; n[0]=0; r=m.call(address=payload_syms['eng_frame'],args=(0,0,0,0),gap=0,clear=False); assert r in (0,8),r
+    made=[c for c in m.calls if c[0]=='widget_invalidate_force']; assert all(c[1]==sheet for c in made)
+    box=lambda k: [signed(m.get(EN+O_ENG_RECT+16*k+4*j)) for j in range(4)]
+    return [(x0,y0,x1-x0,y1-y0) for x0,y0,x1,y1 in map(box,range(len(made)))],n[0]
+def spress(k): m.calls=[]; assert m.call(k,gap=0,count=2_000_000)==11 and not stock,(k,stock)
+whole=epaint((0,0,375,320)); sframe()
+assert not eframes()  # the levels at rest: no frame timer
+# Three Sharp puzzles and a Gentle one, each a slice a frame until it is on the board.
+slice_worst=frame_worst=made_frames=0; frames_each=[]
+for level in (2,2,2,0):
+    m.word(SD+SD_MODE,0); m.word(SD+SD_SEL,level); spress(O['KEY_CENTER'])
+    k=0
+    while True:
+        rects,cost=sframe(); k+=1; assert k<=SD_FRAMES_BOUND,k
+        if m.get(SD+SD_MODE)==2: break
+        assert m.get(SD+SD_MODE)==1 and len(rects)==1 and rects[0][3]==2,rects  # the progress rule alone
+        slice_worst=max(slice_worst,cost); frame_worst=max(frame_worst,eplay(rects,cost))
+    frames_each.append(k)
+    clue=bytes(m.u.mem_read(SD+SD_CLUE,81)); sol=bytes(m.u.mem_read(SD+SD_SOL,81))
+    assert all(c in (0,d) for c,d in zip(clue,sol)) and all(bool(clue[i])==bool(clue[80-i]) for i in range(81)) and sorted(sol[:9])==list(range(1,10))
+whole=max(whole,epaint((0,0,375,320)))
+# A second of entry: the wheel walks the cursor, Centre opens the ring, the wheel turns it, Play notes, Centre places,
+# Next jumps a box; a frame a press, each painted.
+play_worst=0; script=[O['KEY_NEXT'],O['KEY_NEXT'],O['KEY_PREV'],O['KEY_FWD_BTN'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_NEXT'],O['KEY_PLAY'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_BACK_BTN'],O['KEY_NEXT']]
+for k in range(60):
+    spress(script[k%len(script)]); rects,cost=sframe(); play_worst=max(play_worst,eplay(rects,cost))
+assert any(m.u.mem_read(SD+SD_ENT,81)) and not m.get(SD+SD_RING)
+# The dearest frame of entry: a board every row of which holds both the cursor's digit and the next cell's, the
+# cursor stepping from one to the other, and the ring opening over it.
+ent=bytes(0 if clue[i] else sol[i] for i in range(81)); hole=next(i for i in range(81) if not clue[i])
+m.u.mem_write(SD+SD_ENT,ent[:hole]+b'\0'+ent[hole+1:]); cur=next(i for i in range(80) if i!=hole and i+1!=hole); m.byte(SD+SD_CUR,cur)
+spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); worst=eplay(rects,cost)
+assert m.get(SD+SD_CUR)&0xff==cur and len(rects)>=8,rects
+m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); sframe(); spress(O['KEY_CENTER']); rects,cost=sframe()
+assert m.get(SD+SD_RING); worst=max(worst,eplay(rects,cost))
+for _ in range(9):
+    if m.get(SD+SD_PICK)==sol[hole]: break
+    spress(O['KEY_NEXT']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))
+spress(O['KEY_CENTER']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))  # the last digit: the finish
+assert m.get(SD+SD_MODE)==3 and '/mnt/data/game-sudoku' in m.files and len(m.files['/mnt/data/game-sudoku'])==436
+assert slice_worst<SD_SLICE_BOUND and frame_worst<SD_FRAME_BOUND and play_worst<SD_PLAY_BOUND and worst<SD_WORST_BOUND and whole<SD_WHOLE_BOUND,(slice_worst,frame_worst,play_worst,worst,whole)
+print(f'Sudoku on MIPS: {slice_worst} instructions for a generator slice at most, {frame_worst} with its progress rule painted, {frames_each} frames to make three Sharp puzzles and a Gentle one, {play_worst} for the dearest frame of a second of entry, {worst} for the dearest made on purpose, {whole} to paint the whole sheet (payload only; stock\'s text and flush mocked)')
+m.u.hook_del(counter)
+key(O['KEY_RETURN']); assert word(G_PAUSED)==2 and not eframes()
 key(O['KEY_NEXT']); key(O['KEY_CENTER']); m.advance(0)
 assert word(G_SCREEN)==0 and m.get(payload_syms['en'])==0 and not eframes()
 m.close(); assert m.get(payload_syms['g'])==0

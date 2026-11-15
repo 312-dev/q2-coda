@@ -238,6 +238,7 @@ extern const char *radio_hold(void *top);
 extern void visualizer_paint(void *w, void *canvas), visualizer_attach(void *win);
 extern int visualizer_full(void); /* OLED's full-screen Field draws the modes itself */
 extern int visualizer_live(void), games_live(void);
+void eng_screen(int lit); /* engine.c */
 extern unsigned char now_cover(void *r, const char **file);
 extern unsigned now_cover_written(const char *file);
 extern int scrobble_append(const char *line, unsigned n);
@@ -11198,6 +11199,7 @@ int ringnav_sleep(void *loop) {
     if (st.bc[0] && np_track() != st.bc_track) bc_show();
     if (!g_backlight_status) {
         st.dark |= 1;
+        eng_screen(0); /* a turn-based game's rest stops counting (engine.c) */
         int quiet = I(g_dacoff_time, 0) < 0 && !media_playing() && !video_on() &&
                     airplayGetFlag() != 2 && (signed char)bt__recv_pageflag != 2 &&
                     time_now_ms() - st.wake_at >= WAKE_MS;
@@ -11209,6 +11211,7 @@ int ringnav_sleep(void *loop) {
         wheel_guard_reset();
         if (st.dark & 2) st.woke_at = (unsigned)time_now_ms();
         st.dark = 0;
+        eng_screen(1);
         if (st.clock_timer) clock_show(); /* a time set while dark */
         widget_invalidate_force(window_manager(), (void *)0);
     } else if (time_now_ms() - st.last_input >= IDLE_MS &&

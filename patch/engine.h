@@ -33,13 +33,14 @@ enum {
     ENG_TOUCH = 16 /* a finger on the sheet, at tx, ty */
 };
 
-/* One step's input. wheel, ticks, fast, pressed and released are a frame's, given to its first
- * step; held and the finger's place stay. */
+/* One step's input. wheel, ticks, fast, pressed, released and rested are a frame's, given to its
+ * first step; held and the finger's place stay. */
 struct eng_input {
     int wheel;       /* ENG_RAW: the wheel's travel, 200 a turn, clockwise positive */
     int ticks, fast; /* else its detents, clockwise positive; fast is ticks at the wheel's speed */
     unsigned held, pressed, released;
-    int tx, ty; /* the finger's place on the sheet, while ENG_TOUCH is held or released */
+    int tx, ty;  /* the finger's place on the sheet, while ENG_TOUCH is held or released */
+    int rested;  /* ENG_STILL: the steps of time that passed at rest, lit, since the last step */
 };
 
 /* What draw paints on: the screen's own pixels (0xffRRGGBB), the sheet's origin at ox, oy, and the
@@ -103,6 +104,7 @@ int eng_open(const struct eng_game *game, void *page, void *sheet, int h, void (
 void eng_close(void);
 void eng_run(void), eng_hold(void);
 int eng_live(void); /* the frame timer runs: the UI loop keeps its pace (navigation.c) */
+void eng_screen(int lit); /* navigation.c's ringnav_sleep: the screen off (each pass), lit again */
 int eng_key(unsigned key, int down);
 int eng_touch(void *ctx, void *event); /* the sheet's and the page's pointer events */
 void eng_paint(void *canvas);
@@ -113,6 +115,7 @@ int games_text(void *canvas, const char *s, int x, int y, int h, unsigned px, un
                int align);
 
 extern const struct eng_game eng_bricks; /* game_bricks.c */
+extern const struct eng_game eng_sudoku; /* game_sudoku.c */
 extern const struct eng_game eng_demo;   /* engine_demo.c */
 
 #endif

@@ -16,12 +16,13 @@ static struct eng {
     int ticks, fast, tx, ty;
     int rects, rect[ENG_RECTS][4]; /* x0 y0 x1 y1 on the sheet */
     unsigned steps, frames;        /* counted: steps taken, frames that painted */
+    unsigned rest, rest_at, owed;  /* ENG_STILL at rest: REST_*, since when (ms), rested owed */
     long long state[];             /* the game's, aligned for anything */
 } *en __attribute__((section(".scratch")));
 
 /* The registry: Games' rows after its own, in this order. The demo scene is a --dev build's, and
  * only with [Q2POD] ENGINEDEMO=1 in config.ini. */
-static const struct eng_game *const eng_games[] = { &eng_bricks, &eng_demo };
+static const struct eng_game *const eng_games[] = { &eng_bricks, &eng_sudoku, &eng_demo };
 int eng_count(void) {
     int n = (int)(sizeof eng_games / sizeof *eng_games);
     return Q2POD_DEV && config_value("Q2POD", "ENGINEDEMO", 2, 0) ? n : n - 1;
@@ -29,6 +30,28 @@ int eng_count(void) {
 const struct eng_game *eng_game(int k) { return eng_games[k]; }
 
 int eng_live(void) { return en && en->timer; }
+
+/* ENG_STILL's rests: the frame timer is off between inputs, so the time that passes then is
+ * counted here and given to the next frame's first step as rested. A rest the screen spends off
+ * does not count, nor does a pause; one rest counts an hour at most. owed is in 1/60000 s. */
+enum { REST_NONE, REST_LIT, REST_DARK };
+#define REST_MAX_MS 3600000u
+static void rest_end(struct eng *e, int to) {
+    if (e->rest == REST_LIT) {
+        unsigned ms = (unsigned)time_now_ms() - e->rest_at;
+        e->owed += (ms > REST_MAX_MS ? REST_MAX_MS : ms) * ENG_HZ;
+        e->owed = e->owed > REST_MAX_MS * ENG_HZ ? REST_MAX_MS * ENG_HZ : e->owed;
+    }
+    e->rest = (unsigned)to;
+}
+void eng_screen(int lit) {
+    struct eng *e = en;
+    if (!e) return;
+    if (!lit && e->rest == REST_LIT)
+        rest_end(e, REST_DARK);
+    else if (lit && e->rest == REST_DARK)
+        e->rest = REST_LIT, e->rest_at = (unsigned)time_now_ms();
+}
 
 void eng_dirty(int x, int y, int w, int h) {
     struct eng *e = en;
@@ -94,6 +117,7 @@ static int eng_frame(const void *unused);
 static void arm(void) {
     struct eng *e = en;
     if (e->timer || !e->running) return;
+    rest_end(e, REST_NONE);
     e->at = (unsigned)time_now_ms();
     e->first = 1;
     e->timer = timer_add(eng_frame, 0, ENG_TIMER_MS);
@@ -125,7 +149,9 @@ static int eng_frame(const void *unused) {
         n = (int)(((gap > 1000 ? 1000 : gap) * ENG_HZ + ENG_STEP / 2) / ENG_STEP);
         n = n > ENG_MAX_STEPS ? ENG_MAX_STEPS : n;
     }
-    struct eng_input in = { 0, e->ticks, e->fast, e->keys, e->pressed, e->released, e->tx, e->ty };
+    struct eng_input in = { 0,           e->ticks, e->fast, e->keys, e->pressed, e->released,
+                            e->tx,       e->ty,    (int)(e->owed / ENG_STEP) };
+    e->owed %= ENG_STEP;
     /* the wheel's x falls clockwise (playback.c wheel_sample) */
     if (e->game->flags & ENG_RAW) in.wheel = -__sync_lock_test_and_set(&wheel_travel, 0);
     e->ticks = e->fast = 0;
@@ -133,7 +159,7 @@ static int eng_frame(const void *unused) {
     if (in.wheel || in.ticks || in.pressed || in.released) eng_awake();
     for (int k = 0; k < n && !e->quit; ++k) {
         moving = e->game->step(e->state, &in);
-        in.wheel = in.ticks = in.fast = 0;
+        in.wheel = in.ticks = in.fast = in.rested = 0;
         in.pressed = in.released = 0;
     }
     e->steps += (unsigned)n;
@@ -145,7 +171,10 @@ static int eng_frame(const void *unused) {
     e->rects = 0;
     if (e->quit || ((e->game->flags & ENG_STILL) && !moving)) {
         e->timer = 0;
-        if (e->quit) e->left();
+        if (e->quit)
+            e->left();
+        else
+            e->rest = REST_LIT, e->rest_at = now;
         return 0;
     }
     return 8;
@@ -217,6 +246,7 @@ void eng_hold(void) {
     struct eng *e = en;
     if (!e || !e->running) return;
     e->running = 0;
+    rest_end(e, REST_NONE); /* the rest until the pause counts; the pause does not */
     wheel_raw = WHEEL_TICKS;
     stop_timer(&e->timer);
     if (e->game->pause) e->game->pause(e->state);

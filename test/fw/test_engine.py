@@ -12,14 +12,15 @@ CENTER, PREV, NEXT, PLAY, RETURN, BACK_BTN, FWD_BTN = 218, 172, 173, 171, 170, 2
 E_CENTRE, E_PLAY, E_PREV, E_NEXT, E_TOUCH = 1, 2, 4, 8, 16
 RAW, STILL = 1, 2
 ENGINE = 4  # games.c's screen of the engine's first game
-DEMO = ENGINE + 1  # the demo scene's: eng_games[] lists it last
+SUDOKU = ENGINE + 1  # the engine's second game
+DEMO = ENGINE + 2  # the demo scene's: eng_games[] lists it last
 REPEAT = 8
 SHEET = 0x7300  # Page's first widget: the sheet
 
 
 class Input(C.Structure):
     _fields_ = [*((k, C.c_int) for k in 'wheel ticks fast'.split()), *((k, C.c_uint) for k in 'held pressed released'.split()),
-                ('tx', C.c_int), ('ty', C.c_int)]
+                ('tx', C.c_int), ('ty', C.c_int), ('rested', C.c_int)]
 
 
 class Surface(C.Structure):
@@ -39,7 +40,7 @@ class Eng(C.Structure):
     _fields_ = [*((k, C.c_void_p) for k in 'game page sheet held left'.split()), *((k, C.c_uint) for k in 'timer at acc'.split()),
                 *((k, C.c_int) for k in 'running quit h first'.split()), *((k, C.c_uint) for k in 'keys pressed released'.split()),
                 *((k, C.c_int) for k in 'ticks fast tx ty rects'.split()), ('rect', (C.c_int * 4) * 8), ('steps', C.c_uint),
-                ('frames', C.c_uint)]
+                ('frames', C.c_uint), ('rest', C.c_uint), ('rest_at', C.c_uint), ('owed', C.c_uint)]
 
 
 class Demo(C.Structure):
@@ -67,7 +68,7 @@ class Rig:
     the sheet was told changed are kept."""
     def __init__(self, fw, flags=0, moving=1, files=None, size=16):
         self.fw, self.e, self.page = fw, api(fw), Page(fw, files)
-        self.inputs, self.rects, self.events, self.moving, self.on_step = [], [], [], moving, None
+        self.inputs, self.rects, self.events, self.moving, self.on_step, self.rested = [], [], [], moving, None, []
         fw.mock('widget_invalidate_force', lambda w, r, *_: self.rects.append((w, tuple((C.c_int * 4).from_address(r)) if r else None)))
         self.awake = []
         fw.mock('reset_poweroptions_timer', lambda *a: self.awake.append(a[:3]))
@@ -80,6 +81,7 @@ class Rig:
     def step(self, state, inp):
         i = inp.contents
         self.inputs.append((i.wheel, i.ticks, i.fast, i.held, i.pressed, i.released, i.tx, i.ty))
+        self.rested.append(i.rested)
         if self.on_step:
             self.on_step()
         return self.moving
@@ -167,6 +169,45 @@ def test_a_still_game_runs_its_timer_only_after_input_and_while_something_moves(
     assert r.frame(4) == (REPEAT, 1) and r.inputs[-1][1] == 2
     r.moving = 0
     assert r.frame(16) == (0, 1) and not r.e['eng_live']()
+
+
+def test_a_still_games_rest_reaches_its_next_step_as_rested_but_not_while_dark_or_paused(fw):
+    r = Rig(fw, flags=STILL, moving=0)
+    screen = fw.fn('eng_screen', None, C.c_int)
+    r.frame(16)  # the first frame; now at rest
+    assert r.s.rest == 1 and r.rested == [0]
+
+    def wake(ms):
+        r.page.now += ms
+        r.e['eng_key'](NEXT, 0)
+        r.frame(16)
+        return r.rested[-1]
+    assert wake(10_000) == 600  # ten seconds at rest: 600 steps, to the first step of the next frame
+    assert wake(51) == 3 and r.s.owed == 60  # 51 ms is 3.06 steps: the rest is kept for the next
+    r.page.now += 2_000
+    screen(0), screen(0)  # the screen off: the two seconds count, nothing after
+    r.page.now += 60_000
+    screen(1)  # lit again: the rest counts from here
+    assert wake(1_000) == 180
+    r.page.now += 4_000
+    r.e['eng_hold']()  # a pause: the rest until it counts, the pause does not
+    r.page.now += 30_000
+    r.e['eng_run']()
+    r.frame(16)
+    assert r.rested[-1] == 240
+    assert wake(7 * 3600 * 1000) == 3600 * 60  # an hour at most
+    screen(1)
+    assert r.s.rest == 1  # lit with no dark before it changes nothing
+    r.e['eng_close']()
+    screen(0)  # no game: nothing to do
+
+
+def test_a_game_that_never_rests_gets_no_rested(fw):
+    r = Rig(fw)
+    fw.fn('eng_screen', None, C.c_int)(0)
+    for ms in (16, 5000, 16):
+        r.frame(ms)
+    assert set(r.rested) == {0} and r.s.rest == 0
 
 
 def test_changed_rects_reach_the_sheet_clamped_and_past_eight_join_the_last(fw):
@@ -426,7 +467,7 @@ def tick(p, n=1, ms=16):
 def test_the_demo_is_listed_only_where_a_dev_build_asks(fw):
     e, p = api(fw), Page(fw)
     fw.mock('toolsReadConfig', lambda path, sec, key, out, d, *_: C.memmove(out, b'1\0', 2) and 0)
-    assert e['eng_count']() == 1 and p.s.engines == 1 and p.s.rows == 4  # test/fw builds as a release does: Bricks alone
+    assert e['eng_count']() == 2 and p.s.engines == 2 and p.s.rows == 5  # test/fw builds as a release does: Bricks and Sudoku
 
 
 def test_the_demo_ball_moves_a_step_a_frame_and_bounces(fw):
