@@ -393,6 +393,9 @@ def test_play_toggles_a_note_with_the_ring_open_and_notes_show_as_dots(made):
     assert s.v.note[i] == (1 << (a - 1)) | (1 << (b - 1)) and s.ring and not s.v.ent[i]
     g.press(E_PLAY)
     assert s.v.note[i] == 1 << (a - 1)
+    g.press(E_NEXT)
+    assert not s.ring and not s.v.ent[i] and s.v.cur == i  # Previous or Next shuts the ring, nothing placed
+    g.press(E_CENTRE)
     assert s.key[i] >> 8 == s.v.note[i] and s.key[i] >> 4 & 15 == 0  # its look: the notes, no digit
     canvas = Canvas(g.fw)
     s.ring = 0

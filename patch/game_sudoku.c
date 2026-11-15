@@ -379,6 +379,8 @@ static void play(struct sudoku *s, const struct eng_input *in) {
                 s->ring = 0, ring_dirty(s);
         } else if (in->pressed & ENG_CENTRE)
             place(s, s->pick);
+        else if (in->pressed & (ENG_PREV | ENG_NEXT)) /* shut, nothing placed */
+            s->ring = 0, ring_dirty(s);
         else if (in->pressed & ENG_PLAY && s->pick) {
             s->v.note[i] ^= (unsigned short)bit(s->pick);
             pick_dirty(s, s->pick);
