@@ -2630,72 +2630,22 @@ def books_check(tmp):
     print('Books: inflate, XHTML text, EPUB conversion and refusals, UTF-8 and page layout passed.')
 
 def games_check(tmp):
-    """Games (games.c): every bundled Sudoku and 200 shuffled ones have one solution, clues stay,
-    conflicts and completion; saves' magic and checksum; Vortex's paddle, bricks, lives, levels,
+    """Games (games.c): saves' magic and checksum; Vortex's paddle, bricks, lives, levels,
     speed cap, no tunnelling and determinism; Snake's turns, growth, collisions and food."""
     import random
     lib = compile_host(tmp, 'games.so', ROOT/'patch/games.c')
-    class Sudoku(C.Structure):
-        _fields_ = [('magic', C.c_uint), ('cell', C.c_ubyte * 81), ('cur', C.c_ubyte), ('pad', C.c_ubyte * 2), ('sum', C.c_uint)]
     class Vortex(C.Structure):
         _fields_ = [(k, C.c_int) for k in ('state', 'lives', 'level', 'score', 'pa', 'x', 'y', 'vx', 'vy')] + \
                    [('brick', C.c_ushort * 3), ('pad', C.c_ushort)]
-    assert C.sizeof(Sudoku) == 92 and C.sizeof(Vortex) == 44
-    def solutions(g, limit=2):
-        g = list(g); rows, cols, boxes = [0] * 9, [0] * 9, [0] * 9
-        for i, v in enumerate(g):
-            if v:
-                b, r, c = 1 << v, i // 9, i % 9
-                if (rows[r] | cols[c] | boxes[r // 3 * 3 + c // 3]) & b: return 0
-                rows[r] |= b; cols[c] |= b; boxes[r // 3 * 3 + c // 3] |= b
-        found = []
-        def go():
-            best = None
-            for i in range(81):
-                if not g[i]:
-                    r, c = divmod(i, 9); m = ~(rows[r] | cols[c] | boxes[r // 3 * 3 + c // 3]) & 0x3fe
-                    if not m: return
-                    if best is None or bin(m).count('1') < bin(best[1]).count('1'): best = (i, m)
-            if best is None: found.append(list(g)); return
-            i, m = best; r, c = divmod(i, 9); x = r // 3 * 3 + c // 3
-            for v in range(1, 10):
-                b = 1 << v
-                if m & b and len(found) < limit:
-                    g[i] = v; rows[r] |= b; cols[c] |= b; boxes[x] |= b
-                    go()
-                    rows[r] ^= b; cols[c] ^= b; boxes[x] ^= b; g[i] = 0
-        go(); return found
-    out = (C.c_ubyte * 81)()
-    assert lib.sud_puzzles() == 24
-    for k in range(24):
-        lib.sud_puzzle(k, out); assert len(solutions(out)) == 1, k
-    seed = C.c_uint.in_dll(lib, 'games_seed'); s = Sudoku()
-    for n in range(200):
-        seed.value = n * 2654435761 % 2**32 or 1; lib.sud_new(C.byref(s))
-        assert all(c & 15 and c & 16 or not c for c in s.cell) and s.cur == 0
-        found = solutions([c & 15 for c in s.cell]); assert len(found) == 1, n
-    # a clue stays; an entry is set and cleared; conflicts by row, column and box; completion
-    clue = next(i for i in range(81) if s.cell[i] & 16); blank = next(i for i in range(81) if not s.cell[i])
-    assert not lib.sud_set(C.byref(s), clue, 0) and s.cell[clue] & 16
-    assert not lib.sud_set(C.byref(s), blank, 10) and not lib.sud_set(C.byref(s), 81, 1)
-    solution = found[0]
-    for peer in (blank // 9 * 9 + (blank + 1) % 9, (blank + 9) % 81, blank // 27 * 27 + blank % 9 // 3 * 3 + (blank + 1) % 3 + 9 * ((blank // 9 + 1) % 3) - 9 * (blank // 9 % 3)):
-        t = Sudoku.from_buffer_copy(s); r, c = divmod(blank, 9); pr, pc = divmod(peer, 9)
-        assert peer != blank and (pr == r or pc == c or (pr // 3, pc // 3) == (r // 3, c // 3))
-        v = solution[peer] if not t.cell[peer] else t.cell[peer] & 15
-        if not t.cell[peer]: assert lib.sud_set(C.byref(t), peer, v)
-        assert lib.sud_set(C.byref(t), blank, v) and lib.sud_conflict(C.byref(t), blank) and lib.sud_conflict(C.byref(t), peer)
-    assert lib.sud_set(C.byref(s), blank, solution[blank]) and not lib.sud_conflict(C.byref(s), blank)
-    assert lib.sud_set(C.byref(s), blank, 0) and s.cell[blank] == 0 and not lib.sud_done(C.byref(s))
-    for i in range(81):
-        if not s.cell[i] & 16: lib.sud_set(C.byref(s), i, solution[i])
-    assert lib.sud_done(C.byref(s))
+    assert C.sizeof(Vortex) == 44
+    seed = C.c_uint.in_dll(lib, 'games_seed')
     # saves: sealed reads back; a zeroed (short) read, another magic or any flipped byte is none
-    lib.games_seal(C.byref(s), 92, 0x31445553); assert lib.games_ok(C.byref(s), 92, 0x31445553)
-    assert not lib.games_ok(C.byref(s), 92, 0x31585456) and not lib.games_ok(C.byref(Sudoku()), 92, 0x31445553)
+    s = (C.c_ubyte * 92)(*range(92))
+    lib.games_seal(s, 92, 0x314c4f53); assert lib.games_ok(s, 92, 0x314c4f53)
+    assert not lib.games_ok(s, 92, 0x31585456) and not lib.games_ok((C.c_ubyte * 92)(), 92, 0x314c4f53)
     raw = bytearray(bytes(s))
     for i in range(92):
-        b = bytearray(raw); b[i] ^= 4; t = Sudoku.from_buffer_copy(b); assert not lib.games_ok(C.byref(t), 92, 0x31445553), i
+        b = bytearray(raw); b[i] ^= 4; t = (C.c_ubyte * 92).from_buffer_copy(b); assert not lib.games_ok(t, 92, 0x314c4f53), i
     # Vortex
     def speed(v): return round(math.hypot(v.vx, v.vy))
     v = Vortex(); lib.vortex_new(C.byref(v))
@@ -2850,7 +2800,7 @@ def games_check(tmp):
             lib.sol_finish(C.byref(s)); sound(s)
             if lib.sol_won(C.byref(s)): won += 1; break
     assert won > 10, won
-    print('Games: Sudoku uniqueness, clues, conflicts, completion and saves; Vortex paddle, bricks, lives, levels, speed, tunnelling and determinism; Solitaire deal, draw, moves, finish and random play; Snake turns, growth, walls, self collision and food placement passed.')
+    print('Games: saves; Vortex paddle, bricks, lives, levels, speed, tunnelling and determinism; Solitaire deal, draw, moves, finish and random play; Snake turns, growth, walls, self collision and food placement passed.')
 
 def video_check(tmp):
     """Videos' player (video.c): ffmpeg's argv for the Q2's framebuffer, frame pacing and BT volume."""

@@ -11,7 +11,7 @@ from test_games import PAGE, Canvas, Card, Page, fnv1a, paint, texts
 CENTER, PREV, NEXT, PLAY, RETURN, BACK_BTN, FWD_BTN = 218, 172, 173, 171, 170, 222, 223
 E_CENTRE, E_PLAY, E_PREV, E_NEXT, E_TOUCH = 1, 2, 4, 8, 16
 RAW, STILL = 1, 2
-ENGINE = 5  # games.c's screen of the engine's first game
+ENGINE = 4  # games.c's screen of the engine's first game
 DEMO = ENGINE + 1  # the demo scene's: eng_games[] lists it last
 REPEAT = 8
 SHEET = 0x7300  # Page's first widget: the sheet
@@ -426,7 +426,7 @@ def tick(p, n=1, ms=16):
 def test_the_demo_is_listed_only_where_a_dev_build_asks(fw):
     e, p = api(fw), Page(fw)
     fw.mock('toolsReadConfig', lambda path, sec, key, out, d, *_: C.memmove(out, b'1\0', 2) and 0)
-    assert e['eng_count']() == 1 and p.s.engines == 1 and p.s.rows == 5  # test/fw builds as a release does: Bricks alone
+    assert e['eng_count']() == 1 and p.s.engines == 1 and p.s.rows == 4  # test/fw builds as a release does: Bricks alone
 
 
 def test_the_demo_ball_moves_a_step_a_frame_and_bounces(fw):

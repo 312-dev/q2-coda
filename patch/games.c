@@ -1,4 +1,4 @@
-/* Games (docs/internals.md#games), iPod: the Library's Games, Sudoku, Vortex, Solitaire and Snake.
+/* Games (docs/internals.md#games), iPod: the Library's Games, Vortex, Solitaire and Snake.
  * The logic comes first, host-tested (test/peq.py games_check); the page below draws both on a bare
  * sheet (games_paint) and takes a game's keys in ringnav() before stock does (games_key). The state
  * is on the heap only while the page is open; the scratch holds its pointer. */
@@ -47,116 +47,6 @@ static void deal(unsigned char *p, int n) {
         p[i] = p[j];
         p[j] = t;
     }
-}
-
-/* Sudoku: a cell is its digit (0 blank) and CLUE. The bundled puzzles, 4 bits a cell, each with
- * exactly one solution (the host test proves it); a new game is one of them relabelled, its rows
- * and columns shuffled within bands and stacks, the bands and stacks shuffled and maybe transposed,
- * which keeps the solution unique.
- * ponytail: 24 fixed puzzles, no generator, no pencil marks or hints. */
-#define SUD_MAGIC 0x31445553u /* "SUD1" */
-#define CLUE 16
-struct sudoku {
-    unsigned magic;
-    unsigned char cell[81], cur, pad[2];
-    unsigned sum;
-};
-static const char puzzles[][42] = {
-    "\x20\x00\x50\x60\x40\x00\x80\x21\x00\x03\x00\x00\x00\x81\x00\x30\x00\x07\x00\x09\x68\x05\x10"
-    "\x00\x00\x10\x63\x00\x02\x40\x70\x04\x00\x69\x00\x10\x35\x00\x80\x00\x00",
-    "\x09\x00\x06\x00\x30\x02\x50\x00\x09\x60\x00\x03\x50\x08\x00\x00\x06\x30\x20\x40\x71\x80\x00"
-    "\x59\x00\x01\x04\x40\x00\x02\x90\x00\x81\x03\x02\x00\x50\x00\x00\x00\x80",
-    "\x00\x00\x30\x00\x06\x00\x47\x90\x05\x30\x02\x86\x00\x00\x00\x00\x05\x23\x00\x00\x51\x00\x60"
-    "\x00\x00\x30\x10\x20\x10\x98\x05\x05\x00\x00\x02\x70\x70\x00\x10\x86\x00",
-    "\x05\x40\x00\x00\x99\x10\x00\x00\x00\x82\x00\x07\x54\x14\x00\x12\x57\x80\x60\x00\x70\x00\x01"
-    "\x02\x00\x60\x00\x00\x03\x00\x02\x80\x00\x04\x00\x05\x20\x08\x00\x60\x00",
-    "\x89\x04\x01\x60\x00\x00\x06\x00\x00\x20\x05\x00\x00\x30\x21\x95\x00\x30\x65\x00\x00\x00\x04"
-    "\x00\x00\x21\x00\x50\x30\x00\x00\x99\x80\x00\x00\x00\x17\x40\x05\x82\x00",
-    "\x49\x00\x00\x20\x02\x00\x08\x01\x00\x71\x03\x29\x80\x60\x60\x00\x10\x00\x87\x30\x02\x50\x00"
-    "\x00\x04\x00\x00\x00\x70\x08\x05\x10\x01\x00\x00\x20\x08\x00\x06\x03\x00",
-    "\x00\x06\x00\x00\x30\x57\x19\x86\x40\x00\x05\x07\x89\x10\x20\x05\x00\x00\x10\x04\x00\x50\x07"
-    "\x80\x00\x00\x14\x03\x00\x10\x90\x05\x00\x80\x00\x30\x06\x00\x00\x00\x00",
-    "\x60\x50\x00\x30\x00\x07\x04\x69\x00\x09\x00\x20\x00\x00\x01\x87\x00\x60\x00\x80\x00\x07\x00"
-    "\x62\x90\x10\x40\x30\x06\x00\x08\x20\x00\x23\x07\x04\x00\x00\x09\x00\x10",
-    "\x40\x07\x02\x00\x80\x07\x05\x80\x42\x60\x00\x00\x00\x09\x06\x00\x08\x00\x00\x00\x80\x20\x00"
-    "\x21\x00\x40\x53\x76\x05\x00\x02\x00\x00\x00\x00\x00\x10\x50\x46\x78\x00",
-    "\x00\x09\x00\x00\x00\x00\x00\x07\x00\x00\x00\x20\x49\x80\x94\x60\x80\x00\x80\x02\x40\x05\x00"
-    "\x00\x37\x96\x04\x03\x50\x60\x10\x20\x00\x00\x58\x00\x00\x64\x90\x03\x00",
-    "\x08\x00\x00\x00\x00\x70\x00\x00\x00\x00\x27\x40\x91\x00\x14\x00\x07\x00\x03\x50\x06\x00\x28"
-    "\x09\x00\x00\x05\x10\x80\x53\x60\x93\x97\x00\x14\x00\x00\x69\x00\x00\x00",
-    "\x09\x00\x06\x80\x06\x70\x00\x40\x00\x40\x80\x19\x70\x30\x00\x10\x05\x00\x13\x50\x60\x04\x00"
-    "\x00\x90\x30\x00\x00\x00\x00\x40\x00\x07\x48\x06\x00\x80\x00\x71\x05\x00",
-    "\x07\x80\x02\x00\x50\x00\x03\x00\x01\x30\x04\x06\x00\x80\x40\x70\x81\x52\x09\x00\x00\x00\x00"
-    "\x07\x00\x00\x00\x05\x00\x07\x00\x00\x21\x00\x03\x07\x00\x02\x00\x08\x00",
-    "\x70\x00\x13\x00\x00\x08\x70\x00\x60\x20\x40\x00\x08\x00\x00\x00\x05\x00\x59\x00\x00\x37\x14"
-    "\x00\x06\x00\x00\x00\x00\x00\x09\x09\x00\x07\x00\x35\x38\x20\x90\x00\x00",
-    "\x00\x45\x00\x00\x87\x00\x00\x09\x65\x00\x00\x00\x00\x09\x00\x43\x00\x02\x40\x80\x09\x00\x31"
-    "\x00\x70\x06\x40\x00\x30\x80\x10\x00\x00\x04\x08\x90\x00\x09\x00\x00\x00",
-    "\x09\x80\x02\x10\x00\x15\x40\x00\x09\x00\x00\x00\x00\x29\x20\x00\x07\x10\x00\x00\x30\x69\x00"
-    "\x00\x00\x60\x08\x00\x06\x20\x00\x00\x00\x30\x00\x80\x08\x40\x00\x07\x60",
-    "\x00\x20\x60\x00\x08\x00\x10\x72\x00\x07\x10\x35\x04\x00\x30\x02\x00\x00\x51\x40\x00\x00\x06"
-    "\x00\x07\x05\x10\x08\x50\x00\x00\x10\x60\x00\x08\x07\x00\x00\x00\x00\x00",
-    "\x14\x70\x90\x00\x60\x90\x00\x30\x01\x60\x00\x51\x04\x00\x28\x00\x00\x05\x00\x00\x00\x40\x20"
-    "\x00\x00\x00\x60\x03\x01\x02\x08\x00\x00\x00\x00\x00\x50\x10\x09\x00\x30",
-    "\x00\x00\x50\x20\x06\x70\x00\x00\x03\x00\x21\x00\x40\x00\x07\x03\x80\x64\x00\x04\x72\x00\x50"
-    "\x30\x00\x07\x00\x80\x60\x00\x05\x00\x00\x20\x00\x80\x00\x00\x05\x00\x10",
-    "\x03\x69\x01\x80\x05\x08\x00\x00\x36\x00\x00\x30\x00\x40\x00\x00\x02\x07\x01\x32\x00\x00\x80"
-    "\x00\x00\x00\x00\x00\x10\x07\x00\x00\x02\x18\x50\x40\x00\x40\x00\x02\x00",
-    "\x05\x02\x00\x08\x00\x00\x01\x00\x00\x90\x30\x06\x02\x00\x05\x00\x00\x30\x00\x90\x01\x50\x06"
-    "\x00\x00\x00\x00\x08\x65\x07\x04\x00\x00\x08\x40\x07\x50\x00\x09\x26\x00",
-    "\x90\x00\x00\x00\x00\x01\x00\x50\x63\x30\x00\x80\x71\x00\x00\x00\x04\x05\x64\x00\x10\x83\x00"
-    "\x30\x40\x00\x00\x01\x00\x02\x05\x00\x02\x00\x79\x01\x00\x40\x00\x00\x00",
-    "\x04\x20\x50\x00\x85\x10\x00\x00\x64\x70\x00\x40\x00\x00\x04\x00\x29\x00\x00\x00\x00\x00\x19"
-    "\x60\x01\x57\x00\x00\x00\x80\x00\x72\x00\x00\x10\x06\x00\x82\x00\x00\x00",
-    "\x70\x80\x00\x01\x00\x41\x06\x07\x00\x00\x00\x00\x00\x09\x06\x00\x03\x00\x00\x00\x03\x10\x70"
-    "\x10\x09\x00\x52\x30\x40\x00\x02\x00\x00\x20\x40\x00\x08\x00\x09\x56\x00",
-};
-#define PUZZLES (int)(sizeof puzzles / sizeof *puzzles)
-
-int sud_puzzles(void) { return PUZZLES; }
-void sud_puzzle(int k, unsigned char *out) {
-    for (int i = 0; i < 81; ++i) out[i] = (unsigned char)puzzles[k][i / 2] >> (i & 1 ? 0 : 4) & 15;
-}
-
-void sud_new(struct sudoku *s) {
-    unsigned char clue[81], digit[9], band[3], stack[3], row[3][3], col[3][3];
-    sud_puzzle((int)rand_below(PUZZLES), clue);
-    deal(digit, 9);
-    deal(band, 3);
-    deal(stack, 3);
-    for (int k = 0; k < 3; ++k) deal(row[k], 3), deal(col[k], 3);
-    int flip = (int)rand_below(2);
-    memset(s, 0, sizeof *s);
-    for (int r = 0; r < 9; ++r)
-        for (int c = 0; c < 9; ++c) {
-            int sr = 3 * band[r / 3] + row[r / 3][r % 3], sc = 3 * stack[c / 3] + col[c / 3][c % 3];
-            int v = clue[flip ? sc * 9 + sr : sr * 9 + sc];
-            s->cell[r * 9 + c] = v ? (unsigned char)(digit[v - 1] + 1) | CLUE : 0;
-        }
-}
-
-/* A clue stays. */
-int sud_set(struct sudoku *s, int i, int v) {
-    if (i < 0 || i > 80 || v < 0 || v > 9 || s->cell[i] & CLUE) return 0;
-    s->cell[i] = (unsigned char)v;
-    return 1;
-}
-
-/* Cell i's digit is also in its row, column or box. */
-int sud_conflict(const struct sudoku *s, int i) {
-    int v = s->cell[i] & 15, r = i / 9, c = i % 9, b = r / 3 * 27 + c / 3 * 3;
-    for (int k = 0; v && k < 9; ++k) {
-        int peer[3] = { r * 9 + k, k * 9 + c, b + k / 3 * 9 + k % 3 };
-        for (int j = 0; j < 3; ++j)
-            if (peer[j] != i && (s->cell[peer[j]] & 15) == v) return 1;
-    }
-    return 0;
-}
-
-int sud_done(const struct sudoku *s) {
-    for (int i = 0; i < 81; ++i)
-        if (!(s->cell[i] & 15) || sud_conflict(s, i)) return 0;
-    return 1;
 }
 
 /* Vortex: rings of bricks round the centre, the paddle an arc on the outer ring, the ball bouncing
@@ -503,7 +393,6 @@ int snake_step(struct snake *s) {
 }
 
 #ifndef PEQ_HOST
-#define GAMES_SUDOKU "/mnt/data/ringnav-sudoku"
 #define GAMES_VORTEX "/mnt/data/ringnav-vortex"
 #define GAMES_SOLITAIRE "/mnt/data/ringnav-solitaire"
 #define GAMES_SNAKE "/mnt/data/ringnav-snake"
@@ -514,10 +403,6 @@ int snake_step(struct snake *s) {
 #define VORTEX_GAIN 100
 #define FRAME_MS 33
 #define SAVE_MS 2000 /* a move's save waits this long; a power-off loses at most this */
-#define CELL 30
-#define OLED_CELL 24 /* Sudoku under OLED: the grid's 216 px in the content area's 224 */
-#define OLED_ROOM 224 /* ... the window's rows above y 282 on screen, under the 58 px status row */
-#define OLED_DIGIT_PX 19 /* the design's 16 px, AWTK's size */
 #define TURN (6.2831853f / 1024)
 #define POP_MS 240 /* Vortex: a broken brick's flash fading out */
 #define TRAIL 4    /* Vortex: the ball's last frames, fading behind it */
@@ -526,7 +411,7 @@ int snake_step(struct snake *s) {
 #define SN_X ((375 - SN_N * SN_CELL) / 2)
 #define SN_Y 36
 /* ENGINE + k: engine.c's game k, on the same sheet */
-enum { CHOOSER, SUDOKU, VORTEX, SOLITAIRE, SNAKE, ENGINE };
+enum { CHOOSER, VORTEX, SOLITAIRE, SNAKE, ENGINE };
 /* Vortex, Snake: playing, paused by Play/Pause or the screen, Return's menu */
 enum { RUN, HELD, MENU };
 struct best {
@@ -536,8 +421,7 @@ static struct game {
     void *page, *list, *view, *sheet;
     unsigned timer, frame, at, acc; /* frame: Vortex's timer, at its last run, acc 1/60000 s due */
     int h, screen, target, picking, pick, confirm, paused, choice, carry;
-    int dirty; /* unsaved: 1 Sudoku, 2 Solitaire */
-    struct sudoku sud;
+    int dirty; /* Solitaire unsaved */
     struct vortex vx;
     struct best best;
     struct solitaire sol;
@@ -548,22 +432,14 @@ static struct game {
     struct snake sn;
     int rows; /* the chooser's: its own games, then the card's */
     void *title; /* the caption the bar reads, where the theme's bar holds it */
-    int engines; /* the engine's games, the chooser's rows after its own four */
+    int engines; /* the engine's games, the chooser's rows after its own three */
 } *g __attribute__((section(".scratch")));
 
-static int sud_started(const struct sudoku *s) {
-    for (int i = 0; i < 81; ++i)
-        if (s->cell[i] && !(s->cell[i] & CLUE)) return 1;
-    return 0;
-}
-
-/* The dirty games written whole (blob_io: a temporary, synced, renamed over). */
+/* Solitaire written whole if dirty (blob_io: a temporary, synced, renamed over). */
 static void flush(int loud) {
     int ok = 1;
     stop_timer(&g->save);
-    if (g->dirty & 1)
-        games_seal(&g->sud, sizeof g->sud, SUD_MAGIC), ok &= BLOB_IO(GAMES_SUDOKU, g->sud, 1);
-    if (g->dirty & 2)
+    if (g->dirty)
         games_seal(&g->sol, sizeof g->sol, SOL_MAGIC), ok &= BLOB_IO(GAMES_SOLITAIRE, g->sol, 1);
     g->dirty = 0;
     if (!ok && loud) toast("Couldn't save");
@@ -576,8 +452,8 @@ static int save_due(const void *unused) {
 }
 
 /* A move: saved SAVE_MS after the first unsaved one, or on leaving the game, not per move. */
-static void changed(int game) {
-    g->dirty |= game;
+static void changed(void) {
+    g->dirty = 1;
     if (!g->save) g->save = timer_add(save_due, (void *)0, SAVE_MS);
 }
 
@@ -682,7 +558,7 @@ static void engine_held(void) {
 }
 static void engine_left(void) { to(CHOOSER); }
 
-static const char *const game_names[] = { "Games", "Sudoku", "Vortex", "Solitaire", "Snake" };
+static const char *const game_names[] = { "Games", "Vortex", "Solitaire", "Snake" };
 /* The chooser or the game target, from the next loop pass. */
 static int show(const void *unused) {
     g->timer = 0;
@@ -735,30 +611,6 @@ static int leave(const void *unused) {
 
 /* Return in the chooser (a game's goes to games_key): back to the Library. */
 static int keyup(void *ctx, void *event) { return return_key(event, &g->timer, leave); }
-
-static void sudoku_key(unsigned key) {
-    struct sudoku *s = &g->sud;
-    int wheel = key == KEY_NEXT ? 1 : key == KEY_PREV ? -1 : 0;
-    if (g->confirm) {
-        if (key == KEY_CENTER) sud_new(s), changed(1);
-        if (key == KEY_CENTER || key == KEY_RETURN) g->confirm = 0;
-    } else if (g->picking) {
-        if (wheel) g->pick = (g->pick + wheel + 10) % 10;
-        if (key == KEY_CENTER) sud_set(s, s->cur, g->pick), changed(1);
-        if (key == KEY_CENTER || key == KEY_RETURN) g->picking = 0;
-    } else if (wheel)
-        s->cur = (unsigned char)((s->cur + wheel + 81) % 81);
-    else if (key == KEY_FWD_BTN || key == KEY_BACK_BTN)
-        s->cur = (unsigned char)((s->cur + (key == KEY_FWD_BTN ? 9 : 72)) % 81);
-    else if (key == KEY_CENTER && !(s->cell[s->cur] & CLUE) && !sud_done(s))
-        g->picking = 1, g->pick = s->cell[s->cur];
-    else if (key == KEY_PLAY && sud_started(s) && !sud_done(s))
-        g->confirm = 1;
-    else if (key == KEY_PLAY)
-        sud_new(s), changed(1);
-    else if (key == KEY_RETURN)
-        to(CHOOSER);
-}
 
 /* Vortex's and Snake's shared keys: Return's Continue/Quit menu, Play/Pause's pause, Centre again
  * after game over. 0 for a key left to the game. */
@@ -830,7 +682,7 @@ static void solitaire_key(unsigned key) {
     struct solitaire *s = &g->sol;
     int wheel = key == KEY_NEXT ? 1 : key == KEY_PREV ? -1 : 0, cur = s->cur, moved = 0;
     if (g->confirm) {
-        if (key == KEY_CENTER) sol_new(s), changed(2);
+        if (key == KEY_CENTER) sol_new(s), changed();
         if (key == KEY_CENTER || key == KEY_RETURN) g->confirm = g->picking = 0;
     } else if (wheel)
         s->cur = (unsigned char)((cur + wheel + PILES) % PILES);
@@ -855,12 +707,12 @@ static void solitaire_key(unsigned key) {
     else if (key == KEY_PLAY && !sol_won(s))
         g->confirm = 1;
     else if (key == KEY_PLAY)
-        sol_new(s), changed(2);
+        sol_new(s), changed();
     else if (key == KEY_RETURN && g->picking)
         g->picking = 0;
     else if (key == KEY_RETURN)
         to(CHOOSER); /* show() saves, the cursor too */
-    if (moved) sol_finish(s), changed(2);
+    if (moved) sol_finish(s), changed();
 }
 
 /* ringnav(), before stock: a game takes every key but Power and a held Return (Home), so the
@@ -875,16 +727,14 @@ int games_key(void *top, unsigned key) {
         return 1;
     }
     struct game was = *g;
-    if (g->screen == SUDOKU)
-        sudoku_key(key);
-    else if (g->screen == SOLITAIRE)
+    if (g->screen == SOLITAIRE)
         solitaire_key(key);
     else if (g->screen == SNAKE)
         snake_key(key);
     else
         vortex_key(key);
     /* a moved cursor is kept on leaving; a key the game ignored paints nothing */
-    g->dirty |= (g->sud.cur != was.sud.cur) | (g->sol.cur != was.sol.cur) << 1;
+    g->dirty |= g->sol.cur != was.sol.cur;
     if (memcmp(&was, g, sizeof was)) widget_invalidate_force(g->page, 0);
     return 1;
 }
@@ -1079,64 +929,6 @@ static void paused_popup(void *canvas, int over) {
         popup(canvas, g->record ? "New best!" : "Game over", "Centre: play again", 0, 0);
     else if (g->paused)
         popup(canvas, "Paused", "Play/Pause: resume", 0, 0);
-}
-
-/* Clues on grey, entries plain in the tone, a conflict red and underlined, the cursor framed, and
- * every cell holding the cursor's digit (the one being picked) dark on the tone. The theme's own
- * board: the cursor's cell is its selection band, framed only while a digit is picked, and the
- * cells holding its digit a pale tint of the band on the paper. */
-static void sudoku_paint(void *canvas, unsigned tone) {
-    const struct sudoku *s = &g->sud;
-    const scheme_t *S = scheme();
-    /* OLED: the grid in the content area, y 58 to 282 on screen (docs/oled-design.md#the-screen) */
-    int oled = oled_pages(), cell = oled ? OLED_CELL : CELL, x0 = (375 - 9 * cell) / 2,
-        y0 = oled ? (OLED_ROOM - 9 * cell) / 2 : (g->h - 9 * cell) / 2;
-    int same = g->picking ? g->pick : s->cell[s->cur] & 15, own = classic_pages() && S->sel.n > 1;
-    unsigned pale = mix(S->sel.rgb[S->sel.n / 2], ipod_light() ? S->paper : 0, 3, 4);
-    char d[2] = { 0, 0 };
-    box(canvas, x0, y0, 9 * cell, 9 * cell, 0x555555);
-    for (int i = 0; i < 81; ++i) {
-        int x = x0 + i % 9 * cell, y = y0 + i / 9 * cell, v = s->cell[i] & 15;
-        int picked = g->picking && i == s->cur, bad = !picked && sud_conflict(s, i);
-        if (picked) v = g->pick;
-        int lit = v && v == same;                         /* the picked cell too */
-        int band = own && i == s->cur && !g->picking; /* the cursor's, on the band */
-        box(canvas, x + 1, y + 1, cell - 2, cell - 2,
-            lit && !own         ? tone
-            : s->cell[i] & CLUE ? 0x333333
-                                : 0);
-        if (band)
-            paint_stops(canvas, x + 1, y + 1, cell - 2, cell - 2, &S->sel);
-        else if (lit && own) { /* final, whatever Light Mode */
-            stock_canvas_set_fill_color(canvas, RGBA(pale));
-            canvas_fill_rect(canvas, x + 1, y + 1, cell - 2, cell - 2);
-        }
-        if (!v) continue;
-        d[0] = (char)('0' + v);
-        if (band) ui_ink_raw(1);
-        caption(canvas, d, x, y, cell, cell, oled ? OLED_DIGIT_PX : 20,
-                rgba(band                    ? S->sel_text ? S->sel_text : 0xffffff
-                     : bad                   ? 0xff5050
-                     : lit && !own           ? 0
-                     : lit                   ? 0xffffff
-                     : s->cell[i] & CLUE     ? 0xffffff
-                                             : tone,
-                     255));
-        if (band) ui_ink_raw(0);
-        if (bad) box(canvas, x + cell * 3 / 10, y + cell - 6, cell - cell * 3 / 5, 2, 0xff5050);
-    }
-    for (int k = 0; k <= 9; k += 3) {
-        box(canvas, x0 + k * cell - 1, y0 - 1, 2, 9 * cell + 2, 0xaaaaaa);
-        box(canvas, x0 - 1, y0 + k * cell - 1, 9 * cell + 2, 2, 0xaaaaaa);
-    }
-    /* the accent's text tone: Graphite's light tone is the grid's grey */
-    if (!own || g->picking)
-        frame_rect(canvas, x0 + s->cur % 9 * cell, y0 + s->cur / 9 * cell, cell, cell,
-                   g->picking ? 0xffffff : accent_tone(3), 0);
-    if (g->confirm)
-        popup(canvas, "New game?", "Centre: yes   Return: no", 0, 0);
-    else if (sud_done(s))
-        popup(canvas, "Solved!", "Play/Pause: new game", 0, 0);
 }
 
 static void arc(void *vg, float cx, float cy, int r, int a0, int a1, int width, unsigned color) {
@@ -1372,8 +1164,6 @@ void games_paint(void *w, void *canvas) {
     unsigned raw = ui_ink_raw(0);
     if (g->screen >= ENGINE)
         ui_ink_raw(1), eng_paint(canvas), ui_ink_raw(0), paused_popup(canvas, 0); /* its colours are final */
-    else if (g->screen == SUDOKU)
-        sudoku_paint(canvas, tone);
     else if (g->screen == SOLITAIRE)
         solitaire_paint(canvas, tone);
     else if (g->screen == SNAKE)
@@ -1394,8 +1184,8 @@ static int closed(void *ctx, void *event) {
     return 0;
 }
 
-/* The Library's Games row: the chooser, the Sudoku in progress and Vortex's and Snake's best scores
- * read. */
+/* The Library's Games row: the chooser, the Solitaire in progress and Vortex's and Snake's best
+ * scores read. */
 int games_open(void *ctx, void *event) {
     if (g || !(g = calloc(1, sizeof *g))) return 0;
     void *page = g->page = page_open("games_page", closed, keyup);
@@ -1415,10 +1205,9 @@ int games_open(void *ctx, void *event) {
     g->rows = GAMES_BUILTIN + g->engines + cards;
     g->view = page_list(page, g->list, 0, "Games", g->rows, 48);
     g->title = theme()->page_title_h ? (void *)0 : widget_lookup(g->list, PAGE_TITLE, 1);
-    page_row_into(g->view, 0, "Sudoku", pick_game);
-    page_row_into(g->view, 1, "Vortex", pick_game);
-    page_row_into(g->view, 2, "Solitaire", pick_game);
-    page_row_into(g->view, 3, "Snake", pick_game);
+    page_row_into(g->view, 0, "Vortex", pick_game);
+    page_row_into(g->view, 1, "Solitaire", pick_game);
+    page_row_into(g->view, 2, "Snake", pick_game);
     for (int k = 0; k < g->engines; ++k)
         page_row_into(g->view, GAMES_BUILTIN + k, eng_game(k)->name, pick_game);
     for (int k = 0; k < cards; ++k)
@@ -1427,9 +1216,6 @@ int games_open(void *ctx, void *event) {
     widget_on(g->sheet, EVT_POINTER_DOWN, eng_touch, 0); /* a finger on an engine game */
     widget_on(page, EVT_POINTER_MOVE_BEFORE, eng_touch, 0);
     widget_on(page, EVT_POINTER_UP_BEFORE, eng_touch, 0);
-    if (!BLOB_IO(GAMES_SUDOKU, g->sud, 0) || !games_ok(&g->sud, sizeof g->sud, SUD_MAGIC) ||
-        g->sud.cur > 80)
-        sud_new(&g->sud);
     if (!BLOB_IO(GAMES_VORTEX, g->best, 0) || !games_ok(&g->best, sizeof g->best, BEST_MAGIC))
         g->best.score = 0;
     if (!BLOB_IO(GAMES_SNAKE, g->sn_best, 0) ||

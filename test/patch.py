@@ -14138,7 +14138,7 @@ def pane_cases():
     m=pane_home(SHORTCUT='6'); view=named(m,m.top,'scroll_view_home'); pane_nocover(m)
     m.advance(1500); assert m.closed_db
     m.paint(view); want=[(['classic_light_note'],['3 Songs']),(['classic_light_note'],['7 Songs']),(['classic_light_icon_stack'],['6 Albums']),(['classic_light_icon_folder'],[]),
-                         (['classic_light_icon_game'],['5 Games']),(['classic_light_icon_note'],['7 Songs']),(['classic_light_icon_wave'],['5 Services']),
+                         (['classic_light_icon_game'],['4 Games']),(['classic_light_icon_note'],['7 Songs']),(['classic_light_icon_wave'],['5 Services']),
                          (['classic_light_note'],['7 Songs']),(['classic_light_icon_gear'],['4.0 GB Free'])]  # Shuffle Songs: Shuffle's; Search: the Library's
     assert pane_shows(m)==want[0],pane_shows(m)
     for row in range(1,9):
@@ -15400,12 +15400,12 @@ worker,arg=m.threads[-1]; m.call(address=worker,args=(arg,0,0,0),gap=0,count=50_
 assert m.nodes[info]['visible'] and m.nodes[info]['text']=="Can't open this book" and m.call()==11 and not page_lines()
 m.close(); passed()
 
-# Games (patch/games.c, iPod): the Library's Games row, always there, opens a chooser of Sudoku,
-# Vortex, Solitaire and Snake. A game's keys never reach stock's filter or the media keys; Return goes game -> chooser ->
+# Games (patch/games.c, iPod): the Library's Games row, always there, opens a chooser of Vortex,
+# Solitaire and Snake, then the engine's games. A game's keys never reach stock's filter or the media keys; Return goes game -> chooser ->
 # Library. Vortex's frame timer and raw wheel run only while it plays: Play/Pause, the screen going
 # off and leaving each stop them, and closing frees the state.
 CONFIG['SHORTCUT']='6'; m=BooksMachine({},{}); del CONFIG['SHORTCUT']
-G_SCREEN,G_PICKING,G_PAUSED,G_CELL,G_CUR,G_VX=36,44,56,76,157,164
+G_SCREEN,G_PICKING,G_PAUSED,G_VX=36,44,56,72
 def games_open():
     view=m.node('scroll_view','scroll_view_localmusic',[m.node('list_item') for _ in range(11)]); m.top=m.node('window','localmusic_page',[view])
     assert m.call(address=HOOKS['localmusic_page_init'][0],args=(m.top,5,0,0),gap=0,count=5_000_000)==0
@@ -15420,17 +15420,17 @@ assert m.call(address=payload_syms['home_shortcut_open'],args=(0,m.event,0,0),ga
 m.page=m.top; assert m.nodes[m.page]['name']=='games_page'
 m.close()
 sheet,chooser=games_open(); G=m.get(payload_syms['g'])
-assert labels(chooser)==['Games','Sudoku','Vortex','Solitaire','Snake','Bricks'] and not m.nodes[sheet]['visible']
+assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks'] and not m.nodes[sheet]['visible']
 rows=m.nodes[m.find('scroll_view',chooser)]['children']
 # The wheel carries over at both ends of the real chooser: a bump, then after a pause the other end.
 w=m.find('scroll_view',chooser); m.paint(w,gap=0)
-for _ in range(6):
-    if m.selected(w)!=4: assert m.call(gap=1000)==11; m.paint(w,gap=0)
-assert m.selected(w)==4
-assert m.call(gap=100)==11 and m.selected(w)==4; m.paint(w,gap=0)
+for _ in range(5):
+    if m.selected(w)!=3: assert m.call(gap=1000)==11; m.paint(w,gap=0)
+assert m.selected(w)==3
+assert m.call(gap=100)==11 and m.selected(w)==3; m.paint(w,gap=0)
 assert m.call(gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==0; m.paint(w,gap=0)
 assert m.call(PREV,gap=100)==11 and m.selected(w)==0; m.paint(w,gap=0)
-assert m.call(PREV,gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==4; m.paint(w,gap=0); passed()
+assert m.call(PREV,gap=O['EDGE_PAUSE_MS'])==11 and m.selected(w)==3; m.paint(w,gap=0); passed()
 def pick(i):
     f,ctx=m.handler(rows[i],O['EVT_CLICK']); m.call(address=f,args=(ctx,m.event,0,0),gap=0); m.advance(0)
 def paint(): m.call(address=HOOKS['widget_on_paint_border'][0],args=(sheet,m.canvas,0,0),gap=0,clear=False,count=50_000_000)
@@ -15439,27 +15439,9 @@ for a in (tramp,payload_syms['media_key']): m.u.hook_add(UC_HOOK_CODE,lambda u,a
 def key(k): r=m.call(k,count=2_000_000); assert r==11 and not stock,(k,stock); return r
 byte=lambda o: m.u.mem_read(G+o,1)[0]; word=lambda o: signed(m.get(G+o))
 frames=lambda: [t for t in m.timers.values() if t[1]==payload_syms['frame']]
-pick(0); assert m.nodes[sheet]['visible'] and not m.nodes[chooser]['visible'] and word(G_SCREEN)==1; paint()
-key(O['KEY_NEXT']); assert byte(G_CUR)==1
-key(O['KEY_PREV']); key(O['KEY_PREV']); assert byte(G_CUR)==80
-key(O['KEY_FWD_BTN']); assert byte(G_CUR)==8
-key(O['KEY_BACK_BTN']); assert byte(G_CUR)==80; passed()
-# Centre on a blank cell picks its digit with the wheel, Centre writes it and saves; Return cancels; a
-# clue takes no digit. Play/Pause then asks before a new game.
-cells=lambda: bytes(m.u.mem_read(G+G_CELL,81))
-blank=cells().index(0); clue=next(i for i,c in enumerate(cells()) if c&16)
-m.byte(G+G_CUR,clue); key(O['KEY_CENTER']); assert not word(G_PICKING)
-m.byte(G+G_CUR,blank); key(O['KEY_CENTER']); assert word(G_PICKING)
-for _ in range(3): key(O['KEY_NEXT'])
-paint(); key(O['KEY_CENTER']); assert cells()[blank]==3 and not word(G_PICKING)
-m.advance(2000); saved=bytes(m.files['/mnt/data/ringnav-sudoku']); assert len(saved)==92 and saved[4:85]==cells()
-key(O['KEY_CENTER']); key(O['KEY_NEXT']); key(O['KEY_RETURN']); assert cells()[blank]==3 and not word(G_PICKING) and word(G_SCREEN)==1
-before=cells(); key(O['KEY_PLAY']); assert cells()==before and word(52); paint()
-key(O['KEY_RETURN']); assert cells()==before and not word(52)
-key(O['KEY_RETURN']); m.advance(0); assert word(G_SCREEN)==0 and m.nodes[chooser]['visible'] and not m.nodes[sheet]['visible']
-assert m.key()==11; passed()
 # Vortex: the frame timer and the raw wheel while it plays; the wheel's travel turns the paddle.
-m.page=m.top; pick(1); assert word(G_SCREEN)==2 and len(frames())==1 and m.get(payload_syms['wheel_raw'])==1
+pick(0); assert m.nodes[sheet]['visible'] and not m.nodes[chooser]['visible'] and word(G_SCREEN)==1
+assert len(frames())==1 and m.get(payload_syms['wheel_raw'])==1
 m.word(payload_syms['wheel_travel'],-50&0xffffffff); m.advance(34); assert word(G_VX+16)==0 and m.get(payload_syms['wheel_travel'])==0
 made=lambda *a: [c[0] for c in m.calls if c[0] in a]
 assert made('reset_poweroptions_timer') and made('widget_invalidate_force')
@@ -15480,9 +15462,9 @@ assert m.key()==11; passed()  # Return in the chooser after Vortex goes back to 
 # the stock draws and saves; the wheel walks the piles, Previous/Next jump between the rows; Centre picks a
 # run up and drops it where it fits, turning the card under it; Centre twice sends a card home; Return
 # drops the held run, then leaves.
-G_SOL=220; sol=lambda: bytes(m.u.mem_read(G+G_SOL,336)); n=lambda p: byte(G_SOL+316+p); cur=lambda: byte(G_SOL+329)
+G_SOL=128; sol=lambda: bytes(m.u.mem_read(G+G_SOL,336)); n=lambda p: byte(G_SOL+316+p); cur=lambda: byte(G_SOL+329)
 def put(p,cards): m.u.mem_write(G+G_SOL+4+24*p,bytes(cards)); m.byte(G+G_SOL+316+p,len(cards))
-m.page=m.top; pick(2); assert word(G_SCREEN)==3 and cur()==0 and [n(p) for p in range(13)]==[24,0,0,0,0,0,1,2,3,4,5,6,7]; paint()
+m.page=m.top; pick(1); assert word(G_SCREEN)==2 and cur()==0 and [n(p) for p in range(13)]==[24,0,0,0,0,0,1,2,3,4,5,6,7]; paint()
 key(O['KEY_CENTER']); m.advance(2000); assert (n(0),n(1))==(23,1) and bytes(m.files['/mnt/data/ringnav-solitaire'])==sol()
 key(O['KEY_NEXT']); assert cur()==1; key(O['KEY_FWD_BTN']); assert cur()==7; key(O['KEY_BACK_BTN']); assert cur()==1
 key(O['KEY_PREV']); key(O['KEY_PREV']); assert cur()==12; key(O['KEY_BACK_BTN']); assert cur()==5; passed()
@@ -15503,7 +15485,7 @@ key(O['KEY_RETURN']); m.advance(0); assert word(G_SCREEN)==0 and m.nodes[chooser
 G_SN=G_SOL+336+52+12; sn=lambda o: m.get(G+G_SN+o)&0xffff; body=lambda: [sn(2*((sn(800)+i)%400)) for i in range(sn(802))]
 def skey(k): r=m.call(k,gap=0,count=2_000_000); assert r==11 and not stock,(k,stock)  # no time between keys
 sdir=lambda: byte(G_SN+806); sstate=lambda: byte(G_SN+808)
-m.page=m.top; pick(3); assert word(G_SCREEN)==4 and len(frames())==1 and m.get(payload_syms['wheel_raw'])==0
+m.page=m.top; pick(2); assert word(G_SCREEN)==3 and len(frames())==1 and m.get(payload_syms['wheel_raw'])==0
 assert body()==[207,208,209] and sdir()==1 and sstate()==1; paint()
 snake_before=bytes(m.u.mem_read(G+G_SN,820))
 skey(O['KEY_NEXT']); skey(O['KEY_PREV']); assert bytes(m.u.mem_read(G+G_SN,820))==snake_before
@@ -15528,21 +15510,20 @@ skey(O['KEY_BACK_BTN']); assert word(60)==1
 skey(O['KEY_FWD_BTN']); assert word(60)==0
 skey(O['KEY_FWD_BTN']); paint(); skey(O['KEY_CENTER']); m.advance(0)
 assert word(G_SCREEN)==0 and not frames(); passed()
-# Closing frees the state, also mid-game; opening again starts clean and resumes the Sudoku.
+# Closing frees the state, also mid-game; opening again starts clean and resumes the Solitaire.
 m.close(); assert m.get(payload_syms['g'])==0 and not frames()
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
-pick(0); assert cells()==before
-key(O['KEY_RETURN']); m.advance(0); pick(2); assert sol()[:-4]==before_sol[:-4]  # and the cursor, kept on leaving
+pick(1); assert sol()[:-4]==before_sol[:-4]  # and the cursor, kept on leaving
 # Moves save once, SAVE_MS after the first unsaved one, not per move; leaving with nothing new writes nothing.
 saves=[]; m.u.hook_add(UC_HOOK_CODE,lambda u,a,n,_: saves.append(a),begin=syms['rename@GLIBC_2.0'],end=syms['rename@GLIBC_2.0'])
 m.byte(G+G_SOL+329,0)
 for _ in range(10): m.call(O['KEY_CENTER'],gap=100,count=2_000_000)
 assert not saves; m.advance(2000); assert len(saves)==1 and bytes(m.files['/mnt/data/ringnav-solitaire'])==sol()
-key(O['KEY_RETURN']); m.advance(0); pick(0); key(O['KEY_RETURN']); m.advance(0); assert len(saves)==1; pick(2)
-key(O['KEY_RETURN']); m.advance(0); pick(1); assert len(frames())==1
+key(O['KEY_RETURN']); m.advance(0); assert len(saves)==1; pick(1)
+key(O['KEY_RETURN']); m.advance(0); pick(0); assert len(frames())==1
 m.close(); assert m.get(payload_syms['g'])==0 and not frames() and m.get(payload_syms['wheel_raw'])==0; passed()
 
-# The game engine (patch/engine.c, docs/games-engine.md): its demo scene, which a --dev build lists after Games' own four
+# The game engine (patch/engine.c, docs/games-engine.md): its demo scene, which a --dev build lists after Games' own three
 # and the engine's games
 # with [Q2POD] ENGINEDEMO=1. A frame is one step and the rects it changed; the demo draws into the screen's own buffer,
 # only inside the rect being painted. What a frame costs is counted in the payload's instructions and bounded, a little
@@ -15550,13 +15531,13 @@ m.close(); assert m.get(payload_syms['g'])==0 and not frames() and m.get(payload
 # 2,000,000 (docs/games-engine.md#budgets).
 CONFIG['ENGINEDEMO']='1'; m=BooksMachine({},{}); del CONFIG['ENGINEDEMO']
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
-if not manifest.get('dev'): assert labels(chooser)==['Games','Sudoku','Vortex','Solitaire','Snake','Bricks']; m.close()
+if not manifest.get('dev'): assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks']; m.close()
 else:
-    assert labels(chooser)==['Games','Sudoku','Vortex','Solitaire','Snake','Bricks','Engine Demo']
+    assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Engine Demo']
     eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
     O_ENG_RECT,O_ENG_STEPS=80,208  # struct eng's rect and steps (patch/engine.c), on MIPS
     ENG_STEP_BOUND,ENG_FRAME_BOUND,ENG_WHOLE_BOUND=600,70_000,780_000  # measured: 499, 61,511 and 703,036
-    pick(5); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==6 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
+    pick(4); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==5 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
     FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
     for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
     n=[0]; counter=m.u.hook_add(UC_HOOK_BLOCK,lambda u,a,size,x: n.__setitem__(0,n[0]+size//4),begin=BASE,end=SCRATCH-1)
@@ -15605,8 +15586,8 @@ eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']
 O_ENG_RECT,O_ENG_STATE=80,216  # struct eng's rect and the game's state after it (patch/engine.c), on MIPS
 BR_X,BR_Y,BR_SPD,BR_ANG,BR_PAD,BR_TOP,BR_MODE,BR_T,BR_LEVEL,BR_LEFT,BR_SCORE,BR_CELL=0,4,8,12,16,24,32,36,40,52,68,76  # struct bricks
 BR_STEP_BOUND,BR_FRAME_BOUND,BR_KEY_BOUND,BR_FADE_BOUND,BR_WHOLE_BOUND=2_500,135_000,200_000,270_000,1_450_000  # measured: 2,093, 116,530, 173,215, 233,009 and 1,245,213
-pick(4); EN=m.get(payload_syms['en']); BR=EN+O_ENG_STATE
-assert word(G_SCREEN)==5 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1 and m.get(BR+BR_MODE)==0
+pick(3); EN=m.get(payload_syms['en']); BR=EN+O_ENG_STATE
+assert word(G_SCREEN)==4 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1 and m.get(BR+BR_MODE)==0
 FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
 for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
 n=[0]; counter=m.u.hook_add(UC_HOOK_BLOCK,lambda u,a,size,x: n.__setitem__(0,n[0]+size//4),begin=BASE,end=SCRATCH-1)

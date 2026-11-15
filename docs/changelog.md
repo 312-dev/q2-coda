@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Games: the old Sudoku is gone from Library → Games, to make room for a new one; a Sudoku you had in progress there isn't carried over.
   - Games: **Bricks**, a new game in Library → Games. Break a lattice of round cells with a ball and a paddle you steer with the wheel (or Previous and Next, or a finger); grey cells take two hits, and the one blue keystone takes its six neighbours with it. Each level is a new shape, a little faster; three misses end the game. Your best score and level are kept. The music keeps playing.
   - EQ (OLED): with the wheel on the **Simple** and **Advanced** tabs, only the tabs show it; the first row of Advanced's list no longer lights up as well.
   - EQ (OLED): in Light Mode the Simple tab's slider knobs, and the knob on slider pages like Resume Songs, have a thin grey edge, so they no longer vanish white on white.

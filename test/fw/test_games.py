@@ -1,4 +1,4 @@
-"""games.c on its device path: Sudoku's rules, Vortex's physics, Klondike's legality, Snake, keys and saves."""
+"""games.c on its device path: Vortex's physics, Klondike's legality, Snake, keys and saves."""
 import ctypes as C
 import itertools
 import math
@@ -12,9 +12,9 @@ import pytest
 from conftest import O
 
 SEED = 2166136261
-SUD, BEST, SOL, SNK = 0x31445553, 0x31585456, 0x314c4f53, 0x314b4e53
+BEST, SOL, SNK = 0x31585456, 0x314c4f53, 0x314b4e53
 CENTER, PREV, NEXT, PLAY, RETURN, BACK_BTN, FWD_BTN = 218, 172, 173, 171, 170, 222, 223
-CHOOSER, SUDOKU, VORTEX, SOLITAIRE, SNAKE = range(5)
+CHOOSER, VORTEX, SOLITAIRE, SNAKE = range(4)
 AIM, RUNNING, OVER = range(3)
 RUN, HELD, MENU = range(3)
 UP = 64
@@ -23,10 +23,6 @@ R_PAD, MISS = 118, 128
 V0, VSTEP, VMAX = 2 << 16, 1 << 14, 9 << 15
 EDGE = (R_PAD - 4) * 256
 r = C.byref
-
-
-class Sudoku(C.Structure):
-    _fields_ = [('magic', C.c_uint), ('cell', C.c_ubyte * 81), ('cur', C.c_ubyte), ('pad', C.c_ubyte * 2), ('sum', C.c_uint)]
 
 
 class Vortex(C.Structure):
@@ -52,27 +48,26 @@ class Game(C.Structure):
     _fields_ = [*((k, C.c_void_p) for k in 'page list view sheet'.split()),
                 *((k, C.c_uint) for k in 'timer frame at acc'.split()),
                 *((k, C.c_int) for k in 'h screen target picking pick confirm paused choice carry dirty'.split()),
-                ('sud', Sudoku), ('vx', Vortex), ('best', Best), ('sol', Sol), ('save', C.c_uint), ('pop_at', C.c_uint),
+                ('vx', Vortex), ('best', Best), ('sol', Sol), ('save', C.c_uint), ('pop_at', C.c_uint),
                 ('pop_ring', C.c_int), ('pop_seg', C.c_int), ('trail', (C.c_int * 2) * 4), ('record', C.c_int),
                 ('sn_best', Best), ('sn', Snake), ('rows', C.c_int), ('title', C.c_void_p), ('engines', C.c_int)]
 
 
 def test_structs_are_the_saves_sizes():
-    assert (C.sizeof(Sudoku), C.sizeof(Sol), C.sizeof(Best), C.sizeof(Vortex), C.sizeof(Snake)) == (92, 336, 12, 44, 816)
+    assert (C.sizeof(Sol), C.sizeof(Best), C.sizeof(Vortex), C.sizeof(Snake)) == (336, 12, 44, 816)
 
 
 def api(fw):
     ptr, i, u = C.c_void_p, C.c_int, C.c_uint
     fns = {'games_ok': (i, ptr, u, u), 'games_seal': (None, ptr, u, u), 'hash_bytes': (u, u, ptr, u),
-           'sud_puzzles': (i,), 'sud_puzzle': (None, i, ptr), 'sud_new': (None, ptr), 'sud_set': (i, ptr, i, i),
-           'sud_conflict': (i, ptr, i), 'sud_done': (i, ptr), 'vortex_new': (None, ptr), 'vortex_launch': (None, ptr),
+           'vortex_new': (None, ptr), 'vortex_launch': (None, ptr),
            'vortex_step': (None, ptr, i), 'sol_new': (None, ptr), 'sol_draw': (i, ptr), 'sol_move': (i, ptr, i, i),
            'sol_home': (i, ptr, i), 'sol_won': (i, ptr), 'sol_finish': (None, ptr), 'snake_new': (None, ptr),
            'snake_turn': (None, ptr, i), 'snake_ms': (i, ptr), 'snake_step': (i, ptr), 'games_live': (i,),
            'games_open': (i, ptr, ptr), 'games_key': (i, ptr, u), 'games__vsin': (i, i), 'games__vcos': (i, i),
            'games__vangle': (i, i, i), 'games__vsqrt': (u, C.c_ulonglong), 'games__radius': (i, i, i),
            'games__place': (None, ptr), 'games__head': (None, ptr, i), 'games__level': (None, ptr),
-           'games__sol_fits': (i, ptr, i, i), 'games__sud_started': (i, ptr), 'games__deal': (None, ptr, i),
+           'games__sol_fits': (i, ptr, i, i), 'games__deal': (None, ptr, i),
            'games__sn_food': (None, ptr), 'games__closed': (i, ptr, ptr), 'games__flush': (None, i),
            'games__save_due': (i, ptr), 'games__show': (i, ptr), 'games__frame': (i, ptr), 'games__leave': (i, ptr)}
     return SimpleNamespace(**{k.replace('games__', ''): fw.fn(k, v[0], *v[1:]) for k, v in fns.items()})
@@ -107,62 +102,6 @@ class Exact:
         libc.free(self.p)
 
 
-def solve(grid, limit=2):
-    """grid's solutions, at most limit, by candidates: most constrained cell first."""
-    g = list(grid)
-    row, col, box = [0] * 9, [0] * 9, [0] * 9
-    for i, v in enumerate(g):
-        if v:
-            b, y, x = 1 << v, i // 9, i % 9
-            if (row[y] | col[x] | box[y // 3 * 3 + x // 3]) & b:
-                return []
-            row[y] |= b
-            col[x] |= b
-            box[y // 3 * 3 + x // 3] |= b
-    found = []
-
-    def go():
-        best = None
-        for i in range(81):
-            if not g[i]:
-                y, x = divmod(i, 9)
-                m = ~(row[y] | col[x] | box[y // 3 * 3 + x // 3]) & 0x3fe
-                if not m:
-                    return
-                if best is None or bin(m).count('1') < bin(best[1]).count('1'):
-                    best = (i, m)
-        if best is None:
-            found.append(list(g))
-            return
-        i, m = best
-        y, x = divmod(i, 9)
-        k = y // 3 * 3 + x // 3
-        for v in range(1, 10):
-            b = 1 << v
-            if m & b and len(found) < limit:
-                g[i] = v
-                row[y] |= b
-                col[x] |= b
-                box[k] |= b
-                go()
-                row[y] ^= b
-                col[x] ^= b
-                box[k] ^= b
-                g[i] = 0
-    go()
-    return found
-
-
-def peers(i):
-    y, x = divmod(i, 9)
-    same = {y * 9 + k for k in range(9)} | {k * 9 + x for k in range(9)}
-    same |= {(y // 3 * 3 + a) * 9 + x // 3 * 3 + b for a in range(3) for b in range(3)}
-    return same - {i}
-
-
-SOLVED = [(y * 3 + y // 3 + x) % 9 + 1 for y in range(9) for x in range(9)]  # the classic shifted Latin square
-
-
 # FNV-1a and the saves' seal
 
 def test_hash_bytes_is_fnv1a_by_its_published_vectors(fw):
@@ -188,7 +127,7 @@ def test_a_sealed_save_reads_back_and_any_flipped_byte_does_not(fw, size):
     assert bytes(raw)[:4] == SOL.to_bytes(4, 'little')
     assert bytes(raw)[-4:] == fnv1a(bytes(raw)[:-4]).to_bytes(4, 'little')
     assert g.games_ok(raw, size, SOL)
-    assert not g.games_ok(raw, size, SUD)
+    assert not g.games_ok(raw, size, BEST)  # another game's magic
     for i in range(size):
         raw[i] ^= 1
         assert not g.games_ok(raw, size, SOL), i
@@ -198,7 +137,7 @@ def test_a_sealed_save_reads_back_and_any_flipped_byte_does_not(fw, size):
 def test_games_ok_a_zeroed_short_read_is_no_save(fw):
     g = api(fw)
     for size in (12, 92, 336):
-        assert not g.games_ok((C.c_ubyte * size)(), size, SUD)
+        assert not g.games_ok((C.c_ubyte * size)(), size, SOL)
 
 
 def test_games_ok_reads_only_its_size(fw):
@@ -217,117 +156,16 @@ def test_games_ok_hostile_sweep(fw):
         size = rng.choice((12, 92, 336))
         data = bytearray(rng.randbytes(size))
         if k % 2:
-            data[:4] = SUD.to_bytes(4, 'little')
+            data[:4] = SOL.to_bytes(4, 'little')
         if k % 4 == 3:
             data[-4:] = fnv1a(data[:-4]).to_bytes(4, 'little')
         if k % 16 == 15:
             data[rng.randrange(size)] ^= 1 << rng.randrange(8)
-        want = data[:4] == SUD.to_bytes(4, 'little') and data[-4:] == fnv1a(data[:-4]).to_bytes(4, 'little')
+        want = data[:4] == SOL.to_bytes(4, 'little') and data[-4:] == fnv1a(data[:-4]).to_bytes(4, 'little')
         with Exact(data) as p:
-            assert bool(g.games_ok(p, size, SUD)) == want
+            assert bool(g.games_ok(p, size, SOL)) == want
         accepted += want
     assert 350 < accepted < 500  # three in four of the sealed ones
-
-
-# Sudoku
-
-def test_the_bundled_puzzles_each_have_one_solution(fw):
-    g = api(fw)
-    assert g.sud_puzzles() == 24
-    out = (C.c_ubyte * 81)()
-    seen = set()
-    for k in range(24):
-        g.sud_puzzle(k, out)
-        assert max(out) <= 9 and sum(1 for v in out if v) >= 17, k  # 17 is the least a unique Sudoku can have
-        assert len(solve(out)) == 1, k
-        seen.add(bytes(out))
-    assert len(seen) == 24
-
-
-def test_a_new_sudoku_is_a_shuffled_bundled_one_with_one_solution(fw):
-    g = api(fw)
-    counts = set()
-    out = (C.c_ubyte * 81)()
-    for k in range(24):
-        g.sud_puzzle(k, out)
-        counts.add(sum(1 for v in out if v))
-    for n in range(1, 21):
-        seed(fw, n * 2654435761 % 2**32)
-        s = Sudoku()
-        memset = (C.c_ubyte * C.sizeof(s)).from_buffer(s)
-        memset[:] = [0xaa] * C.sizeof(s)
-        g.sud_new(r(s))
-        assert s.magic == 0 and s.cur == 0 and s.sum == 0
-        assert all(c == 0 or (c & 16 and 1 <= c & 15 <= 9) and c < 32 for c in s.cell)
-        assert sum(1 for c in s.cell if c) in counts
-        assert len(solve([c & 15 for c in s.cell])) == 1, n
-
-
-def test_sud_set_a_clue_stays_and_bounds_hold(fw):
-    g = api(fw)
-    s = Sudoku()
-    s.cell[40] = 16 | 7
-    assert not g.sud_set(r(s), 40, 3) and s.cell[40] == 23
-    assert not g.sud_set(r(s), 40, 0) and s.cell[40] == 23
-    for i, v in ((-1, 1), (81, 1), (0, -1), (0, 10)):
-        before = bytes(s)
-        assert not g.sud_set(r(s), i, v) and bytes(s) == before, (i, v)
-    for v in range(10):
-        assert g.sud_set(r(s), 0, v) and s.cell[0] == v
-    assert g.sud_set(r(s), 80, 9) and s.cell[80] == 9  # the last cell
-    assert g.sud_set(r(s), 80, 0) and s.cell[80] == 0  # blanked
-
-
-def test_sud_conflict_is_the_rule_on_random_grids(fw):
-    g, rng = api(fw), random.Random(3)
-    for trial in range(60):
-        s = Sudoku()
-        for i in range(81):
-            s.cell[i] = rng.choice((0, 0, rng.randint(1, 9), rng.randint(1, 9) | 16))
-        d = [c & 15 for c in s.cell]
-        for i in range(81):
-            assert bool(g.sud_conflict(r(s), i)) == bool(d[i] and any(d[p] == d[i] for p in peers(i))), (trial, i)
-
-
-@pytest.mark.parametrize('i, peer', ((0, 8), (0, 72), (0, 20), (80, 72), (80, 8), (80, 60), (40, 30), (40, 50), (26, 8), (54, 74)))
-def test_sud_conflict_the_grid_s_corners_and_box_edges(fw, i, peer):
-    g = api(fw)
-    s = Sudoku()
-    s.cell[i], s.cell[peer] = 5, 5 | 16
-    assert g.sud_conflict(r(s), i) and g.sud_conflict(r(s), peer)
-    s.cell[peer] = 6 | 16
-    assert not g.sud_conflict(r(s), i)
-
-
-def test_sud_conflict_two_blanks_are_no_conflict(fw):
-    g = api(fw)
-    s = Sudoku()
-    assert not any(g.sud_conflict(r(s), i) for i in range(81))
-
-
-def test_sud_done_needs_every_cell_and_no_repeat(fw):
-    g = api(fw)
-    s = Sudoku()
-    assert not g.sud_done(r(s))
-    s.cell[:] = SOLVED
-    assert len(solve(SOLVED)) == 1 and g.sud_done(r(s))
-    s.cell[30] |= 16  # a clue counts as its digit
-    assert g.sud_done(r(s))
-    s.cell[80] = 0
-    assert not g.sud_done(r(s))
-    s.cell[:] = SOLVED
-    s.cell[0], s.cell[1] = s.cell[1], s.cell[1]
-    assert not g.sud_done(r(s))
-
-
-def test_sud_started_is_an_entry_not_a_clue(fw):
-    g = api(fw)
-    s = Sudoku()
-    assert not g.sud_started(r(s))
-    s.cell[0] = 16 | 3
-    assert not g.sud_started(r(s))
-    s.cell[80] = 4
-    assert g.sud_started(r(s))
 
 
 # Vortex: integer sine, arctangent and square root
@@ -1169,7 +1007,7 @@ class Page:
         self.g.closed(None, None)
 
 
-SUDOKU_FILE, VORTEX_FILE, SOLITAIRE_FILE, SNAKE_FILE = (f'/mnt/data/ringnav-{n}' for n in 'sudoku vortex solitaire snake'.split())
+VORTEX_FILE, SOLITAIRE_FILE, SNAKE_FILE = (f'/mnt/data/ringnav-{n}' for n in 'vortex solitaire snake'.split())
 
 
 def sealed(fw, struct, magic):
@@ -1213,23 +1051,8 @@ def test_opening_twice_keeps_the_first_and_a_failed_page_leaves_none(fw):
 def test_a_missing_save_is_a_fresh_game(fw):
     p = Page(fw)
     s = p.s
-    assert s.sud.magic == 0 and s.sud.cur == 0 and sum(1 for c in s.sud.cell if c) >= 17
     assert sum(s.sol.len[:PILES]) == 52 and s.sol.len[STOCK] == 24
     assert s.best.score == 0 and s.sn_best.score == 0
-
-
-def test_a_sudoku_save_comes_back_with_its_cursor(fw):
-    d = Sudoku()
-    d.cell[0], d.cell[80], d.cur = 16 | 3, 7, 80
-    p = Page(fw, {SUDOKU_FILE: sealed(fw, d, SUD)})
-    assert (p.s.sud.cell[0], p.s.sud.cell[80], p.s.sud.cur) == (19, 7, 80)
-
-
-def test_a_sudoku_save_with_its_cursor_off_the_grid_is_a_fresh_game(fw):
-    d = Sudoku()
-    d.cell[80], d.cur = 7, 81
-    p = Page(fw, {SUDOKU_FILE: sealed(fw, d, SUD)})
-    assert p.s.sud.cur == 0 and p.s.sud.magic == 0
 
 
 def full_table(g):
@@ -1289,7 +1112,7 @@ def test_each_game_s_save_carries_its_own_magic(fw):
 def test_saves_hostile_sweep(fw):
     rng = random.Random(10)
     p = Page(fw)
-    magics = {SUDOKU_FILE: (SUD, 92), VORTEX_FILE: (BEST, 12), SNAKE_FILE: (SNK, 12), SOLITAIRE_FILE: (SOL, 336)}
+    magics = {VORTEX_FILE: (BEST, 12), SNAKE_FILE: (SNK, 12), SOLITAIRE_FILE: (SOL, 336)}
     g = api(fw)
     valid = full_table(g)
     p.close()
@@ -1314,12 +1137,12 @@ def test_saves_hostile_sweep(fw):
         p.card.files = files
         g.games_open(None, None)
         s = p.s
-        assert s.sud.cur <= 80 and s.sol.cur < PILES and all(n <= 24 for n in s.sol.len[:PILES])
-        assert s.sud.magic in (0, SUD) and s.sol.magic in (0, SOL)
+        assert s.sol.cur < PILES and all(n <= 24 for n in s.sol.len[:PILES])
+        assert s.sol.magic in (0, SOL)
         if s.sol.magic == 0:
             assert sum(s.sol.len[:PILES]) == 52
         if k % 8 == 0:
-            p.go(rng.choice((SUDOKU, SOLITAIRE)))
+            p.go(SOLITAIRE)
             p.key(*rng.choices((CENTER, NEXT, PREV, PLAY, FWD_BTN, BACK_BTN), k=12))
         p.close()
 
@@ -1328,119 +1151,38 @@ def test_the_chooser_and_other_windows_keep_their_keys(fw):
     p = Page(fw)
     p.key(CENTER)
     assert p.last == 0
-    p.go(SUDOKU)
+    p.go(SOLITAIRE)
     assert p.g.games_key(PAGE + 1, CENTER) == 0
     p.key(CENTER)
     assert p.last == 1
 
 
-def test_sudoku_the_cursor_walks_and_wraps(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    p.key(PREV)
-    assert p.s.sud.cur == 80
-    p.key(NEXT)
-    assert p.s.sud.cur == 0
-    p.key(BACK_BTN)
-    assert p.s.sud.cur == 72
-    p.key(FWD_BTN)
-    assert p.s.sud.cur == 0
-    p.key(FWD_BTN)
-    assert p.s.sud.cur == 9
-    assert p.s.dirty & 1  # a moved cursor is kept on leaving
-
-
-def blank(s):
-    return next(i for i in range(81) if not s.sud.cell[i])
-
-
-def test_sudoku_centre_opens_the_digit_and_the_wheel_picks_blank_or_1_to_9(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    s = p.s
-    i = blank(s)
-    s.sud.cur = i
-    p.key(CENTER)
-    assert s.picking and s.pick == 0
-    p.key(PREV)
-    assert s.pick == 9  # wraps through blank
-    p.key(NEXT)
-    assert s.pick == 0
-    p.key(NEXT, NEXT, NEXT)
-    assert s.pick == 3
-    p.key(CENTER)
-    assert s.sud.cell[i] == 3 and not s.picking
-    p.key(CENTER)
-    assert s.picking and s.pick == 3  # an entered cell opens at its digit
-    p.key(NEXT, RETURN)
-    assert s.sud.cell[i] == 3 and not s.picking  # Return cancels
-
-
-def test_sudoku_centre_on_a_clue_does_nothing(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    s = p.s
-    s.sud.cur = next(i for i in range(81) if s.sud.cell[i] & 16)
-    p.key(CENTER)
-    assert not s.picking
-
-
-def test_sudoku_a_finished_grid_takes_no_digit_and_play_starts_anew(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    s = p.s
-    s.sud.cell[:] = SOLVED
-    s.sud.cur = 5
-    p.key(CENTER)
-    assert not s.picking
-    p.key(PLAY)  # no asking over a solved one
-    assert not s.confirm and not p.g.sud_done(r(s.sud))
-
-
-def test_sudoku_play_asks_first_over_an_unfinished_game(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    s = p.s
-    i = blank(s)
-    s.sud.cell[i] = 1
-    p.key(PLAY)
-    assert s.confirm and s.sud.cell[i] == 1
-    p.key(RETURN)
-    assert not s.confirm and s.sud.cell[i] == 1
-    p.key(PLAY, CENTER)
-    assert not s.confirm and not p.g.sud_started(r(s.sud))
-
-
 def test_a_move_arms_one_save_timer_and_it_writes_a_sealed_file(fw):
     p = Page(fw)
-    p.go(SUDOKU)
+    p.go(SOLITAIRE)
     s = p.s
-    s.sud.cur = blank(s)
-    p.key(CENTER, NEXT, CENTER)
+    p.key(CENTER)  # the stock draws
     timers = len(p.timers)
     assert p.timers[-1][1] == 2000 and s.save
-    s.sud.cur = blank(s)
-    p.key(CENTER, NEXT, CENTER)
+    p.key(CENTER)
     assert len(p.timers) == timers  # one timer, from the first unsaved change
-    assert s.dirty & 1
+    assert s.dirty
     p.g.save_due(None)
     assert not s.save and not s.dirty
-    raw = p.card.files[SUDOKU_FILE]
-    assert len(raw) == 92 and raw[:4] == SUD.to_bytes(4, 'little')
+    raw = p.card.files[SOLITAIRE_FILE]
+    assert len(raw) == 336 and raw[:4] == SOL.to_bytes(4, 'little')
     assert raw[-4:] == fnv1a(raw[:-4]).to_bytes(4, 'little')
 
 
 def test_saved_games_read_back_as_they_were_left(fw):
     p = Page(fw)
-    p.go(SUDOKU)
+    p.go(SOLITAIRE)
     s = p.s
-    s.sud.cur = blank(s)
-    i = s.sud.cur
-    p.key(CENTER, NEXT, NEXT, CENTER)
-    grid = bytes(s.sud.cell)
+    p.key(CENTER, CENTER, NEXT)  # two drawn, the cursor on the waste
+    table = bytes(s.sol)[4:-4]
     p.close()
     again = Page(fw, p.card.files)
-    assert bytes(again.s.sud.cell) == grid and again.s.sud.cur == i and again.s.sud.cell[i] == 2
+    assert bytes(again.s.sol)[4:-4] == table and again.s.sol.cur == WASTE and again.s.sol.len[WASTE] == 2
 
 
 def heard(fw):
@@ -1452,8 +1194,8 @@ def heard(fw):
 def test_closing_writes_a_dirty_game_silently_even_if_the_write_fails(fw):
     p = Page(fw)
     toasts = heard(fw)
-    p.go(SUDOKU)
-    p.s.dirty = 3
+    p.go(SOLITAIRE)
+    p.s.dirty = 1
     p.card.fail = True
     p.close()
     assert toasts == []
@@ -1468,12 +1210,13 @@ def test_a_failed_save_says_so_when_it_can(fw):
     assert toasts == [b"Couldn't save"] and not p.s.dirty
 
 
-def test_flush_writes_only_the_dirty_games(fw):
+def test_flush_writes_solitaire_only_when_dirty(fw):
     p = Page(fw)
-    p.s.dirty = 2
     p.g.flush(0)
-    assert SOLITAIRE_FILE in p.card.files and SUDOKU_FILE not in p.card.files
-    assert p.card.files[SOLITAIRE_FILE][:4] == SOL.to_bytes(4, 'little')
+    assert SOLITAIRE_FILE not in p.card.files
+    p.s.dirty = 1
+    p.g.flush(0)
+    assert p.card.files[SOLITAIRE_FILE][:4] == SOL.to_bytes(4, 'little') and not p.s.dirty
 
 
 def test_a_game_over_saves_a_record_only(fw):
@@ -1748,7 +1491,7 @@ def test_solitaire_centre_draws_picks_and_drops(fw):
     s.sol.cur = 6
     s.sol.cur = 3
     p.key(CENTER)  # onto a foundation
-    assert not s.picking and pile(s.sol, 3) == [13 | UP] and s.dirty & 2
+    assert not s.picking and pile(s.sol, 3) == [13 | UP] and s.dirty
 
 
 def test_solitaire_centre_where_the_held_cards_do_not_fit_picks_that_pile_up(fw):
@@ -1840,14 +1583,14 @@ def test_leaving_a_game_saves_and_returns_to_its_row(fw):
     fw.mock('widget_set_prop_int', lambda w, k, v, *_: props.update({C.string_at(k): v}))
     p.go(CHOOSER)
     assert s.screen == CHOOSER and SOLITAIRE_FILE in p.card.files
-    assert props[b'_ringnav_index'] == SOLITAIRE - 1 and props[b'_ringnav_count'] == 5  # its four and Bricks
+    assert props[b'_ringnav_index'] == SOLITAIRE - 1 and props[b'_ringnav_count'] == 4  # its three and Bricks
 
 
 def test_a_screen_left_with_keyup_in_the_chooser_goes_back(fw):
     p = Page(fw)
     p.g.leave(None)
     assert fw.calls('navigator_back')
-    p.go(SUDOKU)
+    p.go(VORTEX)
     p.g.leave(None)
     assert p.s.target == CHOOSER
 
@@ -1895,21 +1638,21 @@ def test_the_chooser_lists_its_games_then_the_card_s_by_name_and_each_row_opens_
     texts = []
     fw.mock('widget_set_text_utf8', lambda w, s, *_: texts.append(C.string_at(s).decode()))
     p = Page(fw, files)
-    assert texts[-7:] == ['Sudoku', 'Vortex', 'Solitaire', 'Snake', 'Bricks', 'Blocks', 'Zork']  # Tunes isn't a game
+    assert texts[-6:] == ['Vortex', 'Solitaire', 'Snake', 'Bricks', 'Blocks', 'Zork']  # Tunes isn't a game
     rows = handlers(fw, EVT_CLICK)
-    assert len(rows) == 7  # its own four, the engine's Bricks, the card's two
+    assert len(rows) == 6  # its own three, the engine's Bricks, the card's two
     fw.mock('fw_fork', lambda *_: 4242)
     toasts, tried = heard(fw), []
     fw.mock('fw_access', lambda path, *_: tried.append(C.string_at(path)) or len(tried) == 1)  # Blocks' isn't there
-    press(rows[5])  # Blocks, the card's first by name
+    press(rows[4])  # Blocks, the card's first by name
     assert tried == [b'/mnt/mmc/.blocks/q2-blocks'] and not fw.fn('addon_game_on', C.c_int)() and len(toasts) == 1
-    press(rows[6])  # Zork, its second, over the whole screen
+    press(rows[5])  # Zork, its second, over the whole screen
     assert fw.fn('addon_game_on', C.c_int)() == 4242 and tried[-1] == b'/mnt/mmc/.zork/q2-zork'
     assert p.s.screen == CHOOSER and not p.timers
-    for row, game in zip(rows, (SUDOKU, VORTEX, SOLITAIRE, SNAKE, SNAKE + 1)):  # SNAKE + 1: the engine's first
+    for row, game in zip(rows, (VORTEX, SOLITAIRE, SNAKE, SNAKE + 1)):  # SNAKE + 1: the engine's first
         press(row)  # from the next loop pass
         assert p.s.screen == CHOOSER and p.s.target == game and p.timers[-1][1] == 0
-    press(rows[1])
+    press(rows[0])
     run(p.timers[-1][0])
     assert p.s.screen == VORTEX and p.g.games_live()
 
@@ -1922,16 +1665,16 @@ def test_a_game_on_screen_takes_no_tap_for_the_chooser_hidden_under_it(fw):
     rows, chooser = handlers(fw, EVT_CLICK), 0x7301  # the sheet is 0x7300
     fw.mock('fw_fork', lambda *_: 4242)
     fw.mock('fw_access', lambda *_: 0)
-    p.go(SUDOKU)
+    p.go(SOLITAIRE)
     assert sensitive == {chooser: 0}  # stock's hit test skips only the insensitive, hidden or not
     timers = len(p.timers)
     for row in rows:  # and a tap that reached a row anyway starts nothing
         press(row)
-    assert p.s.screen == p.s.target == SUDOKU and len(p.timers) == timers
+    assert p.s.screen == p.s.target == SOLITAIRE and len(p.timers) == timers
     assert not fw.fn('addon_game_on', C.c_int)()
     p.go(CHOOSER)
     assert sensitive == {chooser: 1}
-    press(rows[5])  # Zork, after the engine's Bricks
+    press(rows[4])  # Zork, after the engine's Bricks
     assert fw.fn('addon_game_on', C.c_int)() == 4242
 
 
@@ -1945,19 +1688,6 @@ def test_return_in_the_chooser_goes_back_to_the_library_from_the_next_pass(fw):
     assert press(keyup, event) == RET_STOP and not fw.calls('navigator_back')
     run(p.timers[-1][0])
     assert fw.calls('navigator_back')
-
-
-def test_sudoku_return_goes_back_to_the_chooser_and_saves(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    was, cells = p.s.sud.cur, bytes(p.s.sud.cell)
-    p.key(NEXT, RETURN)
-    assert p.s.target == CHOOSER and p.s.screen == SUDOKU
-    run(p.timers[-1][0])
-    assert p.s.screen == CHOOSER
-    saved = Sudoku.from_buffer_copy(p.card.files[SUDOKU_FILE])  # the moved cursor, and only that, changed
-    assert saved.cur == (was + 1) % 81 and p.g.games_ok(r(saved), C.sizeof(saved), SUD)
-    assert bytes(saved.cell) == cells
 
 
 def test_a_record_that_can_t_be_written_says_so_and_still_shows(fw):
@@ -2119,7 +1849,7 @@ def test_games_paint_draws_only_a_game_on_its_own_sheet_and_puts_the_fill_back(f
     games_paint = fw.fn('games_paint', None, C.c_void_p, C.c_void_p)
     canvas = Canvas(fw)
     games_paint(p.s.sheet, canvas.p)  # the chooser is stock's list
-    p.go(SUDOKU)
+    p.go(SOLITAIRE)
     for w in (p.s.list, p.s.page, 0):
         games_paint(w, canvas.p)
     no_lcd = Canvas(fw)
@@ -2128,7 +1858,7 @@ def test_games_paint_draws_only_a_game_on_its_own_sheet_and_puts_the_fill_back(f
     assert canvas.ops == no_lcd.ops == []
     canvas = Canvas(fw, fill=0xff102030)
     ops = paint(p, canvas)
-    assert {o.color for o in ops if o.kind == 'fill'} - {0xff102030} and canvas.fill == 0xff102030
+    assert {o.color for o in ops if o.kind in ('fill', 'round')} - {0xff102030} and canvas.fill == 0xff102030
     sheet = p.s.sheet
     p.close()
     after = Canvas(fw)
@@ -2136,121 +1866,10 @@ def test_games_paint_draws_only_a_game_on_its_own_sheet_and_puts_the_fill_back(f
     assert after.ops == []
 
 
-# Sudoku's board.
-
-def sudoku(ops):
-    """The board as painted: its rect, a cell's pitch, each cell's background, digit (text, colour) and marks over
-    it, then what follows the grid's lines (the cursor's frame, then any banner)."""
-    board = ops[0].rect
-    pitch, k = board[2] // 9, 1
-    cells = [SimpleNamespace(bg=None, digit=None, marks=[]) for _ in range(81)]
-    while ops[k].kind != 'fill' or max(ops[k].rect[2:]) <= pitch:
-        x, y = ops[k].rect[:2]
-        cell = cells[(y - board[1]) // pitch * 9 + (x - board[0]) // pitch]
-        if ops[k].kind == 'text':
-            cell.digit = ops[k].text, ops[k].color
-        elif cell.bg is None:
-            cell.bg = ops[k].color
-        else:
-            cell.marks.append(ops[k])
-        k += 1
-    while k < len(ops) and ops[k].kind == 'fill' and max(ops[k].rect[2:]) > pitch:
-        k += 1
-    return SimpleNamespace(board=board, pitch=pitch, cells=cells, after=ops[k:])
-
-
-def cell_rect(b, i):
-    return b.board[0] + i % 9 * b.pitch, b.board[1] + i // 9 * b.pitch, b.pitch, b.pitch
-
-
-def grid(p, cells, cur):
-    s = p.s
-    s.sud.cell[:] = [0] * 81
-    for i, v in cells.items():
-        s.sud.cell[i] = v
-    s.sud.cur = cur
-    return s
-
-
-def test_sudoku_paint_clues_on_grey_entries_in_the_tone_and_the_cursor_s_digit_dark_on_the_tone(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    grid(p, {0: 16 | 5, 10: 16 | 3, 40: 5, 80: 7}, cur=40)  # no digit repeats
-    b = sudoku(paint(p))
-    lit, clue, entry, blank = b.cells[0], b.cells[10], b.cells[80], b.cells[1]
-    assert b.cells[40].bg == lit.bg == tone(fw)  # every cell holding the cursor's digit, a clue too
-    assert b.cells[40].digit[0] == lit.digit[0] == '5' and dark(b.cells[40].digit[1]) and dark(lit.digit[1])
-    assert clue.digit[0] == '3' and grey(clue.bg) and darker(blank.bg, clue.bg) and light(clue.digit[1])
-    assert entry.digit == ('7', tone(fw)) and entry.bg == blank.bg
-    assert blank.digit is None and sum(c.digit is not None for c in b.cells) == 4
-    assert not any(c.marks for c in b.cells)
-    assert bounds(b.after[:4]) == cell_rect(b, 40) and {o.color for o in b.after[:4]} == {tone(fw, 3)}
-    assert b.after[4:] == []  # no banner
-
-
-def test_sudoku_paint_under_oled_fits_the_grid_in_the_content_area(fw):
-    """OLED (THEME 3): 24 px cells, the 216 px grid centred across and in the window's first 224 rows (y 58 to 282 on
-    screen, under the 58 px status row), digits at 19 (the other themes' 30 px cells: the tests above)."""
-    p = themed(fw, b'3')
-    p.go(SUDOKU)
-    grid(p, {0: 16 | 5, 40: 7}, cur=40)
-    b = sudoku(paint(p))
-    assert b.board == ((375 - 216) // 2, (224 - 216) // 2, 216, 216) and b.pitch == 24
-    assert b.cells[0].digit[0] == '5' and b.cells[40].digit[0] == '7'
-
-
-def test_sudoku_paint_a_repeated_digit_is_red_and_underlined(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    grid(p, {3: 4, 5: 4, 57: 16 | 4, 7: 6}, cur=80)  # 3 and 5 share a row and a box, 57 is in 3's column
-    b = sudoku(paint(p))
-    bad = [b.cells[i] for i in (3, 5, 57)]
-    assert all(c.digit[0] == '4' and red(c.digit[1]) for c in bad) and len({c.digit[1] for c in bad}) == 1
-    for i in (3, 5, 57):
-        (mark,), cell = b.cells[i].marks, cell_rect(b, i)
-        assert mark.color == b.cells[i].digit[1] and mark.rect[2] > 3 * mark.rect[3]  # a line in its colour
-        assert encloses(cell, mark.rect) and mark.rect[1] > cell[1] + b.pitch // 2  # under the digit
-    assert b.cells[7].digit == ('6', tone(fw)) and not b.cells[7].marks
-    assert b.cells[3].bg == b.cells[80].bg  # nothing lit: the cursor's cell is blank
-
-
-def test_sudoku_paint_a_digit_being_picked_lights_its_like_and_is_red_only_once_written(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    grid(p, {0: 4}, cur=2)
-    p.key(CENTER, NEXT, NEXT, NEXT, NEXT)  # picking 4 for cell 2, in cell 0's row
-    b = sudoku(paint(p))
-    assert b.cells[2].digit[0] == '4' and b.cells[2].bg == b.cells[0].bg == tone(fw)
-    assert dark(b.cells[0].digit[1]) and not b.cells[0].marks and not b.cells[2].marks
-    picking = b.after[:4]
-    assert bounds(picking) == cell_rect(b, 2) and light(picking[0].color) and picking[0].color != tone(fw, 3)
-    p.key(CENTER)
-    b = sudoku(paint(p))
-    assert all(b.cells[i].digit[0] == '4' and red(b.cells[i].digit[1]) and b.cells[i].marks for i in (0, 2))
-    assert bounds(b.after[:4]) == cell_rect(b, 2) and {o.color for o in b.after[:4]} == {tone(fw, 3)}
-
-
-def test_sudoku_paint_asks_over_the_board_and_says_when_it_is_solved(fw):
-    p = Page(fw)
-    p.go(SUDOKU)
-    s = p.s
-    s.sud.cell[blank(s)] = 1
-    assert banner(paint(p)) == []
-    p.key(PLAY)
-    (ask, white), (keys, quiet) = banner(paint(p))
-    assert ask == 'NEW GAME?' and 'CENTRE' in keys and 'RETURN' in keys and light(white) and darker(quiet, white)
-    p.key(RETURN)
-    assert banner(paint(p)) == []
-    s.sud.cell[:] = SOLVED
-    (said, color), _ = banner(paint(p))
-    assert said == 'SOLVED!' and light(color)
-
-
 def test_a_canvas_that_won_t_round_gets_square_boxes_and_frames_in_their_place(fw):
     p = Page(fw)
-    p.go(SUDOKU)
-    p.s.sud.cell[blank(p.s)] = 1
-    p.key(PLAY)
+    p.go(VORTEX)
+    p.key(PLAY)  # paused: the banner over the board
     ops = paint(p, Canvas(fw, rounds=False))
     k = next(i for i, o in enumerate(ops) if o.kind == 'round')
     box, square, stroke, *bars = ops[k:k + 7]
@@ -2755,31 +2374,6 @@ def test_classic_s_vortex_is_a_night_sky_each_ring_its_colour_with_a_light_on_ev
     assert alpha(halo) < 128 and rgb(ball) == (255, 255, 255) and len(lives) == 3
     hud = words(ops)[:6]
     assert [t for t, _, _ in hud] == ['Score', '0', '0', 'Best', 'Level', '1'] and rgb(hud[1][1]) == (255, 255, 255)
-
-
-@pytest.mark.parametrize('light_mode', (b'0', b'1'))
-def test_classic_s_sudoku_puts_the_cursor_s_cell_on_the_band_and_frames_it_only_to_pick_a_digit(fw, light_mode):
-    p = themed(fw, CLASSIC, LIGHT=light_mode)
-    p.go(SUDOKU)
-    s = p.s
-    s.sud.cur = blank(s)
-    s.sud.cell[s.sud.cur] = 5
-    s.sud.cell[next(i for i in range(81) if not s.sud.cell[i])] = 5  # its like, in another cell
-
-    def band(ops):
-        return [o for o in ops if o.kind == 'fill' and o.rect[3] == 1 and o.rect[2] < 40 and coloured(o.color)]
-    ops = paint(p)
-    rows = band(ops)
-    assert len(rows) == rows[0].rect[2] and len({o.rect[0] for o in rows}) == 1  # a square of rows, a cell's inside
-    edges = [o for o in ops if o.kind == 'fill' and 2 in o.rect[2:] and max(o.rect[2:]) == rows[0].rect[2] + 2]
-    assert not edges  # no frame round it
-    digit, = [o for o in ops if o.kind == 'text' and encloses(o.rect, bounds(rows))]
-    assert rgb(digit.color) == (255, 255, 255)  # the band's own ink, final in either half
-    like = [o for o in ops if o.kind == 'fill' and o.rect[2:] == (rows[0].rect[2],) * 2 and not grey(o.color)]
-    assert like and len({o.color for o in like}) == 1 and (max(rgb(like[0].color)) > 0x80) == (light_mode == b'1')  # its like digits: the band's tint of the paper
-    p.key(CENTER)
-    ops = paint(p)
-    assert not band(ops) and len([o for o in ops if o.kind == 'fill' and 2 in o.rect[2:] and max(o.rect[2:]) == rows[0].rect[2] + 2]) == 4
 
 
 @pytest.mark.parametrize('theme, names', ((CLASSIC, ['Solitaire', 'Games']), (MINIMAL, [])))
