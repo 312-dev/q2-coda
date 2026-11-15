@@ -290,12 +290,16 @@ static inline unsigned *row(const struct eng_surface *s, int x, int y) {
     return s->px + (y + s->oy) * s->stride + x + s->ox;
 }
 
+/* Four pixels a turn of the loop: on MIPS one a turn costs 6 instructions a pixel, four about 2. */
 void eng_fill(struct eng_surface *s, int x, int y, int w, int h, unsigned rgb) {
     int c[4];
     if (!clip(s, x, y, w, h, c)) return;
     rgb |= 0xff000000;
-    for (int j = c[1]; j < c[3]; ++j)
-        for (unsigned *p = row(s, c[0], j), *end = p + (c[2] - c[0]); p < end; ++p) *p = rgb;
+    for (int j = c[1]; j < c[3]; ++j) {
+        unsigned *p = row(s, c[0], j), *end = p + (c[2] - c[0]);
+        for (; end - p >= 4; p += 4) p[0] = p[1] = p[2] = p[3] = rgb;
+        while (p < end) *p++ = rgb;
+    }
 }
 
 void eng_blend(struct eng_surface *s, int x, int y, int w, int h, unsigned rgb, unsigned alpha) {
