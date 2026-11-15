@@ -5,38 +5,39 @@
 #include "engine.h"
 
 #define S_MAGIC 0x314b4453 /* "SDK1" */
-#define S_WORK 7200        /* the generator's work a step (gen_run): at most 20 MIPS instructions a unit */
-#ifndef W_LOAD /* the work of each piece, in units of about the same cost on MIPS (test/patch.py) */
-#define W_LOAD 200 /* a grid loaded into the solver */
-#define W_MOVE 6   /* a digit tried, or taken back */
-#define W_DRAW 40  /* and the random pick of a filling grid's digit */
-#define W_PASS 160 /* a pass of naked singles */
-#define W_UNIT 20  /* a unit's hidden singles */
-#endif
-#define S_TRIES 9          /* grids a level's last test may try before one is kept */
-#define S_LATE (135 * S_WORK) /* and no fresh grid after this much work: the last is kept, in 3 s */
-#define S_HOLD 45          /* steps Play is held on the board to open the levels */
-#define S_SEQ 6            /* steps between the sounds of a run */
+#define S_WORK 7200 /* the generator's work a step (gen_run): at most 20 MIPS instructions a unit  \
+                     */
+/* the work of each piece, in units of about the same cost on MIPS (test/patch.py) */
+#define W_LOAD 200            /* a grid loaded into the solver */
+#define W_MOVE 6              /* a digit tried, or taken back */
+#define W_DRAW 40             /* and the random pick of a filling grid's digit */
+#define W_PASS 160            /* a pass of naked singles */
+#define W_UNIT 20             /* a unit's hidden singles */
+#define S_TRIES 9             /* grids a level's last test may try before one is kept */
+#define S_LATE (135 * S_WORK) /* and no fresh grid after this much work: the last is kept, in 3 s  \
+                               */
+#define S_HOLD 45             /* steps Play is held on the board to open the levels */
+#define S_SEQ 6               /* steps between the sounds of a run */
 #define S_TIME_MAX (99u * 3600 * ENG_HZ) /* elapsed and bests stop at 99 hours */
 
 /* The look, all of it here and in the draw functions below, so a restyle changes nothing else:
  * the geometry the steps also use (the ring's and the levels' rows, for their changed rects and a
  * finger's place), then the colours (0xRRGGBB) and type sizes the drawing uses. */
-#define S_RING 44 /* the ring: its digits' circle (ring_x, ring_y), a digit's disc, the whole disc */
+#define S_RING                                                                                     \
+    44 /* the ring: its digits' circle (ring_x, ring_y), a digit's disc, the whole disc */
 #define S_DISC 13
 #define S_RR 64
 #define S_ROW 36 /* the levels' rows */
 static const struct style {
     unsigned back, rule, box, clue, entry, clash, cursor, on_cursor, same, note;
-    unsigned ring, pick, can, cannot;              /* the ring: its disc, the picked digit's, digits */
-    unsigned head, name, best, bar, track, fill;   /* the levels: the bar the selection, the progress */
+    unsigned ring, pick, can, cannot; /* the ring: its disc, the picked digit's, digits */
+    unsigned head, name, best, bar, track,
+        fill; /* the levels; bar: the picked one's; the progress rule */
     unsigned char digit_px, digit_big_px, ring_px; /* digit_big_px: at a pitch of 29 or more */
     unsigned char head_px, name_px, best_px, bar_r;
-} sty = { 0x000000, 0x222222, 0x858585, 0xababab, 0xffffff, 0xff453a, 0x2160d8, 0xffffff, 0x333333, 0x858585,
-          0x000000, 0x2160d8, 0xffffff, 0x333333,
-          0x858585, 0xffffff, 0xababab, 0x2160d8, 0x333333, 0x2160d8,
-          18,       20,       18,
-          15,       20,       16,       10 };
+} sty = { 0x000000, 0x222222, 0x858585, 0xababab, 0xffffff, 0xff453a, 0x2160d8, 0xffffff, 0x333333,
+          0x858585, 0x000000, 0x2160d8, 0xffffff, 0x333333, 0x858585, 0xffffff, 0xababab, 0x2160d8,
+          0x333333, 0x2160d8, 18,       20,       18,       15,       20,       16,       10 };
 
 enum { GENTLE, STEADY, SHARP, LEVELS };
 enum { CHOOSE, MAKE, PLAY, DONE };
@@ -69,18 +70,19 @@ struct sudoku {
     struct save v;
     int h, p, x0, y0, mode, sel, ring, pick, rx, ry, hold, last, dirty, record;
     int seq, runs, wait;
-    unsigned key[81]; /* each cell as last painted (look) */
-    struct solver sv; /* the generator's */
-    unsigned rng;     /* its xorshift */
+    unsigned key[81];                                 /* each cell as last painted (look) */
+    struct solver sv;                                 /* the generator's */
+    unsigned rng;                                     /* its xorshift */
     int glevel, gphase, gpair, gclues, gtries, gdeep; /* gdeep: Sharp's test past its singles */
     unsigned gwork;                                   /* the work this puzzle has taken */
     unsigned char order[41], puz[81], gsol[81];
-    unsigned char cells[27][9], of[81][3]; /* the units (rows, columns, boxes): their cells; a cell's */
+    unsigned char cells[27][9],
+        of[81][3]; /* the units (rows, columns, boxes): their cells; a cell's */
 };
 
 static int bit(int d) { return d ? 1 << (d - 1) : 0; }
 static int low(unsigned m) { return __builtin_ctz(m) + 1; } /* the lowest digit of a mask */
-static int bits(unsigned m) { /* the digits in a mask */
+static int bits(unsigned m) {                               /* the digits in a mask */
     int n = 0;
     for (; m; m &= m - 1) ++n;
     return n;
@@ -96,8 +98,12 @@ static unsigned rng(unsigned *x) {
 static void sv_flip(struct sudoku *s, int i, int d) {
     for (int u = 0; u < 3; ++u) s->sv.used[s->of[i][u]] ^= (unsigned short)bit(d);
 }
-static void sv_put(struct sudoku *s, int i, int d) { s->sv.g[i] = (unsigned char)d, ++s->sv.n, sv_flip(s, i, d); }
-static void sv_take(struct sudoku *s, int i) { sv_flip(s, i, s->sv.g[i]), s->sv.g[i] = 0, --s->sv.n; }
+static void sv_put(struct sudoku *s, int i, int d) {
+    s->sv.g[i] = (unsigned char)d, ++s->sv.n, sv_flip(s, i, d);
+}
+static void sv_take(struct sudoku *s, int i) {
+    sv_flip(s, i, s->sv.g[i]), s->sv.g[i] = 0, --s->sv.n;
+}
 static unsigned sv_cand(const struct sudoku *s, int i) {
     const unsigned char *u = s->of[i];
     return ~(unsigned)(s->sv.used[u[0]] | s->sv.used[u[1]] | s->sv.used[u[2]]) & 0x1ff;
@@ -114,8 +120,8 @@ static void sv_load(struct sudoku *s, const unsigned char *grid, int want, int *
 
 /* Depth first, the cell with fewest digits left next, until want solutions are found (1) or the
  * search is over (1, fewer found) or work runs out (0: call again to go on). seed set: each cell's
- * digits are tried in a random order, else lowest first. Work: a cell looked at is 1 and half a unit
- * for each of its digits counted, a move W_MOVE. */
+ * digits are tried in a random order, else lowest first. Work: a cell looked at is 1 and half a
+ * unit for each of its digits counted, a move W_MOVE. */
 static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
     struct solver *v = &s->sv;
     while (*work > 0) {
@@ -203,8 +209,9 @@ static void gen_fill(struct sudoku *s) {
 
 /* The generator's next work, at most work of it: a full grid, then its pairs (i, 80 - i) emptied
  * in a random order while the level's test holds, until the level's clues are reached or no pair
- * is left; then the level's last test, which may ask for a fresh grid (S_TRIES, S_LATE). The work left, under 0 by
- * what the last piece overran; the puzzle is in puz and its solution in gsol at G_DONE. */
+ * is left; then the level's last test, which may ask for a fresh grid (S_TRIES, S_LATE). The work
+ * left, under 0 by what the last piece overran; the puzzle is in puz and its solution in gsol at
+ * G_DONE. */
 static int gen_run(struct sudoku *s, int work) {
     struct solver *v = &s->sv;
     int lv = s->glevel, given = work;
@@ -246,9 +253,11 @@ static int gen_run(struct sudoku *s, int work) {
             s->gphase = G_PICK;
         } else if (lv == GENTLE)
             s->gphase = G_DONE;
-        else if ((r = sv_pass(s, lv == SHARP, &work))) { /* Steady must need hidden singles, Sharp more */
+        else if ((r = sv_pass(s, lv == SHARP,
+                              &work))) { /* Steady must need hidden singles, Sharp more */
             s->gphase = G_DONE;
-            if (r > 0 && ++s->gtries < S_TRIES && s->gwork + (unsigned)(given - work) < S_LATE) gen_fill(s);
+            if (r > 0 && ++s->gtries < S_TRIES && s->gwork + (unsigned)(given - work) < S_LATE)
+                gen_fill(s);
         }
     }
     s->gwork += (unsigned)(given - work);
@@ -257,7 +266,9 @@ static int gen_run(struct sudoku *s, int work) {
 
 /* ---- the board ---- */
 
-static int digit(const struct sudoku *s, int i) { return s->v.clue[i] ? s->v.clue[i] : s->v.ent[i]; }
+static int digit(const struct sudoku *s, int i) {
+    return s->v.clue[i] ? s->v.clue[i] : s->v.ent[i];
+}
 
 /* The digits (bit d - 1) in cell i's row, column and box but i, the clues' alone with clues. */
 static unsigned seen(const struct sudoku *s, int i, int clues) {
@@ -269,7 +280,9 @@ static unsigned seen(const struct sudoku *s, int i, int clues) {
         }
     return m;
 }
-static int clash(const struct sudoku *s, int i) { return (unsigned)bit(digit(s, i)) & seen(s, i, 0); }
+static int clash(const struct sudoku *s, int i) {
+    return (unsigned)bit(digit(s, i)) & seen(s, i, 0);
+}
 
 enum { BG_NONE, BG_SAME, BG_CUR };
 enum { K_CLUE = 1, K_ENTRY, K_CLASH };
@@ -326,7 +339,8 @@ static void open_ring(struct sudoku *s) {
     int d = s->v.ent[s->v.cur] ? s->v.ent[s->v.cur] : s->last;
     int x = s->x0 + s->v.cur % 9 * s->p + s->p / 2, y = s->y0 + s->v.cur / 9 * s->p + s->p / 2;
     int top = 80 - (320 - s->h), bottom = s->h - 80;
-    top = top > S_RR + 1 ? top : S_RR + 1, bottom = bottom < s->h - S_RR - 1 ? bottom : s->h - S_RR - 1;
+    top = top > S_RR + 1 ? top : S_RR + 1,
+    bottom = bottom < s->h - S_RR - 1 ? bottom : s->h - S_RR - 1;
     s->rx = x < 80 ? 80 : x > ENG_W - 80 ? ENG_W - 80 : x;
     s->ry = y < top ? top : y > bottom ? bottom : y;
     s->ring = 1;
@@ -401,7 +415,8 @@ static void play(struct sudoku *s, const struct eng_input *in) {
     if (in->pressed & ENG_PLAY) s->hold = 1;
     if (s->hold && in->held & ENG_PLAY && !(in->released & ENG_PLAY) && ++s->hold >= S_HOLD)
         to(s, CHOOSE); /* held: the levels, the puzzle kept */
-    else if (s->hold && in->released & ENG_PLAY) { /* a short press: the entry, else the notes, cleared */
+    else if (s->hold &&
+             in->released & ENG_PLAY) { /* a short press: the entry, else the notes, cleared */
         s->hold = 0;
         if (s->v.ent[i])
             s->v.ent[i] = 0;
@@ -423,7 +438,8 @@ static int step(void *state, const struct eng_input *in) {
         play(s, in);
         if (s->mode == PLAY) refresh(s, 1);
     } else if (s->mode == CHOOSE) {
-        int sel = s->sel + in->ticks, tap = in->pressed & ENG_TOUCH && in->ty >= y && in->ty < y + 3 * S_ROW;
+        int sel = s->sel + in->ticks,
+            tap = in->pressed & ENG_TOUCH && in->ty >= y && in->ty < y + 3 * S_ROW;
         sel = tap ? (in->ty - y) / S_ROW : sel < 0 ? 0 : sel > SHARP ? SHARP : sel;
         if (sel != s->sel) eng_dirty(0, y, ENG_W, 3 * S_ROW), s->sel = sel;
         if (in->pressed & ENG_CENTRE || tap) { /* a puzzle of that level, made in slices from now */
@@ -436,9 +452,10 @@ static int step(void *state, const struct eng_input *in) {
     } else if (s->mode == MAKE) {
         gen_run(s, S_WORK);
         eng_dirty(40, y + 3 * S_ROW + 8, ENG_W - 80, 2); /* the progress rule */
-        if (s->gphase == G_DONE) { /* the new puzzle in place of the last */
+        if (s->gphase == G_DONE) {                       /* the new puzzle in place of the last */
             for (int i = 0; i < 81; ++i)
-                s->v.clue[i] = s->puz[i], s->v.sol[i] = s->gsol[i], s->v.ent[i] = 0, s->v.note[i] = 0;
+                s->v.clue[i] = s->puz[i], s->v.sol[i] = s->gsol[i], s->v.ent[i] = 0,
+                s->v.note[i] = 0;
             s->v.level = (unsigned char)s->glevel, s->v.done = 0, s->v.cur = 40, s->v.elapsed = 0;
             s->dirty = 1, s->last = 0;
             to(s, PLAY);
@@ -461,7 +478,8 @@ static int sane(const struct sudoku *s) {
         bad |= all != 0x3fe;
     }
     for (int i = 0; i < 81; ++i)
-        bad |= (v->clue[i] && (v->clue[i] != v->sol[i] || v->ent[i])) || v->ent[i] > 9 || v->note[i] > 0x1ff;
+        bad |= (v->clue[i] && (v->clue[i] != v->sol[i] || v->ent[i])) || v->ent[i] > 9 ||
+               v->note[i] > 0x1ff;
     return !bad;
 }
 
@@ -471,8 +489,10 @@ static void init(void *state, int h) {
     s->x0 = (ENG_W - 9 * s->p - 1) / 2, s->y0 = (h - 9 * s->p - 1) / 2;
     for (int i = 0; i < 81; ++i) {
         int r = i / 9, c = i % 9, b = r / 3 * 3 + c / 3;
-        s->of[i][0] = (unsigned char)r, s->of[i][1] = (unsigned char)(9 + c), s->of[i][2] = (unsigned char)(18 + b);
-        s->cells[r][c] = s->cells[9 + c][r] = s->cells[18 + b][r % 3 * 3 + c % 3] = (unsigned char)i;
+        s->of[i][0] = (unsigned char)r, s->of[i][1] = (unsigned char)(9 + c),
+        s->of[i][2] = (unsigned char)(18 + b);
+        s->cells[r][c] = s->cells[9 + c][r] = s->cells[18 + b][r % 3 * 3 + c % 3] =
+            (unsigned char)i;
     }
     if (eng_load("sudoku", &s->v, sizeof s->v, S_MAGIC) && !sane(s)) /* a save that no game made */
         for (unsigned k = 0; k < sizeof s->v; ++k) ((unsigned char *)&s->v)[k] = 0;
@@ -495,7 +515,8 @@ static char *word(char *out, const char *w) {
     while ((*out = *w++)) ++out;
     return out;
 }
-static void text(struct eng_surface *sf, const char *t, int x, int y, int h, int px, unsigned rgb, int align) {
+static void text(struct eng_surface *sf, const char *t, int x, int y, int h, int px, unsigned rgb,
+                 int align) {
     eng_text(sf, t, x, y, h, (unsigned)px, rgb, align);
 }
 
@@ -503,7 +524,8 @@ static void board(const struct sudoku *s, struct eng_surface *sf) {
     int p = s->p, g = 9 * p + 1, q = (p - 1) / 3; /* q: a note's third of a cell */
     for (int i = 0; i < 81; ++i) {
         unsigned k = s->key[i];
-        int x = s->x0 + (s->of[i][1] - 9) * p + 1, y = s->y0 + s->of[i][0] * p + 1, bg = k & 3, kind = k >> 2 & 3;
+        int x = s->x0 + (s->of[i][1] - 9) * p + 1, y = s->y0 + s->of[i][0] * p + 1, bg = k & 3,
+            kind = k >> 2 & 3;
         char t[2] = { (char)('0' + (k >> 4 & 15)), 0 };
         if (x >= sf->x1 || y >= sf->y1 || x + p <= sf->x0 || y + p <= sf->y0) continue;
         if (bg) eng_fill(sf, x, y, p - 1, p - 1, bg == BG_CUR ? sty.cursor : sty.same);
@@ -516,7 +538,8 @@ static void board(const struct sudoku *s, struct eng_surface *sf) {
                  1);
         for (int j = 0; j < 9; ++j) /* a note: a 2 px dot of a 3 x 3 */
             if (k >> (8 + j) & 1)
-                eng_fill(sf, x + (j % 3) * q + q / 2, y + (j / 3) * q + q / 2, 2, 2, bg == BG_CUR ? sty.on_cursor : sty.note);
+                eng_fill(sf, x + (j % 3) * q + q / 2, y + (j / 3) * q + q / 2, 2, 2,
+                         bg == BG_CUR ? sty.on_cursor : sty.note);
     }
     for (int k = 0; k <= 9; ++k) { /* the cells' rules; every third, the boxes' */
         unsigned ink = k % 3 ? sty.rule : sty.box;
@@ -534,7 +557,8 @@ static void ring(const struct sudoku *s, struct eng_surface *sf) {
         int x = s->rx + ring_x[d - 1], y = s->ry + ring_y[d - 1];
         char t[2] = { (char)('0' + d), 0 };
         if (d == s->pick) eng_disc(sf, FX(x) + FX(1) / 2, FX(y) + FX(1) / 2, FX(S_DISC), sty.pick);
-        text(sf, t, x + 1, y - S_DISC, 2 * S_DISC + 1, sty.ring_px, (unsigned)bit(d) & no ? sty.cannot : sty.can, 1);
+        text(sf, t, x + 1, y - S_DISC, 2 * S_DISC + 1, sty.ring_px,
+             (unsigned)bit(d) & no ? sty.cannot : sty.can, 1);
         if ((unsigned)bit(d) & notes) /* noted: a dot inside the ring, toward its centre */
             eng_fill(sf, s->rx + ring_x[d - 1] * 5 / 8 - 1, s->ry + ring_y[d - 1] * 5 / 8 - 1, 2, 2,
                      sty.note);
@@ -571,7 +595,10 @@ static void finish(const struct sudoku *s, struct eng_surface *sf) {
     static const struct {
         unsigned char dy, h, px;
         unsigned rgb;
-    } line[4] = { { 0, 30, 22, 0xffffff }, { 32, 24, 18, 0xababab }, { 58, 22, 15, 0x858585 }, { 84, 22, 15, 0x858585 } };
+    } line[4] = { { 0, 30, 22, 0xffffff },
+                  { 32, 24, 18, 0xababab },
+                  { 58, 22, 15, 0x858585 },
+                  { 84, 22, 15, 0x858585 } };
     char a[16], b[24];
     const char *t[4] = { a, b, names[s->v.level], "Centre: new puzzle" };
     clock(a, s->v.elapsed);
@@ -580,7 +607,8 @@ static void finish(const struct sudoku *s, struct eng_surface *sf) {
     else
         clock(word(b, "Best "), s->v.best[s->v.level]);
     for (int k = 0; k < 4; ++k)
-        text(sf, t[k], ENG_W / 2, s->h / 2 - 60 + line[k].dy, line[k].h, line[k].px, line[k].rgb, 1);
+        text(sf, t[k], ENG_W / 2, s->h / 2 - 60 + line[k].dy, line[k].h, line[k].px, line[k].rgb,
+             1);
 }
 
 static void draw(const void *state, struct eng_surface *sf) {
@@ -601,4 +629,5 @@ static void pause(void *state) {
     if (s->dirty && s->v.sol[0]) s->dirty = !eng_save("sudoku", &s->v, sizeof s->v, S_MAGIC);
 }
 
-const struct eng_game eng_sudoku = { "Sudoku", sizeof(struct sudoku), ENG_STILL, init, step, draw, pause };
+const struct eng_game eng_sudoku = { "Sudoku", sizeof(struct sudoku), ENG_STILL, init, step, draw,
+                                     pause };

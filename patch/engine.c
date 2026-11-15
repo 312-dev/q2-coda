@@ -149,8 +149,9 @@ static int eng_frame(const void *unused) {
         n = (int)(((gap > 1000 ? 1000 : gap) * ENG_HZ + ENG_STEP / 2) / ENG_STEP);
         n = n > ENG_MAX_STEPS ? ENG_MAX_STEPS : n;
     }
-    struct eng_input in = { 0,           e->ticks, e->fast, e->keys, e->pressed, e->released,
-                            e->tx,       e->ty,    (int)(e->owed / ENG_STEP) };
+    struct eng_input in = { 0,       e->ticks,   e->fast,
+                            e->keys, e->pressed, e->released,
+                            e->tx,   e->ty,      (int)(e->owed / ENG_STEP) };
     e->owed %= ENG_STEP;
     /* the wheel's x falls clockwise (playback.c wheel_sample) */
     if (e->game->flags & ENG_RAW) in.wheel = -__sync_lock_test_and_set(&wheel_travel, 0);
