@@ -5,8 +5,16 @@
 #include "engine.h"
 
 #define S_MAGIC 0x314b4453 /* "SDK1" */
-#define S_WORK 5000        /* the generator's work a step (gen_run) */
-#define S_TRIES 10         /* grids a level's last test may try before one is kept */
+#define S_WORK 7200        /* the generator's work a step (gen_run): at most 20 MIPS instructions a unit */
+#ifndef W_LOAD /* the work of each piece, in units of about the same cost on MIPS (test/patch.py) */
+#define W_LOAD 200 /* a grid loaded into the solver */
+#define W_MOVE 6   /* a digit tried, or taken back */
+#define W_DRAW 40  /* and the random pick of a filling grid's digit */
+#define W_PASS 160 /* a pass of naked singles */
+#define W_UNIT 20  /* a unit's hidden singles */
+#endif
+#define S_TRIES 9          /* grids a level's last test may try before one is kept */
+#define S_LATE (135 * S_WORK) /* and no fresh grid after this much work: the last is kept, in 3 s */
 #define S_HOLD 45          /* steps Play is held on the board to open the levels */
 #define S_SEQ 6            /* steps between the sounds of a run */
 #define S_TIME_MAX (99u * 3600 * ENG_HZ) /* elapsed and bests stop at 99 hours */
@@ -65,6 +73,7 @@ struct sudoku {
     struct solver sv; /* the generator's */
     unsigned rng;     /* its xorshift */
     int glevel, gphase, gpair, gclues, gtries, gdeep; /* gdeep: Sharp's test past its singles */
+    unsigned gwork;                                   /* the work this puzzle has taken */
     unsigned char order[41], puz[81], gsol[81];
     unsigned char cells[27][9], of[81][3]; /* the units (rows, columns, boxes): their cells; a cell's */
 };
@@ -93,24 +102,25 @@ static unsigned sv_cand(const struct sudoku *s, int i) {
     const unsigned char *u = s->of[i];
     return ~(unsigned)(s->sv.used[u[0]] | s->sv.used[u[1]] | s->sv.used[u[2]]) & 0x1ff;
 }
-/* the solver on grid, to search for want solutions; 81 work */
+/* the solver on grid, to search for want solutions */
 static void sv_load(struct sudoku *s, const unsigned char *grid, int want, int *work) {
     struct solver *v = &s->sv;
     for (int k = 0; k < 27; ++k) v->used[k] = 0;
     v->n = v->depth = v->found = 0, v->down = 1, v->want = want;
     for (int i = 0; i < 81; ++i)
         if ((v->g[i] = 0, grid[i])) sv_put(s, i, grid[i]);
-    *work -= 81;
+    *work -= W_LOAD;
 }
 
 /* Depth first, the cell with fewest digits left next, until want solutions are found (1) or the
  * search is over (1, fewer found) or work runs out (0: call again to go on). seed set: each cell's
- * digits are tried in a random order, else lowest first. Work: a cell looked at is 1, a move 4. */
+ * digits are tried in a random order, else lowest first. Work: a cell looked at is 1 and half a unit
+ * for each of its digits counted, a move W_MOVE. */
 static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
     struct solver *v = &s->sv;
     while (*work > 0) {
         if (v->down) {
-            int best = -1, bn = 10, i = 0;
+            int best = -1, bn = 10, i = 0, cost = 0;
             unsigned bm = 0;
             for (; i < 81 && bn > 1; ++i) {
                 if (v->g[i]) continue;
@@ -118,8 +128,9 @@ static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
                 int n = 0;
                 while (t && n < bn) t &= t - 1, ++n;
                 if (n < bn) bn = n, bm = m, best = i;
+                cost += n;
             }
-            *work -= i;
+            *work -= i + cost / 2;
             v->down = 0;
             if (best < 0) { /* full: a solution */
                 if (++v->found >= v->want) return 1;
@@ -127,7 +138,7 @@ static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
                 v->at[v->depth] = (unsigned char)best, v->left[v->depth++] = (unsigned short)bm;
             continue;
         }
-        *work -= 4;
+        *work -= W_MOVE;
         if (!v->depth) return 1;
         int k = v->depth - 1, i = v->at[k];
         unsigned m = v->left[k];
@@ -136,8 +147,10 @@ static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
             --v->depth;
             continue;
         }
-        if (seed)
+        if (seed) {
+            *work -= W_DRAW;
             for (int j = (int)(rng(seed) % (unsigned)bits(m)); j--;) m &= m - 1;
+        }
         v->left[k] &= (unsigned short)~(m & -m);
         sv_put(s, i, low(m));
         v->down = 1;
@@ -147,11 +160,11 @@ static int sv_search(struct sudoku *s, int *work, unsigned *seed) {
 
 /* One pass of singles: every cell with one digit left takes it and, with hidden, every digit
  * with one place left in a unit goes there. 1: solved; -1: stuck or a cell or a digit with no
- * place; 0: something placed, pass again. Work 81, and 243 more with hidden. */
+ * place; 0: something placed, pass again. Work W_PASS, and W_UNIT a unit with hidden. */
 static int sv_pass(struct sudoku *s, int hidden, int *work) {
     struct solver *v = &s->sv;
     int placed = 0;
-    *work -= 81;
+    *work -= W_PASS;
     for (int i = 0; i < 81; ++i)
         if (!v->g[i]) {
             unsigned m = sv_cand(s, i);
@@ -160,7 +173,7 @@ static int sv_pass(struct sudoku *s, int hidden, int *work) {
         }
     for (int u = 0; hidden && v->n < 81 && u < 27; ++u) {
         unsigned once = 0, twice = 0;
-        *work -= 9;
+        *work -= W_UNIT;
         for (int k = 0; k < 9; ++k) { /* a placed digit as its bit above the nine */
             int i = s->cells[u][k];
             unsigned m = v->g[i] ? (unsigned)bit(v->g[i]) << 9 : sv_cand(s, i);
@@ -190,11 +203,11 @@ static void gen_fill(struct sudoku *s) {
 
 /* The generator's next work, at most work of it: a full grid, then its pairs (i, 80 - i) emptied
  * in a random order while the level's test holds, until the level's clues are reached or no pair
- * is left; then the level's last test, which may ask for a fresh grid. The work left, under 0 by
+ * is left; then the level's last test, which may ask for a fresh grid (S_TRIES, S_LATE). The work left, under 0 by
  * what the last piece overran; the puzzle is in puz and its solution in gsol at G_DONE. */
 static int gen_run(struct sudoku *s, int work) {
     struct solver *v = &s->sv;
-    int lv = s->glevel;
+    int lv = s->glevel, given = work;
     while (work > 0 && s->gphase != G_DONE) {
         int a = s->order[s->gpair < 41 ? s->gpair : 0], r;
         if (s->gphase == G_FILL) {
@@ -235,9 +248,10 @@ static int gen_run(struct sudoku *s, int work) {
             s->gphase = G_DONE;
         else if ((r = sv_pass(s, lv == SHARP, &work))) { /* Steady must need hidden singles, Sharp more */
             s->gphase = G_DONE;
-            if (r > 0 && ++s->gtries < S_TRIES) gen_fill(s);
+            if (r > 0 && ++s->gtries < S_TRIES && s->gwork + (unsigned)(given - work) < S_LATE) gen_fill(s);
         }
     }
+    s->gwork += (unsigned)(given - work);
     return work;
 }
 
@@ -411,7 +425,7 @@ static int step(void *state, const struct eng_input *in) {
         sel = tap ? (in->ty - y) / S_ROW : sel < 0 ? 0 : sel > SHARP ? SHARP : sel;
         if (sel != s->sel) eng_dirty(0, y, ENG_W, 3 * S_ROW), s->sel = sel;
         if (in->pressed & ENG_CENTRE || tap) { /* a puzzle of that level, made in slices from now */
-            s->mode = MAKE, s->glevel = sel, s->gtries = 0;
+            s->mode = MAKE, s->glevel = sel, s->gtries = 0, s->gwork = 0;
             s->rng = rand_below(~0u) | 1;
             gen_fill(s);
             eng_dirty_all();

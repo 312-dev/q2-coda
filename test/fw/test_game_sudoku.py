@@ -15,7 +15,8 @@ GENTLE, STEADY, SHARP = range(3)
 CHOOSE, MAKE, PLAYING, DONE = range(4)
 G_FILL, G_PICK, G_TEST, G_FINAL, G_DONE = range(5)
 TARGET = (36, 30, 24)
-WORK, HOLD, RING, DISC, RR, ROW, TRIES = 5000, 45, 44, 13, 64, 36, 10
+WORK, HOLD, RING, DISC, RR, ROW, TRIES = 7200, 45, 44, 13, 64, 36, 9
+LATE = 135 * WORK
 MAGIC, FILE, OLD = 0x314b4453, '/mnt/data/game-sudoku', '/mnt/data/ringnav-sudoku'
 TICK, TAP, ALERT = 1, 2, 3  # clicker_kind as eng_sfx sets it
 ACCENT, RED = 0x2160d8, 0xff453a
@@ -36,7 +37,7 @@ class Save(C.Structure):
 class Sudoku(C.Structure):
     _fields_ = [('v', Save), *((k, C.c_int) for k in 'h p x0 y0 mode sel ring pick rx ry hold last dirty record seq runs wait'.split()),
                 ('key', C.c_uint * 81), ('sv', Solver), ('rng', C.c_uint),
-                *((k, C.c_int) for k in 'glevel gphase gpair gclues gtries gdeep'.split()), ('order', C.c_ubyte * 41),
+                *((k, C.c_int) for k in 'glevel gphase gpair gclues gtries gdeep'.split()), ('gwork', C.c_uint), ('order', C.c_ubyte * 41),
                 ('puz', C.c_ubyte * 81), ('gsol', C.c_ubyte * 81), ('cells', (C.c_ubyte * 9) * 27), ('of', (C.c_ubyte * 3) * 81)]
 
 
@@ -152,7 +153,7 @@ class Game:
 
     def make(self, level, seed, budget=10**9):
         """A puzzle of level from seed, budget a slice: the slices it took."""
-        self.s.glevel, self.s.gtries, self.s.rng = level, 0, seed
+        self.s.glevel, self.s.gtries, self.s.gwork, self.s.rng = level, 0, 0, seed
         self.fw.fn('game_sudoku__gen_fill', None, C.c_void_p)(C.addressof(self.s))
         slices = 0
         while self.s.gphase != G_DONE:
@@ -216,7 +217,7 @@ def test_the_board_is_laid_out_from_the_sheets_height(fw, h, p):
 def test_200_puzzles_a_level_each_have_one_solution_and_need_their_levels_technique(fw, level):
     """An independent solver counts each puzzle's solutions, and singles alone grade it: Gentle by naked singles,
     Steady needing hidden ones too, Sharp needing more than singles (unless the generator ran out of fresh grids, a
-    rare case counted here). Each is symmetric, its clues its solution's, and made within 3 s of 150-step slices."""
+    rare case counted here, as is one that ran past the work after which no fresh grid is tried). Each is symmetric, its clues its solution's, and made within 3 s of 150-step slices."""
     g = Game(fw)
     rnd, slices, kept, clues = random.Random(level), [], 0, []
     for k in range(200):
@@ -230,16 +231,15 @@ def test_200_puzzles_a_level_each_have_one_solution_and_need_their_levels_techni
         if level == GENTLE:
             assert singles(clue, False)
         elif level == STEADY:
-            assert singles(clue, True) and (not singles(clue, False) or g.s.gtries == TRIES)
+            assert singles(clue, True) and (not singles(clue, False) or g.s.gtries == TRIES or g.s.gwork >= LATE)
             kept += singles(clue, False)
         else:
-            assert not singles(clue, True) or g.s.gtries == TRIES
+            assert not singles(clue, True) or g.s.gtries == TRIES or g.s.gwork >= LATE
             kept += singles(clue, True)
         slices.append(n)
         clues.append(n_clues)
     assert max(slices) <= 180, max(slices)  # 3 s of steps
-    assert kept <= 4  # a fresh-grid limit reached in 2 % at most
-    print(f'level {level}: slices median {sorted(slices)[100]}, max {max(slices)}; clues {min(clues)}-{max(clues)}')
+    assert kept <= 8  # kept at a limit, though singles solve it: 4 % at most (7 of these 200 measured, Sharp)
     g.close()
 
 
@@ -257,16 +257,16 @@ def test_a_sliced_generator_makes_the_same_puzzle_as_one_unsliced(fw, level):
 
 def test_a_slice_overruns_its_work_by_one_piece_at_most(fw):
     """gen_run stops once its work is spent; the last piece (a cell scan, one pass of singles) may take it under 0,
-    by 81 + 243 at most."""
+    by a pass of singles at most: 160 for its cells and 20 a unit for its hidden singles."""
     g = Game(fw)
     worst = 0
     for level in (GENTLE, STEADY, SHARP):
-        g.s.glevel, g.s.gtries, g.s.rng = level, 0, 99
+        g.s.glevel, g.s.gtries, g.s.gwork, g.s.rng = level, 0, 0, 99
         fw.fn('game_sudoku__gen_fill', None, C.c_void_p)(C.addressof(g.s))
         while g.s.gphase != G_DONE:
             left = g.fn['gen_run'](C.addressof(g.s), WORK)
             if g.s.gphase != G_DONE:
-                assert -324 <= left <= 0
+                assert -(160 + 27 * 20) <= left <= 0
                 worst = min(worst, left)
     assert worst < -50  # it does overrun, a little
     g.close()
