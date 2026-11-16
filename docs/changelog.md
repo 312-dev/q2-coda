@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Streaming (OLED): in **Configuration**, the services' switches sit under a **Show in Streaming** heading, which says what they do, and the list scrolls a whole row at a time to its end.
   - Streaming (OLED): **Tidal Downloads** with none says **No downloads** and that songs you play from TIDAL are kept there.
   - Library (OLED): **Long Songs** with none says **No long songs** and, under it, that songs over 10 min show up there.
   - Search, New Playlist and Rename (OLED): Return erases a letter; hold it to go back, and a card says "Keep holding to go back" while a ring fills. Let go early and nothing is erased.
