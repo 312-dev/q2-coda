@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Menus (OLED): a menu too long to show at once, such as Now Playing's **More**, scrolls to its last row whole instead of stopping with it cut off.
   - Playlists (OLED): **New Playlist** and **Rename** use the letter strip instead of the phone keyboard: turn the wheel to a letter and press Center to type it, and the name shows large in the middle of the screen. Press Next at the end of the name to create or save it; Previous and Next move through the name otherwise, and Return erases.
   - Search (OLED): before you type, the empty space above the strip says **Search your music** (artists, albums and songs).
   - Search: the letters at each end of the strip fade into the strip's own grey; the fade was a slightly warmer grey, which showed as a tinted band at each end.
