@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Search, New Playlist and Rename (OLED): Return erases a letter; hold it to go back, and a card says "Keep holding to go back" while a ring fills. Let go early and nothing is erased.
   - Menus (OLED): a menu too long to show at once, such as Now Playing's **More**, scrolls to its last row whole instead of stopping with it cut off.
   - Playlists (OLED): **New Playlist** and **Rename** use the letter strip instead of the phone keyboard: turn the wheel to a letter and press Center to type it, and the name shows large in the middle of the screen. Press Next at the end of the name to create or save it; Previous and Next move through the name otherwise, and Return erases.
   - Search (OLED): before you type, the empty space above the strip says **Search your music** (artists, albums and songs).
