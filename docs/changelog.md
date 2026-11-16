@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Night Shift (OLED): its page shows **Off**, **On** or **Auto** beside the name instead of a switch that hid which of the three it was, the warmth stays shown as "3400 K", and while Night Shift is off the slider is grey.
   - Settings: **Appearance**, **Cover Flow** and **Controls** open on their first row; they opened on whichever row matched the one you had left Display on.
   - App Store (OLED): offline, with no apps listed, **Check for Updates** is an ordinary one-line row instead of a tall one.
   - Settings: **SD Card Update** with no `update.tar` on the card says "No update file on the SD card" instead of asking to update; with one there, the question reads "Install the update?" over **Cancel** and **Install**.
