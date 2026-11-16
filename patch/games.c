@@ -433,6 +433,7 @@ static struct game {
     int rows; /* the chooser's: its own games, then the card's */
     void *title; /* the caption the bar reads, where the theme's bar holds it */
     int engines; /* the engine's games, the chooser's rows after its own three */
+    int full, box[4]; /* an ENG_FULL game's page over the whole screen; the page's own place */
 } *g __attribute__((section(".scratch")));
 
 /* Solitaire written whole if dirty (blob_io: a temporary, synced, renamed over). */
@@ -558,6 +559,34 @@ static void engine_held(void) {
 }
 static void engine_left(void) { to(CHOOSER); }
 
+/* An ENG_FULL game (docs/games-engine.md#full-screen): the page moved over the status row, which
+ * the window manager paints under it, and the sheet the whole 375 x 320; else the page's own place
+ * again, under the bar. */
+static void full_screen(int on) {
+    if (on == g->full) return;
+    if (on)
+        for (int k = 0; k < 4; ++k) g->box[k] = I(g->page, W_X + 4 * k);
+    g->full = on;
+    widget_move_resize(g->page, on ? 0 : g->box[0], on ? 0 : g->box[1], on ? 375 : g->box[2],
+                       on ? 320 : g->box[3]);
+    widget_move_resize(g->sheet, 0, 0, 375, on ? 320 : g->h);
+}
+
+/* The status row over a full-screen game at a pause, so its clock and battery show: painted after
+ * the game, at the bar's own place on the screen. */
+static void bar_over(void *canvas) {
+    void *bar = *(void *const *)system_bar;
+    int x = I(canvas, CANVAS_X), y = I(canvas, CANVAS_Y), old[4], clip[4];
+    if (!g->full || !g->paused || !bar ||
+        !clip_within(canvas, old, clip, I(bar, W_X), I(bar, W_Y), I(bar, W_W), I(bar, W_H)))
+        return;
+    canvas_set_clip_rect(canvas, clip);
+    I(canvas, CANVAS_X) = I(bar, W_X), I(canvas, CANVAS_Y) = I(bar, W_Y);
+    widget_paint(bar, canvas);
+    I(canvas, CANVAS_X) = x, I(canvas, CANVAS_Y) = y;
+    canvas_set_clip_rect(canvas, old);
+}
+
 static const char *const game_names[] = { "Games", "Vortex", "Solitaire", "Snake" };
 /* The chooser or the game target, from the next loop pass. */
 static int show(const void *unused) {
@@ -565,9 +594,11 @@ static int show(const void *unused) {
     int from = g->screen;
     hold(RUN);
     if (from >= ENGINE) eng_close();
-    if (g->target >= ENGINE && /* no memory for its state: the list stays */
-        !eng_open(eng_game(g->target - ENGINE), g->page, g->sheet, g->h, engine_held, engine_left))
-        g->target = CHOOSER;
+    const struct eng_game *game = g->target >= ENGINE ? eng_game(g->target - ENGINE) : 0;
+    full_screen(game && game->flags & ENG_FULL);
+    if (game && /* no memory for its state: the list stays */
+        !eng_open(game, g->page, g->sheet, g->full ? 320 : g->h, engine_held, engine_left))
+        g->target = CHOOSER, full_screen(0);
     g->screen = g->target;
     g->picking = g->confirm = 0;
     widget_set_visible(g->list, g->screen == CHOOSER, 0);
@@ -1163,7 +1194,8 @@ void games_paint(void *w, void *canvas) {
     unsigned fill = (unsigned)I(P(canvas, CANVAS_LCD), LCD_FILL_COLOR), tone = accent_tone(2);
     unsigned raw = ui_ink_raw(0);
     if (g->screen >= ENGINE)
-        ui_ink_raw(1), eng_paint(canvas), ui_ink_raw(0), paused_popup(canvas, 0); /* its colours are final */
+        ui_ink_raw(1), eng_paint(canvas), ui_ink_raw(0), paused_popup(canvas, 0),
+            bar_over(canvas); /* its colours are final */
     else if (g->screen == SOLITAIRE)
         solitaire_paint(canvas, tone);
     else if (g->screen == SNAKE)
