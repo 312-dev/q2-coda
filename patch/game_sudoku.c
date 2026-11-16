@@ -483,7 +483,8 @@ static void play(struct sudoku *s, const struct eng_input *in) {
 
 static int step(void *state, const struct eng_input *in) {
     struct sudoku *s = state;
-    if (s->held) s->held = 0, eng_dirty_all(); /* back from a pause: the blotter lifted */
+    int lift = s->held; /* back from a pause: the blotter lifted, the whole sheet (after the rest) */
+    s->held = 0;
     if (s->runs && !--s->wait) eng_sfx(s->seq), s->wait = S_SEQ, --s->runs;
     if (s->mode == PLAY) {
         unsigned t = s->v.elapsed + 1 + (unsigned)in->rested;
@@ -528,6 +529,7 @@ static int step(void *state, const struct eng_input *in) {
         s->sel = s->v.level;
         to(s, CHOOSE);
     }
+    if (lift) eng_dirty_all();
     return s->mode == MAKE || s->runs || s->hold || (s->mode == PLAY && (!s->wash || s->wave));
 }
 

@@ -863,7 +863,7 @@ def test_a_pause_lays_the_blotter_over_the_grid_and_play_lifts_it(made):
                if not 230 <= y <= 256)  # not a digit shows
     g.e['eng_run']()
     rects = g.frame()
-    assert not s.held and (0, 0, 375, 320) in rects
+    assert not s.held and rects == [(0, 0, 375, 320)]  # the whole sheet, and nothing over it
     s.mode = CHOOSE
     g.e['eng_hold']()
     assert not s.held  # the levels have no board to hide
