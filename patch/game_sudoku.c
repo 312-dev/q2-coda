@@ -568,20 +568,24 @@ static void init(void *state, int h) {
 static const char *const names[LEVELS] = { "Gentle", "Steady", "Sharp" };
 static const char *const heads[LEVELS] = { "GENTLE", "STEADY", "SHARP" };
 
-/* steps as m:ss, the minutes as many as there are */
-static char *clock(char *out, unsigned steps) {
-    unsigned t = steps / ENG_HZ;
-    char d[12], *p = d + sizeof d;
-    *--p = 0, *--p = (char)('0' + t % 10), *--p = (char)('0' + t / 10 % 6), *--p = ':';
-    t /= 60;
-    do *--p = (char)('0' + t % 10);
-    while (t /= 10);
-    while ((*out = *p++)) ++out;
-    return out;
-}
 static char *word(char *out, const char *w) {
     while ((*out = *w++)) ++out;
     return out;
+}
+/* n in digits, as many as there are */
+static char *num(char *out, unsigned n) {
+    char d[12], *p = d + sizeof d;
+    *--p = 0;
+    do *--p = (char)('0' + n % 10);
+    while (n /= 10);
+    return word(out, p);
+}
+/* steps as m:ss, the minutes as many as there are */
+static char *clock(char *out, unsigned steps) {
+    unsigned t = steps / ENG_HZ;
+    out = num(out, t / 60);
+    *out++ = ':', *out++ = (char)('0' + t / 10 % 6);
+    return num(out, t % 10);
 }
 
 static const unsigned char *glyph(int id) { return art + art_at[id]; }
@@ -683,7 +687,7 @@ static void paper(struct eng_surface *sf) {
 
 static void cell(const struct sudoku *s, struct eng_surface *sf, int i) {
     unsigned k = s->key[i];
-    int x = GX + i % 9 * CS, y = GY + i / 9 * CS, d = k >> 6 & 15, kind = k >> 4 & 3;
+    int x = GX + (s->of[i][1] - 9) * CS, y = GY + s->of[i][0] * CS, d = k >> 6 & 15, kind = k >> 4 & 3;
     int x2 = 2 * x + CS, y2 = 2 * y + CS; /* its centre in half pixels */
     if (x >= sf->x1 || y >= sf->y1 || x + CS <= sf->x0 || y + CS <= sf->y0) return;
     if (k & (B_WAVE | B_PEER)) eng_fill(sf, x, y, CS, CS, k & B_WAVE ? sty.wave : sty.peer);
@@ -733,13 +737,8 @@ static void margins(const struct sudoku *s, struct eng_surface *sf) {
     hand(sf, t, 356, 218, sty.pen, 1);
     line(sf, 342 * 16, 222 * 16 + 8, 370 * 16, 221 * 16 + 8, 14, sty.pen);
     caps(sf, heads[lv], 356, 235, sty.soft, 1);
-    if (s->mode == PLAY && s->v.slips) {
-        char *p = t, n[4] = { 0 };
-        for (int v = s->v.slips, k = v >= 100 ? 2 : v >= 10; k >= 0; --k, v /= 10)
-            n[k] = (char)('0' + v % 10);
-        p = word(word(p, n), s->v.slips > 1 ? " slips" : " slip");
-        hand(sf, t, 356, 256, sty.red, 1);
-    }
+    if (s->mode == PLAY && s->v.slips)
+        word(num(t, s->v.slips), s->v.slips > 1 ? " slips" : " slip"), hand(sf, t, 356, 256, sty.red, 1);
 }
 
 static void dial(const struct sudoku *s, struct eng_surface *sf) {
@@ -779,12 +778,11 @@ static void levels(const struct sudoku *s, struct eng_surface *sf) {
         for (int q = 0; q <= 9; ++q) /* a thumbnail: the level's share of clues, symmetric */
             eng_fill(sf, gx + 8 * q, 96, 1, 73, q % 3 ? sty.track : sty.ink),
                 eng_fill(sf, gx, 96 + 8 * q, 73, 1, q % 3 ? sty.track : sty.ink);
-        for (int p = 0; p < 41; ++p)
-            if ((p * 17 + k * 11) % 41 < target[k] / 2)
-                eng_fill(sf, gx + p % 9 * 8 + 2, 98 + p / 9 * 8, 4, 4, sty.ink),
-                    eng_fill(sf, gx + (80 - p) % 9 * 8 + 2, 98 + (80 - p) / 9 * 8, 4, 4, sty.ink);
-        t[0] = (char)('0' + target[k] / 10), t[1] = (char)('0' + target[k] % 10);
-        word(t + 2, " CLUES");
+        for (int r = 0; r < 9; ++r)
+            for (int c = 0, p; c < 9; ++c)
+                if (p = r * 9 + c, p = p > 40 ? 80 - p : p, (p * 17 + k * 11) % 41 < target[k] / 2)
+                    eng_fill(sf, gx + c * 8 + 2, 98 + r * 8, 4, 4, sty.ink);
+        word(num(t, target[k]), " CLUES");
         caps(sf, t, x + 47, 183, sty.soft, 1);
         if (s->v.best[k])
             clock(word(t, "best "), s->v.best[k]);
