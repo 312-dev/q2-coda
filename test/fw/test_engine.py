@@ -2,6 +2,7 @@
 buffer, sounds and saves; then the demo scene on Games' page."""
 import ctypes as C
 import math
+import random
 
 import pytest
 
@@ -59,6 +60,7 @@ def api(fw):
            'eng_fill': (None, C.POINTER(Surface), i, i, i, i, u), 'eng_blend': (None, C.POINTER(Surface), i, i, i, i, u, u),
            'eng_disc': (None, C.POINTER(Surface), i, i, i, u), 'eng_round': (None, C.POINTER(Surface), i, i, i, i, i, u),
            'eng_mask': (None, C.POINTER(Surface), i, i, i, i, C.c_char_p, i, u),
+           'eng_glyph': (None, C.POINTER(Surface), i, i, C.c_char_p, u),
            'eng_text': (i, C.POINTER(Surface), C.c_char_p, i, i, i, u, u, i), 'games_keydown': (i, p, u)}
     return {k.replace('engine__eng_', ''): fw.fn(k, v[0], *v[1:]) for k, v in fns.items()}
 
@@ -352,6 +354,30 @@ def test_fill_blend_and_mask_stay_in_the_rows_and_columns_being_painted(fw):
     e['eng_mask'](s, 1, 1, 3, 2, bytes([0, 255, 128, 9, 9, 9, 9, 64]), 4, 0xffffff)  # the mask's rows are 4 wide
     assert lit(buf, 40) == {(2, 1): 0xffffffff, (3, 1): 0xff808080, (1, 2): 0xff090909, (2, 2): 0xff090909, (3, 2): 0xff090909} or \
         lit(buf, 40)[(3, 1)] == 0xff808080
+
+
+@pytest.mark.parametrize('seed', range(4))
+def test_glyph_unpacks_runs_and_edges_across_rows_as_tools_game_art_packs_them(fw, seed):
+    """eng_glyph against tools/game_art.py's pack and unpack: every pixel the alpha unpack gives, white over black,
+    solid ones exactly; inside a clip, only what it covers, the rest of the mask read past."""
+    import game_art
+    e, rnd = api(fw), random.Random(seed)
+    w, h = rnd.randint(1, 30), rnd.randint(1, 20)
+    alpha = bytes(rnd.choice([0] * 5 + [255] * 5 + [rnd.randrange(256)]) for _ in range(w * h))
+    packed = game_art.pack(w, h, alpha)
+    _, _, a = game_art.unpack(packed)
+    s, buf = surface()
+    e['eng_glyph'](s, 2, 3, packed, 0xffffff)
+    want = {(2 + k % w, 3 + k // w): v for k, v in enumerate(a) if v}
+    got = lit(buf, 40)
+    assert set(got) == {p for p in want if p[0] < 40 and p[1] < 30}
+    for (x, y), v in want.items():
+        if (x, y) in got:
+            grey = got[(x, y)] & 255
+            assert grey == 255 if v == 15 else abs(grey - v * 17) <= 1, (x, y, v, grey)
+    s, buf = surface(clip=(5, 6, 12, 9))
+    e['eng_glyph'](s, 2, 3, packed, 0xffffff)
+    assert set(lit(buf, 40)) == {p for p in want if 5 <= p[0] < 12 and 6 <= p[1] < 9}
 
 
 def area(buf):

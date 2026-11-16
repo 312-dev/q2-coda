@@ -716,7 +716,7 @@ static void board(const struct sudoku *s, struct eng_surface *sf) {
         eng_fill(sf, GX + k * CS - 1, GY - 1, 2, 9 * CS + 2, sty.ink),
             eng_fill(sf, GX - 1, GY + k * CS - 1, 9 * CS + 2, 2, sty.ink);
     if (s->mode == PLAY) /* the cursor's pen box */
-        frame(sf, GX + s->v.cur % 9 * CS - 1, GY + s->v.cur / 9 * CS - 1, CS + 3, CS + 3, sty.pen);
+        frame(sf, GX + s->v.cur % 9 * CS - 1, GY + s->v.cur / 9 * CS - 1, CS + 2, CS + 2, sty.pen);
 }
 
 /* Left, the paper's running head set sideways and its rule (the generator's progress, filled from
