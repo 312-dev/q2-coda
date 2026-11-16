@@ -36,7 +36,7 @@ The path a frame takes is stock's ([internals: Night Shift](internals.md#night-s
 
 So on a Q2, where a pass is one refresh, a game steps exactly once per displayed frame and never 0 or 2 by the millisecond clock's rounding: motion is even, with no interpolation needed. A step is always 1/60 s of game time; a game never reads a clock.
 
-After the steps, each rect the game marked (`eng_dirty`) is invalidated on the sheet. Stock paints each apart with the canvas clipped to it, and `games_paint` calls the game's `draw` once per rect through `eng_paint`. A step that marks nothing paints nothing.
+After the steps, each rect the game marked (`eng_dirty`, up to `ENG_RECTS`, 16; more join the last) is invalidated on the sheet. Stock paints each apart with the canvas clipped to it, and `games_paint` calls the game's `draw` once per rect through `eng_paint`. A step that marks nothing paints nothing.
 
 `ringnav_sleep`'s idle sleep is off while the timer runs (`games_live`, `np_animating` in `patch/navigation.c`). A turn-based game (`ENG_STILL`) keeps the timer only after input and while its `step` returns 1; at rest there is no timer and the loop idles as on any page.
 
@@ -88,7 +88,7 @@ The shim's sleep is 16 ms plus the frame's work, so about 58 flips a second is t
 ```c
 struct eng_game {
     const char *name;
-    unsigned size, flags;                                 /* state bytes, zeroed; ENG_RAW, ENG_STILL */
+    unsigned size, flags;                                 /* state bytes, zeroed; ENG_RAW, ENG_STILL, ENG_FULL */
     void (*init)(void *state, int h);                     /* h: the sheet's height */
     int (*step)(void *state, const struct eng_input *in); /* 1/60 s; 1 while something moves */
     void (*draw)(const void *state, struct eng_surface *s);
@@ -123,10 +123,17 @@ Return never reaches a game. A game that sets neither flag gets ticks and runs i
 | `eng_disc`              | a disc with a smoothed edge, its centre and radius in 16.16: it moves by sixteenths of a pixel |
 | `eng_round`             | a box with round corners, smoothed                                                             |
 | `eng_mask`              | an 8-bit mask in one colour: a sprite's shape or a glyph of the game's own                     |
+| `eng_glyph`             | a packed mask in one colour (below), its top left at `x`, `y`                                  |
 | `eng_text`              | ASCII in the theme's face through stock's canvas (left, centred or right); returns its width   |
 | `eng_inset(y)`          | not a drawing: the columns the glass's 80 px corners hide at each end of the sheet's row `y`   |
 
 A buffer that is not stock's 375 x 320 BGRA8888 `lcd_mem` (a window animation's snapshot of another layout) is left as stock drew it.
+
+**Packed masks.** `eng_glyph` reads a mask `tools/game_art.py` packed: its width and height, a byte each, then 4-bit nibbles left to right and top to bottom, across rows: 1 to 14 is one pixel of that alpha (of 15), 0 and 15 a run of clear or solid pixels whose length less one is the next nibble. A glyph's edge costs half a byte a pixel and its clear and solid stretches a byte for up to 16, so Sudoku's 110 digits, letters, words and stamp are 8,859 bytes (and 220 of offsets) against 30,153 at a byte a pixel. Solid pixels are stored, edges blended; rows above the clip are read past and the mask stops at the clip's last row.
+
+### Full screen
+
+A game with `ENG_FULL` has the whole 375 x 320 screen: while it is open Games hides the status row (the window manager paints that over every window, so it cannot be painted under), moves its page over the row's place, makes the sheet 375 x 320 and gives `init` an `h` of 320, so `eng_inset` covers the glass's top corners too. At a pause (the screen off, another window on top, Return's menu) the status row shows again, with its clock and battery, and it hides when the game runs on; leaving the game or closing Games puts the page back under it (`full_screen`, `bar_shown` in `patch/games.c`). Sudoku is the first game with the flag; any other may set it.
 
 ### Sound
 
