@@ -565,7 +565,13 @@ static void board(const struct sudoku *s, struct eng_surface *sf) {
 
 static void ring(const struct sudoku *s, struct eng_surface *sf) {
     unsigned no = seen(s, s->v.cur, 1), notes = s->v.note[s->v.cur];
-    eng_disc(sf, FX(s->rx) + FX(1) / 2, FX(s->ry) + FX(1) / 2, FX(S_RR), sty.ring);
+    /* the disc a row of pixels at a time, the rows being painted only: eng_disc smooths every pixel
+     * of its box, which for this one cost more than the rest of a frame (test/patch.py) */
+    int lo = sf->y0 - s->ry, hi = sf->y1 - 1 - s->ry;
+    for (int dy = lo < -S_RR ? -S_RR : lo; dy <= (hi > S_RR ? S_RR : hi); ++dy) {
+        int w = (int)eng_sqrt((unsigned long long)(S_RR * S_RR - dy * dy));
+        eng_fill(sf, s->rx - w, s->ry + dy, 2 * w + 1, 1, sty.ring);
+    }
     for (int d = 1; d <= 9; ++d) {
         int x = s->rx + ring_x[d - 1], y = s->ry + ring_y[d - 1];
         char t[2] = { (char)('0' + d), 0 };

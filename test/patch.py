@@ -15536,7 +15536,7 @@ else:
     assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Sudoku','Engine Demo']
     eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
     O_ENG_RECT,O_ENG_STEPS=80,208  # struct eng's rect and steps (patch/engine.c), on MIPS
-    ENG_STEP_BOUND,ENG_FRAME_BOUND,ENG_WHOLE_BOUND=600,70_000,780_000  # measured: 499, 61,511 and 703,036
+    ENG_STEP_BOUND,ENG_FRAME_BOUND,ENG_WHOLE_BOUND=600,65_000,345_000  # measured: 511, 56,443 and 299,089
     pick(5); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==6 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
     FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
     for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
@@ -15585,7 +15585,7 @@ sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scr
 eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
 O_ENG_RECT,O_ENG_STATE=80,232  # struct eng's rect and the game's state after it (patch/engine.c), on MIPS
 BR_X,BR_Y,BR_SPD,BR_ANG,BR_PAD,BR_TOP,BR_MODE,BR_T,BR_LEVEL,BR_LEFT,BR_SCORE,BR_CELL=0,4,8,12,16,24,32,36,40,52,68,76  # struct bricks
-BR_STEP_BOUND,BR_FRAME_BOUND,BR_KEY_BOUND,BR_FADE_BOUND,BR_WHOLE_BOUND=2_500,135_000,200_000,270_000,1_450_000  # measured: 2,093, 116,530, 173,215, 233,009 and 1,245,213
+BR_STEP_BOUND,BR_FRAME_BOUND,BR_KEY_BOUND,BR_FADE_BOUND,BR_WHOLE_BOUND=1_600,37_000,150_000,175_000,950_000  # measured: 1,345, 31,490, 128,118, 150,656 and 807,261
 pick(3); EN=m.get(payload_syms['en']); BR=EN+O_ENG_STATE
 assert word(G_SCREEN)==4 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1 and m.get(BR+BR_MODE)==0
 FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
@@ -15686,17 +15686,17 @@ assert m.get(SD+SD_MODE)==2
 # cursor stepping from one to the other, and the ring opening over it.
 ent=bytes(0 if clue[i] else sol[i] for i in range(81)); hole=next(i for i in range(81) if not clue[i])
 m.u.mem_write(SD+SD_ENT,ent[:hole]+b'\0'+ent[hole+1:]); cur=next(i for i in range(80) if i!=hole and i+1!=hole); m.byte(SD+SD_CUR,cur)
-spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); worst=eplay(rects,cost)
-assert m.get(SD+SD_CUR)&0xff==cur and len(rects)>=8,rects
+spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); rows=worst=eplay(rects,cost)
+assert m.get(SD+SD_CUR)&0xff==cur and len(rects)==1 and rects[0][3]>4*30,rects  # every row changed: one rect (refresh)
 m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); sframe(); spress(O['KEY_CENTER']); rects,cost=sframe()
-assert m.get(SD+SD_RING); worst=max(worst,eplay(rects,cost))
+assert m.get(SD+SD_RING); ring=eplay(rects,cost); worst=max(worst,ring)
 for _ in range(9):
     if m.get(SD+SD_PICK)==sol[hole]: break
     spress(O['KEY_NEXT']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))
 spress(O['KEY_CENTER']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))  # the last digit: the finish
 assert m.get(SD+SD_MODE)==3 and '/mnt/data/game-sudoku' in m.files and len(m.files['/mnt/data/game-sudoku'])==436
 assert slice_worst<SD_SLICE_BOUND and frame_worst<SD_FRAME_BOUND and play_worst<SD_PLAY_BOUND and worst<SD_WORST_BOUND and whole<SD_WHOLE_BOUND,(slice_worst,frame_worst,play_worst,worst,whole)
-print(f'Sudoku on MIPS: {slice_worst} instructions for a generator slice at most, {frame_worst} with its progress rule painted, {frames_each} frames to make three Sharp puzzles and a Gentle one, {play_worst} for the dearest frame of a second of entry, {worst} for the dearest made on purpose, {whole} to paint the whole sheet (payload only; stock\'s text and flush mocked)')
+print(f'Sudoku on MIPS: {slice_worst} instructions for a generator slice at most, {frame_worst} with its progress rule painted, {frames_each} frames to make three Sharp puzzles and a Gentle one, {play_worst} for the dearest frame of a second of entry, {worst} for the dearest made on purpose ({rows} for every row changing, {ring} for the ring opening), {whole} to paint the whole sheet (payload only; stock\'s text and flush mocked)')
 m.u.hook_del(counter)
 key(O['KEY_RETURN']); assert word(G_PAUSED)==2 and not eframes()
 key(O['KEY_NEXT']); key(O['KEY_CENTER']); m.advance(0)
