@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Search: the letters at each end of the strip fade into the strip's own grey; the fade was a slightly warmer grey, which showed as a tinted band at each end.
   - Settings (OLED): in **About** the wheel moves through the rows, and a value too long for its row, such as **CFW. Version**, scrolls when its row is highlighted instead of staying cut off; the same goes for any setting's value that is cut off.
   - Lists (OLED): a long name scrolling on the highlighted row fades into the blue highlight at its ends on every page, where some pages faded it to black.
   - Settings: in **System Update**, **SD Card Update** has no arrow at its right, as it starts the update rather than opening a page; **Network Update** keeps its arrow.
