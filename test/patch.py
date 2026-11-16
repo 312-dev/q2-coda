@@ -15535,7 +15535,7 @@ if not manifest.get('dev'): assert labels(chooser)==['Games','Vortex','Solitaire
 else:
     assert labels(chooser)==['Games','Vortex','Solitaire','Snake','Bricks','Sudoku','Engine Demo']
     eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
-    O_ENG_RECT,O_ENG_STEPS=80,208  # struct eng's rect and steps (patch/engine.c), on MIPS
+    O_ENG_RECT,O_ENG_STEPS=80,336  # struct eng's rect and steps (patch/engine.c), on MIPS
     ENG_STEP_BOUND,ENG_FRAME_BOUND,ENG_WHOLE_BOUND=600,65_000,345_000  # measured: 511, 56,443 and 299,089
     pick(5); EN=m.get(payload_syms['en']); assert word(G_SCREEN)==6 and EN and len(eframes())==1 and m.get(payload_syms['wheel_raw'])==1
     FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
@@ -15583,7 +15583,7 @@ passed()
 m=BooksMachine({},{})
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
 eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
-O_ENG_RECT,O_ENG_STATE=80,232  # struct eng's rect and the game's state after it (patch/engine.c), on MIPS
+O_ENG_RECT,O_ENG_STATE,O_ENG_H=80,360,40  # struct eng's rect, the game's state after it and the sheet's height (patch/engine.c), on MIPS
 BR_X,BR_Y,BR_SPD,BR_ANG,BR_PAD,BR_TOP,BR_MODE,BR_T,BR_LEVEL,BR_LEFT,BR_SCORE,BR_CELL=0,4,8,12,16,24,32,36,40,52,68,76  # struct bricks
 BR_STEP_BOUND,BR_FRAME_BOUND,BR_KEY_BOUND,BR_FADE_BOUND,BR_WHOLE_BOUND=1_600,37_000,150_000,175_000,950_000  # measured: 1,345, 31,490, 128,118, 150,656 and 807,261
 pick(3); EN=m.get(payload_syms['en']); BR=EN+O_ENG_STATE
@@ -15637,18 +15637,21 @@ assert word(G_SCREEN)==0 and m.get(payload_syms['en'])==0 and not eframes()
 m.close(); assert m.get(payload_syms['g'])==0
 passed()
 
-# Sudoku (patch/game_sudoku.c, docs/games-engine.md#sudoku), the engine's second game: a Sharp puzzle made on the
-# device, a slice of the generator a frame with its progress rule painted, then a scripted second of entry, the whole
-# board, and the dearest frame of entry made on purpose (the cursor onto a digit every row holds, from another). Bounded
-# in the payload's instructions a little over what they measured: a slice under the brief's 150,000, a frame under
-# 600,000, the whole board under 2,000,000 and a Sharp puzzle within 180 frames (3 s) (docs/games-engine.md#budgets).
+# Sudoku (patch/game_sudoku.c, docs/games-engine.md#sudoku), the engine's second game, full screen (ENG_FULL): a Sharp
+# puzzle made on the device, a slice of the generator a frame with its progress rule painted, then a scripted second of
+# entry, the whole sheet, and the dearest frames of entry made on purpose: the cursor stepping between two digits every
+# row holds (its old wash off one frame, the new one on the next), the dial's note opening, turning and peeling off as a
+# digit is placed, a finished row's wave, the stamp, and a pause's blotter on and off. Bounded in the payload's
+# instructions a little over what they measured: a slice under the brief's 150,000, every frame under 600,000 and a
+# Sharp puzzle within 180 frames (3 s) (docs/games-engine.md#budgets).
 m=BooksMachine({},{})
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
 eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
-SD_CLUE,SD_SOL,SD_ENT,SD_CUR,SD_MODE,SD_SEL,SD_RING,SD_PICK=4,85,166,249,452,456,460,464  # struct sudoku (and its save)
+SD_CLUE,SD_SOL,SD_ENT,SD_CUR,SD_MODE,SD_SEL,SD_DIAL,SD_PICK,SD_HELD,SD_WASH,SD_WAVE=4,85,166,249,436,440,444,452,480,496,504  # struct sudoku (and its save)
 SD_SLICE_BOUND,SD_FRAME_BOUND,SD_PLAY_BOUND,SD_WORST_BOUND,SD_WHOLE_BOUND,SD_FRAMES_BOUND=150_000,175_000,270_000,340_000,480_000,180  # measured: 142,230, 157,569, 230,539, 293,509 and 418,454; 152 frames at most
 pick(4); EN=m.get(payload_syms['en']); SD=EN+O_ENG_STATE
 assert word(G_SCREEN)==5 and EN and m.get(payload_syms['wheel_raw'])==0 and m.get(SD+SD_MODE)==0  # the levels, ticks
+assert m.get(EN+O_ENG_H)==320  # the whole screen
 FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
 for o,v in (('LCD_W',375),('LCD_H',320),('LCD_LINE_LENGTH',1500),('LCD_FORMAT',O['LCD_BGRA8888']),('LCD_OFFLINE_FB',FB)): m.word(m.lcd+O[o],v)
 n=[0]; counter=m.u.hook_add(UC_HOOK_BLOCK,lambda u,a,size,x: n.__setitem__(0,n[0]+size//4),begin=BASE,end=SCRATCH-1)
@@ -15668,35 +15671,63 @@ for level in (2,2,2,0):
     while True:
         rects,cost=sframe(); k+=1; assert k<=SD_FRAMES_BOUND,k
         if m.get(SD+SD_MODE)==2: break
-        assert m.get(SD+SD_MODE)==1 and len(rects)==1 and (rects[0][3]==2 or k==1),rects  # the progress rule alone, after the first
+        assert m.get(SD+SD_MODE)==1 and len(rects)==1 and (rects[0]==(29,68,6,184) or k==1),rects  # the progress rule alone, after the first
         slice_worst=max(slice_worst,cost)
-        if k==1: whole=max(whole,eplay(rects,cost))  # the levels' change to Making: the whole sheet
+        if k==1: whole=max(whole,eplay(rects,cost))  # the levels' change to the setting: the whole sheet
         else: frame_worst=max(frame_worst,eplay(rects,cost))
     frames_each.append(k)
     clue=bytes(m.u.mem_read(SD+SD_CLUE,81)); sol=bytes(m.u.mem_read(SD+SD_SOL,81))
     assert all(c in (0,d) for c,d in zip(clue,sol)) and all(bool(clue[i])==bool(clue[80-i]) for i in range(81)) and sorted(sol[:9])==list(range(1,10))
-whole=max(whole,epaint((0,0,375,320)))
-# A second of entry: the wheel walks the cursor, Centre opens the ring, the wheel turns it, Play notes, Centre places,
-# Next jumps a box; a frame a press, each painted.
-play_worst=0; script=[O['KEY_NEXT'],O['KEY_NEXT'],O['KEY_PREV'],O['KEY_FWD_BTN'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_NEXT'],O['KEY_PLAY'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_BACK_BTN'],O['KEY_NEXT']]
+    whole=max(whole,eplay(rects,cost))  # onto the board: the whole sheet
+# A second of entry: the wheel walks the cursor, Centre opens the dial, the wheel turns it, Play takes the pencil,
+# Centre notes and places, Next jumps a box; a frame a press and the one after (the wash's), each painted.
+play_worst=0; script=[O['KEY_NEXT'],O['KEY_NEXT'],O['KEY_PREV'],O['KEY_FWD_BTN'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_NEXT'],O['KEY_PLAY'],O['KEY_CENTER'],O['KEY_PLAY'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_BACK_BTN'],O['KEY_NEXT']]
 for k in range(60):
     spress(script[k%len(script)]); rects,cost=sframe(); play_worst=max(play_worst,eplay(rects,cost))
+    if k%2: rects,cost=sframe(); play_worst=max(play_worst,eplay(rects,cost))
 assert m.get(SD+SD_MODE)==2
-# The dearest frame of entry: a board every row of which holds both the cursor's digit and the next cell's, the
-# cursor stepping from one to the other, and the ring opening over it.
+# The dearest frames of entry: a board every row of which holds both the cursor's digit and the next cell's, the cursor
+# stepping from one to the other: its old wash and twins off this frame, the new ones on the next; then the dial
+# opening over it, turning, and peeling off as the last digit is placed: the stamp.
 ent=bytes(0 if clue[i] else sol[i] for i in range(81)); hole=next(i for i in range(81) if not clue[i])
-m.u.mem_write(SD+SD_ENT,ent[:hole]+b'\0'+ent[hole+1:]); cur=next(i for i in range(80) if i!=hole and i+1!=hole); m.byte(SD+SD_CUR,cur)
-spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); rows=worst=eplay(rects,cost)
-assert m.get(SD+SD_CUR)&0xff==cur and len(rects)==8,rects  # every row changed: a rect each, the last two joined (ENG_RECTS)
-m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); sframe(); spress(O['KEY_CENTER']); rects,cost=sframe()
-assert m.get(SD+SD_RING); ring=eplay(rects,cost); worst=max(worst,ring)
+m.u.mem_write(SD+SD_ENT,ent[:hole]+b'\0'+ent[hole+1:]); cur=next(i for i in range(80) if i!=hole and i+1!=hole and i%9!=8); m.byte(SD+SD_CUR,cur)
+spress(O['KEY_PREV']); sframe(); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); off=eplay(rects,cost)
+assert m.get(SD+SD_CUR)&0xff==cur and not m.get(SD+SD_WASH) and len(rects)<=16,rects
+rects,cost=sframe(); on=eplay(rects,cost); assert m.get(SD+SD_WASH) and len(rects)<=16,rects
+worst=max(off,on)
+m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); sframe(); spress(O['KEY_NEXT']); sframe(); sframe(); spress(O['KEY_CENTER']); rects,cost=sframe()
+assert m.get(SD+SD_DIAL); dial=eplay(rects,cost); worst=max(worst,dial)
+turn=0
 for _ in range(9):
     if m.get(SD+SD_PICK)==sol[hole]: break
-    spress(O['KEY_NEXT']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))
-spress(O['KEY_CENTER']); rects,cost=sframe(); worst=max(worst,eplay(rects,cost))  # the last digit: the finish
+    spress(O['KEY_NEXT']); rects,cost=sframe(); turn=max(turn,eplay(rects,cost))
+worst=max(worst,turn)
+# A row finished: the last empty cell of a row but the hole's, its wave a cell each three frames, every frame of it.
+row=next(r for r in range(9) if r!=hole//9 and any(not clue[r*9+c] for c in range(9)))
+last=max(i for i in range(row*9,row*9+9) if not clue[i])
+m.u.mem_write(SD+SD_ENT+last,b'\0'); spress(O['KEY_FWD_BTN']); sframe()  # the dial shut, nothing placed
+m.byte(SD+SD_CUR,last); spress(O['KEY_PREV']); sframe(); sframe(); spress(O['KEY_NEXT']); sframe(); sframe(); spress(O['KEY_CENTER']); sframe()
+for _ in range(9):
+    if m.get(SD+SD_PICK)==sol[last]: break
+    spress(O['KEY_NEXT']); sframe()
+spress(O['KEY_CENTER']); rects,cost=sframe(); place=eplay(rects,cost); wave=0
+assert m.get(SD+SD_WAVE)==row+1,(m.get(SD+SD_WAVE),row)
+while m.get(SD+SD_WAVE):
+    rects,cost=sframe(); wave=max(wave,eplay(rects,cost))
+worst=max(worst,place,wave)
+# A pause: the blotter over the grid, the whole sheet; Play/Pause lifts it, the whole sheet again.
+key(O['KEY_RETURN']); assert word(G_PAUSED)==2 and m.get(SD+SD_HELD); blot=epaint((0,0,375,320))
+key(O['KEY_RETURN']); assert word(G_PAUSED)==0; rects,cost=sframe(); assert rects==[(0,0,375,320)] and not m.get(SD+SD_HELD); lift=eplay(rects,cost)
+whole=max(whole,blot,lift)
+# The last digit: the stamp and the result's note, the whole sheet.
+m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); sframe(); spress(O['KEY_NEXT']); sframe(); sframe(); spress(O['KEY_CENTER']); sframe()
+for _ in range(9):
+    if m.get(SD+SD_PICK)==sol[hole]: break
+    spress(O['KEY_NEXT']); sframe()
+spress(O['KEY_CENTER']); rects,cost=sframe(); stamp=eplay(rects,cost); whole=max(whole,stamp)
 assert m.get(SD+SD_MODE)==3 and '/mnt/data/game-sudoku' in m.files and len(m.files['/mnt/data/game-sudoku'])==436
+print(f'Sudoku on MIPS: {slice_worst} instructions for a generator slice at most, {frame_worst} with its progress rule painted, {frames_each} frames to make three Sharp puzzles and a Gentle one, {play_worst} for the dearest frame of a second of entry, {worst} for the dearest made on purpose (the cursor\'s move {off} then {on}, the dial {dial} opening and {turn} turning, a digit placed {place}, the wave {wave}), {whole} to paint the whole sheet (the blotter {blot}, lifted {lift}, the stamp {stamp}) (payload only; stock\'s flush mocked)')
 assert slice_worst<SD_SLICE_BOUND and frame_worst<SD_FRAME_BOUND and play_worst<SD_PLAY_BOUND and worst<SD_WORST_BOUND and whole<SD_WHOLE_BOUND,(slice_worst,frame_worst,play_worst,worst,whole)
-print(f'Sudoku on MIPS: {slice_worst} instructions for a generator slice at most, {frame_worst} with its progress rule painted, {frames_each} frames to make three Sharp puzzles and a Gentle one, {play_worst} for the dearest frame of a second of entry, {worst} for the dearest made on purpose ({rows} for every row changing, {ring} for the ring opening), {whole} to paint the whole sheet (payload only; stock\'s text and flush mocked)')
 m.u.hook_del(counter)
 key(O['KEY_RETURN']); assert word(G_PAUSED)==2 and not eframes()
 key(O['KEY_NEXT']); key(O['KEY_CENTER']); m.advance(0)
