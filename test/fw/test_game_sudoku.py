@@ -431,7 +431,7 @@ def test_play_with_the_ring_shut_clears_the_entry_then_the_notes_and_held_opens_
     g.step(released=E_PLAY)
     assert s.mode == CHOOSE and bytes(s.v)[:-20] == puzzle[:-20]  # the puzzle kept (but its time)
     canvas = Canvas(g.fw)
-    screen(canvas)
+    buf = screen(canvas)  # kept: draw writes into it
     g.e['eng_paint'](canvas.p)
     assert 'play: back to the puzzle' in said(canvas.ops)
     g.press(E_PLAY)
@@ -465,7 +465,7 @@ def test_conflicts_by_row_column_and_box_show_the_entries_red(fw):
     s.v.ent[0], s.v.ent[1] = 7, 7
     g.step()
     canvas.ops.clear()
-    screen(canvas)
+    buf = screen(canvas)  # kept: draw writes into it
     g.e['eng_paint'](canvas.p)
     reds = [o for o in canvas.ops if o.kind == 'text' and o.color & 0xffffff == ink(RED)]
     assert sorted(o.text for o in reds) == ['7', '7']
@@ -638,7 +638,7 @@ def test_finishing_shows_the_time_and_the_levels_best_and_saves_them(fw):
     raw = g.page.card.files[FILE]
     assert len(raw) == 436 and raw[:4] == b'SDK1' and int.from_bytes(raw[-4:], 'little') == fnv1a(raw[:-4])
     canvas = Canvas(fw)
-    screen(canvas)
+    buf = screen(canvas)  # kept: draw writes into it
     g.e['eng_paint'](canvas.p)
     assert said(canvas.ops) == ['2:05', 'new best', 'steady', 'centre: new puzzle']
     for _ in range(12):
@@ -654,7 +654,7 @@ def test_finishing_shows_the_time_and_the_levels_best_and_saves_them(fw):
     g.press(E_CENTRE)
     assert s.mode == DONE and not s.record and s.v.best[STEADY] < 60 * 126
     canvas.ops.clear()
-    screen(canvas)
+    buf = screen(canvas)  # kept: draw writes into it
     g.e['eng_paint'](canvas.p)
     assert said(canvas.ops)[:2] == ['3:20', 'best 2:05']
     g.close()
@@ -839,7 +839,7 @@ def test_sudoku_is_the_engines_second_row_and_pauses_under_games_menu(fw):
     p.go(SUDOKU)
     assert p.s.screen == SUDOKU
     canvas = Canvas(fw)
-    screen(canvas)
+    buf = screen(canvas)  # kept: draw writes into it
     assert said(paint(p, canvas))[:4] == ['new puzzle', 'gentle', 'steady', 'sharp']
     p.key(CENTER)  # a release: Centre on Gentle
     p.key(RETURN)
