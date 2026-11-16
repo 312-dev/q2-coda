@@ -94,6 +94,9 @@ void eng_mask(struct eng_surface *s, int x, int y, int w, int h, const unsigned 
               int stride, unsigned rgb);
 /* a mask packed by tools/game_art.py (its size, then runs of 4-bit alpha), its top left at x, y */
 void eng_glyph(struct eng_surface *s, int x, int y, const unsigned char *mask, unsigned rgb);
+/* a ring and a stroke, smoothed, their places and widths in 1/16 px; the ring at alpha of 256 */
+void eng_ring(struct eng_surface *s, int cx, int cy, int r, int w, unsigned rgb, unsigned alpha);
+void eng_line(struct eng_surface *s, int x0, int y0, int x1, int y1, int w, unsigned rgb);
 /* ASCII in the theme's face at px, h rows from y: from x (0), centred on it (1) or ending at it
  * (2); returns its width */
 int eng_text(struct eng_surface *s, const char *text, int x, int y, int h, unsigned px,

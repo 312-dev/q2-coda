@@ -61,6 +61,7 @@ def api(fw):
            'eng_disc': (None, C.POINTER(Surface), i, i, i, u), 'eng_round': (None, C.POINTER(Surface), i, i, i, i, i, u),
            'eng_mask': (None, C.POINTER(Surface), i, i, i, i, C.c_char_p, i, u),
            'eng_glyph': (None, C.POINTER(Surface), i, i, C.c_char_p, u),
+           'eng_ring': (None, C.POINTER(Surface), i, i, i, i, u, u), 'eng_line': (None, C.POINTER(Surface), i, i, i, i, i, u),
            'eng_text': (i, C.POINTER(Surface), C.c_char_p, i, i, i, u, u, i), 'games_keydown': (i, p, u)}
     return {k.replace('engine__eng_', ''): fw.fn(k, v[0], *v[1:]) for k, v in fns.items()}
 
@@ -378,6 +379,40 @@ def test_glyph_unpacks_runs_and_edges_across_rows_as_tools_game_art_packs_them(f
     s, buf = surface(clip=(5, 6, 12, 9))
     e['eng_glyph'](s, 2, 3, packed, 0xffffff)
     assert set(lit(buf, 40)) == {p for p in want if 5 <= p[0] < 12 and 6 <= p[1] < 9}
+
+
+def test_a_ring_is_lit_along_its_radius_alone_symmetric_and_clipped(fw):
+    e = api(fw)
+    s, buf = surface()
+    ring = (20 * 16 + 8, 15 * 16 + 8, 10 * 16, 16)  # round pixel 20, 15's centre, 10 px out, a pixel wide
+    e['eng_ring'](s, *ring, 0xffffff, 256)
+    got = lit(buf, 40)
+    assert got and all(abs(math.hypot(x - 20, y - 15) - 10) < 1.5 for x, y in got)  # on the ring, nothing else
+    assert got[(30, 15)] == got[(10, 15)] == got[(20, 5)] == got[(20, 25)] == 0xffffffff  # its four points, solid
+    assert all(got.get((40 - x, y)) == v for (x, y), v in got.items() if 40 - x < 40)  # mirrored about x 20
+    s, faint = surface()
+    e['eng_ring'](s, *ring, 0xffffff, 64)
+    assert lit(faint, 40)[(30, 15)] == 0xff3f3f3f  # at a quarter: 255 * 64 >> 8
+    s, buf = surface(clip=(0, 0, 20, 15))
+    e['eng_ring'](s, *ring, 0xffffff, 256)
+    assert lit(buf, 40) == {p: v for p, v in got.items() if p[0] < 20 and p[1] < 15}
+
+
+def test_a_line_is_walked_along_its_longer_axis_smoothed_across_and_clipped(fw):
+    e = api(fw)
+    s, buf = surface()
+    e['eng_line'](s, 2 * 16, 5 * 16 + 8, 30 * 16, 5 * 16 + 8, 16, 0xffffff)  # across row 5's centres, a pixel wide
+    assert set(lit(buf, 40)) == {(x, 5) for x in range(2, 31)} and buf[5 * 40 + 10] == 0xffffffff
+    s, buf = surface()
+    e['eng_line'](s, 8 + 16 * 3, 2 * 16, 8 + 16 * 3, 20 * 16, 16, 0xffffff)  # steep: down column 3
+    assert set(lit(buf, 40)) == {(3, y) for y in range(2, 21)}
+    s, buf = surface()
+    e['eng_line'](s, 0, 0, 30 * 16, 20 * 16, 24, 0xffffff)  # a slope: about one and a half pixels a column
+    got = lit(buf, 40)
+    assert all(abs((y + .5) - (x + .5) * 20 / 30) < 1.6 for x, y in got) and len({x for x, _ in got}) == 31  # its ends' columns too
+    s, clipped = surface(clip=(10, 8, 20, 12))
+    e['eng_line'](s, 0, 0, 30 * 16, 20 * 16, 24, 0xffffff)
+    assert lit(clipped, 40) == {p: v for p, v in got.items() if 10 <= p[0] < 20 and 8 <= p[1] < 12} != {}
 
 
 def area(buf):

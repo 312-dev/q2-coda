@@ -324,26 +324,33 @@ void eng_mask(struct eng_surface *s, int x, int y, int w, int h, const unsigned 
 
 /* A packed mask (tools/game_art.py): its width and height, then nibbles, left to right and top to
  * bottom across rows: 1-14 one pixel of that alpha of 15; 0 and 15 a run, the next nibble its
- * length less one, of clear or solid pixels. */
+ * length less one, of clear or solid pixels. An edge pixel is blended where it lands; a run is
+ * taken a row's part at a time, clipped once, so clear ones cost nothing a pixel. */
 void eng_glyph(struct eng_surface *s, int x, int y, const unsigned char *m, unsigned rgb) {
     int w = m[0], h = m[1], c[4], u = 0, v = 0, k = 4;
     if (!clip(s, x, y, w, h, c)) return;
+    unsigned *line = s->px + (y + s->oy) * s->stride + x + s->ox; /* the mask's row v, at its x */
     m += 2;
     rgb |= 0xff000000;
     while (v < h && y + v < c[3]) {
-        unsigned a = *m >> k & 15, n = 1;
+        unsigned a = *m >> k & 15;
+        int n = 1;
         if ((k ^= 4) == 4) ++m;
-        if (!a || a == 15) {
-            n += *m >> k & 15;
-            if ((k ^= 4) == 4) ++m;
+        if (a && a < 15) {
+            if (y + v >= c[1] && x + u >= c[0] && x + u < c[2])
+                line[u] = blend1(line[u], rgb, a * 17 + (a >> 3));
+            if (++u == w) u = 0, ++v, line += s->stride;
+            continue;
         }
-        for (; n; --n) {
-            int i = x + u, j = y + v;
-            if (a && j >= c[1] && i >= c[0] && i < c[2]) {
-                unsigned *p = row(s, i, j);
-                *p = a == 15 ? rgb : blend1(*p, rgb, a * 17 + (a >> 3));
-            }
-            if (++u == w) u = 0, ++v;
+        n += *m >> k & 15;
+        if ((k ^= 4) == 4) ++m;
+        while (n) {
+            int span = w - u < n ? w - u : n, i0 = x + u, i1 = i0 + span;
+            i0 = i0 < c[0] ? c[0] : i0, i1 = i1 > c[2] ? c[2] : i1;
+            if (a && y + v >= c[1])
+                for (unsigned *p = line + (i0 - x), *e = line + (i1 - x); p < e; ++p) *p = rgb;
+            n -= span, u += span;
+            if (u == w) u = 0, ++v, line += s->stride;
         }
     }
 }
@@ -396,6 +403,49 @@ void eng_round(struct eng_surface *s, int x, int y, int w, int h, int r, unsigne
             if (cyr >= 0 && cxr >= 0)
                 a = cover(u * 16 + 8 - cxr * 16, v * 16 + 8 - cyr * 16, r * 16);
             if (a) *p = a == 256 ? 0xff000000 | rgb : blend1(*p, rgb, a);
+        }
+    }
+}
+
+/* A ring round cx, cy, radius r and its line w wide, all in 1/16 px, at alpha of 256: in each row
+ * being painted, the pixels within reach of the line alone, smoothed by their distance from it. */
+void eng_ring(struct eng_surface *s, int cx, int cy, int r, int w, unsigned rgb, unsigned alpha) {
+    int out = r + w / 2 + 8, in = r - w / 2 - 8, c[4];
+    if (r <= 0 || !clip(s, (cx - out) >> 4, (cy - out) >> 4, (out >> 3) + 2, (out >> 3) + 2, c)) return;
+    for (int j = c[1]; j < c[3]; ++j) {
+        int dy = j * 16 + 8 - cy, o2 = out * out - dy * dy, i2 = in * in - dy * dy;
+        if (o2 < 0) continue;
+        int xo = (int)root((unsigned)o2), xi = in > 0 && i2 > 0 ? (int)root((unsigned)i2) : 0;
+        int l1 = (cx - xi) >> 4, r0 = (cx + xi) >> 4, i = (cx - xo) >> 4, end = (cx + xo) >> 4;
+        unsigned *p = row(s, 0, j);
+        r0 = r0 <= l1 ? l1 + 1 : r0;
+        i = i < c[0] ? c[0] : i, end = end >= c[2] ? c[2] - 1 : end;
+        for (; i <= end; ++i) {
+            if (i > l1 && i < r0) i = r0 < c[2] ? r0 : c[2] - 1; /* over the hole */
+            int dx = i * 16 + 8 - cx, e = (dx * dx + dy * dy - r * r) / (2 * r);
+            int a = (w / 2 + 8 - (e < 0 ? -e : e)) * 16;
+            if (a > 0) p[i] = blend1(p[i], rgb, (unsigned)(a > 256 ? 256 : a) * alpha >> 8);
+        }
+    }
+}
+
+/* A stroke from x0, y0 to x1, y1, w wide, in 1/16 px: walked a pixel at a time along its longer
+ * axis, smoothed across it; no caps. */
+void eng_line(struct eng_surface *s, int x0, int y0, int x1, int y1, int w, unsigned rgb) {
+    int ax = x1 - x0, ay = y1 - y0, steep = (ay < 0 ? -ay : ay) > (ax < 0 ? -ax : ax), t;
+    if (steep) t = x0, x0 = y0, y0 = t, t = x1, x1 = y1, y1 = t;
+    if (x1 < x0) t = x0, x0 = x1, x1 = t, t = y0, y0 = y1, y1 = t;
+    int dx = x1 - x0, dy = y1 - y0;
+    int half = dx ? w * (int)root((unsigned)(dx * dx + dy * dy)) / dx / 2 : w / 2;
+    for (int i = x0 >> 4; i <= x1 >> 4; ++i) {
+        int c = y0 + (dx ? (i * 16 + 8 - x0) * dy / dx : 0);
+        for (int j = (c - half - 8) >> 4; j <= (c + half + 8) >> 4; ++j) {
+            int d = j * 16 + 8 - c, a = (half + 8 - (d < 0 ? -d : d)) * 16, px = steep ? j : i,
+                py = steep ? i : j;
+            if (a > 0 && px >= s->x0 && px < s->x1 && py >= s->y0 && py < s->y1) {
+                unsigned *p = row(s, px, py);
+                *p = blend1(*p, rgb, (unsigned)(a > 256 ? 256 : a));
+            }
         }
     }
 }
