@@ -9,7 +9,7 @@
     4 /* a late frame catches up this many steps; the rest of the time is dropped */
 #define ENG_TIMER_MS 4   /* the frame timer: due at every pass of the UI loop */
 #define ENG_SNAP_LO 15   /* a pass this many ms after the last is whole refreshes: one step each */
-#define ENG_RECTS 8      /* changed rects a frame; more join the last */
+#define ENG_RECTS 16     /* changed rects a frame; more join the last */
 #define ENG_ACCEL_MAX 10 /* fast's most steps a tick (offsets.inc VOL_ACCEL_MAX, the volume's) */
 #define ENG_W 375        /* the sheet's width; its height is eng_surface's h (the theme's page) */
 
@@ -56,7 +56,8 @@ struct eng_surface {
 
 enum {
     ENG_RAW = 1,  /* the wheel as travel (wheel), no ticks */
-    ENG_STILL = 2 /* turn-based: the frame timer runs only after input and while step returns 1 */
+    ENG_STILL = 2, /* turn-based: the frame timer runs only after input and while step returns 1 */
+    ENG_FULL = 4   /* the whole screen, 375 x 320, over the status row, which shows at a pause */
 };
 
 struct eng_game {
@@ -91,6 +92,8 @@ void eng_round(struct eng_surface *s, int x, int y, int w, int h, int r, unsigne
 /* an 8-bit mask in one colour (a glyph, a sprite's shape); stride is the mask's row */
 void eng_mask(struct eng_surface *s, int x, int y, int w, int h, const unsigned char *alpha,
               int stride, unsigned rgb);
+/* a mask packed by tools/game_art.py (its size, then runs of 4-bit alpha), its top left at x, y */
+void eng_glyph(struct eng_surface *s, int x, int y, const unsigned char *mask, unsigned rgb);
 /* ASCII in the theme's face at px, h rows from y: from x (0), centred on it (1) or ending at it
  * (2); returns its width */
 int eng_text(struct eng_surface *s, const char *text, int x, int y, int h, unsigned px,

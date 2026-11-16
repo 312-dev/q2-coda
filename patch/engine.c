@@ -322,6 +322,32 @@ void eng_mask(struct eng_surface *s, int x, int y, int w, int h, const unsigned 
     }
 }
 
+/* A packed mask (tools/game_art.py): its width and height, then nibbles, left to right and top to
+ * bottom across rows: 1-14 one pixel of that alpha of 15; 0 and 15 a run, the next nibble its
+ * length less one, of clear or solid pixels. */
+void eng_glyph(struct eng_surface *s, int x, int y, const unsigned char *m, unsigned rgb) {
+    int w = m[0], h = m[1], c[4], u = 0, v = 0, k = 4;
+    if (!clip(s, x, y, w, h, c)) return;
+    m += 2;
+    rgb |= 0xff000000;
+    while (v < h && y + v < c[3]) {
+        unsigned a = *m >> k & 15, n = 1;
+        if ((k ^= 4) == 4) ++m;
+        if (!a || a == 15) {
+            n += *m >> k & 15;
+            if ((k ^= 4) == 4) ++m;
+        }
+        for (; n; --n) {
+            int i = x + u, j = y + v;
+            if (a && j >= c[1] && i >= c[0] && i < c[2]) {
+                unsigned *p = row(s, i, j);
+                *p = a == 15 ? rgb : blend1(*p, rgb, a * 17 + (a >> 3));
+            }
+            if (++u == w) u = 0, ++v;
+        }
+    }
+}
+
 static unsigned root(unsigned n) {
     unsigned r = 0, bit = 1u << 30;
     while (bit > n) bit >>= 2;

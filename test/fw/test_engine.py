@@ -39,7 +39,7 @@ class GameDef(C.Structure):
 class Eng(C.Structure):
     _fields_ = [*((k, C.c_void_p) for k in 'game page sheet held left'.split()), *((k, C.c_uint) for k in 'timer at acc'.split()),
                 *((k, C.c_int) for k in 'running quit h first'.split()), *((k, C.c_uint) for k in 'keys pressed released'.split()),
-                *((k, C.c_int) for k in 'ticks fast tx ty rects'.split()), ('rect', (C.c_int * 4) * 8), ('steps', C.c_uint),
+                *((k, C.c_int) for k in 'ticks fast tx ty rects'.split()), ('rect', (C.c_int * 4) * 16), ('steps', C.c_uint),
                 ('frames', C.c_uint), ('rest', C.c_uint), ('rest_at', C.c_uint), ('owed', C.c_uint)]
 
 
@@ -210,7 +210,7 @@ def test_a_game_that_never_rests_gets_no_rested(fw):
     assert set(r.rested) == {0} and r.s.rest == 0
 
 
-def test_changed_rects_reach_the_sheet_clamped_and_past_eight_join_the_last(fw):
+def test_changed_rects_reach_the_sheet_clamped_and_past_sixteen_join_the_last(fw):
     r = Rig(fw)
     def step():
         r.e['eng_dirty'](-5, -5, 20, 20)
@@ -221,9 +221,9 @@ def test_changed_rects_reach_the_sheet_clamped_and_past_eight_join_the_last(fw):
     r.frame(16)
     assert r.rects == [(SHEET, (0, 0, 15, 15)), (SHEET, (370, 280, 5, 10))] and r.s.frames == 1 and r.s.rects == 0
     r.rects.clear()
-    r.on_step = lambda: [r.e['eng_dirty'](k * 10, k * 10, 5, 5) for k in range(10)] and None
+    r.on_step = lambda: [r.e['eng_dirty'](k * 10, k * 10, 5, 5) for k in range(18)] and None
     r.frame(16)
-    assert len(r.rects) == 8 and r.rects[7][1] == (70, 70, 25, 25) and r.rects[0][1] == (0, 0, 5, 5)
+    assert len(r.rects) == 16 and r.rects[15][1] == (150, 150, 25, 25) and r.rects[0][1] == (0, 0, 5, 5)
     r.rects.clear()
     r.on_step = lambda: (r.e['eng_dirty'](1, 1, 2, 2), r.e['eng_dirty_all']()) and None
     r.frame(16)
