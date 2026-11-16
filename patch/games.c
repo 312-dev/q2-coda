@@ -458,8 +458,17 @@ static void changed(void) {
     if (!g->save) g->save = timer_add(save_due, (void *)0, SAVE_MS);
 }
 
-/* The frame timer off and the wheel back to ticks. */
+/* The status row shown or hidden: the window manager paints it over the windows, so a full-screen
+ * game hides it, but for a pause, when its clock and battery show. */
+static void bar_shown(int on) {
+    void *bar = *(void *const *)system_bar;
+    if (bar) widget_set_visible(bar, on, 0), widget_invalidate_force(bar, 0);
+}
+
+/* The frame timer off and the wheel back to ticks; a full-screen game's pause shows the status
+ * row. */
 static void hold(int paused) {
+    if (g->full && paused != g->paused) bar_shown(paused != RUN);
     g->paused = paused;
     wheel_raw = 0;
     stop_timer(&g->frame);
@@ -540,6 +549,7 @@ int games_live(void) { return g && (g->frame || eng_live()); }
 static void run(void) {
     g->paused = RUN;
     if (g->screen >= ENGINE) { /* its own timer and wheel (engine.c) */
+        if (g->full) bar_shown(0);
         eng_run();
         return;
     }
@@ -559,32 +569,17 @@ static void engine_held(void) {
 }
 static void engine_left(void) { to(CHOOSER); }
 
-/* An ENG_FULL game (docs/games-engine.md#full-screen): the page moved over the status row, which
- * the window manager paints under it, and the sheet the whole 375 x 320; else the page's own place
- * again, under the bar. */
+/* An ENG_FULL game (docs/games-engine.md#full-screen): the status row hidden, the page moved over
+ * its place and the sheet the whole 375 x 320; else the page's own place again, under the bar. */
 static void full_screen(int on) {
     if (on == g->full) return;
+    bar_shown(!on);
     if (on)
         for (int k = 0; k < 4; ++k) g->box[k] = I(g->page, W_X + 4 * k);
     g->full = on;
     widget_move_resize(g->page, on ? 0 : g->box[0], on ? 0 : g->box[1], on ? 375 : g->box[2],
                        on ? 320 : g->box[3]);
     widget_move_resize(g->sheet, 0, 0, 375, on ? 320 : g->h);
-}
-
-/* The status row over a full-screen game at a pause, so its clock and battery show: painted after
- * the game, at the bar's own place on the screen. */
-static void bar_over(void *canvas) {
-    void *bar = *(void *const *)system_bar;
-    int x = I(canvas, CANVAS_X), y = I(canvas, CANVAS_Y), old[4], clip[4];
-    if (!g->full || !g->paused || !bar ||
-        !clip_within(canvas, old, clip, I(bar, W_X), I(bar, W_Y), I(bar, W_W), I(bar, W_H)))
-        return;
-    canvas_set_clip_rect(canvas, clip);
-    I(canvas, CANVAS_X) = I(bar, W_X), I(canvas, CANVAS_Y) = I(bar, W_Y);
-    widget_paint(bar, canvas);
-    I(canvas, CANVAS_X) = x, I(canvas, CANVAS_Y) = y;
-    canvas_set_clip_rect(canvas, old);
 }
 
 static const char *const game_names[] = { "Games", "Vortex", "Solitaire", "Snake" };
@@ -1194,8 +1189,7 @@ void games_paint(void *w, void *canvas) {
     unsigned fill = (unsigned)I(P(canvas, CANVAS_LCD), LCD_FILL_COLOR), tone = accent_tone(2);
     unsigned raw = ui_ink_raw(0);
     if (g->screen >= ENGINE)
-        ui_ink_raw(1), eng_paint(canvas), ui_ink_raw(0), paused_popup(canvas, 0),
-            bar_over(canvas); /* its colours are final */
+        ui_ink_raw(1), eng_paint(canvas), ui_ink_raw(0), paused_popup(canvas, 0); /* its colours are final */
     else if (g->screen == SOLITAIRE)
         solitaire_paint(canvas, tone);
     else if (g->screen == SNAKE)
@@ -1208,6 +1202,7 @@ void games_paint(void *w, void *canvas) {
 
 static int closed(void *ctx, void *event) {
     hold(RUN);
+    if (g->full) bar_shown(1); /* the page goes; the status row stays */
     stop_timer(&g->timer);
     flush(0);
     eng_close();
