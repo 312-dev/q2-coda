@@ -30,13 +30,14 @@ class Solver(C.Structure):
 
 class Save(C.Structure):
     _fields_ = [('magic', C.c_uint), *((k, C.c_ubyte * 81) for k in 'clue sol ent'.split()),
-                *((k, C.c_ubyte) for k in 'level done cur pad'.split()), ('note', C.c_ushort * 81), ('elapsed', C.c_uint),
+                *((k, C.c_ubyte) for k in 'level done cur slips'.split()), ('note', C.c_ushort * 81), ('elapsed', C.c_uint),
                 ('best', C.c_uint * 3), ('sum', C.c_uint)]
 
 
 class Sudoku(C.Structure):
-    _fields_ = [('v', Save), *((k, C.c_int) for k in 'h p x0 y0 mode sel ring pick rx ry hold last dirty record seq runs wait'.split()),
-                ('key', C.c_uint * 81), ('sv', Solver), ('rng', C.c_uint),
+    _fields_ = [('v', Save), *((k, C.c_int) for k in
+                                'mode sel dial pencil pick sx sy hold last dirty record held seq runs wait wash wcur wave wt'.split()),
+                ('key', C.c_uint * 81), ('side', C.c_ulonglong), ('sv', Solver), ('rng', C.c_uint),
                 *((k, C.c_int) for k in 'glevel gphase gpair gclues gtries gdeep'.split()), ('gwork', C.c_uint), ('order', C.c_ubyte * 41),
                 ('puz', C.c_ubyte * 81), ('gsol', C.c_ubyte * 81), ('cells', (C.c_ubyte * 9) * 27), ('of', (C.c_ubyte * 3) * 81)]
 
