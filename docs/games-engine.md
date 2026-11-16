@@ -40,6 +40,8 @@ After the steps, each rect the game marked (`eng_dirty`) is invalidated on the s
 
 `ringnav_sleep`'s idle sleep is off while the timer runs (`games_live`, `np_animating` in `patch/navigation.c`). A turn-based game (`ENG_STILL`) keeps the timer only after input and while its `step` returns 1; at rest there is no timer and the loop idles as on any page.
 
+**Rests.** A game at rest takes no steps, so the time that passes then is counted for it: from the frame its timer stopped to the next input, the first step of the next frame gets it as `rested` (whole steps; the part of a step left over waits for the next rest). A rest stops counting while the screen is off (`eng_screen`, called by `ringnav_sleep` each pass the backlight is off and once when it is lit again) and at a pause (`eng_hold`), and one rest counts an hour at most. Sudoku's clock is its steps and its rests.
+
 **Pausing.** The screen off or another window on top: `eng_frame` ends its timer and Games shows "Paused" (`engine_held`); Centre or Play/Pause resumes. Return opens Games' menu (Continue, Quit). Either way `eng_hold` stops the timer, gives the wheel back to ticks and calls the game's `pause`, which is where a game saves. Held Return is Home, as everywhere.
 
 **Nothing is allocated in a frame.** `eng_open` makes one `calloc` of the engine's record and the game's state (`size`), freed by `eng_close`. The payload's scratch holds one pointer (4 bytes).
@@ -54,13 +56,13 @@ All on the demo scene, build `--dev --new-player`.
 
 | What                                                                | Instructions |
 | ------------------------------------------------------------------- | ------------ |
-| A frame's step (ball, paddle, the wheel turning), the dearest of 60 | 499          |
-| That frame with its changed rects painted (2 to 5 rects)            | 61,511       |
-| The whole sheet painted (375 x 290: the start, a pause, a resume)   | 703,036      |
+| A frame's step (ball, paddle, the wheel turning), the dearest of 60 | 511          |
+| That frame with its changed rects painted (2 to 5 rects)            | 56,443       |
+| The whole sheet painted (375 x 290: the start, a pause, a resume)   | 299,089      |
 
-The suite bounds each a little above what it measured (600, 70,000 and 780,000), so a change cannot quietly make a frame dearer. The whole sheet is 6.5 instructions a pixel, nearly all of it the black fill; a frame of play repaints two to five boxes of about 15 x 15 px.
+The suite bounds each a little above what it measured (600, 65,000 and 345,000), so a change cannot quietly make a frame dearer. The whole sheet is 2.75 instructions a pixel, nearly all of it the black fill (`eng_fill` sets four pixels a turn of its loop: one a turn cost 6.5 a pixel, 703,036 for the sheet); a frame of play repaints two to five boxes of about 15 x 15 px.
 
-**In time.** [Night Shift](internals.md#night-shift)'s scan costs 9 to 20 instructions a pixel and a full screen of it takes 2 to 3 ms on a Q2, which is 1.3 to 1.9 ns an instruction; 2 ns is used here, on the safe side. The demo's dearest frame is then 0.12 ms of the 16.67 ms a refresh allows, and a whole-sheet paint 1.4 ms. For scale, a Cover Flow frame is bounded at 6.45 million payload instructions (`test/patch.py`). ponytail: instructions are not time (cache misses on a 480 KB buffer, the other core's work); the figure is an estimate until a Q2 times it, and the bounds are in instructions because those can be tested.
+**In time.** [Night Shift](internals.md#night-shift)'s scan costs 9 to 20 instructions a pixel and a full screen of it takes 2 to 3 ms on a Q2, which is 1.3 to 1.9 ns an instruction; 2 ns is used here, on the safe side. The demo's dearest frame is then 0.11 ms of the 16.67 ms a refresh allows, and a whole-sheet paint 0.6 ms. For scale, a Cover Flow frame is bounded at 6.45 million payload instructions (`test/patch.py`). ponytail: instructions are not time (cache misses on a 480 KB buffer, the other core's work); the figure is an estimate until a Q2 times it, and the bounds are in instructions because those can be tested.
 
 ### In the emulator
 
@@ -107,6 +109,7 @@ A game is one such record, listed in `eng_games[]` (`patch/engine.c`) before `en
 | `fast`                        | the same with each tick worth 1 to `ENG_ACCEL_MAX` (10) by the wheel's speed: the volume's curve ([Wheel volume](internals.md#wheel-volume)), Rockbox's `(speed / 270)^4`             |
 | `wheel`                       | with `ENG_RAW`: raw travel, 200 a turn, clockwise positive, read from the wheel's own thread (`wheel_travel`); no ticks then                                                          |
 | `tx`, `ty`                    | the finger on the sheet while `ENG_TOUCH` is held or just released                                                                                                                    |
+| `rested`                      | `ENG_STILL`: the steps of time that passed at rest, the screen lit, since the last step ([Rests](#the-frame-loop))                                                                    |
 
 Return never reaches a game. A game that sets neither flag gets ticks and runs its timer always.
 
@@ -147,7 +150,7 @@ To see it: a `--dev` build, `ENGINEDEMO=1` under `[Q2POD]` in `/mnt/data/config.
 
 ## Budgets
 
-**The payload** may hold 1,048,576 bytes of code and constants. With the engine and its demo, `patch_bytes` is 982,392 (build `--dev --new-player`), so 66,184 bytes are free. The engine is 5.9 KB of code and constants (`engine.o`), the demo 1.7 KB.
+**The payload** may hold 1,048,576 bytes of code and constants. With the engine and its demo, `patch_bytes` is 982,392 (build `--dev --new-player`), so 66,184 bytes are free. The engine is 5.9 KB of code and constants (`engine.o`), the demo 1.7 KB; with Sudoku's rests and the four-pixel fill it is 6.3 KB.
 
 | Game (see [Games](#games)) | Payload bytes | Heap (`size`) | A frame, worst (instructions) | Whole sheet |
 | -------------------------- | ------------- | ------------- | ----------------------------- | ----------- |
@@ -190,13 +193,60 @@ Every one is an original game in its genre. None reproduces an Apple iPod game's
 
 | What                                                       | Instructions (MIPS, payload) | Bound in `test/patch.py` |
 | ---------------------------------------------------------- | ---------------------------- | ------------------------ |
-| A frame's step, the dearest of a scripted second of play   | 2,093                        | 2,500                    |
-| That second's dearest frame with its changed rects painted | 116,530                      | 135,000                  |
-| The keystone taking its six neighbours, painted            | 173,215                      | 200,000                  |
-| The dearest frame of the next level's fade, painted        | 233,009                      | 270,000                  |
-| The whole sheet with a full lattice                        | 1,245,213                    | 1,450,000                |
+| A frame's step, the dearest of a scripted second of play   | 1,345                        | 1,600                    |
+| That second's dearest frame with its changed rects painted | 31,490                       | 37,000                   |
+| The keystone taking its six neighbours, painted            | 128,118                      | 150,000                  |
+| The dearest frame of the next level's fade, painted        | 150,656                      | 175,000                  |
+| The whole sheet with a full lattice                        | 807,261                      | 950,000                  |
 
 In the emulator, 10 s of play (`design/games/bricks/bricks-play.mp4`, a finger following the ball, `bricks/autopilot.py`): 58.2 flips a second, median gap 17.03 ms, longest 24.1 ms, none over 25 ms, with the host's load average near 8. Ready and the end paint nothing while nothing moves, so a capture that waits there shows a long gap between flips that is the game at rest, not a slow frame. The payload grows by 7,344 bytes over the engine's build (989,736 against 982,392), of the brief's 9 KB; the state is 208 bytes of the brief's 2 KB; no `.scratch`.
+
+### Sudoku
+
+`patch/game_sudoku.c` (`eng_sudoku`, `ENG_STILL`), Games' second engine row. Standard 9 x 9 Sudoku, every puzzle made on the Q2 with exactly one solution, at one of three levels:
+
+| Level  | Emptied while                                                          | Stops at | Its last test                         |
+| ------ | ---------------------------------------------------------------------- | -------- | ------------------------------------- |
+| Gentle | naked singles (a cell with one digit left) alone still solve it        | 36 clues | none                                  |
+| Steady | singles, naked and hidden (a digit with one place in a unit), solve it | 30 clues | naked singles alone must not solve it |
+| Sharp  | a solver that counts solutions, stopping at 2, finds exactly 1         | 24 clues | singles alone must not solve it       |
+
+**The generator** fills an empty grid by randomized backtracking (`sv_search` with a seed: the cell with fewest digits left next, its digits in a random order), shuffles the 41 symmetric pairs of cells (`i` and `80 - i`, the centre alone), and empties them in turn, putting a pair back when the level's test fails, until the level's clue count is reached or no pair is left. A puzzle that singles solve is unique (each placement is forced), so Gentle and Steady need no count; Sharp runs singles first, which leave the solutions as they were, and counts to two (`sv_search`, lowest digit first) from where they stopped. A puzzle that fails its level's last test is thrown away for a fresh grid (`S_TRIES`, `S_LATE`): after 9 grids, or once the puzzle has taken 135 slices of work, the last is kept whatever it is: 7 of the host test's 200 Sharp puzzles are kept so, unique but solvable by singles. All of it is one resumable state machine (`gen_run`) with the search's stack a fixed array in the state: a step does `S_WORK` (7,200) units of work, each about 15 and at most about 20 payload instructions on MIPS (a cell looked at is 1 and half a unit for each of its digits counted, a digit tried or taken back 6 and a random draw 40 more, a grid loaded 200, a pass of naked singles 160 and 20 a unit for hidden ones), so no frame is late, and a sliced run makes the same puzzle as an unsliced one from the same seed. Meanwhile the levels stay up with a 2 px progress rule under them (the pairs tried, of 41).
+
+**Entry.** The wheel moves the cursor through the cells in reading order (`fast`, so a quick turn crosses the grid); Previous and Next jump a box, keeping the place in the box. Centre on a cell that is not a clue opens the ring: the nine digits round the cell, its centre moved in until the whole ring is on the sheet and clear of the glass. Digits the cell's row, column and box clues already hold are drawn dim and skipped by the wheel; the ring opens on the cell's entry, else the last digit placed, else the first it can take. Centre places the picked digit and shuts the ring; Previous or Next shuts it with nothing placed; Play/Pause notes or un-notes it (the ring stays open). With the ring shut, Play/Pause clears the cell's entry, then its notes; held `S_HOLD` (45) steps it opens the levels, the puzzle kept until a new one is made. A finger on a cell moves the cursor there and opens its ring; on a digit it places it; outside the ring it shuts it. Return is the engine's pause menu.
+
+**The ring offers the clues' digits only, not the entries':** an entry is the player's, and may be wrong, so two entries may clash; that is what the red is for. A clash with a clue cannot be placed from the ring.
+
+**The board.** Each cell's look is a key (`look`: its box, its digit and the digit's kind, its notes), kept from the last paint; a step recomputes the 81 and marks each row's changed span, and the ring's disc or a ring digit when those change, so a step paints only what moved. Clues, entries, a clash, the cursor's cell, the cells holding the cursor's digit and the notes (a 3 x 3 of 2 px dots) each have their colour in one place, `sty`, with every size the drawing uses: the look is to be chosen in a mockup round, apart from the OLED theme's, and a restyle changes `sty` and the draw functions only. Nothing blinks; a frame is painted only after input or while something moves.
+
+**The clock** is the steps of play and the engine's rests between them ([Rests](#the-frame-loop)): it stops at a pause and while the screen is off. Finishing (every cell the solution's) shows the time, the level's best or "New best", and the level; three taps play; Centre goes to the levels.
+
+**Sound:** a tap for a digit placed, the alert for one that clashes, a tick for a note, three taps six steps apart for a finished puzzle.
+
+**Save:** `/mnt/data/game-sudoku`, `SDK1`, 436 bytes: the clues, the solution, the entries, the notes (9 bits a cell), the cursor, the level, the elapsed steps, whether it is finished, and each level's best. Written at a pause when anything changed since the last write, and when a puzzle is finished. On load it is checked whole before use: the solution a full grid, each clue the solution's digit, no entry on a clue, entries 0 to 9, notes 9 bits, the cursor on the grid, times under 99 hours; anything else reads as no save. The old `games.c` Sudoku's `/mnt/data/ringnav-sudoku` is not read or touched.
+
+**Frames.** A step of entry recomputes the 81 looks (about 28,000 instructions) and marks each changed row's span; the ring's backdrop is drawn a row of pixels at a time on the rows being painted (`eng_disc`, which smooths every pixel of its box, made a frame cost 634,822). Measured on build `--dev --new-player`:
+
+| What                                                                          | Instructions (MIPS, payload) | Bound in `test/patch.py` |
+| ----------------------------------------------------------------------------- | ---------------------------- | ------------------------ |
+| A generator slice, the dearest of three Sharp puzzles and a Gentle one        | 142,230                      | 150,000                  |
+| That frame with its progress rule painted                                     | 157,569                      | 175,000                  |
+| The dearest frame of a scripted second of entry, painted                      | 230,539                      | 270,000                  |
+| The dearest made on purpose: every row changing (195,849), the ring (255,131) | 293,509                      | 340,000                  |
+| The whole sheet                                                               | 418,454                      | 480,000                  |
+| Frames to make a Sharp puzzle, the most of three (22, 152, 46)                | 152                          | 180                      |
+
+**Size.** The payload grows by 10,528 bytes over the build without the old Sudoku (995,672 against 985,144; 5,936 over the Bricks build, the old one's 4,592 given back), of which `game_sudoku.o` is 10,120 and the engine's rests and four-pixel fill 380 (`engine.o` 6,264). That is over the brief's 8 KB, and this is not trimmed to fit: the generator (the search, the singles that grade the levels and the resumable steps with their work counted) is about 2.8 KB, drawing the board, the ring and the levels about 3.2 KB, entry with its touch targets and the steps about 2 KB, and the rest the save's checks, `init` and the finish (MIPS `-Oz`, measured with inlining off). The state is 1,952 bytes of the brief's 2 KB (the units' tables are built into it at `init`, not kept as constants); no `.scratch`.
+
+**Making a puzzle**, in slices of `S_WORK` (a frame each), from the host test's 200 a level (`test/fw/test_game_sudoku.py`; a slice there is the same work as on MIPS):
+
+| Level  | Frames: median | 99th | Most | Clues    |
+| ------ | -------------- | ---- | ---- | -------- |
+| Gentle | 4              | 6    | 6    | 35 to 36 |
+| Steady | 8              | 26   | 38   | 29 to 32 |
+| Sharp  | 51             | 155  | 160  | 23 to 31 |
+
+So the slowest Sharp puzzle of the 200 takes 2.7 s at 60 frames a second, within the brief's 3 s; the test bounds every one at 180 frames. In the emulator a Sharp puzzle made in 31 frames, 16.3 to 20.4 ms apart, median 17.1 ms (`design/games/sudoku/sudoku-play.mp4`, recorded in real time by `sudoku/record.py` on a build before the ring's spans, the host's load average near 6). Between inputs nothing is painted, so the clip's long gaps between flips are the game at rest.
 
 ## Libraries
 
