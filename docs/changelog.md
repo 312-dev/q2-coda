@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Card apps (OLED): an artist with no albums, such as an empty one in the Subsonic app, says **No albums** with the app's explanation under it, instead of a highlighted "No albums" row under an **Add to Sync** that had nothing to sync.
   - Now Playing and the album lists (OLED): a song with no cover shows a dark tile with a music note, the same everywhere, instead of stock's grey disc.
   - Library (OLED): **Videos** lists its videos as ordinary rows, their names at the left like every other list, not set in as album tracks.
   - Streaming (OLED): in **Configuration**, the services' switches sit under a **Show in Streaming** heading, which says what they do, and the list scrolls a whole row at a time to its end.
