@@ -87,7 +87,9 @@ def test_source_lists_every_mask_with_its_offset():
     groups, frame = inter_sets()
     f = inter()
     text = game_art.source({'hand': f, 'serif': f, 'display': f, 'type': f})
-    at = [int(v) for v in re.search(r'art_at\[A_COUNT\] = \{ ([^}]*) \}', text).group(1).split(', ')]
+    found = re.search(r'art_at\[A_COUNT\] = \{ ([^}]*) \}', text)
+    assert found
+    at = [int(v) for v in found.group(1).split(', ')]
     data = [int(v) for v in re.findall(r'\d+', text[text.index('art['):].split('= {', 1)[1])]
     assert len(at) == sum(len(g) for _, g in groups) and at[0] == 0
     first = groups[0][1][0]

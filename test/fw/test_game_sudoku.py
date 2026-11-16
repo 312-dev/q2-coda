@@ -216,7 +216,9 @@ class Art:
         text = (ROOT/'patch/game_sudoku_art.inc').read_text()
         self.id = {k: int(v) for k, v in re.findall(r'(A_\w+) = (\d+)', text)}
         self.sets = dict(re.findall(r'#define (A_\w+)_SET "([^"]*)"', text))
-        n, size = self.id['A_COUNT'], int(re.search(r'art\[(\d+)\]', text).group(1))
+        size = re.search(r'art\[(\d+)\]', text)
+        assert size
+        n, size = self.id['A_COUNT'], int(size.group(1))
         self.at = list(fw.var('game_sudoku__art_at', C.c_ushort * n))
         self.data = bytes(fw.var('game_sudoku__art', C.c_ubyte * size))
 
