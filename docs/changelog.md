@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Settings (OLED): in **About** the wheel moves through the rows, and a value too long for its row, such as **CFW. Version**, scrolls when its row is highlighted instead of staying cut off; the same goes for any setting's value that is cut off.
   - Lists (OLED): a long name scrolling on the highlighted row fades into the blue highlight at its ends on every page, where some pages faded it to black.
   - Settings: in **System Update**, **SD Card Update** has no arrow at its right, as it starts the update rather than opening a page; **Network Update** keeps its arrow.
   - Night Shift (OLED): its page shows **Off**, **On** or **Auto** beside the name instead of a switch that hid which of the three it was, the warmth stays shown as "3400 K", and while Night Shift is off the slider is grey.
