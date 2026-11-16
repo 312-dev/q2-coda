@@ -17277,6 +17277,9 @@ assert m.switch()==['networkStart'] and [c[1] for c in m.calls if c[0]=='network
 # A new link counts as a use: SMART_IDLE_MS from it, not from the wake.
 m.windows('home_page'); m.link=1; m.pass_(SW_POLL); assert not m.switch()
 m.pass_(SW_IDLE-SW_POLL); assert not m.switch(); m.pass_(SW_POLL); assert m.switch()==['networkStop'] and m.flag()==0; passed()
+# Settings > Tailscale wakes it as well (tailscale.c): its sign-in code waits for a link, as the QR page's does.
+m.windows('home_page','tailscale_page'); m.pass_(SW_POLL); assert m.switch()==['networkStart'] and m.flag()==1
+m.windows('home_page'); m.link=1; m.pass_(SW_POLL); m.pass_(SW_IDLE); assert m.switch()==['networkStop'] and m.flag()==0; passed()
 # The user's own tap after that (Quick Settings shows Wi-Fi off: the radio is): Wi-Fi on and saved as
 # stock saves it, Smart Wi-Fi's hold gone, and SMART_IDLE_MS from the tap before it acts again.
 m.link=0; m.calls=[]; assert m.call(address=syms['wifi_switch'],args=(1,0,0,0),gap=0)==0

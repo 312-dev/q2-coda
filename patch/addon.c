@@ -2598,7 +2598,7 @@ int addon_hold(void *w) {
  * read again every second. Without an address (no Wi-Fi) or a file (not running), it says so. */
 #define QR_HEX 640
 static struct {
-    void *page, *qr, *col, *msg, *addr, *pin, *note, *say, *sub;
+    void *page, *qr, *col, *msg, *addr, *pin, *pinhead, *note, *say, *sub;
     unsigned timer, leave, seen; /* seen: the state file as last read, hashed */
     const char *state;
     int size;
@@ -2637,6 +2637,7 @@ static void qr_refresh(void) {
                         strlen(addr) > 17 ? 14 : 16); /* 192.168.100.200:8080 */
     set(qp.addr, addr);
     set(qp.pin, strlen(pin) == 6 ? spaced : pin);
+    widget_set_visible(qp.pinhead, pin[0] != 0, 0); /* none: a sign-in code (tailscale.c) */
     set(qp.note, note);
     widget_invalidate_force(qp.qr, 0);
 }
@@ -2700,9 +2701,8 @@ static void qr_open(const char *state, const char *title) {
         qr_label(qp.col, x, r[2][0], short_w, r[2][1], "s_scrlabel_white20l", r[2][2], SPOT_GREY),
         "or open");
     qp.addr = qr_label(qp.col, x, r[3][0], w, r[3][1], "s_scrlabel_white20l", r[3][2], 0xffffffffu);
-    widget_set_text_utf8(
-        qr_label(qp.col, x, r[4][0], short_w, r[4][1], "s_scrlabel_white20l", r[4][2], SPOT_GREY),
-        "PIN");
+    qp.pinhead = qr_label(qp.col, x, r[4][0], short_w, r[4][1], "s_scrlabel_white20l", r[4][2], SPOT_GREY);
+    widget_set_text_utf8(qp.pinhead, "PIN");
     qp.pin =
         qr_label(qp.col, x, r[5][0], short_w, r[5][1], "s_scrlabel_white20l", r[5][2], 0xffffffffu);
     qp.note = qr_label(qp.col, 0, r[6][0], w, r[6][1], "s_scrlabel_white20l", r[6][2], SPOT_GREY);
@@ -2718,6 +2718,14 @@ static void qr_open(const char *state, const char *title) {
     qr_refresh();
     qp.timer = timer_add(qr_tick, 0, 1000);
 }
+
+/* tailscale.c's sign-in code on this page: state a file in the same form, without a pin; the page,
+ * or 0. addon_qr_page: the page while it is open, else 0. */
+void *addon_qr_show(const char *state, const char *title) {
+    qr_open(state, title);
+    return qp.page;
+}
+void *addon_qr_page(void) { return qp.page; }
 
 static void plate(void *canvas, int x, int y, int w, int h, unsigned color, unsigned radius) {
     int r[4] = { x, y, w, h };

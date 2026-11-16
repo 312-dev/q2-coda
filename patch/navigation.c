@@ -3225,6 +3225,7 @@ static const unsigned char library_order[] = {
 static const unsigned char sysset_order[] = {
     1 /* Wireless */,
     2 /* Network */,
+    17 /* Tailscale */,
     15 /* Car Remote */,
     3 /* Display */,
     10 /* Controls */,
@@ -6273,6 +6274,8 @@ int ringnav_systemset(void *win, void *ctx) {
                              "Car Remote");
         /* Storage (storage.c): the card's use and a card app's Downloads */
         widget_set_text_utf8(list_row_into(view, "playset_folderjump", storage_open, 0), "Storage");
+        /* Tailscale (tailscale.c): its page, whose switch starts tailscaled */
+        widget_set_text_utf8(list_row_into(view, "system_netservice", tailscale_open, 0), "Tailscale");
         for (unsigned i = 5; i <= 8; ++i) widget_set_visible(widget_get_child(view, i), 0, 0);
         /* Language: Q2 Pod's pages and labels are English only, so stock's other languages read
          * half-blank; hidden until they are translated (docs/internals.md, English). */
@@ -8199,10 +8202,12 @@ int ringnav_folder_click(void *ctx, void *event) {
 
 /* usbmode_page_init, as a cable to a computer opens USB mode, before stock unmounts the card for
  * USB storage: the card apps, which write to it (downloads, uploads), end first, so nothing of
- * theirs keeps it busy (they run from /tmp: addon.c), as do Download Album Lyrics' job, playlist
+ * theirs keeps it busy (they run from /tmp: addon.c), as do tailscaled (run from the card:
+ * tailscale.c), Download Album Lyrics' job, playlist
  * art's worker and the song durations' (durations.c). */
 int ringnav_usbmode(void *a, void *b, void *c, void *d) {
     addon_card_away();
+    tailscale_card_away(); /* tailscaled runs from the card */
     album_lyrics_stop();
     playlist_art_stop();
     durations_shutdown(0);
@@ -9515,6 +9520,7 @@ int ringnav_sleep(void *loop) {
     radio_poll();
     addon_poll();
     coda_rc_poll();
+    tailscale_poll();
     airplay_poll();
     playback_poll();
     resume_poll();

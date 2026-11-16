@@ -825,6 +825,9 @@ extern unsigned long ui_thread; /* playback.c: the UI thread, from its first pas
 void coda_rc_poll(void);
 int coda_rc_enabled(void);
 int carremote_open(void *ctx, void *event);
+/* tailscale.c: Settings > Tailscale and its daemon (docs/tailscale.md) */
+void tailscale_poll(void), tailscale_card_away(void);
+int tailscale_enabled(void), tailscale_open(void *ctx, void *event);
 /* storage.c: Settings > Storage and its Downloads (docs/internals.md#storage) */
 int storage_open(void *ctx, void *event), storage_hold(void *top);
 void storage_paint(void *w, void *canvas);

@@ -40,6 +40,7 @@
 { "battery_page", CTX_DYNAMIC, 0 },    /* runtime window (patch/battery.c) */
 { "carremote_page", CTX_DYNAMIC, 0 },  /* runtime window (patch/coda_rc_shim.c) */
 { "carpair_page", CTX_DYNAMIC, 0 },    /* runtime window (patch/coda_rc_shim.c) */
+{ "tailscale_page", CTX_DYNAMIC, 0 },  /* runtime window (patch/tailscale.c) */
 { "storage_page", CTX_DYNAMIC, 0 },    /* runtime window (patch/storage.c) */
 { "downloads_page", CTX_DYNAMIC, 0 },  /* runtime window (patch/storage.c) */
 { "album_page", CTX_LOCAL, 0 },

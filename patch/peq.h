@@ -457,6 +457,7 @@ const char *addon_name(int a), *addon_id(int a), *addon_icon(int a);
 int card_path(const char *path); /* on the card, no ".." segment: what an app or server may name */
 int addon_is_icon(const char *name); /* a card app's Streaming icon, by its file:// name */
 void addon_poll(void), addon_stop(void), addon_paint(void *w, void *canvas), addon_card_away(void);
+void *addon_qr_show(const char *state, const char *title), *addon_qr_page(void); /* tailscale.c */
 void addon_forget(const char *dir), addon_quit(const char *dir);
 /* addon.c: a catalogue app started for a catplay (0 running, 1 started, -1 can't), and whether a
  * started one reads it yet */
