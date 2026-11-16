@@ -830,6 +830,19 @@ def test_network_update_checks_downloads_and_hands_the_tar_to_stocks_tf_update(w
     assert len(w.calls('reset_poweroptions_timer')) == len(held) and not w.ui.timers
 
 
+@pytest.mark.parametrize('there', [False, True])
+def test_sd_card_update_with_no_file_says_so_instead_of_asking(w, there):
+    """SD Card Update (audit2 J2) checks the card first: no update.tar is a toast on the page, and stock's update
+    (its battery check and Install confirm) runs only for a file it can install."""
+    if there:
+        w.card.put(TAR, UPDATE_TAR, count=False)
+    page = SystemUpdate(w)
+    assert w.ui.get(page.buttons[0]).name == '3'  # stock's click (an atoi of it) passes it by
+    w.ui.click(page.buttons[0])
+    assert len(w.calls('fwupdate_tf')) == there
+    assert w.ui.toasts == ([] if there else ['No update file on the SD card'])
+
+
 @pytest.mark.parametrize('tag', [TAG, '0.9.9'])
 def test_network_update_on_the_latest_release_or_an_older_one_writes_nothing(w, tag):
     w.ui.wifi = 3

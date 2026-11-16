@@ -558,13 +558,31 @@ static int label_gone(void *ctx, void *event) {
     return 0;
 }
 
+/* SD Card Update looks for the card's update.tar first: with none there it says so on the page
+ * (docs/oled-design.md#dialogs-and-toasts), and stock's update, its battery check and its
+ * confirm, runs only for a file it can install. */
+static int card_click(void *ctx, void *event) {
+    if (access(NU_FILE, 0)) /* F_OK */
+        toast("No update file on the SD card");
+    else
+        fwupdate_tf();
+    return 0;
+}
+
 /* systemset_fwupdate_page_init: stock's two rows (0x4c8660), each button named by its index, which
- * stock's click (0x4c84cc) reads with atoi: 0 TF card update, 1 Shanling's server. Renamed "2", the
- * second does nothing in stock's click and ours runs. */
+ * stock's click (0x4c84cc) reads with atoi: 0 TF card update, 1 Shanling's server. Renamed "3" and
+ * "2", neither does anything in stock's click, and ours run: card_click and online_click. */
 int ringnav_fwupdate(void *win, void *ctx) {
     int result = stock_fwupdate_trampoline(win, ctx);
     void *view = win ? widget_lookup(win, "scroll_view_fwupdate", 1) : (void *)0;
+    void *card = view && widget_count_children(view) == 2
+                     ? widget_get_child(widget_get_child(view, 0), 0)
+                     : 0;
     void *button = view && widget_count_children(view) == 2 ? widget_get_child(widget_get_child(view, 1), 0) : 0;
+    if (card) {
+        widget_set_name(card, "3");
+        widget_on(card, EVT_CLICK, card_click, 0);
+    }
     if (button) {
         widget_set_name(button, "2");
         widget_on(button, EVT_CLICK, online_click, 0);

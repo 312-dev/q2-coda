@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Settings: **SD Card Update** with no `update.tar` on the card says "No update file on the SD card" instead of asking to update; with one there, the question reads "Install the update?" over **Cancel** and **Install**.
   - Settings (OLED): **Reset Settings Only** asks "Reset settings?" (the question no longer runs off the top line) and says under its answers that your music, playlists and ratings are kept.
   - SyncLink, Shanling's phone remote, is gone from Settings and stays off.
   - Settings: this update starts every Q2 on q2-coda's own default settings, whatever it ran before (stock firmware or an earlier q2-coda), so no stock setting such as Enlarged Album Art stays on. Saved Wi-Fi networks, Bluetooth pairings, your library and ratings are kept. Later updates keep your settings.

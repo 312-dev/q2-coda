@@ -116,6 +116,7 @@ static const struct {
     { "Delete Song?", "Delete this song?", "Delete", 0 },
     { "Delete File?", "Delete this file?", "Delete", 0 },
     { "Scan music?", "Scan music?", "Scan", 0 },
+    { "Confirm Update?", "Install the update?", "Install", 0 }, /* SD Card Update (netupdate.c) */
 };
 static const char *const verbs[] = {
     "Delete", "Import", "Export", "Quit", "Disconnect", "Reconnect"
