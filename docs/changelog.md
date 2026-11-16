@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Library (OLED): **Videos** lists its videos as ordinary rows, their names at the left like every other list, not set in as album tracks.
   - Streaming (OLED): in **Configuration**, the services' switches sit under a **Show in Streaming** heading, which says what they do, and the list scrolls a whole row at a time to its end.
   - Streaming (OLED): **Tidal Downloads** with none says **No downloads** and that songs you play from TIDAL are kept there.
   - Library (OLED): **Long Songs** with none says **No long songs** and, under it, that songs over 10 min show up there.
