@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Settings: in **System Update**, **SD Card Update** has no arrow at its right, as it starts the update rather than opening a page; **Network Update** keeps its arrow.
   - Night Shift (OLED): its page shows **Off**, **On** or **Auto** beside the name instead of a switch that hid which of the three it was, the warmth stays shown as "3400 K", and while Night Shift is off the slider is grey.
   - Settings: **Appearance**, **Cover Flow** and **Controls** open on their first row; they opened on whichever row matched the one you had left Display on.
   - App Store (OLED): offline, with no apps listed, **Check for Updates** is an ordinary one-line row instead of a tall one.
