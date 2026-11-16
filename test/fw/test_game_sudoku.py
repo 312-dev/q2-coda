@@ -523,13 +523,6 @@ def test_a_cursor_move_repaints_only_the_rows_it_changed(fw):
     assert g.frame()
     g.frame()
     assert g.frame() == []  # at rest, nothing
-    s.v.cur = 41  # more than three rows hold the old digit or the new: one rect, their span
-    g.step()
-    g.page.now += 16
-    g.e['frame'](None)
-    g.key(PREV)
-    rects = g.frame()
-    assert len(rects) == 1 and rects[0][3] >= 4 * s.p + 1, rects
     s.v.ent[:] = [0] * 81
     s.v.clue[:] = half(SOLVED, set(range(81)) - {0, 1, 2, 9})
     s.v.cur = 0

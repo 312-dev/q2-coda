@@ -15646,7 +15646,7 @@ m=BooksMachine({},{})
 sheet,chooser=games_open(); G=m.get(payload_syms['g']); rows=m.nodes[m.find('scroll_view',chooser)]['children']
 eframes=lambda: [t for t in m.timers.values() if t[1]==payload_syms['eng_frame']]
 SD_CLUE,SD_SOL,SD_ENT,SD_CUR,SD_MODE,SD_SEL,SD_RING,SD_PICK=4,85,166,249,452,456,460,464  # struct sudoku (and its save)
-SD_SLICE_BOUND,SD_FRAME_BOUND,SD_PLAY_BOUND,SD_WORST_BOUND,SD_WHOLE_BOUND,SD_FRAMES_BOUND=150_000,600_000,600_000,600_000,2_000_000,180
+SD_SLICE_BOUND,SD_FRAME_BOUND,SD_PLAY_BOUND,SD_WORST_BOUND,SD_WHOLE_BOUND,SD_FRAMES_BOUND=150_000,175_000,430_000,440_000,480_000,180  # measured: 142,230, 157,569, 372,006, 379,501 and 418,454; 152 frames at most
 pick(4); EN=m.get(payload_syms['en']); SD=EN+O_ENG_STATE
 assert word(G_SCREEN)==5 and EN and m.get(payload_syms['wheel_raw'])==0 and m.get(SD+SD_MODE)==0  # the levels, ticks
 FB=0x30000000; m.u.mem_map(FB,0x80000); m.word(m.canvas+O['CANVAS_LCD'],m.lcd)
@@ -15687,7 +15687,7 @@ assert m.get(SD+SD_MODE)==2
 ent=bytes(0 if clue[i] else sol[i] for i in range(81)); hole=next(i for i in range(81) if not clue[i])
 m.u.mem_write(SD+SD_ENT,ent[:hole]+b'\0'+ent[hole+1:]); cur=next(i for i in range(80) if i!=hole and i+1!=hole); m.byte(SD+SD_CUR,cur)
 spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); rects,cost=sframe(); rows=worst=eplay(rects,cost)
-assert m.get(SD+SD_CUR)&0xff==cur and len(rects)==1 and rects[0][3]>4*30,rects  # every row changed: one rect (refresh)
+assert m.get(SD+SD_CUR)&0xff==cur and len(rects)==8,rects  # every row changed: a rect each, the last two joined (ENG_RECTS)
 m.byte(SD+SD_CUR,hole); spress(O['KEY_PREV']); sframe(); spress(O['KEY_NEXT']); sframe(); spress(O['KEY_CENTER']); rects,cost=sframe()
 assert m.get(SD+SD_RING); ring=eplay(rects,cost); worst=max(worst,ring)
 for _ in range(9):

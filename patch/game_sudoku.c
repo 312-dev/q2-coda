@@ -20,7 +20,6 @@
                     */
 #define S_HOLD 45  /* steps Play is held on the board to open the levels */
 #define S_SEQ 6    /* steps between the sounds of a run */
-#define S_ROWS 3   /* changed rows marked apart; more, as one rect (refresh) */
 #define S_TIME_MAX (99u * 3600 * ENG_HZ) /* elapsed and bests stop at 99 hours */
 
 /* The look, all of it here and in the draw functions below, so a restyle changes nothing else:
@@ -297,26 +296,16 @@ static unsigned look(const struct sudoku *s, int i) {
     return (unsigned)(bg | kind << 2 | d << 4 | (d ? 0 : s->v.note[i] << 8));
 }
 
-/* Each cell's look again; with mark, the changed cells marked: a row's as one rect, or past
- * S_ROWS rows their span as one, since each rect costs its own pass of the page's paint (about
- * 25,000 MIPS instructions, test/patch.py) over and above its pixels. */
+/* Each cell's look again; with mark, a row's changed cells marked as one rect. */
 static void refresh(struct sudoku *s, int mark) {
-    int span[9][2], n = 0, lo = 9, hi = -1, top = 9, end = -1;
     for (int r = 0; r < 9; ++r) {
-        int a = 9, b = -1;
+        int lo = 9, hi = -1;
         for (int c = 0; c < 9; ++c) {
             unsigned k = look(s, r * 9 + c);
-            if (k != s->key[r * 9 + c]) s->key[r * 9 + c] = k, a = a < c ? a : c, b = c;
+            if (k != s->key[r * 9 + c]) s->key[r * 9 + c] = k, lo = lo < c ? lo : c, hi = c;
         }
-        if (b < 0) continue;
-        span[n][0] = r * 16 + a, span[n++][1] = b; /* the row and its first cell, its last */
-        lo = lo < a ? lo : a, hi = hi > b ? hi : b, top = top < r ? top : r, end = r;
-    }
-    for (int k = 0; mark && k < n; ++k) {
-        int r = span[k][0] >> 4, a = span[k][0] & 15, b = span[k][1];
-        if (n > S_ROWS) r = top, a = lo, b = hi, k = n; /* one rect for them all */
-        eng_dirty(s->x0 + a * s->p, s->y0 + r * s->p, (b - a + 1) * s->p + 1,
-                  ((n > S_ROWS ? end : r) - r + 1) * s->p + 1);
+        if (hi >= 0 && mark)
+            eng_dirty(s->x0 + lo * s->p, s->y0 + r * s->p, (hi - lo + 1) * s->p + 1, s->p + 1);
     }
 }
 
