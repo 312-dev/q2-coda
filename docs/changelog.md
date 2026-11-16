@@ -1,6 +1,8 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Playlists (OLED): **New Playlist** and **Rename** use the letter strip instead of the phone keyboard: turn the wheel to a letter and press Center to type it, and the name shows large in the middle of the screen. Press Next at the end of the name to create or save it; Previous and Next move through the name otherwise, and Return erases.
+  - Search (OLED): before you type, the empty space above the strip says **Search your music** (artists, albums and songs).
   - Search: the letters at each end of the strip fade into the strip's own grey; the fade was a slightly warmer grey, which showed as a tinted band at each end.
   - Settings (OLED): in **About** the wheel moves through the rows, and a value too long for its row, such as **CFW. Version**, scrolls when its row is highlighted instead of staying cut off; the same goes for any setting's value that is cut off.
   - Lists (OLED): a long name scrolling on the highlighted row fades into the blue highlight at its ends on every page, where some pages faded it to black.
