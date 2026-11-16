@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Text entry (OLED): the Wi-Fi password, an EQ preset's name, a Bluetooth device's name and every other text box use the letter strip instead of the phone keyboard. The chip at the strip's left says which characters it shows (abc, ABC, 123 or #+=); press Play/Pause for the next. A password shows as dots, the letter you just typed for a moment, and all of it while you hold Play/Pause. Press Next at the end to join or save; hold Return to leave.
   - Card apps (OLED): an artist with no albums, such as an empty one in the Subsonic app, says **No albums** with the app's explanation under it, instead of a highlighted "No albums" row under an **Add to Sync** that had nothing to sync.
   - Now Playing and the album lists (OLED): a song with no cover shows a dark tile with a music note, the same everywhere, instead of stock's grey disc.
   - Library (OLED): **Videos** lists its videos as ordinary rows, their names at the left like every other list, not set in as album tracks.
