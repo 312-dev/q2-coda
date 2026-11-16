@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - App Store (OLED): offline, with no apps listed, **Check for Updates** is an ordinary one-line row instead of a tall one.
   - Settings: **SD Card Update** with no `update.tar` on the card says "No update file on the SD card" instead of asking to update; with one there, the question reads "Install the update?" over **Cancel** and **Install**.
   - Settings (OLED): **Reset Settings Only** asks "Reset settings?" (the question no longer runs off the top line) and says under its answers that your music, playlists and ratings are kept.
   - SyncLink, Shanling's phone remote, is gone from Settings and stays off.
