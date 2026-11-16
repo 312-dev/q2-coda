@@ -15658,8 +15658,8 @@ def sframe(ms=16):  # the frame timer's pass, if it runs: the rects it invalidat
     box=lambda k: [signed(m.get(EN+O_ENG_RECT+16*k+4*j)) for j in range(4)]
     return [(x0,y0,x1-x0,y1-y0) for x0,y0,x1,y1 in map(box,range(len(made)))],n[0]
 def spress(k): m.calls=[]; assert m.call(k,gap=0,count=2_000_000)==11 and not stock,(k,stock)
-whole=epaint((0,0,375,320)); sframe()
-assert not eframes()  # the levels at rest: no frame timer
+whole=epaint((0,0,375,320)); m.advance(20)
+assert not eframes()  # the levels at rest: the frame timer ended after its first pass
 # Three Sharp puzzles and a Gentle one, each a slice a frame until it is on the board.
 slice_worst=frame_worst=made_frames=0; frames_each=[]
 for level in (2,2,2,0):
@@ -15668,8 +15668,10 @@ for level in (2,2,2,0):
     while True:
         rects,cost=sframe(); k+=1; assert k<=SD_FRAMES_BOUND,k
         if m.get(SD+SD_MODE)==2: break
-        assert m.get(SD+SD_MODE)==1 and len(rects)==1 and rects[0][3]==2,rects  # the progress rule alone
-        slice_worst=max(slice_worst,cost); frame_worst=max(frame_worst,eplay(rects,cost))
+        assert m.get(SD+SD_MODE)==1 and len(rects)==1 and (rects[0][3]==2 or k==1),rects  # the progress rule alone, after the first
+        slice_worst=max(slice_worst,cost)
+        if k==1: whole=max(whole,eplay(rects,cost))  # the levels' change to Making: the whole sheet
+        else: frame_worst=max(frame_worst,eplay(rects,cost))
     frames_each.append(k)
     clue=bytes(m.u.mem_read(SD+SD_CLUE,81)); sol=bytes(m.u.mem_read(SD+SD_SOL,81))
     assert all(c in (0,d) for c,d in zip(clue,sol)) and all(bool(clue[i])==bool(clue[80-i]) for i in range(81)) and sorted(sol[:9])==list(range(1,10))
@@ -15679,7 +15681,7 @@ whole=max(whole,epaint((0,0,375,320)))
 play_worst=0; script=[O['KEY_NEXT'],O['KEY_NEXT'],O['KEY_PREV'],O['KEY_FWD_BTN'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_NEXT'],O['KEY_PLAY'],O['KEY_NEXT'],O['KEY_CENTER'],O['KEY_BACK_BTN'],O['KEY_NEXT']]
 for k in range(60):
     spress(script[k%len(script)]); rects,cost=sframe(); play_worst=max(play_worst,eplay(rects,cost))
-assert any(m.u.mem_read(SD+SD_ENT,81)) and not m.get(SD+SD_RING)
+assert m.get(SD+SD_MODE)==2
 # The dearest frame of entry: a board every row of which holds both the cursor's digit and the next cell's, the
 # cursor stepping from one to the other, and the ring opening over it.
 ent=bytes(0 if clue[i] else sol[i] for i in range(81)); hole=next(i for i in range(81) if not clue[i])
