@@ -318,11 +318,7 @@ static void state_restore(void) {
         *colon = 0;
         if (first) { /* the first page is open already: the same one, or the route is another start's */
             if (strcmp(seg, opt.page)) break;
-        } else if (!strcmp(seg, "now"))
-            ui_push(&page_now, 0);
-        else if (!strcmp(seg, "lyrics"))
-            ui_push_still(&page_lyrics, 0);
-        else if (!settings_route(seg) && !library_route(seg))
+        } else if (!ui_open_route(seg)) /* a page named in pages.c's list as reopened by a route */
             break;
         ui_select_top(atoi(colon + 1));
     }

@@ -711,5 +711,19 @@ void settings_push(void);         /* Settings, its list (page_settings.c) */
 extern const ui_page page_depth; /* the panel's colour depth test card */
 void gallery_push(void);         /* every kind of row, as a list to try them on */
 extern const ui_page page_card;  /* a card of layers the wheel pushes */
+void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
+void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
+int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+
+/* ---- pages.c: every page by name ---- */
+typedef struct {
+    const char *name;              /* its name in a route (ui_route), or a sample of one ("playlist.0"), or a label */
+    int (*open)(const char *name); /* pushes it: 1, or 0 when it cannot be opened now */
+    int route;                     /* a route's segment of this name reopens it (main.c state_restore) */
+    const char *under;             /* the page it is opened over, when not on its own: lyrics over Now Playing */
+} ui_named;
+extern const ui_named ui_pages[];
+extern const unsigned ui_pages_n;
+int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

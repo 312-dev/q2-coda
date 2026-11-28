@@ -4,7 +4,8 @@
     python3 test/ui.py
 
 1. The toolkit's own checks (ui/test_engine.c): springs, smoothed edges, sub-pixel glyphs, dithered ramps, the turn
-   to a 6-bit panel, and the rule that a draw changes no state.
+   to a 6-bit panel, and the rule that a draw changes no state and opens no file, held over every page ui/pages.c
+   lists, a list that must hold every page named in ui/*.c.
 2. Scripts (q2ui --script): input on the program's own clock, a frame every 1/60 s whatever this machine's speed, with
    the list's motion traced a line a frame and the canvas saved where the script says. They hold the motion the owner
    asked for: a tick is one row and the list glides there, a tick mid-glide carries on from where the list is, the
@@ -4127,6 +4128,23 @@ def living(binary, work):
     return good
 
 
+def pages_listed(engine):
+    """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
+    walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
+    listed = {n.split('.')[0] for n in subprocess.run([str(engine), '--pages'], capture_output=True, text=True,
+                                                     timeout=10).stdout.split()}
+    named = set()
+    for c in sorted((ROOT/'ui').glob('*.c')):
+        text = c.read_text()
+        named |= set(re.findall(r'\.name = "([a-z]+)"', text))  # a source's .name, or a copied page's
+        named |= set(re.findall(r'const ui_page \w+ = \{ "([a-z]+)"', text))  # a ui_page's name, positionally
+    unlisted = sorted(named - listed - {'list', 'over', 'bad', 'good'})  # the generic list page; test_engine's own
+    ok = bool(listed) and not unlisted
+    print(f'{"ok  " if ok else "FAIL"} every page named in ui/*.c is in ui/pages.c\'s list' +
+          ('' if ok else f': {unlisted or "the list came back empty"}'))
+    return ok
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -4144,7 +4162,8 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
             d = folder(work, 1)
-            good &= subprocess.run([str(engine), d/'fb', d/'fonts'], timeout=60).returncode == 0
+            good &= subprocess.run([str(engine), d/'fb', d/'fonts', d/'library.db'], timeout=60).returncode == 0
+            good &= pages_listed(engine)
         if not only or 'scripts' in only:
             good &= scripts(binary, work)
         if not only or 'pages' in only:

@@ -33,7 +33,7 @@ static void chosen(void *ctx, int i) {
     else
         ui_demo_page(rows[i].demo);
 }
-/* A page of Settings' by its name in a route (main.c state_restore): opened, 1; 0 a name not
+/* A page of Settings' by its name in a route (pages.c ui_open_route, main.c state_restore): opened, 1; 0 a name not
  * Settings'. About is General's. */
 int settings_route(const char *name) {
     static const struct {

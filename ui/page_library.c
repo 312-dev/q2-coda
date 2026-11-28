@@ -211,6 +211,9 @@ static void lib_edited(void) {
 /* Centre held: Edit Library, on the rows q2ui has */
 static void l_held(void *ctx, int i) {
     (void)ctx, (void)i;
+    library_edit_push();
+}
+void library_edit_push(void) {
     for (int k = 0; k < LIB_ROWS; ++k) lib_edit[k] = (edit_row){ lib_rows[k].letter, lib_rows[k].title, EDIT_SHOWN };
     edit_push(lr_default, library_order_file, lib_edit, LIB_ROWS, lib_edited);
 }

@@ -123,6 +123,9 @@ static void h_edited(void) {
 /* Centre held: Edit Home, on Home's rows but Old Menus, which is in no order */
 static void h_held(void *ctx, int i) {
     (void)ctx, (void)i;
+    home_edit_push();
+}
+void home_edit_push(void) {
     static edit_row edit[ROWS - 1];
     for (int k = 0; k < ROWS - 1; ++k) edit[k] = (edit_row){ rows[k].letter, rows[k].title, rows[k].letter == 'S' ? EDIT_LOCKED : EDIT_SHOWN };
     edit_push(lr_home, home_order_file, edit, ROWS - 1, h_edited);
