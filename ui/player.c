@@ -39,6 +39,15 @@ int player_set(const char *name, int value) {
     return write(player_ctl, line, (size_t)n) == n ? 0 : -1;
 }
 
+/* A setting whose value is a word, down the same pipe, one write, whole: Folder Root's "set folderroot NAME", or bare
+ * "set folderroot" for the card (VampOS's docs/gate.md, The pipe). A line past the pipe's 80 bytes is not sent. */
+int player_set_word(const char *name, const char *word) {
+    char line[80]; /* patch/q2ui_gate.c Q2UI_CTL_LINE */
+    int n = snprintf(line, sizeof line, *word ? "set %s %s\n" : "set %s\n", name, word);
+    if (player_ctl < 0 || n <= 0 || n >= (int)sizeof line) return -1;
+    return write(player_ctl, line, (size_t)n) == n ? 0 : -1;
+}
+
 /* demo's own click for the wheel and keys q2ui reads (patch/q2ui_gate.c ctl): Key Tone and where the click
  * sounds stay demo's rule. The pipe never waits (O_NONBLOCK): a click it has no room for is dropped. */
 void player_click(int button) {

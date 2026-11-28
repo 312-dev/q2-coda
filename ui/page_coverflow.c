@@ -22,6 +22,9 @@
  * ui/art.c's (art_texture), read off the loop by its worker; a cover not read yet is the placeholder until art_seq
  * moves.
  *
+ * coverflow_push_albums opens the shelf on a list of albums alone, in its order (the Ratings menu's Albums,
+ * page_ratings.c); a shelf place is then that list's, and an album the Library's group it names.
+ *
  * Under the covers the caption names the album nearest the middle over its artist (patch/coverflow.c titles), each
  * line centred, or the house marquee when wider than its box; a new name marks only as wide as the old and new ink. */
 #include <math.h>
@@ -557,7 +560,11 @@ static struct cf {
     int band0, band1; /* the frame rows the last render drew that can differ from the ground */
 } cf;
 
-static int wrap(long a) { return cf.n ? (int)(((a % cf.n) + cf.n) % cf.n) : 0; }
+#define CF_SCOPE_MAX 20000 /* the albums coverflow_push_albums keeps */
+static int cf_scope[CF_SCOPE_MAX], cf_scope_n = -1; /* coverflow_push_albums': the albums shown, in order; -1 the library's */
+static int wrap_at(long a) { return cf.n ? (int)(((a % cf.n) + cf.n) % cf.n) : 0; }
+/* the album (a LIB_ALBUM group) at shelf place a, wrapped */
+static int wrap(long a) { return cf_scope_n >= 0 ? cf_scope[wrap_at(a)] : wrap_at(a); }
 static long whole(double a) { return (long)floor(a + 0.5); }
 static long centre(void) { return (long)floor(cf.pos + 0.5); }
 
@@ -834,18 +841,19 @@ static void *open(void *arg) {
     memset(&tc, 0, sizeof tc);
     cf_restyle();
     cf_corners();
-    cf.n = lib_groups(LIB_ALBUM);
+    cf.n = cf_scope_n >= 0 ? cf_scope_n : lib_groups(LIB_ALBUM);
     cf.frame = calloc((size_t)CF_VIEW_W * (size_t)cfs.view_h, 4);
     cf.f.d = cf.frame, cf.f.pitch = CF_VIEW_W;
     cf.at = ui_time(), cf.open = 1, cf.drawn_valid = 0;
     cap.g = -1;
-    if (cf.n) ring_ask(0), cap_name(0);
+    if (cf.n) ring_ask(0), cap_name(wrap(0));
     return &cf;
 }
 static void close(void *st) {
     (void)st;
     free(cf.frame);
     cf.frame = 0, cf.open = 0;
+    cf_scope_n = -1; /* the next open is the library's again */
 }
 
 static void event(void *st, const input_t *e) {
@@ -945,7 +953,7 @@ static void draw(void *st, rect_t r) {
 static int where(void *st, char *name, size_t room) {
     (void)st;
     snprintf(name, room, "coverflow");
-    return cf.n ? wrap(whole(cf.goal)) : -1;
+    return cf.n ? wrap_at(whole(cf.goal)) : -1;
 }
 static void select_album(void *st, int sel) {
     (void)st;
@@ -955,10 +963,15 @@ static void select_album(void *st, int sel) {
 static int trace(void *st, char *out, size_t room) {
     (void)st;
     return snprintf(out, room, "sel=%d pos=%.4f goal=%.4f vel=%.3f albums=%d covers=%d band0=%d band1=%d named=%d thumb=%d dir=%d arch=%.3f touch=%d",
-                    cf.n ? wrap(centre()) : -1, cf.pos, cf.goal, cf.vel, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1,
+                    cf.n ? wrap_at(centre()) : -1, cf.pos, cf.goal, cf.vel, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1,
                     cap.g, th.on, th.dir, th.arch, tc.down);
 }
 
 const ui_page page_coverflow = { .name = "coverflow", .open = open, .event = event, .step = step, .draw = draw,
                                  .close = close, .where = where, .select = select_album, .trace = trace };
 void coverflow_push(void) { ui_push(&page_coverflow, 0); }
+void coverflow_push_albums(const int *groups, int n) {
+    cf_scope_n = n < 0 ? 0 : n > CF_SCOPE_MAX ? CF_SCOPE_MAX : n;
+    memcpy(cf_scope, groups, (size_t)cf_scope_n * sizeof *cf_scope);
+    ui_push(&page_coverflow, 0);
+}

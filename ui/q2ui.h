@@ -465,6 +465,8 @@ typedef struct {
     const char *lead;      /* small text in the leading column (a track number) */
     const image_t *icon;   /* a 20 px glyph leading the row, inked as the text */
     const image_t *art;    /* leading art of a two-line row */
+    int stars;             /* a two-line row's rating: five RATE_PX glyphs leading its second line, filled to this
+                            * many (oled_rate_on, the rest oled_rate_off), inked as the title; 0 none (list.c) */
     unsigned flags;
     float level;           /* ROW_SLIDER: its fill, 0 to 1 */
     /* 20 px glyphs at the right column, from it leftwards (a network's signal, then its lock), by the
@@ -508,6 +510,7 @@ extern const char *config_file;
 extern const char *library_order_file; /* demo's Edit Library order (ui/page_library.c) */
 extern int config_light_forced, config_motion_forced; /* --light, --reduce-motion */
 int config_int(const char *section, const char *key, int def);
+int config_text(const char *section, const char *key, char *out, size_t room); /* its text, trimmed; 1 there */
 void config_open(void);      /* read it, and again whenever it is written */
 void config_read(void);
 void config_light_now(void); /* Light Mode's Auto at this hour */
@@ -740,6 +743,7 @@ void lib_ask_wait(unsigned ms);                           /* a script's wait for
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
 int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
 void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
+void ratings_push(void);    /* the Library's Ratings on Vamp OS (page_ratings.c) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
@@ -754,6 +758,7 @@ int player_send(const char *verb);                           /* toggle, next, pr
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
+int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
@@ -910,9 +915,11 @@ int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
+void coverflow_push_albums(const int *groups, int n); /* the shelf of those albums alone, in that order (Ratings' Albums) */
 /* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
 enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
 void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+void folders_home_push(void); /* Home's Folders: at Folder Root (Q2LIB/1's media kind=root) over the card's root, else the card's root */
 /* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
 void years_push(void);
 

@@ -1,6 +1,9 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Library > Ratings is the new UI's own: Top Rated, Loved, Albums, All Rated and Disliked, as on today's Vamp. Each song shows its stars and artist; press Center to play the list from it. Albums shows your rated albums in Cover Flow, most hearts first. A server song that can't play right now is dimmed and says "Not available offline".
+  - New UI (preview): on VampOS, Folders on Home opens in your Folder Root folder when one is set, as on today's Vamp; Return climbs from it to the card. Settings > Playback > Library > Folders > Folder Root picks it: press Center to step through the card's top folders and back to Card.
+  - New UI (preview): on VampOS, a decade's Play All and Shuffle in Library > Years play the decade's songs as today's Vamp queues them, album by album in the page's order, server songs included; a server song that can't play right now is left out.
   - New UI (preview): on VampOS, Library > Most Played is the new UI's own: your 100 most played songs, most plays first, each with its artist and play count, as the old page shows them. A server song that can't play right now is dimmed and says "Not available offline"; with nothing played yet it says No Plays Yet.
   - New UI (preview): on VampOS, Settings > Controls is the new UI's own, with the old page's rows in its order: Wheel Sensitivity (10% to 200%, which the wheel and Cover Flow now follow in the new UI on both systems), Clicker, Buttons Lock and Wake. Hold Return is not on VampOS: holding Return there opens Control Center.
   - New UI (preview): three settings for trying how lists feel under a finger, unchanged unless set: how far a finger moves before the rows follow (`--touch-slop`), the rows catching up to sit under the finger (`--touch-catchup on`), and how far they stretch past the end (`--edge-give`).

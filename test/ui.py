@@ -735,7 +735,7 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page'}  # their Vamp OS runs are their groups'
+    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page'}  # their Vamp OS runs are their groups'
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -5380,7 +5380,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -6599,7 +6599,7 @@ def np_more(binary, work):
 # Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
-           'like album click eq queue mode speed retry ab plays rated')
+           'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear')
 
 
 def np_now(**over):
@@ -7045,8 +7045,10 @@ def folders_vamp(binary, work):
     as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
     playlists after the folder glyph with a chevron, songs by title with their track number's column and length
     (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
-    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. A long folder is read 200 rows at a
-    time; an empty folder is No Folders, a card with no root No SD Card, a refused path a toast."""
+    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
+    kind=root, docs/internals.md#folder-root) it opens in that folder, Return climbing to the card's root; without one,
+    or with media failing or the folder gone, at the card's root. A long folder is read 200 rows at a time; an empty
+    folder is No Folders, a card with no root No SD Card, a refused path a toast."""
     good = True
     page = vamp_page('library')
     if page:
@@ -7103,6 +7105,29 @@ def folders_vamp(binary, work):
     out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest', 'key return', 'rest'])
     good &= check('Return climbs to the folder above, and from the root leaves for Home', back == root
                   and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    root_at = dict(lib, media=['media kind=podcasts path=/mnt/mmc/Beta', 'media kind=root path=/mnt/mmc/Alpha%20Band', 'ok'])
+    if page:
+        good &= check("The media stand-in's Folder Root line is library.md's shape (media kind=root path=P)",
+                      'media kind=root path=P' in page and 'media' in LIB_CAPS.split(), 'media kind=root path=P')
+    out = lib_walk(binary, work, ['Folders'], root_at)
+    asked = [x for x in out['lib'] if x.split(' ')[0] in ('media', 'folder')]
+    good &= check("With Folder Root set (media's kind=root) Home's Folders opens in that folder: media asked, then the "
+                  "card's root and the folder, its rows on top", titles(out) == ['Opening', 'Second Song']
+                  and asked == ['media', 'folder /mnt/mmc from=0 count=200', 'folder /mnt/mmc/Alpha%20Band from=0 count=200'],
+                  f"{titles(out)} {asked}")
+    out = lib_walk(binary, work, ['Folders'], root_at, then=['key return', 'rest'])
+    back = titles(out)
+    out = lib_walk(binary, work, ['Folders'], root_at, then=['key return', 'rest', 'key return', 'rest'])
+    good &= check("... Return climbs from it to the card's root, as today's, and from there leaves for Home", back == root
+                  and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    for name, media in (('no kind=root line', ['ok']), ('a failed media', ['err permission']),
+                        ('a Folder Root gone since (err none)', ['media kind=root path=/mnt/mmc/Gone', 'ok'])):
+        out = lib_walk(binary, work, ['Folders'], dict(lib, media=media))
+        good &= check(f"With {name} Folders opens at the card's root, no toast", titles(out) == root
+                      and not out['stats'].get('toast_text'), f"{titles(out)} {out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Library'], dict(media_lib(), media=['media kind=root path=/mnt/mmc/Alpha%20Band'] + media_lib()['media']))
+    good &= check("The Library's Podcasts and Audiobooks rows still follow media with a kind=root line in it",
+                  'Podcasts' in titles(out) and 'Audiobooks' in titles(out), titles(out))
     out = lib_walk(binary, work, ['Folders', 'Beta'], lib)
     good &= check('An empty folder is one greyed row, No Folders', titles(out) == ['No Folders'], titles(out))
     out = lib_walk(binary, work, ['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer({})})
@@ -7128,6 +7153,90 @@ def folders_vamp(binary, work):
     good &= check('A long folder is read 200 rows at a time, each next part asked once a whole one has come: all 450 rows',
                   asked == [f'folder /mnt/mmc/Long from={k} count=200' for k in (0, 200, 400)] and len(out['rows']) == 450
                   and titles(out)[449] == 'Track 449', f"{asked} {len(out['rows'])}")
+    return good
+
+
+def set_walk(binary, work, path, lib, ini, then=(), api=True):
+    """lib_walk with q2ui's settings pipe (--ctl) and a config.ini of the text ini: Home, then the rows named by path
+    opened in turn, each found by its label, then the lines then; the last page's rows, Q2LIB/1's lines, what went
+    down the pipe and the stats. api False: today's Vamp, no services."""
+    cfg = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
+
+    def start(d):
+        cfg.write_text(ini)
+        if not api:
+            return
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: (v if callable(v) else list(v)) for k, v in lib.items()})
+    lines = ['api', 'rest'] if api else ['rest']
+    opts = ('--page', 'home', '--config', cfg) + (('--api-dir', '@vamp', '--api', 'auto') if api else ())
+    for name in list(path) + [None]:
+        held = {}
+        tail = list(then) if name is None else []
+        _, _, stats, (_, _, d), said = script(binary, work, 20, lines + (['api', 'rest'] if api else ['rest']) + tail + ['rows @rows.txt'],
+                                              *opts, queue=True, ctl=True, before=start, code=None)
+        out = {'rows': (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else [], 'said': said, 'stats': stats,
+               'lib': held['lib'].lines[1:] if held else []}
+        for svc in held.values():
+            svc.close()
+        titles = [r.split('\t')[0] for r in out['rows']]
+        if name is None or name not in titles:
+            out['missing'] = name
+            return out
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre'] + (['api', 'rest'] if api else ['rest'])
+    return out
+
+
+def folder_root_vamp(binary, work):
+    """Settings > Playback > Library > Folders > Folder Root on Vamp OS, today's folder_root_row (patch/nav/
+    rows_settings.c root_next, docs/internals.md#folder-root): Playback's Library row second, after EQ, as today's;
+    Folder Root's value the saved folder ([Q2POD] FOLDERROOT) or Card; Centre steps to the card's next top-level folder
+    after it, case aside, from Q2LIB/1's folder /mnt/mmc (dot-folders, an edge space and names the gate's pipe cannot
+    carry left out), Card after the last, sent down q2ui's pipe as q2gate's set folderroot NAME (docs/gate.md), the row
+    showing it at once; no card is Card, as today's; a failed listing toasts and sends nothing. On today's Vamp
+    Playback is as before."""
+    good = True
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout if vamp_page('system') else ''
+    if gate:
+        good &= check("gate.md at the pin has Folder Root's words: set folderroot NAME, and bare for the card",
+                      '`set folderroot NAME`, `set folderroot`' in gate, '')
+    top = [folder_line('folder', f'/mnt/mmc/{n}') for n in ('Zed', 'alpha', 'Beta', '.dot', ' lead', 'trail ', 'x' * 70)]
+    lib = {'caps': [LIB_CAPS], 'folder': folder_answer({'/mnt/mmc': top + [folder_line('m3u', '/mnt/mmc/Aaa.m3u'),
+                                                                          folder_song(1, 'Song', 1, 60)]})}
+    to = ['Settings', 'Playback']
+    rows = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    value = lambda out: [(r.split('\t') + [''])[1] for r in out['rows']][:1]  # noqa: E731
+    out = set_walk(binary, work, to, lib, '')
+    good &= check("On Vamp OS Playback's rows are EQ, Library (today's second row), Gapless, Smart Crossfade, Sleep Timer and "
+                  "More Playback Settings", rows(out) == ['EQ', 'Library', 'Gapless', 'Smart Crossfade', 'Sleep Timer',
+                                                          'More Playback Settings'], rows(out))
+    out = set_walk(binary, work, to + ['Library'], lib, '')
+    good &= check("... Library's row on Vamp OS is Folders", rows(out) == ['Folders'], rows(out))
+    for ini, was, sent, now in (('[Q2POD]\nFOLDERROOT=Beta\n', 'Beta', 'set folderroot Zed', 'Zed'),
+                                ('[Q2POD]\nFOLDERROOT=Zed\n', 'Zed', 'set folderroot', 'Card'),
+                                ('[IPOD]\nLIGHT=0\n', 'Card', 'set folderroot alpha', 'alpha'),
+                                ('[Q2POD]\nFOLDERROOT=Gone\n', 'Gone', 'set folderroot Zed', 'Zed')):
+        out = set_walk(binary, work, to + ['Library', 'Folders'], lib, ini)
+        good &= check(f'Folder Root reads {was} with FOLDERROOT {ini.split("=")[1].strip() if "FOLDERROOT" in ini else "unset"}',
+                      rows(out) == ['Folder Root'] and value(out) == [was], str(out['rows']))
+        out = set_walk(binary, work, to + ['Library', 'Folders'], lib, ini, then=['key centre', 'api', 'rest'])
+        good &= check(f'... Centre asks the card\'s folders and sends "{sent}" down the pipe, the row reading {now}',
+                      out['said'] == [sent] and 'folder /mnt/mmc from=0 count=500' in out['lib'] and value(out) == [now],
+                      f"{out['said']} {out['lib'][-1:]} {out['rows']}")
+    out = set_walk(binary, work, to + ['Library', 'Folders'], dict(lib, folder=folder_answer({})), '[Q2POD]\nFOLDERROOT=Beta\n',
+                   then=['key centre', 'api', 'rest'])
+    good &= check('With no card (err none) Centre sets Card, as today\'s', out['said'] == ['set folderroot'] and value(out) == ['Card'],
+                  f"{out['said']} {out['rows']}")
+    out = set_walk(binary, work, to + ['Library', 'Folders'], dict(lib, folder=lambda line: ['err permission']),
+                   '[Q2POD]\nFOLDERROOT=Beta\n', then=['key centre', 'api', 'rest'])
+    good &= check('A failed listing toasts "Can\'t open the folder", sends nothing and the row stays',
+                  out['said'] == [] and value(out) == ['Beta'] and out['stats'].get('toast_text') == "Can't open the folder",
+                  f"{out['said']} {out['rows']} {out['stats'].get('toast_text')}")
+    out = set_walk(binary, work, to, lib, '', api=False)
+    good &= check("On today's Vamp Playback is as before: no Library row (demo's Playback page has it)",
+                  rows(out) == ['EQ', 'Gapless', 'Smart Crossfade', 'Sleep Timer', 'More Playback Settings'], rows(out))
     return good
 
 
@@ -7173,6 +7282,20 @@ def decade_answer(decades, albums):
             return ['err argument']
         at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
         return albums.get(d, [])[at:at + n] + ['ok']
+    return answer
+
+
+def decade_songs_answer(by):
+    """A stand-in Q2LIB/1's `songs decade=D [from=N] [count=N]` (library.md): a decade's song lines from by, paged (100
+    when count is not given, 500 at most), err argument for a D that is not a whole decade or with another filter"""
+    def answer(line):
+        opts = dict(w.split('=', 1) for w in line.split(' ')[1:] if '=' in w)
+        if 'decade' not in opts:
+            return ['ok']  # another songs listing: none here
+        if set(opts) - {'decade', 'from', 'count'} or int(opts['decade']) % 10:
+            return ['err argument']
+        at, n = int(opts.get('from', 0)), min(int(opts.get('count', 100)), 500)
+        return by.get(int(opts['decade']), [])[at:at + n] + ['ok']
     return answer
 
 
@@ -7285,13 +7408,163 @@ def most_played_vamp(binary, work):
     return good
 
 
+def ratings_vamp(binary, work):
+    """Library > Ratings on Vamp OS (ui/page_ratings.c), today's ratings_menu, rated_open and rated_albums
+    (patch/ratings.c) over Q2PLAY/1's rated (docs/platform/playback.md): the menu's Top Rated, Loved, Albums, All
+    Rated and Disliked; a list's rows in rated's order titled from the library, the song's stars as five glyphs on
+    the second line (filled to its count, none for a liked song with no stars) before "· Artist" (a space alone with
+    no artist), a song the library lacks left out, a server song away=1 dimmed with Centre "Not available offline",
+    Centre on another playing the list from it; No Rated Songs Yet and No Loved Songs Yet with VampOS's own captions;
+    err rated toasting "Ratings unavailable"; Albums the rated albums on q2ui's Cover Flow, in rated albums' order,
+    "No rated albums yet" with none; without rated in caps, or on today's Vamp, demo's ratings_page."""
+    good = True
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID
+    page = vamp_page('playback')
+    if page:
+        said = [line[2:] for line in page.splitlines() if line.startswith('< ')]
+        doc = next((x for x in said if x.startswith('rated id=')), '')
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        good &= check("The rated stand-in's lines are playback.md's: rated id= stars= liked=, err rated for a bad range, "
+                      "album first= hearts= for rated albums, and rated in caps",
+                      keys(doc) == ['rated', 'id', 'stars', 'liked'] and 'err rated stars=0-5' in said
+                      and '`album first=ID hearts=N`' in page and ' rated ' in NP_CAPS + ' ', doc)
+    cat = pathlib.Path(tempfile.mkdtemp(dir=work))/'catalogue.db'
+    with sqlite3.connect(cat) as db:
+        db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
+                   'style, time_create integer)')
+        db.execute("insert into servertable values (?, 'Server Song', 'Sam', 'Live', 1, 'http://server/0', 200, 0, '', 0)", (server,))
+    names, held = {}, {}
+    top = ['rated id=3 stars=5 liked=0', f'rated id={server} stars=4 liked=1', 'rated id=7 stars=4 liked=0',
+           'rated id=999999 stars=4 liked=0', 'ok']
+    answers = {'rated stars=4-5': top, 'rated liked=1': [f'rated id={server} stars=4 liked=1', 'rated id=5 stars=0 liked=1', 'ok'],
+               'rated stars=1-5': ['ok'], 'rated stars=1-1': ['err rated stars=1-1'],
+               'rated albums': ['album first=7 hearts=5', 'album first=999999 hearts=3', 'album first=3 hearts=2', 'ok']}
+
+    def start(over, caps):
+        def svc(d):
+            (d/'vamp').mkdir()
+            png(d/'oled_rate_on_w.png', 14, 14, (255, 255, 255))  # a filled star inked whole, an outlined one clear: a cell's ink says which
+            png_band(d/'oled_rate_off_w.png', 14, 14, 0)
+            with sqlite3.connect(d/'library.db') as db:
+                db.execute("update songtable set songer = '' where id = 7")
+                names.update({i: (t, a, al) for i, t, a, al in db.execute('select id, name, songer, album from songtable where id in (3, 5, 7)')})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_IDLE], **answers, **over},
+                                   threads=True)
+            line = (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 track=1 '
+                    f'disc=1 time=200 source=subsonic away=1')
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], f'song {server}': [line]})
+        return svc
+
+    def run(lines, over=None, caps=NP_CAPS, api=True, code=0):
+        held.clear()
+        opts = ('--api-dir', '@vamp', '--catalogue', cat) if api else ('--catalogue', cat)
+        try:
+            trace, pics, stats, (_, _, d) = script(binary, work, 60, lines, '--page', 'home', *opts, code=code, queue=True,
+                                                   before=start(over or {}, caps))
+            return trace, pics, stats, d, list(held['play'].lines) if held else []
+        finally:
+            for x in held.values():
+                x.close()
+
+    dumped = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    to = lambda label, rows: [f'tick {[r.split(chr(9))[0] for r in rows].index(label)}', 'rest']  # noqa: E731
+    lead = ['api', 'rest']
+    try:
+        _, _, _, d, _ = run(lead + ['rows @home.txt'])
+        lead += to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, _, d, _ = run(lead + ['rows @lib.txt'])
+        lead += to('Ratings', dumped(d, 'lib.txt')) + ['key centre', 'api', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Library > Ratings is reached by its rows' titles", False, str(e))
+    menu = ['Top Rated', 'Loved', 'Albums', 'All Rated', 'Disliked']
+    _, _, stats, d, _ = run(lead + ['rows @rows.txt'])
+    good &= check("Ratings is q2ui's own: Top Rated, Loved, Albums, All Rated, Disliked, as today's ratings_menu, no toast",
+                  [r.split('\t')[0] for r in dumped(d, 'rows.txt')] == menu and not stats.get('toast_text'),
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+    into = lambda row: lead + [f'tick {menu.index(row)}', 'rest', 'key centre', 'api', 'rest']  # noqa: E731
+
+    trace, pics, stats, d, said = run(into('Top Rated') + ['rows @rows.txt', 'subs @subs.txt', 'layout @lay.txt', 'tick 2', 'rest', 'shot @a.ppm'])
+    stars = [t.get('stars') for t in trace if 'stars' in t]
+    dim = [t.get('dim') for t in trace if 'dim' in t]
+    good &= check('Top Rated asks Q2PLAY/1 rated stars=4-5: its rows in its order titled from the library, a song the library '
+                  'lacks left out, "· Artist" under each (a space alone with no artist), the stars 5, 4, 4',
+                  'rated stars=4-5' in said and dumped(d, 'rows.txt') == [names[3][0], 'Server Song', names[7][0]]
+                  and dumped(d, 'subs.txt') == [f'· {names[3][1]}', '· Sam', ' '] and stars[-1:] == [544],  # the trace's digits, a star count a row
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')} {stars[-1:]}")
+    good &= check('... the server row Q2LIB/1 says away=1 dimmed, the card rows not', dim[-1:] == [2], str(dim[-1:]))
+    x0 = float(dumped(d, 'lay.txt')[0].split('\t')[1].split()[0]) if dumped(d, 'lay.txt') else 0
+    four = {'rated stars=4-5': ['rated id=3 stars=4 liked=0'] + top[1:]}
+    _, pics4, _, _, _ = run(into('Top Rated') + ['tick 2', 'rest', 'shot @a.ppm'], four)
+    a, b = pics.get('a'), pics4.get('a')
+    diff = [(x, y) for y in range(H) for x in range(W) if a and b and a.at(x, y) != b.at(x, y)]
+    xs = sorted({x for x, _ in diff})
+    good &= check("The stars are drawn on the second line from the title's x, 14 px glyphs 2 px apart: a first row of 5 stars "
+                  "and one of 4 differ only in the fifth star's cell (x 64 to 78 past the title's)",
+                  bool(diff) and xs[0] >= x0 + 64 - 1 and xs[-1] <= x0 + 78 + 1, f'{x0} {xs[:1]} {xs[-1:]}')
+    trace, _, stats, d, said = run(into('Top Rated') + ['tick 1', 'rest', 'key centre', 'run 200'])
+    good &= check('Centre on the dimmed row toasts "Not available offline" and plays nothing',
+                  stats.get('toast_text') == 'Not available offline' and not any(x.startswith('play ') for x in said),
+                  f"{stats.get('toast_text')!r} {said}")
+    _, _, stats, d, said = run(into('Top Rated') + ['tick 2', 'rest', 'key centre', 'run 200'])
+    played = said[said.index('play 2 0 3'):][:4] if 'play 2 0 3' in said else said
+    good &= check('Centre on a song plays the list from it (play 2 0 3, the ids in its order) and opens Now Playing',
+                  played == ['play 2 0 3', '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
+    trace, _, _, d, said = run(into('Loved') + ['rows @rows.txt'])
+    stars = [t.get('stars') for t in trace if 'stars' in t]
+    good &= check('Loved asks rated liked=1: a liked song with no stars has none drawn',
+                  'rated liked=1' in said and dumped(d, 'rows.txt') == ['Server Song', names[5][0]] and stars[-1:] == [40],
+                  f"{dumped(d, 'rows.txt')} {stars[-1:]}")
+    for row, ask, over, title, sub in (('All Rated', 'rated stars=1-5', {}, 'No Rated Songs Yet', 'Your rated songs show up here'),
+                                       ('Loved', 'rated liked=1', {'rated liked=1': ['ok']}, 'No Loved Songs Yet',
+                                        'Your loved songs show up here')):
+        _, _, _, d, said = run(into(row) + ['rows @rows.txt', 'subs @subs.txt'], over)
+        good &= check(f'{row} with nothing ({ask}): one greyed row, {title}, "{sub}" under it',
+                      ask in said and dumped(d, 'rows.txt') == [title] and dumped(d, 'subs.txt') == [sub],
+                      f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')}")
+    _, _, stats, d, said = run(into('Disliked') + ['rows @rows.txt'])
+    good &= check('Disliked asks rated stars=1-1; its err rated toasts "Ratings unavailable" and the menu stays',
+                  'rated stars=1-1' in said and stats.get('toast_text') == 'Ratings unavailable'
+                  and [r.split('\t')[0] for r in dumped(d, 'rows.txt')] == menu, f"{stats.get('toast_text')!r}")
+    trace, _, stats, d, said = run(into('Albums'))
+    cf = [t for t in trace if 'albums' in t]
+    good &= check("Albums asks rated albums and opens Cover Flow on the rated albums alone (an album the library lacks left out)",
+                  'rated albums' in said and stats.get('top') == 'coverflow' and bool(cf) and cf[-1]['albums'] == 2,
+                  f"{stats.get('top')} {cf[-1:]}")
+    opened = []
+    for ticks in (0, 1):
+        _, _, _, d, _ = run(into('Albums') + ([f'tick {ticks}', 'rest'] if ticks else []) + ['key centre', 'rest', 'rows @rows.txt'])
+        opened.append([r.split('\t')[0] for r in dumped(d, 'rows.txt')])
+    good &= check("... in rated albums' order: the centre opens the first's songs (song 7's album), the next cover the second's (song 3's)",
+                  names[7][2] != names[3][2] and names[7][0] in opened[0] and names[3][0] not in opened[0]
+                  and names[3][0] in opened[1], str(opened))
+    _, _, stats, d, _ = run(into('Albums') + ['rows @rows.txt'], {'rated albums': ['ok']})
+    good &= check('Albums with none rated toasts "No rated albums yet" and the menu stays',
+                  stats.get('toast_text') == 'No rated albums yet' and stats.get('top') != 'coverflow', f"{stats.get('toast_text')!r}")
+    _, _, stats, d, said = run(lead + ['rows @rows.txt'], caps=NP_CAPS.replace(' rated', ''))
+    good &= check("Without rated in Q2PLAY/1's caps the row is demo's page, as before: Not on VampOS yet, nothing asked",
+                  stats.get('toast_text') == 'Not on VampOS yet' and not [x for x in said if x.startswith('rated')],
+                  f"{stats.get('toast_text')!r} {said}")
+    try:
+        _, _, _, d, _ = run(['rest', 'rows @home.txt'], api=False)
+        today = ['rest'] + to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, _, d, _ = run(today + ['rows @lib.txt'], api=False)
+        _, _, _, d, _ = run(today + to('Ratings', dumped(d, 'lib.txt')) + ['key centre', 'rest'], api=False, code=3)
+        asked = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    except (RuntimeError, ValueError) as e:
+        asked = str(e)
+    good &= check("On today's Vamp Ratings is still demo's page (ask ratings_page, exit 3)", asked == 'ratings_page', repr(asked))
+    return good
+
+
 def years_vamp(binary, work):
     """Library > Years on Vamp OS (ui/page_years.c), today's era_menu and era_open_decade over Q2LIB/1's decades and
     albums decade=D: a row a decade titled as era_name titles it ("60s", "90s", "2000s") with its album count under it;
     No Dated Albums Yet; a decade's Play All (its album count), Shuffle ("Every song, shuffled"), then its albums with
-    "Artist \u2022 Year" under each; Centre on an album opens its songs, Play All plays the albums' songs in the page's
-    order, Shuffle shuffles them in the library's order; "Years unavailable" for a failed answer, "Album not found"
-    for an album q2ui has not got. A decade's albums are read 200 at a time."""
+    "Artist \u2022 Year" under each; Centre on an album opens its songs; Play All plays Q2LIB/1's songs decade=D in its
+    order (today's era_decade_songs), a server song away=1 left out, and Shuffle plays them shuffled; "Years
+    unavailable" for a failed answer, "Storage unavailable" for a decade with nothing to play, "Not available offline"
+    for one whose songs are all away, "Album not found" for an album q2ui has not got. A decade's albums are read 200
+    at a time, its songs 500 at a time."""
     good = True
     page = vamp_page('library')
     q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
@@ -7307,6 +7580,15 @@ def years_vamp(binary, work):
                       decade_answer([x for x in said if x.startswith('decade ')], {})('albums decade=1995') == ['err argument']
                       and all(x.split(' ')[0] in ('decade', 'album') for x in doc) and 'decade year=1990 albums=1' in said
                       and 'decades' in LIB_CAPS.split(), str(doc))
+        block = page.split('> songs decade=1990\n', 1)[1].split('\n> ', 1)[0].splitlines() if '> songs decade=1990\n' in page else []
+        doc_song = [x[2:] for x in block if x.startswith('< song ')]
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        stand = decade_songs_answer({1990: [folder_song(1, 'a', 1, 1)]})
+        good &= check("The songs decade=D stand-in answers as library.md's: song lines with the doc's fields in order, then "
+                      "ok; err argument for 1995 and with another filter",
+                      len(doc_song) == 1 and keys(doc_song[0]) == keys(stand('songs decade=1990')[0])
+                      and stand('songs decade=1990')[-1] == 'ok' and stand('songs decade=1995') == ['err argument']
+                      and stand('songs decade=1990 artist=Ann') == ['err argument'], str(doc_song))
     else:
         print('  (no pinned Vamp OS docs here: the decades stand-in is not checked against library.md)')
     nineties = [album(songs[0], 1994), album(songs[1], 1997).replace(f'artist={q(songs[1][3])}', 'artist=')]
@@ -7341,15 +7623,40 @@ def years_vamp(binary, work):
     out = lib_walk(binary, work, ['Library', 'Years', '90s', songs[1][2]], lib)
     good &= check("Centre on an album opens its songs: the Library's own page of the album its first song is in",
                   songs[1][1] in titles(out) and out['stats'].get('top') != 'now', f"{titles(out)}")
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID: a server song's id, one q2ui's library has not got
+    srv = lambda i, away: (f'song id={i} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= '  # noqa: E731
+                           f'year=1999 track=1 disc=1 time=200 source=subsonic' + (' away=1' if away else ''))
+    # q2libd's order, not the page's albums' (q2ui's own would be songs[0], songs[1]), a server song among them
+    lib['songs'] = decade_songs_answer({1990: [folder_song(songs[1][0], 'b', 1, 1), srv(server, False), srv(server + 1, True),
+                                               folder_song(songs[0][0], 'a', 1, 1)],
+                                        1960: [srv(server + 2, True)],
+                                        2000: [folder_song(songs[2 + k % 3][0], 'c', 1, 1) for k in range(1200)]})
+    want = [str(songs[1][0]), str(server), str(songs[0][0])]
     for row, shuffle in (('Play All', 0), ('Shuffle', 1)):
         out = lib_walk(binary, work, ['Library', 'Years', '90s', row], lib)
         at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
-        ids = out['play'][at[0] + 1:at[0] + 3] if at else []
-        want = [str(songs[0][0]), str(songs[1][0])]
-        good &= check(f"{row} plays the decade's songs from the first (play 0 {shuffle} 2), "
-                      + ('in the page\'s order' if not shuffle else 'shuffled by the player'),
-                      len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 2' and (ids == want if not shuffle else sorted(ids) == sorted(want))
-                      and out['stats'].get('top') == 'now', f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+        ids = out['play'][at[0] + 1:at[0] + 4] if at else []
+        good &= check(f"{row} asks Q2LIB/1 songs decade=1990 (500 at most) and plays its songs from the first (play 0 "
+                      f"{shuffle} 3) in its order, the server song away=1 left out" + (', shuffled by the player' if shuffle else ''),
+                      'songs decade=1990 from=0 count=500' in out['lib'] and len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 3'
+                      and ids == want and out['stats'].get('top') == 'now',
+                      f"{out['lib'][-1:]} {out['play'][at[0]:at[0] + 4] if at else None} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Library', 'Years', '2000s', 'Play All'], lib)
+    asked = [x for x in out['lib'] if x.startswith('songs decade=2000')]
+    at = [x for x in out['play'] if x.startswith('play ')]
+    good &= check("A decade of 1200 songs is read 500 at a time, each next part asked once a whole one has come, then played whole",
+                  asked == [f'songs decade=2000 from={k} count=500' for k in (0, 500, 1000)] and at[:1] == ['play 0 0 1200']
+                  and out['stats'].get('top') == 'now', f"{asked} {at[:1]}")
+    out = lib_walk(binary, work, ['Library', 'Years', '60s', 'Play All'], lib)
+    good &= check('A decade whose songs are all away toasts "Not available offline", plays nothing and stays',
+                  out['stats'].get('toast_text') == 'Not available offline' and not [x for x in out['play'] if x.startswith('play ')]
+                  and 'Play All' in titles(out), f"{out['stats'].get('toast_text')} {titles(out)[:2]}")
+    for answer, toast in ((decade_songs_answer({}), 'Storage unavailable'), (lambda line: ['err argument'], 'Years unavailable')):
+        out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Play All'], dict(lib, songs=answer))
+        good &= check(f'Play All with {"no songs" if toast[0] == "S" else "a failed songs decade=D"} toasts "{toast}", '
+                      'plays nothing and the decade stays',
+                      out['stats'].get('toast_text') == toast and not [x for x in out['play'] if x.startswith('play ')]
+                      and 'Play All' in titles(out), f"{out['stats'].get('toast_text')} {titles(out)[:2]}")
     gone = dict(lib, albums=decade_answer(lib['decades'], {1990: [album((99999, 'x', 'Nowhere', 'Nobody'), 1990)]}))
     gone['decades'] = lib['decades']
     out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Nowhere'], gone)
@@ -8274,6 +8581,10 @@ def main():
             good &= media_folders_vamp(binary, work)
         if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
             good &= folders_vamp(binary, work)
+        if not only or 'folderroot' in only:  # Settings > Playback > Library > Folders > Folder Root on Vamp OS
+            good &= folder_root_vamp(binary, work)
+        if not only or 'ratings' in only:  # Library > Ratings on Vamp OS over Q2PLAY/1's rated
+            good &= ratings_vamp(binary, work)
         if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
             good &= years_vamp(binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays

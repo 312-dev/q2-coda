@@ -139,6 +139,11 @@
 int list_motion = 1;
 int list_wheel_follow = 1;
 
+/* a rating's stars on a row's second line (patch/ratings.c RATE_PX, RATE_GAP, RATE_ROOM): five glyphs and a space */
+#define RATE_PX 14
+#define RATE_GAP 2
+#define RATE_ROOM (5 * RATE_PX + 4 * RATE_GAP + 6)
+
 struct rowc {
     int index; /* -1: empty */
     unsigned pictures, everything; /* list_pictures and list_rows_changed's count when the row was asked for */
@@ -653,7 +658,7 @@ static struct rowc *row_text(ui_list *l, int i) {
             c->detail_x = x + c->title.w + gap.w;
         }
     }
-    if (two) run_make(&c->sub, FACE_REGULAR, META_PX, r->sub, (int)(end - x));
+    if (two) run_make(&c->sub, FACE_REGULAR, META_PX, r->sub, (int)(end - x - (r->stars > 0 ? RATE_ROOM : 0)));
     if (r->lead) run_make(&c->lead, FACE_REGULAR, META_PX, r->lead, -1);
     c->value.made = c->detail.made = c->sub.made = c->lead.made = c->length.made = c->title.made;
     return c;
@@ -775,7 +780,16 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
     } else
         run_draw(&c->title, c->title_x, title_y, ink, 256);
     if (c->detail.n) run_draw(&c->detail, c->detail_x, ty + (h - (float)META_PX) / 2 + META_DY, dim, 256);
-    if (two) run_draw(&c->sub, c->title_x, ty + 29, dim, 256);
+    if (two && r->stars > 0) { /* patch/ratings.c rate_row's: the stars, then the line's words past them */
+        for (int k = 0; k < 5; ++k) {
+            const image_t *g = icon(k < r->stars ? "rate_on" : "rate_off");
+            if (g)
+                image_draw(g, (rectf_t){ c->title_x + (float)(k * (RATE_PX + RATE_GAP)), ty + 29 + (float)(META_PX - RATE_PX) / 2,
+                                        RATE_PX, RATE_PX }, 0, 0, 256, (long)ink);
+        }
+        run_draw(&c->sub, c->title_x + RATE_ROOM, ty + 29, dim, 256);
+    } else if (two)
+        run_draw(&c->sub, c->title_x, ty + 29, dim, 256);
     float right = (float)(l->box.x + l->box.w - (SCREEN_W - RIGHT_COL) - l->az_in);
     if (c->length.n) {
         run_draw(&c->length, right - c->length.w, ty + (h - (float)META_PX) / 2 + META_DY, dim, 256);
