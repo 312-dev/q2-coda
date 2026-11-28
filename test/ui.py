@@ -573,8 +573,8 @@ def pages(binary, work):
     asked = (d/'ask').read_text() if (d/'ask').exists() else ''
     good &= check("Centre held on Now Playing opens demo's More, and plays or pauses nothing",
                   asked == 'playermore_page\n' and sent == [], f'{asked!r} {sent}')
-    # a tick shows the volume's level in the bar's place, white, and it gives the bar back
-    _, pics, _ = script(binary, work, 60, ['rest', 'key centre', 'rest', 'tick -1', 'run 200', 'shot @volume.ppm', 'run 2000', 'shot @after.ppm'], *home, now=NOW)
+    # a tick shows the volume's level in the bar's place, white, and it gives the bar back after its 3 s
+    _, pics, _ = script(binary, work, 60, ['rest', 'key centre', 'rest', 'tick -1', 'run 200', 'shot @volume.ppm', 'run 3200', 'shot @after.ppm'], *home, now=NOW)
     level, bar = pics['volume'].at(80, 231), pics['after'].at(36, 231)
     good &= check('a tick on Now Playing shows the volume in the bar, then the bar comes back',
                   level == (255, 255, 255) and pics['volume'].at(36, 231) != ACCENT and bar == ACCENT, f'{level} {bar}')
@@ -4156,7 +4156,12 @@ def notices(binary, work):
     moved = shot.pixel(r.picture(), 55, 228) == ACCENT and shot.pixel(r.picture(), 55, 196) == (0x1c, 0x1c, 0x1e)
     r.key(KEY_CENTRE)
     got = a.line()
-    r.rest()
+    # a loaded machine, made to happen: q2ui held stopped past the second and a half a fixed wait gave the card's fade
+    # (vd51's "page back False"); the picture is taken once q2ui says it rests with the card gone
+    r.proc.send_signal(signal.SIGSTOP)
+    time.sleep(1.6)
+    r.proc.send_signal(signal.SIGCONT)
+    r.settle(lambda st: st['resting'] == 1 and st['card_drawn'] == 0)
     after = r.picture()
     same = all(shot.pixel(before, x, y) == shot.pixel(after, x, y) for y in range(BAR_H, 320, 7) for x in range(0, 375, 7))
     if not same:  # an intermittent in a complete run (vd51): what differed, and what q2ui did meanwhile
@@ -4284,12 +4289,7 @@ def notices(binary, work):
     w.say('watch')
     first = w.line(), w.line()
     r.key(KEY_CENTRE)
-    # a loaded machine, made to happen: q2ui held stopped past the second and a half a fixed wait gave the card's fade
-    # (vd51's "page back False"); the picture is taken once q2ui says it rests with the card gone
-    r.proc.send_signal(signal.SIGSTOP)
-    time.sleep(1.6)
-    r.proc.send_signal(signal.SIGCONT)
-    r.settle(lambda st: st['resting'] == 1 and st['card_drawn'] == 0)
+    r.rest()
     nxt = w.line()
     good &= check('watch tells the page in front as it changes, by its route name', first == ('ok', 'front home') and nxt == 'front library',
                   f'{first} {nxt!r}')
