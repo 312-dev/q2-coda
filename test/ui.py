@@ -7125,6 +7125,20 @@ def decade_answer(decades, albums):
     return answer
 
 
+def decade_songs_answer(by):
+    """A stand-in Q2LIB/1's `songs decade=D [from=N] [count=N]` (library.md): a decade's song lines from by, paged (100
+    when count is not given, 500 at most), err argument for a D that is not a whole decade or with another filter"""
+    def answer(line):
+        opts = dict(w.split('=', 1) for w in line.split(' ')[1:] if '=' in w)
+        if 'decade' not in opts:
+            return ['ok']  # another songs listing: none here
+        if set(opts) - {'decade', 'from', 'count'} or int(opts['decade']) % 10:
+            return ['err argument']
+        at, n = int(opts.get('from', 0)), min(int(opts.get('count', 100)), 500)
+        return by.get(int(opts['decade']), [])[at:at + n] + ['ok']
+    return answer
+
+
 def most_played_vamp(binary, work):
     """Library > Most Played on Vamp OS (ui/page_mostplayed.c), today's most_played (patch/library_lists.c) over
     Q2PLAY/1's plays (docs/platform/playback.md): a row a song in plays' order, titled from the library, "Artist · N
@@ -7238,9 +7252,11 @@ def years_vamp(binary, work):
     """Library > Years on Vamp OS (ui/page_years.c), today's era_menu and era_open_decade over Q2LIB/1's decades and
     albums decade=D: a row a decade titled as era_name titles it ("60s", "90s", "2000s") with its album count under it;
     No Dated Albums Yet; a decade's Play All (its album count), Shuffle ("Every song, shuffled"), then its albums with
-    "Artist \u2022 Year" under each; Centre on an album opens its songs, Play All plays the albums' songs in the page's
-    order, Shuffle shuffles them in the library's order; "Years unavailable" for a failed answer, "Album not found"
-    for an album q2ui has not got. A decade's albums are read 200 at a time."""
+    "Artist \u2022 Year" under each; Centre on an album opens its songs; Play All plays Q2LIB/1's songs decade=D in its
+    order (today's era_decade_songs), a server song away=1 left out, and Shuffle plays them shuffled; "Years
+    unavailable" for a failed answer, "Storage unavailable" for a decade with nothing to play, "Not available offline"
+    for one whose songs are all away, "Album not found" for an album q2ui has not got. A decade's albums are read 200
+    at a time, its songs 500 at a time."""
     good = True
     page = vamp_page('library')
     q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
@@ -7256,6 +7272,15 @@ def years_vamp(binary, work):
                       decade_answer([x for x in said if x.startswith('decade ')], {})('albums decade=1995') == ['err argument']
                       and all(x.split(' ')[0] in ('decade', 'album') for x in doc) and 'decade year=1990 albums=1' in said
                       and 'decades' in LIB_CAPS.split(), str(doc))
+        block = page.split('> songs decade=1990\n', 1)[1].split('\n> ', 1)[0].splitlines() if '> songs decade=1990\n' in page else []
+        doc_song = [x[2:] for x in block if x.startswith('< song ')]
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        stand = decade_songs_answer({1990: [folder_song(1, 'a', 1, 1)]})
+        good &= check("The songs decade=D stand-in answers as library.md's: song lines with the doc's fields in order, then "
+                      "ok; err argument for 1995 and with another filter",
+                      len(doc_song) == 1 and keys(doc_song[0]) == keys(stand('songs decade=1990')[0])
+                      and stand('songs decade=1990')[-1] == 'ok' and stand('songs decade=1995') == ['err argument']
+                      and stand('songs decade=1990 artist=Ann') == ['err argument'], str(doc_song))
     else:
         print('  (no pinned Vamp OS docs here: the decades stand-in is not checked against library.md)')
     nineties = [album(songs[0], 1994), album(songs[1], 1997).replace(f'artist={q(songs[1][3])}', 'artist=')]
@@ -7290,15 +7315,40 @@ def years_vamp(binary, work):
     out = lib_walk(binary, work, ['Library', 'Years', '90s', songs[1][2]], lib)
     good &= check("Centre on an album opens its songs: the Library's own page of the album its first song is in",
                   songs[1][1] in titles(out) and out['stats'].get('top') != 'now', f"{titles(out)}")
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID: a server song's id, one q2ui's library has not got
+    srv = lambda i, away: (f'song id={i} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= '  # noqa: E731
+                           f'year=1999 track=1 disc=1 time=200 source=subsonic' + (' away=1' if away else ''))
+    # q2libd's order, not the page's albums' (q2ui's own would be songs[0], songs[1]), a server song among them
+    lib['songs'] = decade_songs_answer({1990: [folder_song(songs[1][0], 'b', 1, 1), srv(server, False), srv(server + 1, True),
+                                               folder_song(songs[0][0], 'a', 1, 1)],
+                                        1960: [srv(server + 2, True)],
+                                        2000: [folder_song(songs[2 + k % 3][0], 'c', 1, 1) for k in range(1200)]})
+    want = [str(songs[1][0]), str(server), str(songs[0][0])]
     for row, shuffle in (('Play All', 0), ('Shuffle', 1)):
         out = lib_walk(binary, work, ['Library', 'Years', '90s', row], lib)
         at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
-        ids = out['play'][at[0] + 1:at[0] + 3] if at else []
-        want = [str(songs[0][0]), str(songs[1][0])]
-        good &= check(f"{row} plays the decade's songs from the first (play 0 {shuffle} 2), "
-                      + ('in the page\'s order' if not shuffle else 'shuffled by the player'),
-                      len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 2' and (ids == want if not shuffle else sorted(ids) == sorted(want))
-                      and out['stats'].get('top') == 'now', f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+        ids = out['play'][at[0] + 1:at[0] + 4] if at else []
+        good &= check(f"{row} asks Q2LIB/1 songs decade=1990 (500 at most) and plays its songs from the first (play 0 "
+                      f"{shuffle} 3) in its order, the server song away=1 left out" + (', shuffled by the player' if shuffle else ''),
+                      'songs decade=1990 from=0 count=500' in out['lib'] and len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 3'
+                      and ids == want and out['stats'].get('top') == 'now',
+                      f"{out['lib'][-1:]} {out['play'][at[0]:at[0] + 4] if at else None} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Library', 'Years', '2000s', 'Play All'], lib)
+    asked = [x for x in out['lib'] if x.startswith('songs decade=2000')]
+    at = [x for x in out['play'] if x.startswith('play ')]
+    good &= check("A decade of 1200 songs is read 500 at a time, each next part asked once a whole one has come, then played whole",
+                  asked == [f'songs decade=2000 from={k} count=500' for k in (0, 500, 1000)] and at[:1] == ['play 0 0 1200']
+                  and out['stats'].get('top') == 'now', f"{asked} {at[:1]}")
+    out = lib_walk(binary, work, ['Library', 'Years', '60s', 'Play All'], lib)
+    good &= check('A decade whose songs are all away toasts "Not available offline", plays nothing and stays',
+                  out['stats'].get('toast_text') == 'Not available offline' and not [x for x in out['play'] if x.startswith('play ')]
+                  and 'Play All' in titles(out), f"{out['stats'].get('toast_text')} {titles(out)[:2]}")
+    for answer, toast in ((decade_songs_answer({}), 'Storage unavailable'), (lambda line: ['err argument'], 'Years unavailable')):
+        out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Play All'], dict(lib, songs=answer))
+        good &= check(f'Play All with {"no songs" if toast[0] == "S" else "a failed songs decade=D"} toasts "{toast}", '
+                      'plays nothing and the decade stays',
+                      out['stats'].get('toast_text') == toast and not [x for x in out['play'] if x.startswith('play ')]
+                      and 'Play All' in titles(out), f"{out['stats'].get('toast_text')} {titles(out)[:2]}")
     gone = dict(lib, albums=decade_answer(lib['decades'], {1990: [album((99999, 'x', 'Nowhere', 'Nobody'), 1990)]}))
     gone['decades'] = lib['decades']
     out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Nowhere'], gone)
