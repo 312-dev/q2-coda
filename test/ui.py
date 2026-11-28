@@ -6599,6 +6599,24 @@ def folder_answer(tree):
     return answer
 
 
+def m3u_answer(lists):
+    """A stand-in Q2LIB/1's `m3u PATH [from=N] [count=N]` over lists (a decoded playlist path to its song lines), as
+    library.md says: paged as folder's; a path not in lists is err none; one off the card, through a '.' name, or not
+    an .m3u or .m3u8, err argument"""
+    def answer(line):
+        words = line.split(' ')
+        path = urllib.parse.unquote(words[1]) if len(words) > 1 else ''
+        opts = dict(w.split('=', 1) for w in words[2:] if '=' in w)
+        if not path.startswith('/mnt/mmc/') or any(not p or p.startswith('.') for p in path.split('/')[3:]) \
+                or not path.lower().endswith(('.m3u', '.m3u8')):
+            return ['err argument']
+        if path not in lists:
+            return ['err none']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return lists[path][at:at + n] + ['ok']
+    return answer
+
+
 def folder_song(i, title, track, sec):
     return (f'song id={i} title={urllib.parse.quote(title, safe="")} artist=Ann albumartist= album=First genre= composer= '
             f'year=0 track={track} disc=0 time={sec} source=card')
@@ -6612,11 +6630,14 @@ def folder_line(kind, path):
 FOLDER_TREE = {  # a made-up card, in stock's Folder view order: folders, then M3U playlists, then songs
     '/mnt/mmc': [folder_line('folder', '/mnt/mmc/Alpha Band'), folder_line('folder', '/mnt/mmc/Beta'),
                  folder_line('folder', '/mnt/mmc/Long'), folder_line('folder', '/etc'),  # a path q2libd refuses
+                 folder_line('m3u', '/mnt/mmc/Gone.m3u'), folder_line('m3u', '/mnt/mmc/.hidden/Bad.m3u'),
                  folder_line('m3u', '/mnt/mmc/Road Trip.m3u'), folder_song(3, 'Loose', 0, 65)],
     '/mnt/mmc/Alpha Band': [folder_song(1, 'Opening', 1, 200), folder_song(2, 'Second Song', 2, 3725)],
     '/mnt/mmc/Beta': [],
     '/mnt/mmc/Long': [folder_song(1000 + k, f'Track {k:03d}', k + 1, 120) for k in range(450)],
 }
+
+M3U_LISTS = {'/mnt/mmc/Road Trip.m3u': [folder_song(2, 'Second Song', 2, 3725), folder_song(1, 'Opening', 1, 200)]}
 
 
 def folders_vamp(binary, work):
@@ -6648,9 +6669,16 @@ def folders_vamp(binary, work):
                       and 'folder' in LIB_CAPS.split(), str(asks))
     else:
         print('  (no pinned Vamp OS docs here: the folder stand-in is not checked against library.md)')
-    lib = {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}
+    if page:
+        block = page.split("and an M3U that is not there", 1)[1].split('```conformance', 1)[1].split('```', 1)[0]
+        lines = [line for line in block.strip().splitlines() if line[:2] in ('> ', '< ')]
+        m3us = [(lines[i][2:], lines[i + 1][2:]) for i in range(len(lines) - 1) if lines[i].startswith('> m3u ')]
+        good &= check("The m3u stand-in answers library.md's (err none for no such file, err argument for a folder) and "
+                      "caps name m3u", bool(m3us) and all(m3u_answer({})(t) == [o] for t, o in m3us) and 'm3u' in LIB_CAPS.split(),
+                      str(m3us))
+    lib = {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE), 'm3u': m3u_answer(M3U_LISTS)}
     titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
-    root = ['Alpha Band', 'Beta', 'Long', 'etc', 'Road Trip.m3u', 'Loose']
+    root = ['Alpha Band', 'Beta', 'Long', 'etc', 'Gone.m3u', 'Bad.m3u', 'Road Trip.m3u', 'Loose']
 
     out = lib_walk(binary, work, ['Folders'], lib, icons=['folder'])
     lay = {r[0]: r for r in out['layout']}
@@ -6658,8 +6686,8 @@ def folders_vamp(binary, work):
                   "then its songs, in the service's order", titles(out) == root and out['lib'][-1:] == ['folder /mnt/mmc from=0 count=200'],
                   f"{titles(out)} {out['lib']}")
     good &= check("... a folder's and the M3U's names after the folder glyph (x 54), a song's in the track number's place "
-                  "(x 50) with its length", all(float(lay[str(i)][1].split()[0]) == 54.0 for i in range(5))
-                  and float(lay['5'][1].split()[0]) == 50.0 and lay['5'][-1] == '1:05', str(out['layout']))
+                  "(x 50) with its length", all(float(lay[str(i)][1].split()[0]) == 54.0 for i in range(7))
+                  and float(lay['7'][1].split()[0]) == 50.0 and lay['7'][-1] == '1:05', str(out['layout']))
     out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, icons=['folder'])
     lay = {r[0]: r for r in out['layout']}
     good &= check("Centre on a folder opens it (its path percent-encoded): its songs by title, each length as Now Playing's",
@@ -6679,9 +6707,21 @@ def folders_vamp(binary, work):
     good &= check('An empty folder is one greyed row, No Folders', titles(out) == ['No Folders'], titles(out))
     out = lib_walk(binary, work, ['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer({})})
     good &= check('With no card (err none for its root) the page says No SD Card', titles(out) == ['No SD Card'], titles(out))
-    for row, toast in (('etc', "Can't open the folder"), ('Road Trip.m3u', 'Not on VampOS yet')):
-        out = lib_walk(binary, work, ['Folders', row], lib)
-        good &= check(f'Centre on {row} toasts "{toast}" and the folder stays', titles(out) == root
+    out = lib_walk(binary, work, ['Folders', 'Road Trip.m3u'], lib)
+    good &= check("Centre on an M3U opens its songs in the file's order (Q2LIB/1 m3u, its path percent-encoded), drawn as "
+                  "a folder's songs", titles(out) == ['Second Song', 'Opening']
+                  and 'm3u /mnt/mmc/Road%20Trip.m3u from=0 count=200' in out['lib'], f"{titles(out)} {out['lib'][-1:]}")
+    out = lib_walk(binary, work, ['Folders', 'Road Trip.m3u', 'Opening'], lib)
+    at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+    good &= check("... and Centre on one of them plays the playlist from it (play 1 0 2 with its ids in its order)",
+                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '2', '1'] and out['stats'].get('top') == 'now',
+                  f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    no_m3u = dict(lib, caps=[LIB_CAPS.replace(' m3u', '')])
+    for row, toast, over in (('etc', "Can't open the folder", lib), ('Gone.m3u', "Can't open the playlist", lib),
+                             ('Bad.m3u', "Can't open the playlist", lib), ('Road Trip.m3u', 'Not on VampOS yet', no_m3u)):
+        out = lib_walk(binary, work, ['Folders', row], over)
+        good &= check(f'Centre on {row} toasts "{toast}" (err none, err argument, or no m3u in caps) and the folder stays',
+                      titles(out) == root
                       and out['stats'].get('toast_text') == toast, f"{titles(out)} {out['stats'].get('toast_text')}")
     out = lib_walk(binary, work, ['Folders', 'Long'], lib)
     asked = [x for x in out['lib'] if x.startswith('folder /mnt/mmc/Long')]

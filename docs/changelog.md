@@ -1,7 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
-  - New UI (preview): on VampOS, Folders on Home is the new UI's own: your card's folders, then its playlists, then its songs with their track numbers and lengths, as on today's Vamp. Press Center to open a folder or play the folder from a song; opening a playlist file is not there yet.
+  - New UI (preview): on VampOS, Folders on Home is the new UI's own: your card's folders, then its playlists, then its songs with their track numbers and lengths, as on today's Vamp. Press Center to open a folder or a playlist file, or to play the folder or playlist from a song.
   - New UI (preview): on VampOS, Now Playing's More has About, last before Delete Song: the song's cover, title, artist and length, its quality (Lossless, Hi-Res Lossless or DSD, and the format), then Album, Year, Genre, Bit Rate, Size and where it is, as the old menus show them.
   - New UI (preview): on VampOS the Library shows Podcasts and Audiobooks when the card has those folders, as before. Opening them is not there yet.
   - New UI (preview): on VampOS, Now Playing's More ends with Delete Song for a song on the card. It asks first ("Delete This Song?", on Cancel), then takes the song out of the library, or out of the Q2 playlist you played it from, and skips to the next song. Its "Also delete source file" switch, above Cancel and off at first as in the old menus, deletes the song's file from the card too.

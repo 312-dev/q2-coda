@@ -882,7 +882,8 @@ int list_selected_y(const ui_list *l, int *h);
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
 /* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
-void folder_push(const char *path, int media); /* the card folder path's rows; media 1 Podcasts', 2 Audiobooks' */
+enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
+void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
