@@ -604,6 +604,12 @@ typedef struct {
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
     int wait, down; /* Q2PLAY/1's: the queue waits for an app's song not there yet; that app says its server is down */
     int stream;     /* Q2PLAY/1's now names a source (a URL, or pcm for the tuner): a held Previous or Next skips */
+    /* Q2PLAY/1's loading row: the bytes of an app's song there and its whole size (0 and 0 while nothing loads, a total
+     * of 0 not known), and reason, why the list's app cannot reach its server (http-N, no-answer, not-found or
+     * unreachable; empty while it can) */
+    int have, total;
+    char reason[16];
+    int ab_a, ab_b; /* A-B Repeat's points in seconds, -1 for one not set (Q2PLAY/1's ab_a, ab_b) */
     uint64_t read_us; /* when this was read: the position is that old */
 } ui_now;
 void now_open(void);              /* watch for changes; a change wakes the loop */

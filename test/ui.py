@@ -6156,6 +6156,62 @@ def np_more(binary, work):
     return good
 
 
+# Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
+# line's fields in its order. np_doc_keys checks the stand-ins against the page.
+NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
+           'like album click eq queue mode speed retry ab')
+
+
+def np_now(**over):
+    """A Q2PLAY/1 now line in playback.md's field order: a made-up card song playing, each field overridable"""
+    f = dict(title='Made-Up%20Song', artist='Ann', album='First', state=1, pos=12, len=200, volume=40, id=2, shuffle=0,
+             repeat=0, wait=0, down=0, ab_a=-1, ab_b=-1, source='', have=0, total=0, reason='')
+    f.update(over)
+    return 'now ' + ' '.join(f'{k}={v}' for k, v in f.items())
+
+
+def np_doc_keys():
+    """The stand-in's caps and now line against playback.md's at the pin: the same verbs, the now fields in its order"""
+    page = vamp_page('playback')
+    if not page:
+        print('  (no pinned Vamp OS docs here: the Q2PLAY/1 stand-in is not checked against playback.md)')
+        return True
+    said = [text for b in transcripts(page) for kind, text in b if kind == '<'] + \
+        [line[2:] for line in page.splitlines() if line.startswith('< ')]
+    doc_now = next((t.lstrip('~ ') for t in said if t.lstrip('~ ').startswith('now ')), '')
+    keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+    return check("The Q2PLAY/1 stand-in's caps and now line are playback.md's, the now fields in its order",
+                 NP_CAPS in said and keys(doc_now) == keys(np_now()), (keys(doc_now), keys(np_now())))
+
+
+def np_loading(binary, work):
+    """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
+    reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
+    always in tenths); a reason gives why in
+    np_stream.c's words ("Server error 502 · trying again", then alone) and, 10 s on, Retry and Skip, as down=1 does."""
+    good = np_doc_keys()
+    words = lambda trace: [urllib.parse.unquote(str(f.get('ns', ''))) for f in trace if 'spin' in f]  # noqa: E731
+    caps = {'caps': [NP_CAPS]}
+    for over, want in ((dict(wait=1, have=7000000, total=20000000), '7.0 of 20 MB'),
+                       (dict(wait=1, have=12345678), '12.3 MB'),
+                       (dict(wait=0, have=150000000, total=200000000), '150.0 of 200 MB')):
+        trace, _, _, _, _ = ns_run(binary, work, np_now(**over), ['api', 'rest', 'run 200'], caps)
+        said = words(trace)
+        good &= check(f'loading ({", ".join(f"{k}={v}" for k, v in over.items())}): the spinner turns with "{want}" beside it',
+                      said[-1:] == [want] and any(f.get('spin', 0) > 0 for f in trace), str(said[-1:]))
+    for reason, why in (('http-502', 'Server error 502'), ('no-answer', 'Server not answering'),
+                        ('not-found', 'Server not found'), ('unreachable', "Can't reach the server")):
+        trace, _, play, _, _ = ns_run(binary, work, np_now(wait=1, have=7000000, total=20000000, reason=reason),
+                                      ['api', 'rest', 'run 2000', 'run 9000', 'key centre', 'api', 'rest'], caps)
+        said = words(trace)
+        err = [f['t'] for f in trace if f.get('err') == 1]
+        good &= check(f'reason={reason} (down=0): "{why} · trying again" in the bytes\' place, then "{why}" alone with '
+                      'Retry and Skip, and Centre sends retry',
+                      f'{why} · trying again' in said and said[-1:] == [why] and err and
+                      [v for v in play if v.split(' ')[0] == 'retry'] == ['retry'], f'{sorted(set(said))} {bool(err)}')
+    return good
+
+
 # Q2RADIO/1's stand-ins (docs/platform/radio.md's conformance transcript): two made-up stations, 99.9 WXYZ with a
 # stream and 101.1 WABC with none, the ZIP 12345
 RADIO_CAPS = 'caps status stations place refresh tune seek pause resume stop watch'
@@ -6821,6 +6877,8 @@ def main():
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
+        if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
+            good &= np_loading(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

@@ -94,16 +94,16 @@ enum { STAGE_REST, STAGE_SHUFFLE, STAGE_REPEAT, STAGE_HEART };
 #define VOL_TOUCH_H 36
 #define MODE_BOX 22 /* a mode's glyph's box (tools/art.py MODE_PX), the row's spacing's unit */
 /* A server song the queue waits for (patch/np_stream.c, docs/server-library.md#download-ahead-and-the-streaming-state):
- * Q2PLAY/1's now says wait=1 while the queue waits for an app's song not there yet and down=1 while that app says its
- * server is down. Waiting, the 12-spoke spinner turns centred in the times row between the elapsed and the remaining
- * time, NS_FRAME_US a spoke (a turn a second; it reports progress, so it turns under Reduce Motion too). Waiting with
- * the server down, why goes beside it, "Can't reach the server · trying again", for NS_TRYING_US from when the page
- * saw it so, then why alone in the spinner's place and Retry (selected) and Skip, the empty states' capsule pair, in
- * the modes row's place: Retry (a tap on its half, or Centre at rest) sends `retry`, Skip sends `next`, which waits on
- * the song after it as Next does; the wheel stays the volume's.
- * ponytail: the now line has no word for the bytes come and the song's size (today's "7.0 of 20 MB" beside the
- * spinner, the app's .stream line) nor for why the server is down (the app's reach= code, today's "Server error 502"):
- * the spinner turns alone and why is "Can't reach the server" until Q2PLAY/1 says them (say have= total= and reach=). */
+ * Q2PLAY/1's now says wait=1 while the queue waits for an app's song not there yet, down=1 while that app says its
+ * server is down, reason= why it cannot reach it, and have= and total= the bytes of the song there and its size (while
+ * the queue waits, or while the player waits at the bytes the playing song has). Loading, the 12-spoke spinner turns
+ * centred in the times row between the elapsed and the remaining time, NS_FRAME_US a spoke (a turn a second; it
+ * reports progress, so it turns under Reduce Motion too), with the bytes beside it as np_stream.c words them ("7.0 of
+ * 20 MB", "7.0 MB" with no size known; none while nothing has come). Waiting with the server down or a reason given,
+ * why goes beside it in the bytes' place ("Server error 502 · trying again", ns_why) for NS_TRYING_US from when the
+ * page saw it so, then why alone in the spinner's place and Retry (selected) and Skip, the empty states' capsule pair,
+ * in the modes row's place: Retry (a tap on its half, or Centre at rest) sends `retry`, Skip sends `next`, which waits
+ * on the song after it as Next does; the wheel stays the volume's. */
 #define NS_TRYING_US 10000000u /* patch/np_stream.c NS_TRYING_MS */
 #define NS_FRAME_US 83000u     /* NS_FRAME_MS */
 #define NS_SPOKES 12
@@ -165,7 +165,8 @@ struct now_st {
      * spinner's head spoke, 1 to NS_SPOKES while it turns (0 still) */
     int stuck, err, spin;
     uint64_t stuck_at;
-    run_t ns_words[2]; /* why beside the spinner, and why alone */
+    run_t ns_run;      /* the words in the times row's middle (ns_draw), laid out for ns_text */
+    char ns_text[64];
 };
 
 /* Every glyph a draw may use, in either mode and either theme, loaded now: a draw reads no file (icon() loads a glyph
@@ -482,6 +483,37 @@ static void n_event(void *st, const input_t *e) {
         ui_again();
     }
 }
+/* MB of 10^6 bytes, tenths below 10 MB and for what has come (patch/np_stream.c ns_mb) */
+static void ns_mb(char *out, size_t room, int bytes, int tenths) {
+    int t = bytes / 100000;
+    if (tenths || t < 100) snprintf(out, room, "%d.%d", t / 10, t % 10);
+    else snprintf(out, room, "%d", (t + 5) / 10);
+}
+/* why the server cannot be reached, from now's reason= as np_stream.c words the app's reach= code: an HTTP status, no
+ * answer, a name that does not resolve; else (unreachable, or down=1 alone) NS_WHY */
+static void ns_why(const ui_now *n, char *out, size_t room) {
+    if (!strncmp(n->reason, "http-", 5) && n->reason[5] >= '1' && n->reason[5] <= '9')
+        snprintf(out, room, "Server error %s", n->reason + 5);
+    else
+        snprintf(out, room, "%s", !strcmp(n->reason, "no-answer") ? "Server not answering"
+                                  : !strcmp(n->reason, "not-found") ? "Server not found"
+                                                                    : NS_WHY);
+}
+/* the words in the times row's middle (ns_draw): why alone once Retry and Skip show, why and "trying again" while the
+ * app tries, else the bytes come while it loads, "" for none */
+static void ns_words(const struct now_st *s, const ui_now *n, char *out, size_t room) {
+    char a[16], b[16];
+    *out = 0;
+    if (s->err || s->stuck) {
+        char why[40];
+        ns_why(n, why, sizeof why);
+        snprintf(out, room, s->err ? "%s" : "%s \xc2\xb7 trying again", why);
+    } else if (s->spin && n->have > 0) {
+        ns_mb(a, sizeof a, n->have, 1);
+        if (n->total > 0) ns_mb(b, sizeof b, n->total, 0), snprintf(out, room, "%s of %s MB", a, b);
+        else snprintf(out, room, "%s MB", a);
+    }
+}
 static void n_step(void *st) {
     struct now_st *s = st;
     const ui_now *n = now_get();
@@ -566,7 +598,7 @@ static void n_step(void *st) {
     if (pos != s->pos_s) s->pos_s = pos, ui_mark((rect_t){ 0, BAR_Y - 2, SCREEN_W, 40 });
     /* a server song waited for (NS_*): Retry and Skip NS_TRYING_US after the page saw its server down, and the
      * spinner's spoke by the clock while it turns */
-    int stuck = api_vamp && n->wait && n->down;
+    int stuck = api_vamp && n->wait && (n->down || *n->reason);
     if (stuck && !s->stuck) s->stuck_at = ui_time();
     s->stuck = stuck;
     int err = stuck && ui_time() - s->stuck_at >= NS_TRYING_US;
@@ -576,16 +608,20 @@ static void n_step(void *st) {
         cycle_mark();
     }
     if (stuck && !err) ui_wake_ms((unsigned)((s->stuck_at + NS_TRYING_US - ui_time()) / 1000u) + 1);
-    int spin = api_vamp && n->wait && !err ? (int)(ui_time() / NS_FRAME_US % NS_SPOKES) + 1 : 0;
+    int spin = api_vamp && (n->wait || n->have > 0) && !err ? (int)(ui_time() / NS_FRAME_US % NS_SPOKES) + 1 : 0;
     if (spin != s->spin) s->spin = spin, ui_mark((rect_t){ BAR_X, TIMES_Y - 4, BAR_W, 26 });
+    char text[64];
+    ns_words(s, n, text, sizeof text);
+    if (strcmp(text, s->ns_text)) /* the bytes come, or why: laid out again in the next draw */
+        snprintf(s->ns_text, sizeof s->ns_text, "%s", text), s->ns_run.n = 0, ui_mark((rect_t){ BAR_X, TIMES_Y - 4, BAR_W, 26 });
     if (spin) ui_wake_ms((unsigned)((NS_FRAME_US - ui_time() % NS_FRAME_US) / 1000u) + 1);
     if (n->playing) ui_wake_ms(250); /* the bar's next pixel and the times' next second */
 }
-/* The times row's middle while a server song is waited for (NS_*): the spinner, why beside it while its app tries
- * again, or why alone once Retry and Skip show */
+/* The times row's middle while a server song loads (NS_*): the spinner, and beside it the bytes come or, while its
+ * app tries again, why; why alone once Retry and Skip show. Laid out from s->ns_text, which n_step keeps. */
 static void ns_draw(struct now_st *s) {
-    const char *words = s->err ? NS_WHY : s->stuck ? NS_WHY " \xc2\xb7 trying again" : 0;
-    run_t *run = &s->ns_words[s->err];
+    const char *words = *s->ns_text ? s->ns_text : 0;
+    run_t *run = &s->ns_run;
     if (!s->spin && !s->err) return;
     if (words && (!run->n || run_stale(run))) run_make(run, FACE_REGULAR, TYPE(NS_PX), words, -1);
     float mid = TIMES_Y + TYPE(16) / 2.0f, gw = (s->spin ? NS_SPIN + (words ? NS_GAP : 0) : 0) + (words ? run->w : 0),
@@ -818,11 +854,14 @@ static int n_where(void *st, char *name, size_t room) {
     return -1;
 }
 /* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage), the volume bar, and a server
- * song waited for (NS_*: its server down, Retry and Skip shown, the spinner's spoke) */
+ * song loading (NS_*: its server down, Retry and Skip shown, the spinner's spoke, the words beside it percent-encoded) */
 static int n_trace(void *st, char *out, size_t room) {
     const struct now_st *s = st;
-    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d",
-                    s->scrub, s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want, s->stuck, s->err, s->spin);
+    char words[200];
+    api_pct(s->ns_text, words, sizeof words);
+    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d ns=%s",
+                    s->scrub, s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want, s->stuck, s->err, s->spin,
+                    words);
 }
 const ui_page page_now = {
     "now", n_open, n_event, n_step, n_draw, n_close, 0, n_where, 0, n_trace
