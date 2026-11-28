@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: Wake: Double Press works for the Center button too: with the screen off, one press (a bump in a pocket) leaves it off and powers nothing off however long it is held, and two presses within half a second light it; it lit at the first.
   - VampOS: Battery History keeps recording while VampOS runs, in the same record on the card as today's Vamp, so one history carries across both; and turning Charge Limit on or off takes effect within a second instead of at the next start.
   - VampOS: two settings saved at the same moment (a volume change while you rename the Q2's Bluetooth name, say) both keep; one of them could be lost.
   - VampOS: the wheel's click is heard in the headphones while the radio plays, as it is while music plays.

@@ -206,6 +206,32 @@ def test_the_battery_page_s_settings_are_written_where_q2sysd_and_q2playd_read_t
         assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
 
 
+def test_the_controls_page_s_settings_are_written_as_the_payload_writes_them(gate):
+    """Settings > Controls (patch/nav/settings_display.c, DISPLAY_CONTROLS): Wake ([Q2POD] WAKEDOUBLE), Buttons Lock as
+    rows_settings.c lock_set saves it ([SYSSET] LOCKMODE 2 then LOCKFLAG), the Clicker's four values as clicker.c
+    clicker_step saves them (Off is [SYSSET] KEYTONE 0 with [IPOD] CLICKER left; Speaker, Headphones and Both are
+    KEYTONE 1 with CLICKER 1, 2 and 0) and Wheel Sensitivity ([Q2POD] WHEELSENSITIVITY, 10 to 200 in tens)"""
+    root, s, ctl = gate
+    send(ctl, 'set wake 1', 'set lock 1', 'set clicker 2', 'set wheel 150',
+         'set wake 2', 'set lock 2', 'set clicker 4', 'set clicker -1', 'set wheel 155', 'set wheel 0', 'set wheel 210')
+    assert until(lambda: '\nWHEELSENSITIVITY=150\n' in config(root)), config(root)
+    time.sleep(0.3)
+    c = config(root)
+    for line in ('WAKEDOUBLE=1', 'LOCKMODE=2', 'LOCKFLAG=1', 'KEYTONE=1', 'CLICKER=2', 'WHEELSENSITIVITY=150'):
+        assert f'\n{line}\n' in c, (line, c)
+    assert c.index('[SYSSET]') < c.index('LOCKFLAG=1') < c.index('[PLAYSET]') and c.index('[IPOD]') < c.index('CLICKER=2')
+    for bad in ('WAKEDOUBLE=2', 'LOCKFLAG=2', 'WHEELSENSITIVITY=155', 'WHEELSENSITIVITY=0', 'WHEELSENSITIVITY=210'):
+        assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+    send(ctl, 'set clicker 0')
+    assert until(lambda: '\nKEYTONE=0\n' in config(root)) and '\nCLICKER=2\n' in config(root), 'Off: Key Tone off, the output kept'
+    send(ctl, 'set clicker 3')
+    assert until(lambda: '\nKEYTONE=1\n' in config(root) and '\nCLICKER=0\n' in config(root)), 'Both: CLICKER 0'
+    send(ctl, 'set clicker 1')
+    assert until(lambda: '\nCLICKER=1\n' in config(root)), 'Speaker: CLICKER 1'
+    send(ctl, 'set lock 0')
+    assert until(lambda: '\nLOCKFLAG=0\n' in config(root)) and '\nLOCKMODE=2\n' in config(root), 'Off leaves the mode'
+
+
 def test_a_setting_waits_for_the_lock_every_writer_of_config_ini_takes(gate):
     """config.ini.lock held, as q2btd or q2playd hold it while they write their own key (ini/q2ini.h,
     docs/vamp-os.md#user-data): q2gate's write waits for it, then reads the file as the holder left it"""

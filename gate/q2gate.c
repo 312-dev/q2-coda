@@ -325,6 +325,18 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "standby") && v >= 0 && v <= 1) return ini_set("SYSSET", "STANDBYMODE", v);
     if (!strcmp(name, "autooff") && v >= 0 && v <= 4) return ini_set("SYSSET", "SAVEPOWERMODE", v);
     if (!strcmp(name, "carmode") && v >= 0 && v <= 1) return ini_set("SYSSET", "CARMODE", v);
+    /* Settings > Controls: Wake (q2sysd's Centre, q2ui's other keys); Buttons Lock as rows_settings.c lock_set saves
+     * it, stock's LOCKMODE 2 (the buttons) and then LOCKFLAG, so no reader sees the flag on with another mode (q2ui's
+     * sidekeys.c honours it at each dark press); the Clicker as clicker.c clicker_step saves its row's four values,
+     * 0 Off (Key Tone off, the output left), 1 Speaker, 2 Headphones, 3 Both, which click() below reads at each
+     * click; Wheel Sensitivity (playback.c wheel_pct: 10 to 200 in tens), for whoever reads the wheel (q2ui) */
+    if (!strcmp(name, "wake") && v >= 0 && v <= 1) return ini_set("Q2POD", "WAKEDOUBLE", v);
+    if (!strcmp(name, "lock") && v >= 0 && v <= 1) return ini_set("SYSSET", "LOCKMODE", 2) | ini_set("SYSSET", "LOCKFLAG", v);
+    if (!strcmp(name, "clicker") && v >= 0 && v <= 3) {
+        static const int stored[] = {0, 1, 2, 0}; /* the row's Off, Speaker, Headphones, Both as [IPOD] CLICKER */
+        return ini_set("SYSSET", "KEYTONE", v != 0) | (v ? ini_set("IPOD", "CLICKER", stored[v]) : 0);
+    }
+    if (!strcmp(name, "wheel") && v >= 10 && v <= 200 && !(v % 10)) return ini_set("Q2POD", "WHEELSENSITIVITY", v);
     if (!strcmp(name, "bright") && v >= 0 && v <= 100) {
         snprintf(cmd, sizeof cmd, "brightness %d", v);
         return ask_ok(SYS, cmd, 3) | ini_set("SYSSET", "LIGHTNESS", v);

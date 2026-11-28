@@ -176,6 +176,46 @@ def test_one_centre_press_seen_on_two_devices_wakes_once_and_holds_from_the_firs
     f.end()
 
 
+def test_wake_double_press_lights_a_dark_screen_only_at_a_second_press(run):
+    """Settings > Controls > Wake: Double Press ([Q2POD] WAKEDOUBLE 1, patch/nav/input.c wake_gate), the pocket guard:
+    dark, a lone Centre press is dropped whole (no light at its release, no power off however long it is held); a
+    press within WAKE_MS (500 ms) of the one before passes, its release lighting the screen. Followed at a change of
+    config.ini; Any Button (0) lights at the first press again."""
+    root, keys = run
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nWAKEDOUBLE=1\n')
+    time.sleep(1.3)  # config.ini is looked at once a second
+    assert ask_sys(root, 'screen off') == 'ok'
+    press(keys)
+    assert read(root, '/sys/class/backlight/lcd/bl_power') == '4', 'a lone press stays dark'
+    time.sleep(0.4)
+    key(keys, KEY_POWER, 1)  # alone again (over 500 ms since the last), held past the 3 s hold
+    time.sleep(3.6)
+    assert not (root/'powered-off').exists(), 'a dropped press powers nothing off'
+    key(keys, KEY_POWER, 0)
+    time.sleep(0.1)
+    assert read(root, '/sys/class/backlight/lcd/bl_power') == '4'
+    time.sleep(0.6)
+    key(keys, KEY_POWER, 1), time.sleep(0.05), key(keys, KEY_POWER, 0), time.sleep(0.1)
+    key(keys, KEY_POWER, 1), time.sleep(0.05), key(keys, KEY_POWER, 0), time.sleep(0.3)
+    assert read(root, '/sys/class/backlight/lcd/bl_power') == '0', 'the second press within 500 ms lights it'
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nWAKEDOUBLE=0\n')
+    time.sleep(1.3)
+    assert ask_sys(root, 'screen off') == 'ok'
+    press(keys)
+    assert read(root, '/sys/class/backlight/lcd/bl_power') == '0', 'Any Button: the first press lights it'
+
+
+def test_under_double_press_the_second_press_s_hold_still_powers_off(run):
+    root, keys = run
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nWAKEDOUBLE=1\n')
+    time.sleep(1.3)
+    assert ask_sys(root, 'screen off') == 'ok'
+    key(keys, KEY_POWER, 1), time.sleep(0.05), key(keys, KEY_POWER, 0), time.sleep(0.1)
+    key(keys, KEY_POWER, 1)
+    assert until_powered_off(root, 4.5), 'the press that passes keeps its hold'
+    key(keys, KEY_POWER, 0)
+
+
 def test_a_hold_powers_off_and_leaves_the_screen(run):
     root, keys = run
     key(keys, KEY_POWER, 1)
@@ -400,6 +440,30 @@ def test_charge_limit_follows_a_change_of_its_setting(run):
     assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '1', 4), 'on: held at the limit'
     put(root, '/mnt/data/config.ini', '[Q2POD]\nCHARGELIMIT=0\n')
     assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 4), 'off again: handed back'
+
+
+def test_a_setting_changed_twice_in_a_second_is_followed(run):
+    """q2ini_set writes config.ini beside itself and renames it (ini/q2ini.h), so an on then off within one second
+    leaves a file of the same size and the same second's time: it is still a change (a new file), and followed"""
+    root, _ = run
+    put(root, '/sys/class/gpio/export', '')
+    put(root, '/sys/class/gpio/gpio150/direction', 'in')
+    put(root, '/sys/class/gpio/gpio150/value', '0')
+    put(root, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '81\n')
+    assert ask_sys(root, 'battery').startswith('battery level=81')
+    ini = root/'mnt/data/config.ini'
+    ini.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(text, ns):
+        new = root/'mnt/data/config.ini.new'
+        new.write_text(text)
+        os.utime(new, ns=(ns, ns))
+        os.rename(new, ini)
+    ns = int(time.time()) * 10**9
+    write('[Q2POD]\nCHARGELIMIT=1\n', ns)
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '1', 4), 'on: held'
+    write('[Q2POD]\nCHARGELIMIT=0\n', ns)  # the same size, the same time, another file
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 4), 'off: handed back'
 
 
 # ---- Battery History (patch/battery.c, docs/sysd.md#battery-history): today's record on the card ----
