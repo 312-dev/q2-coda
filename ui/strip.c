@@ -693,8 +693,10 @@ static void strip_event(void *st, const input_t *e) {
     dirty(s);
 }
 
-/* The clock's work: Previous held's erases as they fall due, the pop's coming and going, a password's
- * peek ending and the cursor's blink, each marked when it changes and woken for when it is due. */
+/* The clock's work: Return held's card and the page's close, Previous held's erases as they fall due,
+ * the loupe's hold and growth, the finger's nudge, the pop's coming and going, a password's peek
+ * ending and the cursor's blink, each marked when it changes and woken for when it is due (the card's
+ * ring and the loupe's growth a frame at a time). */
 static void strip_step(void *st) {
     strip_st *s = st;
     uint64_t now = ui_time(), next = 0;
