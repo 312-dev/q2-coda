@@ -721,6 +721,7 @@ void guest_set_push(void);
 void guest_connect_push(void);     /* Let a Guest Connect: sends open */
 void guest_hotspot_push(void);
 int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
+void guest_name_edit(void);        /* Guest Play's Name on the letter strip, over the settings' selected row */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
@@ -731,6 +732,24 @@ extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+
+/* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
+#define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
+enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+typedef struct {
+    const char *text; /* the text it opens with, the cursor after it (copied) */
+    int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
+    const char *label; /* shown before the text in its row (a cell), or over its field; a password's field says "Password" */
+    const char *note;  /* who sees the text, under it; 0 none */
+    int secret;        /* a password: dots, the character just typed shown a second */
+    int ret;           /* STRIP_GO or STRIP_SAVE */
+    int row_y, row_h;  /* the row it was opened from, on the screen (list_selected_y), typed in its place; row_h 0: a field of its own */
+    /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
+     * the strip staying open */
+    const char *(*done)(const char *text);
+} strip_opts;
+void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */

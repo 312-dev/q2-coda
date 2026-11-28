@@ -3409,8 +3409,9 @@ def guest_settings(binary, engine, work):
     says and each row's verb (on|off, allow ask|trusted, leave resume|stay); the rows drawn again when the line changes;
     Let a Guest Connect's open, its ring and code, and close on Done by Centre, Return or a tap; a Trusted Guest's page with
     Ask Before Playing (ask MAC 0|1) and Forget asked on the danger card (forget MAC only at Forget); Hotspot's switch
-    (hotspot on|off) and its code while it runs; Name, Password and Rename sending nothing (no keyboard yet); and the
-    Bluetooth glyph before "in Bluetooth settings" on Let a Guest Connect, in its file's own ink.
+    (hotspot on|off) and its code while it runs; and Name, Password and Rename opening the letter strip, which Return shuts
+    and a second Return leaves, sending nothing (the strip group types on it); and the Bluetooth glyph before "in Bluetooth
+    settings" on Let a Guest Connect, in its file's own ink.
     Pictures of each page to $Q2UI_PAGES when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
@@ -3462,7 +3463,7 @@ def guest_settings(binary, engine, work):
         'rows @bt.txt', 'key centre', 'rest', 'rows @on.txt', 'shot @on.ppm',
         'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest',
         'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @after.txt',
-        'tick -5', 'rest', 'key centre', 'rest',  # Name: nothing
+        'tick -5', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest',  # Name's strip, shut and left
         'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
         {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
     good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
@@ -3472,7 +3473,7 @@ def guest_settings(binary, engine, work):
                   'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
     good &= check('Ask Every Time and Resume My Music are checked as the line says (allow=ask leave=resume), the switch on',
                   first(frames, 1).get('gchk') == bits(4, 7) and first(frames, 1).get('gon') == bits(0), first(frames, 1))
-    good &= check('Each choice sends its verb, and Name sends nothing (no keyboard yet)',
+    good &= check("Each choice sends its verb, and Name's strip left by Return twice sends nothing",
                   verbs == ['allow ask', 'allow trusted', 'leave resume', 'leave stay', 'off'], verbs)
     good &= check("The checks move as the service's lines say allow=trusted and leave=stay",
                   [f.get('gchk') for f in frames if f['gpage'] == '1' and f.get('gon') == bits(0)][-1:] == [bits(5, 8)],
@@ -3506,14 +3507,14 @@ def guest_settings(binary, engine, work):
     asked = SAM.replace('ask=0', 'ask=1')
     rows, pics, verbs, frames = run('guesttrust', GUEST_IDLE, GS_TO_BT + [
         'key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'rows @trust.txt', 'shot @trust.ppm',
-        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
+        'key centre', 'run 100', 'key return', 'key return', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
         'tick 1', 'rest', 'key centre', 'rest', 'shot @forget.ppm', 'key centre', 'rest', 'rows @kept.txt',
         'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
         {'ask AA:BB:CC:DD:EE:03 1': ['ok', 'trusted changed'], 'trusted': [[SAM, 'ok'], [asked, 'ok']]})
     good &= check("A Trusted Guest's page: Rename with the short name, Ask Before Playing, Forget and the note",
                   rows.get('trust') == ['Rename\tSam', 'Ask Before Playing', 'Forget', 'Trusted guests play without a prompt.'],
                   rows.get('trust'))
-    good &= check('Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename sends nothing; '
+    good &= check("Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename's strip left sends nothing; "
                   'Cancel forgets nothing; Forget sends forget MAC and leaves', verbs == ['ask AA:BB:CC:DD:EE:03 1', 'forget AA:BB:CC:DD:EE:03']
                   and last(frames, 2).get('gon') == bits(1) and rows.get('kept', [''])[0] == 'Rename\tSam'
                   and rows.get('gone', [''])[0] == 'Guest Play', f"{verbs} {last(frames, 2).get('gon')} {rows.get('kept')} {rows.get('gone')}")
@@ -3521,12 +3522,13 @@ def guest_settings(binary, engine, work):
     # Hotspot: its switch, its code while it runs; Name and Password send nothing
     rows, pics, verbs, frames = run('hotspot', GUEST_IDLE, GS_TO_BT + [
         'key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'rows @hot.txt', 'shot @off.ppm',
-        'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick -2', 'rest',
+        'tick 1', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest', 'tick 1', 'rest', 'key centre', 'run 100',
+        'key return', 'key return', 'rest', 'tick -2', 'rest',
         'key centre', 'api', 'rest', 'shot @up.ppm', 'key centre', 'api', 'rest'],
         {'hotspot on': ['ok', GUEST_HOT], 'hotspot off': ['ok', GUEST_IDLE]})
     good &= check("Hotspot's rows: the switch, its name and password as the line says",
                   rows.get('hot') == ['Hotspot', 'Name\tTest Q2', 'Password\ttulip-river-42'], rows.get('hot'))
-    good &= check('Its switch sends hotspot on, then hotspot off once the line says it is on; Name and Password send nothing',
+    good &= check("Its switch sends hotspot on, then hotspot off once the line says it is on; Name's and Password's strips left send nothing",
                   verbs == ['hotspot on', 'hotspot off'], verbs)
     up, down = pics.get('up'), pics.get('off')
     if up and down:
@@ -3535,6 +3537,138 @@ def guest_settings(binary, engine, work):
                       why)
     else:
         good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
+STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+TO_NAME = GS_TO_BT + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'run 100']  # Guest Play > Name, on the strip
+TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'run 100']  # Sam's Rename
+TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']
+
+
+def strip_entry(binary, work):
+    """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
+    Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
+    with the text typed: a word by the wheel and Centre, the set switch and the space, the cursor moved and a character put
+    in the middle, Previous held erasing sooner each time, one turn stopping at either end, Return shutting the strip and
+    then leaving with nothing sent, the return key and Play/Pause submitting, done's error kept on the strip as a toast,
+    the most bytes, a password's dots, taps and a drag on the strip, a tap in the text, the key pop and the cursor's blink.
+    Pictures to $Q2UI_PAGES/strip when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, answers=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
+            got.update(answers or {})
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
+                                                                                          'kind= codec= battery=-1 output=dac']})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start, code=None)[:3]
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        if keep:
+            (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'strip'/f'{name}-{pic}.png')
+        text = (held['d']/'trace').read_text()
+        frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines() if ' strip=' in f]
+        verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+        return pics, verbs, frames, text
+
+    # a word by the wheel and Centre: Previous held erases "Test Q2" to "Te" (five erases in 2.1 s, the gaps 500, 425,
+    # 361 and 306 ms; even gaps of 500 make four), Previous puts the cursor after T, Centre types a there; Next, three
+    # ticks to d; a turn back stops on the switcher, Centre picks ABC; B; a turn on stops on the return key, one tick
+    # back is the space, one more Z; Play/Pause submits
+    pics, verbs, frames, _ = run('type', TO_NAME + [
+        'shot @open.ppm', 'down prev', 'run 2100', 'up prev', 'run 100', 'key prev', 'key centre', 'key next', 'tick 3', 'run 400',
+        'key centre', 'tick -10', 'run 400', 'key centre', 'tick 2', 'run 400', 'key centre', 'shot @typed.ppm', 'tick 30', 'run 400',
+        'tick -1', 'run 400', 'key centre', 'tick -1', 'run 400', 'key centre', 'key play', 'api', 'rest'])
+    good &= check('Typed on the strip: Previous held erases sooner each time, Previous moves the cursor and Centre types there, '
+                  'a turn stops at the switcher (Centre: ABC) and at the return key, the space; Play/Pause sends name TEXT',
+                  verbs == ['name TaedB%20Z'], verbs)
+    good &= check('The strip opens on a, the cursor after the name, and closes as the name is sent',
+                  bool(frames) and frames[0]['stop'] == 1 and frames[0]['cur'] == 7 and frames[0]['len'] == 7 and frames[-1]['strip'] == 1,
+                  frames[:1])
+
+    # Return shuts the strip (the ticks then move nothing, Centre opens it again and types nothing), the next Return leaves
+    pics, verbs, frames, text = run('return', TO_NAME + [
+        'key centre', 'key return', 'run 100', 'shot @shut.ppm', 'tick 2', 'run 100', 'key centre', 'run 100', 'key return',
+        'key return', 'api', 'rest', 'rows @back.txt'])
+    shut = [f for f in frames if not f['strip']]
+    good &= check('Return shuts the strip, never a submit: the wheel moves nothing while it is shut, Centre opens it again '
+                  'without typing, and Return twice leaves with nothing sent',
+                  not verbs and bool(shut) and all(f['stop'] == 1 and f['len'] == 8 for f in shut) and frames[-1]['len'] == 8
+                  and frames[-1]['strip'] == 0 and any(f['strip'] for f in frames[frames.index(shut[0]):]),
+                  f'{verbs} {[(f["strip"], f["stop"], f["len"]) for f in frames[::20]]}')
+    good &= check('... back on the settings', 'gpage=1' in text.splitlines()[-1], text.splitlines()[-1][:80])
+
+    # done's error stays on the strip: an empty Rename is not a name; then a by the return key, reached by one turn
+    pics, verbs, frames, text = run('rename', TO_RENAME + [
+        'down prev', 'run 4000', 'up prev', 'run 100', 'key play', 'api', 'run 200', 'shot @error.ppm', 'key centre', 'tick 40',
+        'run 400', 'shot @onret.ppm', 'key centre', 'api', 'rest'])
+    after = text[text.index('len=0'):] if 'len=0' in text else ''
+    good &= check("done's error keeps the strip open with the reason as a toast (an empty Rename); the return key, one turn "
+                  'away, then sends rename MAC TEXT', verbs == ['rename AA:BB:CC:DD:EE:03 a'] and 'toast=on' in after
+                  and bool(frames) and frames[-1]['stop'] == 28, f'{verbs} {frames[-1:]}')
+
+    # the most bytes: Guest Play's name takes 30
+    _, verbs, frames, _ = run('max', TO_NAME + ['key centre'] * 30 + ['key play', 'api', 'rest'])
+    good &= check('The name takes 30 bytes at most, the rest of the presses typing nothing', verbs == ['name Test%20Q2' + 'a' * 23]
+                  and max(f['len'] for f in frames) == 30, f'{verbs} {max(f["len"] for f in frames) if frames else None}')
+
+    # the hotspot's password: dots (the picture 700 ms open, the cursor's blink unlit); a tap types a, a tap on the switcher picks ABC, a drag of 95 px to the left moves the
+    # highlight five cells on (to E) and types nothing, Centre types E, a tap at the text's start puts the cursor there,
+    # Centre types E again, and a tap on the return key submits
+    pics, verbs, frames, _ = run('password', TO_PASS + [
+        'run 600', 'shot @dots.ppm', f'touch {STRIP_RUN_X + 9} 271', 'lift', 'run 50', 'touch 60 271', 'lift',
+        'swipe 250 271 155 271 300', 'run 50', 'key centre', 'touch 56 128', 'lift', 'key centre', 'touch 318 271', 'lift', 'api', 'rest'])
+    good &= check('Taps type a character, cycle the set and submit; a drag along the strip moves the highlight a cell per 19 px '
+                  'and types nothing; a tap in the text puts the cursor at its start: hotspot pass TEXT sent',
+                  verbs == ['hotspot pass Etulip-river-42aE'], verbs)
+    dots = pics.get('dots')
+    if dots:
+        ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(56, 300) if dots.at(x, y)[0] > 120)
+        good &= check("The password shows as dots: ink on the dots' line, none where tulip's t and l rise",
+                      ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
+    else:
+        good &= check('The password picture was taken', False, sorted(pics))
+
+    # a password under 8 bytes is turned away, the strip staying open
+    _, verbs, frames, text = run('short', TO_PASS + [
+        'down prev', 'run 4000', 'up prev', 'key centre', 'key centre', 'key centre', 'key play', 'api', 'run 300', 'key return',
+        'key return', 'api', 'rest'])
+    good &= check('A password under 8 bytes is not sent: its toast, and the strip still open after it',
+                  not verbs and 'toast=on' in text and any(f['strip'] and f['len'] == 3 for f in frames[-30:]), verbs)
+
+    # the key pop: a tick lands on b, its bubble up at once and gone 300 ms on; inside a spin none until it stops, then one
+    pics, verbs, frames, _ = run('pop', TO_NAME + ['run 400', 'tick 1', 'run 100', 'shot @pop.ppm', 'run 400', 'shot @nopop.ppm',
+                                                   'tick 8', 'run 1000', 'run 1300'])
+    lit = next((i for i, f in enumerate(frames) if f['stop'] == 2), None)
+    if lit is None:
+        good &= check('A tick moved the highlight to b', False, frames[-1:])
+    else:
+        up = [f['pop'] for f in frames[lit:lit + 30]]
+        spin = next(i for i, f in enumerate(frames) if f['stop'] == 3)
+        during = [f['pop'] for f in frames[spin + 1:spin + 8]]
+        later = [f['pop'] for f in frames[spin + 8:spin + 60]]
+        good &= check('The pop shows as the wheel lands on a character and goes 300 ms after',
+                      up[0] == 1 and 16 <= up.count(1) <= 20 and up[-1] == 0, up)
+        good &= check('A spin shows no pop until it stops, then one', during == [0] * 7 and 1 in later and later[-1] == 0, f'{during} {later}')
+        blink = [f['lit'] for f in frames[spin + 60:]]
+        flips = [i for i in range(1, len(blink)) if blink[i] != blink[i - 1]]
+        good &= check('The cursor blinks, 530 ms on and 530 off', len(flips) >= 2 and all(29 <= b - a <= 34 for a, b in zip(flips, flips[1:])),
+                      flips)
+    shot, gone = pics.get('pop'), pics.get('nopop')
+    head = (STRIP_RUN_X + STRIP_CELL - 6 + 3, STRIP_Y + 5 + 24 - 66 + 15)  # b's bubble: its head, left of the big b
+    good &= check("The pop's bubble is drawn in the accent over the strip, and gone after",
+                  bool(shot and gone) and shot.at(*head) == ACCENT and gone.at(*head) != ACCENT,
+                  f'{shot.at(*head) if shot else None} {gone.at(*head) if gone else None}')
     return good
 
 
@@ -4557,6 +4691,8 @@ def main():
             good &= guest_play(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
+        if not only or 'strip' in only:
+            good &= strip_entry(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:

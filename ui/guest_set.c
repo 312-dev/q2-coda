@@ -13,6 +13,9 @@
  * - Hotspot: its switch (`hotspot on|off`), its name and password, and under them its code while it
  * runs, else a line saying when it does.
  *
+ * Name (on the settings and Hotspot), a Trusted Guest's Rename and the hotspot's Password are typed on
+ * the letter strip (ui/strip.c) and sent as `name TEXT`, `rename MAC TEXT` and `hotspot pass TEXT`.
+ *
  * Each row shows what the service's last line says (ui/guest.c guest_field, guest_trusted) and is
  * asked again at every line (guest_set_changed): a choice's check moves when the service has it,
  * not before. The QR code is made there too, so a draw reads and makes nothing. */
@@ -60,11 +63,92 @@ static int enabled(void) { return is("enabled", "1"); }
 
 const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "trusted") ? "Trusted" : "Ask"; }
 
-/* Name, Password and Rename are typed on a keyboard, which q2ui has not got yet: until it does, these
- * rows show their values and choosing one does nothing (known gap; patch/guest_ui.c's search strip
- * sends `name TEXT`, `hotspot pass TEXT` and `rename MAC TEXT`). The keyboard replaces this. */
+/* ---- Name, Password and Rename, typed on the letter strip (ui/strip.c) ---- */
+
+/* text percent-encoded into out, as Q2GUEST/1 takes free text: every byte but A-Z, a-z, 0-9 and -._~ */
+static void pct(const char *s, char *out, size_t room) {
+    size_t n = 0;
+    for (; *s && n + 4 < room; ++s) {
+        unsigned char c = (unsigned char)*s;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-._~", c))
+            out[n++] = (char)c;
+        else
+            n += (size_t)snprintf(out + n, room - n, "%%%02X", c);
+    }
+    out[n] = 0;
+}
+/* A byte the shell and dbus-send would take as other than itself (patch/bt_name.c bt_name_valid's) */
+static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' || c == '\\' || c == '`'; }
+/* Whether s can be a name: 1 to NAME_CHARS printable ASCII characters, none unsafe, not starting or
+ * ending in a space (patch/bt_name.c bt_name_valid, which the payload's Guest Play names are held to) */
+#define NAME_CHARS 30
+static int name_ok(const char *s) {
+    size_t n = strlen(s);
+    if (!n || n > NAME_CHARS || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; ++i)
+        if (unsafe(s[i])) return 0;
+    return 1;
+}
+/* Guest Play's name, its edge spaces gone (empty: the Bluetooth name), as patch/guest_ui.c name_done */
+static const char *name_done(const char *text) {
+    char name[NAME_MAX], enc[3 * NAME_MAX], verb[3 * NAME_MAX + 8];
+    size_t a = 0, b = strlen(text);
+    while (text[a] == ' ') ++a;
+    while (b > a && text[b - 1] == ' ') --b;
+    snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
+    if (*name && !name_ok(name)) return "Can't use that name";
+    pct(name, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "name %s", enc);
+    api_guest_send(verb);
+    notice_toast("Renamed");
+    return 0;
+}
+/* The hotspot's password: guest.md's 8 to 63 printable bytes, none unsafe. ponytail: the payload's
+ * pass_done holds it to bt_name_valid too, which turns away one of more than 30 bytes or with a space
+ * at an end; the service's rule is the one kept here. */
+#define PASS_MIN 8
+#define PASS_MAX 63
+static const char *pass_done(const char *text) {
+    char enc[3 * PASS_MAX + 1], verb[3 * PASS_MAX + 16];
+    size_t n = strlen(text);
+    if (n < PASS_MIN) return "At least 8 characters";
+    for (size_t i = 0; i < n; ++i)
+        if (unsafe(text[i])) return "Can't use that password";
+    if (n > PASS_MAX) return "Can't use that password";
+    pct(text, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "hotspot pass %s", enc);
+    api_guest_send(verb);
+    return 0;
+}
+/* The Trusted Guest whose page is open renamed (patch/guest_ui.c trust_renamed) */
+static const char *renamed(const char *text) {
+    char enc[3 * NAME_MAX], verb[3 * NAME_MAX + 64];
+    if (!name_ok(text)) return "Can't use that name";
+    pct(text, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "rename %s %s", picked, enc);
+    api_guest_send(verb);
+    notice_toast("Renamed");
+    return 0;
+}
 enum { EDIT_NAME, EDIT_PASS, EDIT_RENAME };
-static void edit_text(int what) { (void)what; }
+static const guest_trust_t *picked_guest(void);
+/* The strip over the row the wheel is on (the top page is this file's list), as patch/guest_ui.c's
+ * set_click, hot_click and trust_click open it: the name in its row after the label, with who sees it
+ * under; the password in a field of its own, dots, its return key the arrow */
+static void edit_text(int what) {
+    static char text[NAME_MAX];
+    const guest_trust_t *g = picked_guest();
+    strip_opts o = { .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
+    if (what == EDIT_PASS)
+        o = (strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = "Guests type it to join the Q2's Wi-Fi", .done = pass_done };
+    else if (what == EDIT_RENAME)
+        o = (strip_opts){ .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Rename", .done = renamed };
+    if (what == EDIT_RENAME && !g) return;
+    o.text = what == EDIT_RENAME ? g->name : field(what == EDIT_PASS ? "hotspot_pass" : "name", text, sizeof text);
+    if (what != EDIT_PASS) o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
+    strip_edit(&o);
+}
+void guest_name_edit(void) { edit_text(EDIT_NAME); }
 
 static void text_at(const char *s, int face, int px, float x, float mid, int max, int centred, uint32_t rgb) {
     run_t r;
