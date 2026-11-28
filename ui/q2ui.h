@@ -444,7 +444,12 @@ enum {
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
     ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
+    /* a destructive row (Forget This Device): its words in Negative; selected, on the danger card's gray platter (Off,
+     * DANGER_SEL_L in Light) in Text Primary, so red never fills a row and the accent never marks danger
+     * (docs/oled-design.md#confirmation-card, #bluetooth) */
+    ROW_DANGER = 1 << 15,
 };
+#define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
     const char *title;
     const char *detail;    /* inline after the title, smaller and muted (a song's artist) */
@@ -487,6 +492,7 @@ typedef struct ui_list ui_list;
 /* A picture a row was given (ui_row.art) may have changed or been freed: every list asks its rows
  * with art again before it draws them. Whoever owns the pictures calls it (ui/art.c). */
 void list_pictures_changed(void);
+int list_song_hold(int go); /* the top list's selection is a song's row with a hold: with go, held (list.c) */
 void list_rows_changed(void); /* any row's words or marks may have changed: every row is asked again, a switch slides,
                                  and the rows are counted again */
 void control_push(void);      /* Control Center (page_control.c), dropped from the top */
@@ -518,12 +524,14 @@ int settings_route(const char *name); /* a page of Settings' by its route name (
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
 extern const char *wifi_networks_file; /* demo's list of the networks for it (--networks) */
 void wifi_networks_changed(void);      /* ... which has changed (now.c's watch) */
-void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network */
+void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network,
+                                                    * 'j' a watch's join failed */
 void wifi_net_answer(char kind, const char *line); /* ... an ok or err, answering 'a' scan, 'n' networks or 'o' another */
 extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (--bt-devices) */
+extern const char *bt_limits_file;     /* today's per-device Volume Limits and Curves (--bt-limits) */
 void bt_devices_changed(void);
 void bluetooth_push(void);       /* Settings > Bluetooth (page_bluetooth.c) */
-extern const char *general_card; /* About's card: --card */
+extern const char *general_card; /* the card: About's figures, the Library's Podcasts and Audiobooks folders; --card */
 ui_list *list_new(const ui_source *src);
 void list_free(ui_list *l);
 void list_event(ui_list *l, const input_t *e);
@@ -533,6 +541,7 @@ void list_changed(ui_list *l); /* the source's rows changed: lay out again, keep
 void list_reload(ui_list *l);  /* rows changed in place (a switch, a value): read again, the switch slides */
 void list_select(ui_list *l, int i, int animate);
 int list_selected(const ui_list *l);
+void list_unlit(ui_list *l, int on); /* 1: its bar not drawn, the page's wheel on something else (Search's tabs) */
 int list_grabbed(const ui_list *l); /* the ROW_SLIDER row Centre grabbed, the wheel's until set down; -1 none */
 int list_set_down(ui_list *l);      /* the grabbed row set down: 1 when one was */
 /* A row editor's: the selected row lifted onto a raised card (its words in Inter Medium, in Text Primary), or put
@@ -555,6 +564,7 @@ ui_list *list_page_list(void *st);
  * its caption; slide: how far the rows a moved row passed are still from their places, together) */
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
+int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */
@@ -581,6 +591,7 @@ const char *lib_group_name(int kind, int g);
 const char *lib_group_artist(int g);                  /* an album's artist (its first song's) */
 const int *lib_group_songs(int kind, int g, int *n);  /* the group's songs, as numbers for lib_title */
 int lib_group_of(int kind, int song);                 /* the group a song is in, -1 with none */
+int lib_song_of(int id); /* the song with row id id, as a number for lib_title; -1 when the library has none */
 int lib_playlists(int *ids, char (*names)[64], int room); /* the playlists, On-The-Go (100) first while it has songs */
 int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs in its order, as numbers for lib_title */
 
@@ -591,6 +602,8 @@ typedef struct {
     int shuffle, repeat, hearts; /* the modes (repeat: 0 off, 1 one, 2 all) and the song's stars, -1 unknown */
     int liked;                   /* its like, the heart: 1, 0, -1 none here (a stream) or unknown */
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
+    int wait, down; /* Q2PLAY/1's: the queue waits for an app's song not there yet; that app says its server is down */
+    int stream;     /* Q2PLAY/1's now names a source (a URL, or pcm for the tuner): a held Previous or Next skips */
     uint64_t read_us; /* when this was read: the position is that old */
 } ui_now;
 void now_open(void);              /* watch for changes; a change wakes the loop */
@@ -607,6 +620,15 @@ unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c ta
 /* the cover under the first of keys there (keys[0] names the ask), else the placeholder; one not
  * read yet is asked for, and the screen drawn again when it comes */
 const image_t *art_cover(const unsigned *keys, int n);
+/* Cover Flow's: the same at TEX_SIDE square, fitted whole, of ART_RING kept apart from the rows'; 0 while it is not
+ * read, or there is none (draw the placeholder). song is the album's first song: on Vamp OS a cover the cache has none
+ * of is made from its Q2LIB/1 `art` and written into the cache (-1: none made). */
+#define TEX_SIDE 160
+#define ART_RING 15 /* patch/coverflow.h CF_WIDE: the ring's covers either side of the centre and it */
+const image_t *art_texture(const unsigned *keys, int n, int song);
+const image_t *art_placeholder(void); /* the TEX_SIDE placeholder, the rows' plain card */
+unsigned art_seq(void);               /* moves when a picture came in or one was let go: ask again */
+extern unsigned art_made, art_kept;   /* covers made from Q2LIB/1, and of those the ones written into the cache */
 extern const char *art_dir;
 extern int art_sync; /* read in place, not by the worker: a script's, so its pictures repeat */
 unsigned now_cover_seq(void);
@@ -622,17 +644,30 @@ int api_play_send(const char *verb);                  /* a verb to Q2PLAY/1; 0 s
 int api_play_list(const char *head, const int *ids, int n); /* play or queue and its N id lines; 0 sent */
 int api_now_overlay(ui_now *n);                       /* Q2PLAY/1's now over the file's; 1 when it said one */
 int api_play_live(void);                              /* connected to Q2PLAY/1 */
+int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 normal to 3 2x), -1 none yet */
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
+int api_sys_has(const char *w);       /* the word w among Q2SYS/1's caps (a verb it serves) */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
 const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */
+const char *api_bt_status(void);      /* Q2BT/1's last status line, "" with none */
+int api_bt_send(const char *verb);    /* a command to Q2BT/1; 0 sent, its answer to bt_api_line */
+int api_bt_has(const char *w);        /* the word w among Q2BT/1's caps (a verb it serves); 0 while not connected */
+/* Q2BT/1's lines for Settings > Bluetooth (page_bluetooth.c): 's' a status line ("" the service gone), 'd' one of
+ * `devices`' device lines, 'e' their end (ok or err), 'u' a watch's device line outside a `devices` answer, 'f' a
+ * scan's found line, else an answer (ok or err) to a verb of that kind: 'p' pair, 'c' connect, 'x' disconnect,
+ * 'g' forget, 'w' power, 'n' scan, 'a' alias, 'r' rename, 'y' relay, 'l' limit, 'v' curve (api.c bt_kind) */
+void bt_api_line(char kind, const char *line);
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
 int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
+int api_net_has(const char *w);       /* the word w among Q2NET/1's caps (a verb it serves) */
 int api_net_ask(const char *verb, char *out, size_t room, unsigned ms); /* ... its ok or err waited for up to ms into out ("" none) */
 void api_pct(const char *s, char *out, size_t room); /* free text percent-encoded as the services take it */
+const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
+int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
@@ -678,9 +713,17 @@ extern int player_ctl;                       /* that pipe's write end (--ctl FD)
 int side_takes(int key);              /* key is a side key q2ui acts on now (not demo's, nor the top page's own) */
 int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
 void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
-int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
+int wake_any(void);                   /* Wake: Any Button ([Q2POD] WAKEDOUBLE 0): a dark press lights the screen */
 int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
 extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
+
+/* ---- lockcard.c: Buttons Lock's card on Vamp OS (api_vamp), the payload's keylock.c; demo's own otherwise ---- */
+int lock_input(input_t *in, int n, int dark); /* in less what the lock takes (dark is the screen's); their count */
+void lock_lit(void);                  /* after the loop's frame: the card's `screen on`, once it is drawn */
+void lock_step(void);                 /* the card's end at its time, `screen off` */
+void lock_draw(rect_t r);             /* the dim and the card, over the page, its status row and a notice */
+void lock_stats(char *out, size_t room); /* the stats file's "lock_card", "lock_shows", "lock_ends", "lock_wakes", times */
+extern void (*lock_changed)(void);    /* the card came, went or was armed again (the stats file written again) */
 
 /* ---- page_edit.c: a list's own order and choice of rows (demo's Edit Library file), and its editor ---- */
 #define ORDER_MAX 64 /* the file's bytes, its letters and marks and a NUL: patch/library_edit.c LR_MAX */
@@ -701,6 +744,7 @@ void edit_push(const char *def, const char *file, const edit_row *rows, int n, v
 /* ---- pages ---- */
 void songs_push(void);
 void song_menu(int song); /* a song's hold menu (page_library.c), song a number for lib_title */
+void group_songs_push(int kind, int group); /* an artist's, album's or genre's songs, as the Library opens them */
 /* ---- page_menu.c: a menu sheet over the page (docs/oled-design.md#menus) ---- */
 typedef struct {
     const char *title;
@@ -713,6 +757,10 @@ typedef struct {
     int n;
     void (*picked)(void *ctx, int i); /* Centre on row i, once the sheet has gone and the page is on top again */
     void *ctx;
+    /* given, row i as the list draws it after the sheet's own words (a setting's value, a picker's check); it reads no
+     * file */
+    void (*rowed)(void *ctx, int i, ui_row *out);
+    int sel; /* the row it opens on */
 } menu_t;
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);
@@ -752,10 +800,32 @@ extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+int bluetooth_curve_push(void);  /* that page's Volume Curve picker; 0 with no device's page */
+/* ---- page_radio.c: Radio over Q2RADIO/1 (docs/platform/radio.md), Home's Radio row on Vamp OS ---- */
+extern const ui_page page_radio;
+void radio_push(void);
+void radio_list_push(void); /* its stations list, over it */
+/* a Q2RADIO/1 line (ui/api.c): 's' status ("" the service gone), 't' a station, 'v' stations' end, 'l' a list event,
+ * 'k' seek's answer, 'z' place's */
+void radio_said(char kind, const char *line);
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
 enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+/* Search's form (strip_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
+ * results, which their own code keeps (ui/page_search.c). The strip types the text and hands the wheel to the results:
+ * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
+enum { STRIP_KEEP, STRIP_TO_FIELD, STRIP_TO_STRIP }; /* the results keep the wheel; it goes to the query line; the strip opens */
+typedef struct {
+    const char *hint;                     /* the empty text's placeholder */
+    void (*changed)(const char *text);    /* the text typed or erased */
+    int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
+    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): STRIP_* */
+    void (*step)(int open);               /* each frame, open: the strip shows (the results end above it) */
+    void (*draw)(rect_t r, int open);     /* the results, under the query line */
+    int (*trace)(char *out, size_t room); /* their part of the trace line, after the strip's */
+    void (*close)(void);
+} strip_body;
 typedef struct {
     const char *text; /* the text it opens with, the cursor after it (copied) */
     int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
@@ -767,10 +837,21 @@ typedef struct {
     /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
      * the strip staying open */
     const char *(*done)(const char *text);
+    const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+#define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
+int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
-int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
+int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
+/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search (docs/platform/library.md) ---- */
+void search_push(void);
+int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
+void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */
+int list_selected_y(const ui_list *l, int *h);
+/* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
+extern const ui_page page_coverflow;
+void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
@@ -785,6 +866,8 @@ typedef struct {
 } ui_named;
 extern const ui_named ui_pages[];
 extern const unsigned ui_pages_n;
+extern const char *const ui_demo_missing[]; /* demo's pages q2ui names and has not got (pages.c) */
+extern const unsigned ui_demo_missing_n;
 int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

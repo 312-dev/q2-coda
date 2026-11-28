@@ -272,6 +272,7 @@ static int song_of(int id) {
     }
     return -1;
 }
+int lib_song_of(int id) { return song_of(id); }
 int lib_playlists(int *ids, char (*names)[64], int room) {
     sqlite3 *db;
     sqlite3_stmt *q;

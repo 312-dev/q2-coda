@@ -522,6 +522,11 @@ def gadget_checks():
                 time.sleep(.05)
             return f()
         def said(text): return text in (log.read_text() if log.exists() else '')
+        # a line that is this text and nothing more: a watchdog's "USB adb back", not the "... has USB adb back, ..."
+        # of another's stand-down. A check waiting on the substring could end before its watchdog's last line,
+        # which then lands in the next check's log, after the next check's own wait has begun.
+        def said_line(text):
+            return any(l.split('] ', 1)[-1] == text for l in (log.read_text() if log.exists() else '').splitlines())
         r = gadget('audio', 'on')
         expect('audio on: returns once its work has detached', r.returncode == 0, r.stderr)
         expect('audio on: the composite gadget (0x0104, class ef/02/01), adb and the UAC2 source as a line input (1539), remembered, bound',
@@ -550,7 +555,7 @@ def gadget_checks():
                            timeout=30, start_new_session=True)
         on = until(audio_on) and bound() and not (data/'q2adb.audio').exists()
         expect('audio try 1: on, not remembered, through the SIGHUP of the shell that ran it', on, r.stderr + log.read_text())
-        expect('audio try 1: no keep, so off by its watchdog and USB adb back', until(lambda: said('USB adb back'))
+        expect('audio try 1: no keep, so off by its watchdog and USB adb back', until(lambda: said_line('USB adb back'))
                and audio_off() and bound(), log.read_text())
         r = gadget('audio', 'try', '1')
         k = gadget('audio', 'keep')
@@ -588,12 +593,12 @@ def gadget_checks():
         expect('two tries: the first one\'s watchdog stands down, the second try stays on',
                until(lambda: said('stands down'), 10) and not said('no keep in 2 s') and audio_on(), log.read_text()[-1500:])
         expect('two tries: the second one\'s watchdog goes back to adb alone at its time',
-               until(lambda: said('no keep in 6 s'), 15) and until(audio_off) and until(lambda: said('USB adb back')),
+               until(lambda: said('no keep in 6 s'), 15) and until(audio_off) and until(lambda: said_line('USB adb back')),
                log.read_text()[-1500:])
         log.write_text('')
         r = gadget('audio', 'rehearse', '1')
         expect('audio rehearse: the gadget made again as it was, no audio, and back', r.returncode == 0
-               and until(lambda: said('USB adb back')) and audio_off() and bound(), log.read_text())
+               and until(lambda: said_line('USB adb back')) and audio_off() and bound(), log.read_text())
         r = gadget('audio', 'rehearse', '1')
         k = gadget('audio', 'keep')
         expect('audio rehearse then keep: the watchdog stands down and audio stays off, not remembered', k.returncode == 0

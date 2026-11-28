@@ -10,7 +10,7 @@
  * pick is acted on once it has gone, on the page under it. Under Reduce Motion it stands and goes at once.
  *
  * ponytail: the header stays while the rows scroll (demo's scrolls away with them) and a menu has no destructive
- * rows, gaps or settings yet; the material is made once, so a page that changes under the sheet shows as it was. */
+ * rows or gaps yet; the material is made once, so a page that changes under the sheet shows as it was. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,6 +186,7 @@ static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     out->title = S.m.rows[i].title, out->flags = ROW_SOFT;
     out->marks[0] = S.m.rows[i].icon;
+    if (S.m.rowed) S.m.rowed(S.m.ctx, i, out);
 }
 static void fall(int picked) {
     if (S.phase == 2) return;
@@ -211,7 +212,8 @@ static void *m_open(void *arg) {
     S.m = *(const menu_t *)arg;
     S.snap = ui_snapshot_screen();
     S.name.n = S.line.n = 0;
-    for (int i = 0; i < S.m.n; ++i) { /* the rows' symbols loaded now, as the list draws them: a draw reads no file */
+    for (int i = 0; i < S.m.n && S.m.rows[i].icon; ++i) { /* the rows' symbols loaded now, as the list draws them: a
+                                                         * draw reads no file */
         char name[48];
         snprintf(name, sizeof name, "%s_d.", S.m.rows[i].icon);
         icon(name);
@@ -219,6 +221,7 @@ static void *m_open(void *arg) {
     ui_source src = { .count = count, .row = row, .chosen = chosen, .bare = 1,
                       .box = { 0, SH_ROWS_Y, SCREEN_W, SH_ROWS_END - SH_ROWS_Y } };
     S.list = list_new(&src);
+    if (S.m.sel > 0 && S.m.sel < S.m.n) list_select(S.list, S.m.sel, 0);
     S.phase = 0, S.at = ui_time(), S.picked = -1;
     if (!S.snap || build()) S.phase = 1; /* no memory for the motion: it stands at once, over black */
     else {

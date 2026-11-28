@@ -39,7 +39,7 @@ static const struct home_row {
              { 0, "Old Menus", "" } };
 /* Every row but Library and Settings is demo's, as demo's Home has them in this order: opened
  * through the gate by the payload's own openers, or by name for a stock page (patch/q2ui_gate.c
- * openers). Settings is q2ui's own list (page_settings.c), whose rows open demo's settings pages:
+ * openers); on Vamp OS (api_vamp) Radio, Search and Cover Flow are q2ui's own pages (page_radio.c, page_search.c, page_coverflow.c). Settings is q2ui's own list (page_settings.c), whose rows open demo's settings pages:
  * demo's is Home's own second list in Home's window, which the gate cannot leave on Return. Old
  * Menus, which demo has not, leaves q2ui. */
 #define ROWS ((int)(sizeof rows / sizeof *rows))
@@ -103,6 +103,12 @@ static void h_chosen(void *ctx, int i) {
         settings_push();
     else if (!r->demo)
         library_push();
+    else if (r->letter == 't' && api_vamp)
+        radio_push(); /* Vamp OS has no demo: Radio is q2ui's own over Q2RADIO/1 (page_radio.c) */
+    else if (r->letter == 'q' && api_vamp)
+        search_push(); /* ... and Search q2ui's own over Q2LIB/1's search (page_search.c) */
+    else if (r->letter == 'c' && api_vamp)
+        coverflow_push(); /* ... and Cover Flow q2ui's own (page_coverflow.c) */
     else if (*r->demo)
         ui_demo_page(r->demo);
     else

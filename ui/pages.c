@@ -18,11 +18,16 @@ static int open_home_edit(const char *n) { return (void)n, home_edit_push(), 1; 
 static int open_library_edit(const char *n) { return (void)n, library_edit_push(), 1; }
 static int open_song_menu(const char *n) { return (void)n, lib_songs() > 0 ? song_menu(0), 1 : 0; }
 static int open_bt_device(const char *n) { return (void)n, bluetooth_device_push(); }
+static int open_bt_curve(const char *n) { return (void)n, bluetooth_curve_push(); }
 static int open_guest_set(const char *n) { return (void)n, guest_set_push(), 1; }
 static int open_guest_trust(const char *n) { return (void)n, guest_trust_push(0); }
 static int open_hotspot(const char *n) { return (void)n, guest_hotspot_push(), 1; }
 static int open_guest_connect(const char *n) { return (void)n, guest_connect_push(), 1; }
 static int open_strip(const char *n) { return (void)n, guest_name_edit(), 1; }
+static int open_radio(const char *n) { return (void)n, radio_push(), 1; }
+static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1; }
+static int open_search(const char *n) { return (void)n, search_push(), 1; }
+static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -33,6 +38,7 @@ const ui_named ui_pages[] = {
     { "wifi", settings_route, 1, 0 },
     { "bluetooth", settings_route, 1, 0 },
     { "btdevice", open_bt_device, 0, "bluetooth" },
+    { "btcurve", open_bt_curve, 0, "btdevice" },
     { "guestset", open_guest_set, 1, "bluetooth" },
     { "guesttrust", open_guest_trust, 0, "guestset" },
     { "hotspot", open_hotspot, 1, "guestset" },
@@ -60,8 +66,25 @@ const ui_named ui_pages[] = {
     { "depth", open_depth, 0, 0 },
     { "gallery", open_gallery, 0, 0 },
     { "card", open_card, 0, 0 },
+    { "radio", open_radio, 1, 0 },
+    { "radiolist", open_radio_list, 0, "radio" },
+    { "search", open_search, 0, "home" },
+    { "coverflow", open_coverflow, 1, 0 },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
+
+/* demo's pages that q2ui's rows name (ui_demo_page) and q2ui has no page of its own for yet. On today's Vamp each
+ * opens through the gate; on Vamp OS, which has no demo, a row naming one toasts and stays (ui/main.c ui_demo_page).
+ * Every such name in ui/*.c is here: test/ui.py vampmissing fails on one left out. A page that becomes q2ui's own
+ * leaves this table as its row stops naming demo's. */
+const char *const ui_demo_missing[] = {
+    "audiobooks_page", "carremote_page", "controls_page", "coverflow_page", "era_page", "folder_page", "games_page",
+    "mostplayed_page", "playermore_page", "podcasts_page", "ratings_page", "searchstrip_page", "stream_page",
+    "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
+    "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
+    "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+};
+const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 
 /* the part of a name before its first '.': a page's kind */
 static size_t kind_len(const char *name) { return strcspn(name, "."); }

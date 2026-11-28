@@ -19,6 +19,7 @@ it fails with one line naming what is missing, so a run that forgot them cannot 
 prints why it is skipped and passes instead.
 """
 import json
+import math
 import os
 import pathlib
 import re
@@ -31,8 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT =pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'tools'))
 sys.path.insert(0, str(ROOT/'ui/tools'))
 import fixture  # noqa: E402
@@ -117,12 +119,21 @@ class Picture:
 NOW = 'seq=3\nstate=1\npos=14000\nlen=180\nid=5\nvolume=40\nsource=library\ntitle=A Made-Up Song\nartist=Its Artist\nalbum=Its Album\n'
 
 
+def trace_value(v):
+    """A trace field's value: a number, or as written when it is text (a device page's head=, percent-encoded)"""
+    try:
+        return float(v)
+    except ValueError:
+        return v
+
+
 def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None):
     """q2ui run over a script; the trace (a dict a frame), the pictures it saved by name, and the stats. now is what
     plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
     whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
-    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service)."""
+    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service). A
+    line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row)."""
     d = folder(work, n)
     if before:
         before(d)
@@ -132,6 +143,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     if queue:
         os.mkfifo(d/'cmdq')
         fifo = os.open(d/'cmdq', os.O_RDWR | os.O_NONBLOCK)
+    lines = [x for line in lines for x in (bt_row(binary, work, line[6:]) if line.startswith('btrow ') else [line])]
     text = '\n'.join(lines).replace('@', str(d) + '/') + '\n'
     options = [o.replace('@', str(d) + '/', 1) if isinstance(o, str) and o.startswith('@') else o for o in options]
     (d/'script').write_text(text)
@@ -154,7 +166,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
         if 'sel=' not in line:
             continue
         row = dict(part.split('=') for part in line.split())
-        trace.append({k: float(v) for k, v in row.items()})
+        trace.append({k: trace_value(v) for k, v in row.items()})
     pictures = {p.stem: Picture(p) for p in d.glob('*.ppm')}
     stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
     if fifo is None:
@@ -320,6 +332,18 @@ def png(path, w, h, rgb):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     rows = b''.join(b'\0' + bytes(rgb) * w for _ in range(h))
     pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
+                                   chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+def png_band(path, w, h, band):
+    """A w x h white glyph whose top `band` rows are opaque and the rest clear (RGBA), so a picture of it tinted
+    tells it from another by the height of its ink."""
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\0' + bytes((255, 255, 255, 255 if y < band else 0)) * w for y in range(h))
+    pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
                                    chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
@@ -692,6 +716,101 @@ def pages(binary, work):
     return good
 
 
+def vamp_missing(binary, work):
+    """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
+    says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
+    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed."""
+    good = True
+    named = set()
+    for c in sorted((ROOT/'ui').glob('*.c')):
+        named |= set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', c.read_text()))
+    table = (ROOT/'ui'/'pages.c').read_text()
+    listed = set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split('ui_demo_missing[]', 1)[1].split('};', 1)[0])) \
+        if 'ui_demo_missing[]' in table else set()
+    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table", named and named <= listed,
+                  str(sorted(named - listed)))
+
+    def svc(d):
+        (d/'vamp').mkdir()
+        held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' ninth, Battery
+    settings = ['tick 7', 'rest', 'key centre', 'rest']
+    for lead, ticks, row in ((settings, 8, 'Battery'), ([], 3, 'Games')):
+        held = []
+        try:
+            trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
+                                            '--page', 'home', '--api-dir', '@vamp', code=0, queue=True, before=svc)
+            raw = (d/'trace').read_text()
+            asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays: q2ui runs on, asks demo for nothing',
+                          'toast=on' in raw and not asked and trace[-1]['sel'] == ticks, f'{asked!r} {trace[-1]["sel"]}')
+        except RuntimeError as e:
+            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays', False, str(e))
+        finally:
+            for s in held:
+                s.close()
+    return good
+
+
+def vamp_set(binary, work):
+    """On Vamp OS a setting goes down the same pipe as on today's Vamp (--ctl, ui/player.c player_set), where q2gate
+    takes it and writes config.ini (VampOS's docs/gate.md, The pipe): Display's Light Mode and Reduce Motion go as
+    `set light 1` and `set motion 1`, with no toast and nothing to Q2SYS/1."""
+    good = True
+    ini = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
+    ini.write_text('[IPOD]\nLIGHT=0\nREDUCEMOTION=0\n')
+    # Home with a song playing (Settings the eighth row) > Settings > Display > Light Mode, under Brightness
+    to = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest']
+    lines = to + ['key centre', 'run 30', 'rest', 'tick 1', 'rest', 'key centre', 'run 30', 'rest']
+    held = []
+
+    def svc(d):
+        (d/'vamp').mkdir()
+        held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+        held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                            'screen': ['screen on']}))
+    try:
+        _, _, _, (_, _, d), said = script(binary, work, 60, lines, '--page', 'home', '--api-dir', '@vamp', '--config', ini,
+                                          code=0, queue=True, ctl=True, before=svc)
+        raw = (d/'trace').read_text()
+        sys_sets = [x for x in held[1].lines if x.startswith('set ')]
+        good &= check("On Vamp OS Light Mode and Reduce Motion go down q2ui's pipe to q2gate, no toast, nothing to Q2SYS/1",
+                      said == ['set light 1', 'set motion 1'] and sys_sets == [] and 'toast=on' not in raw, f'{said} {sys_sets}')
+    except RuntimeError as e:
+        good &= check("On Vamp OS Display's settings go down q2ui's pipe", False, str(e))
+    finally:
+        for s in held:
+            s.close()
+    return good
+
+
+def library_media(binary, work):
+    """The Library's Podcasts and Audiobooks rows, as the payload's (patch/home.c, media_find): each only while the card
+    holds its folder, named so in any case, in demo's default order after Most Played, and Centre on one asks demo
+    for its folder page by the payload's opener (patch/q2ui_gate.c)."""
+    good = True
+    home = ('--page', 'home')
+    card = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (card/'podcasts').mkdir()
+    (card/'AUDIOBOOKS').mkdir()
+    (card/'Audiobooks.txt').write_text('')  # a file, not a folder: not its row
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', 'rows @rows.txt'], *home, '--card', card, queue=True)
+    rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+    good &= check("With the card's Podcasts and Audiobooks folders (any case), the Library has their rows after Most Played",
+                  rows[-3:] == ['Most Played', 'Podcasts', 'Audiobooks'], str(rows))
+    bare = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (bare/'Podcasts.mp3').write_text('')
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', 'rows @rows.txt'], *home, '--card', bare, queue=True)
+    rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+    good &= check('without those folders, neither row', rows[-1:] == ['Most Played'] and 'Podcasts' not in rows, str(rows))
+    for ticks, page in ((9, 'podcasts_page'), (10, 'audiobooks_page')):
+        _, _, _, (sent, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', f'tick {ticks}', 'rest', 'key centre', 'run 100'],
+                                       *home, '--card', card, code=3, queue=True)
+        asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+        good &= check(f"Centre on its row asks demo for {page}", asked == page + '\n' and sent == [], repr(asked))
+    return good
+
+
 def now_cycle(binary, work, home):
     """Now Playing's Centre is demo's iPod Centre cycle (patch/nav/now_playing.c np_centre): a press scrubs, the wheel
     moving the place 5 s a tick (more on a fast spin) with a playing song following it at most every 200 ms; the next
@@ -1025,12 +1144,13 @@ def bt_devices(binary, work, home):
     (d/'later').write_text('scan 0\n1 0 AA:BB:CC:DD:EE:01 Fixture Phones\n1 2 AA:BB:CC:DD:EE:03 Fixture Back\\\\sl\\nash\n')
     to = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']  # Settings > Bluetooth
     # Phones' page: Disconnect; the found one; Car's page: Forget; then the found one selected as demo's new list comes
-    lines = to + ['rows @rows.txt', 'tick 1', 'rest', 'key centre', 'rest', 'rows @phones.txt', 'key centre', 'rest',
-                  'tick 2', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @car.txt',
+    lines = to + ['rows @rows.txt', 'shot @page.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @phones.txt',
+                  'shot @phones.ppm', 'key centre', 'rest',
+                  'tick 2', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @car.txt', 'shot @car.ppm',
                   'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest',
                   f'btdevices {d/"later"}', 'rest', 'rows @later.txt', 'key centre', 'rest', 'rows @again.txt']
-    _, _, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', d/'told', '--bt-devices', d/'devs',
-                                        queue=True, ctl=True)
+    _, pics, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', d/'told', '--bt-devices', d/'devs',
+                                           queue=True, ctl=True, before=bt_glyphs)
 
     def rows(name):
         return (out/name).read_text().splitlines() if (out/name).exists() else []
@@ -1048,7 +1168,62 @@ def bt_devices(binary, work, home):
     good &= check('a new list from demo is shown and keeps the selection on its device (moved up into My Devices)',
                   rows('later.txt')[:4] == ['Bluetooth', 'My Devices', 'Fixture Phones\tNot Connected', 'Fixture Back\\sl']
                   and rows('again.txt') == ['Disconnect', 'Forget This Device'], f"{rows('later.txt')} {rows('again.txt')}")
+    # demo's list says no kind, so each device row leads with the Bluetooth rune, as the payload's with no Class known
+    page, phones, car = pics.get('page'), pics.get('phones'), pics.get('car')
+    kinds = [glyph_band(page, 58 + 32 * k + 16) if page else None for k in (2, 3)]
+    good &= check("demo's device rows lead with the Bluetooth rune (no kind in demo's list)",
+                  kinds == [BT_GLYPH_BANDS['bt']] * 2, kinds)
+    heads = [bt_head(p) if p else None for p in (phones, car)]
+    good &= check("a device's page opens under its head, as the payload's (patch/bt_detail.c): \"Q2 -> name\" in Text "
+                  "Primary, nothing on the codec line while connected (demo's list says no codec), \"Not Connected\" while not",
+                  all(heads) and all(BT_PATH_W[0] <= h['path'][1] - h['path'][0] <= BT_PATH_W[1] and h['path'][0] <= TEXT_LEFT + 4
+                                     for h in heads) and heads[0]['codec'] is None and heads[1]['codec'] is not None
+                  and heads[1]['codec'][1] - heads[1]['codec'][0] >= NOT_CONNECTED_MIN_W, heads)
+    good &= check("Forget This Device is in Negative while not selected (the car's page, on Connect)",
+                  car is not None and ink_count(car, 170, NEGATIVE) >= 20, car and ink_count(car, 170, NEGATIVE))
     return good
+
+
+# Settings > Bluetooth's kind glyphs (ui/page_bluetooth.c, tools/art.py BT_ROW_GLYPHS: oled_btdev_<kind>_w.png), each made
+# up here as a white glyph whose ink is a band of its own height, so a row's glyph is told by its ink's height at x 34
+BT_GLYPH_BANDS = {'headphones': 6, 'car': 9, 'speaker': 12, 'phone': 15, 'bt': 18}
+TEXT_LEFT = 24  # the text column (ui/list.c TEXT_X)
+# a device page's head (patch/bt_detail.c BD_HEAD): the path's line in 17 px from y 68 and the codec line in 14 px from
+# y 94, above rows that start at y 122
+BT_PATH_BAND, BT_CODEC_BAND, BT_DEV_TOP = (68, 91), (94, 117), 122
+BT_PATH_W = (105, 175)        # "Q2 -> Fixture Phones" and "Q2 -> Fixture Car" at 17 px, not the Q2's name before them
+NOT_CONNECTED_MIN_W = 70      # "Not Connected" at 14 px
+SBC_MAX_W = 40                # "SBC" at 14 px
+NEGATIVE, NEGATIVE_L = (0xff, 0x45, 0x3a), (0xd7, 0x00, 0x15)
+
+
+def bt_glyphs(d):
+    for kind, band in BT_GLYPH_BANDS.items():
+        png_band(d/f'oled_btdev_{kind}_w.png', 20, 20, band)
+
+
+def glyph_band(pic, cy):
+    """The height of the ink at x 34 in the row centred at cy: the glyph's band (BT_GLYPH_BANDS)."""
+    return sum(1 for y in range(cy - 12, cy + 13) if max(pic.at(34, y)) > 60)
+
+
+def ink_extent(pic, band, near):
+    """The x range of the pixels in rows band[0] to band[1] that near(rgb) takes, None for none."""
+    xs = [x for y in range(*band) for x in range(W) if near(pic.at(x, y))]
+    return (min(xs), max(xs)) if xs else None
+
+
+def bt_head(pic, light=False):
+    """A device page's head as drawn: its path's ink (Text Primary) and its codec line's (Text Tertiary), each as an x
+    range, None when not drawn."""
+    primary = (lambda c: max(c) < 60) if light else (lambda c: min(c) > 200)
+    tertiary = (lambda c: max(c) - min(c) < 6 and 70 < c[0] < 0x90) if not light else (lambda c: max(c) - min(c) < 6 and 0x60 < c[0] < 0x80)
+    return {'path': ink_extent(pic, BT_PATH_BAND, primary), 'codec': ink_extent(pic, BT_CODEC_BAND, tertiary)}
+
+
+def ink_count(pic, cy, rgb, x0=TEXT_LEFT, x1=250):
+    """The pixels of exactly rgb in the row centred at cy, between x0 and x1."""
+    return sum(1 for y in range(cy - 12, cy + 13) for x in range(x0, x1) if pic.at(x, y) == rgb)
 
 
 TRASH = (0x12, 0x34, 0x56)  # the card's trash glyph, made up here as one colour (tools/art.py cardtrash_d and _l)
@@ -3173,12 +3348,56 @@ def replay(path, block):
 
 
 
-def vamp_page(name):
-    """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
+VAMP_BRANCH = 'feat/vamp-os-base'
+VAMP_PIN_FILE = ROOT/'test/vamp_docs.pin'
+
+
+def git(*args):
     # safe.directory: the Mac's container (tools/mac/q2env) runs git as a user that does not own the mounted tree
-    got = subprocess.run(['git', '-c', 'safe.directory=*', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
-                         text=True)
+    return subprocess.run(['git', '-c', 'safe.directory=*', *args], cwd=ROOT, capture_output=True, text=True)
+
+
+def vamp_pin():
+    """The feat/vamp-os-base commit test/vamp_docs.pin names: the one the stand-ins below are written against"""
+    return next(w for w in (x.split('#')[0].strip() for x in VAMP_PIN_FILE.read_text().splitlines()) if w)
+
+
+_vamp_missing = []
+
+
+def vamp_page(name):
+    """A Vamp API 1 protocol page (docs/platform/NAME.md) at the pinned commit (test/vamp_docs.pin), not the branch's tip,
+    so a push to feat/vamp-os-base changes no result here until the pin is moved with the stand-ins. None, said once,
+    when this repository lacks that commit."""
+    pin = vamp_pin()
+    if git('cat-file', '-e', f'{pin}^{{commit}}').returncode != 0:
+        if not _vamp_missing:
+            _vamp_missing.append(pin)
+            print(f'  (test/vamp_docs.pin names {pin[:12]}, not in this repository: fetch {VAMP_BRANCH} to check the '
+                  'stand-ins against its protocol pages)')
+        return None
+    got = git('show', f'{pin}:docs/platform/{name}.md')
     return got.stdout if got.returncode == 0 else None
+
+
+def vamp_docs_drift(strict):
+    """How far feat/vamp-os-base's tip is past the pin and which of its docs/platform pages differ from the pin's: a
+    notice, failing only with --docs-latest (strict), so another branch's push never turns an unrelated change red"""
+    pin = vamp_pin()
+    have_pin = git('cat-file', '-e', f'{pin}^{{commit}}').returncode == 0
+    tip = git('rev-parse', '--verify', '-q', f'{VAMP_BRANCH}^{{commit}}').stdout.strip()
+    if not have_pin or not tip:
+        print(f'  (vampdocs: {"no " + VAMP_BRANCH if not tip else "the pin " + pin[:12] + " is not"} in this repository: '
+              'drift not measured)')
+        return not strict
+    ahead = int(git('rev-list', '--count', f'{pin}..{tip}').stdout.strip() or 0)
+    behind = int(git('rev-list', '--count', f'{tip}..{pin}').stdout.strip() or 0)
+    pages = git('diff', '--name-only', pin, tip, '--', 'docs/platform').stdout.split()
+    print(f'  vampdocs: pin {pin[:12]}, {VAMP_BRANCH} at {tip[:12]}: {ahead} commit{"" if ahead == 1 else "s"} past it'
+          + (f', {behind} of the pin\'s not on it' if behind else '')
+          + (f'; pages that differ: {", ".join(p.removeprefix("docs/platform/") for p in pages)}' if pages
+             else '; no protocol page differs'))
+    return check(f'The pinned Vamp OS docs are {VAMP_BRANCH}\'s latest (test/vamp_docs.pin)', not pages, pages) if strict else True
 
 
 class Service:
@@ -3201,20 +3420,23 @@ class Service:
             except OSError:
                 return
             f = c.makefile('rb')
-            for raw in f:
-                line = raw.decode().rstrip('\n')
-                self.lines.append(line)
-                if len(self.lines) == 1 or line.startswith('Q2'):
-                    c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
-                    continue
-                word = line.split(' ')[0]
-                if word in ('play', 'queue'):
-                    for _ in range(int(line.split()[-1])):
-                        self.lines.append(f.readline().decode().rstrip('\n'))
-                out = self.answers.get(line, self.answers.get(word, ['ok']))
-                if out and isinstance(out[0], list):  # answers in turn, the last kept
-                    out = out.pop(0) if len(out) > 1 else out[0]
-                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+            try:
+                for raw in f:
+                    line = raw.decode().rstrip('\n')
+                    self.lines.append(line)
+                    if len(self.lines) == 1 or line.startswith('Q2'):
+                        c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
+                        continue
+                    word = line.split(' ')[0]
+                    if word in ('play', 'queue'):
+                        for _ in range(int(line.split()[-1])):
+                            self.lines.append(f.readline().decode().rstrip('\n'))
+                    out = self.answers.get(line, self.answers.get(word, ['ok']))
+                    if out and isinstance(out[0], list):  # answers in turn, the last kept
+                        out = out.pop(0) if len(out) > 1 else out[0]
+                    c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+            except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
+                pass
 
     def close(self):
         self.s.close()
@@ -3244,7 +3466,7 @@ def api_play(binary, work):
         good &= check("The stand-in's now line has playback.md's now fields, in their order",
                       keys and all(k == [part.split('=')[0] for part in play_now.split(' ')[1:]] for k in keys), keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against playback.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against playback.md)')
         sent, play_caps, play_now = None, PLAY_CAPS, PLAY_NOW
     answers = {'caps': [play_caps], 'now': [play_now], 'rating 0': ['rating id=2 stars=3 liked=1']}
     lines = ['api', 'rest', 'tick 2', 'rest', 'key centre', 'api', 'rest', 'run 600',
@@ -3311,7 +3533,7 @@ def guest_play(binary, work):
         good &= check("The stand-in's caps and status fields are guest.md's, in their order",
                       GUEST_CAPS in said and doc_keys == [p.split('=')[0] for p in GUEST_IDLE.split(' ')[1:]], doc_keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against guest.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against guest.md)')
     keep = os.environ.get('Q2UI_PAGES')  # the pictures for the owner, under this folder
     told = []
 
@@ -3397,7 +3619,43 @@ def guest_play(binary, work):
 
 SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
 GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
-GS_TO_BT = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest']  # Settings > Bluetooth, on Guest Play
+BT_PAGE = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Settings > Bluetooth, on its switch
+GS_TO_BT = BT_PAGE + ['btrow Guest Play', 'rest']  # ... on Guest Play
+_bt_rows = {}
+
+
+def bt_row(binary, work, label):
+    """A script's `btrow LABEL` (script() expands it; q2ui has no such line): the ticks from the Bluetooth page's switch
+    to the row titled LABEL, so a row Q2BT/1's caps add above it (Name, selectable once caps say alias) moves no test
+    that goes there. One probe run per label, with the services the pages' tests hold (BT_CAPS, no devices, Q2GUEST/1
+    idle), ticks down the page a row at a time; the page's trace (its sel=, its frames the ones with relay=) is read
+    against the rows file's titles."""
+    if label not in _bt_rows:
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE],
+                                                                       'watch': ['ok'], 'trusted': [SAM, 'ok']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        trace = script(binary, work, 20, BT_PAGE + ['rows @bt.txt'] + ['tick 1', 'rest'] * 12, '--page', 'home',
+                       '--api-dir', '@vamp', now=PLAY_FILE, before=start, code=None)[0]
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        rows = (held['d']/'bt.txt').read_text().splitlines() if (held['d']/'bt.txt').exists() else []
+        sels = []
+        for f in trace:
+            if 'relay' in f and 'limit' not in f and (not sels or sels[-1] != f['sel']):
+                sels.append(f['sel'])
+        at = next((i for i, r in enumerate(rows) if r.split('\t')[0] == label), None)
+        if at in sels:
+            _bt_rows[label] = [f'tick {sels.index(at)}'] if sels.index(at) else []
+        else:  # the tests that go there fail on the rows they find; this says why
+            print(f'  (btrow: no row {label!r} reached on the Bluetooth page: rows {rows}, selected in turn {sels})')
+            _bt_rows[label] = []
+    return _bt_rows[label]
 GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'Ask Every Time', 'Trusted Guests Only',
               'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
               'Guests play through the Q2 to what it plays to.']
@@ -3485,7 +3743,8 @@ def guest_settings(binary, engine, work):
         'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
         {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
     good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
-                  'Guest Play\tAsk' in rows.get('bt', []) and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Quality') - 1
+                  'Guest Play\tAsk' in rows.get('bt', [])
+                  and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Relay to Computer') - 1
                   and 'Guest Play\tOff' in rows.get('bt2', []), f"{rows.get('bt')} {rows.get('bt2')}")
     good &= check("Guest Play's settings on: the switch, Name, Let a Guest Connect, Allow, When a Guest Leaves, the Trusted Guests, "
                   'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
@@ -3566,6 +3825,301 @@ def guest_settings(binary, engine, work):
                       why)
     else:
         good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
+# Settings > Bluetooth on VampOS (bt_device): an adapter, two paired fixtures (headphones connected and sending their
+# battery, a car not connected) and a speaker a scan heard; a key fob a scan hears once the watch is on
+BTD_STATUS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones codec=SBC '
+              'battery=70 output=bluetooth alias=Fixture%20Vamp')
+BTD_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Vamp'
+BTD_DEVICES = ['device addr=AA:BB:CC:DD:EE:13 name=Fixture%20Speaker kind=speaker paired=0 connected=0 battery=-1',
+               'device addr=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones paired=1 connected=1 battery=70',
+               'device addr=AA:BB:CC:DD:EE:12 name=Fixture%20Car kind=car paired=1 connected=0 battery=-1', 'ok']
+BTD_FOUND = 'found addr=AA:BB:CC:DD:EE:14 name=Fixture%20Keys kind=other'
+BTD_ROWS = ['Bluetooth', 'Name\tFixture Vamp', 'My Devices', 'Fixture Phones\tConnected', 'Fixture Car\tNot Connected',
+            'Other Devices', 'Fixture Speaker', 'Fixture Keys', 'Relay to Computer']
+BTD_DEV_ROWS = ['Battery\t70%', 'Disconnect', 'Volume Limit\tNo Limit', 'Volume Curve\tEven', 'Rename\tFixture Phones',
+                'Forget This Device']
+# today's file (patch/bt_vol_limit.c): the car's limit and curve, and the headphones' limit in lower case
+BTD_LIMITS = 'AA:BB:CC:DD:EE:12 40\naa:bb:cc:dd:ee:11 50\nAA:BB:CC:DD:EE:12 gentle\n'
+# Relay to Computer's caption (ui/page_bluetooth.c RELAY_CAPTION): q2btd holds the device paged at startup while the
+# relay is on, as today's payload holds its saved link (patch/bt_relay.c), so today's warning is true on VampOS too
+BTD_RELAY_CAPTION = ("Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect at "
+                     "startup until you turn this off and connect it again.")
+# a Q2BT/1 without the words for names, the relay and the limits (the page's fallbacks: Name and Rename grayed, the
+# relay not changed here, the limits in today's file), and one with them (docs/platform/bt.md on feat/vamp-os-btverbs)
+BTD_CAPS_OLD = 'caps status power scan devices pair connect disconnect forget codec watch'
+BTV_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
+# that service's lines: the status line with rate=, kbps= and relay=, and the devices with their limit= and curve=
+BTV_STATUS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones '
+              'codec=aptX-HD rate=48000 kbps=576 battery=70 output=bluetooth relay=0 alias=Fixture%20Vamp')
+BTV_PHONES = ('device addr=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones paired=1 connected=1 battery=70 '
+              'limit=60 curve=gentle')
+BTV_DEVICES = ['device addr=AA:BB:CC:DD:EE:13 name=Fixture%20Speaker kind=speaker paired=0 connected=0 battery=-1 '
+               'limit=100 curve=even', BTV_PHONES,
+               'device addr=AA:BB:CC:DD:EE:12 name=Fixture%20Car kind=car paired=1 connected=0 battery=-1 limit=100 '
+               'curve=even', 'ok']
+# paired devices of the kinds the main fixtures lack, each in sight on the page: rows 3 to 6
+BTD_KINDS = ['device addr=AA:BB:CC:DD:EE:21 name=Fixture%20Headset kind=headset paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:22 name=Fixture%20Phone kind=phone paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:23 name=Fixture%20Laptop kind=computer paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:24 name=Fixture%20Stereo kind=audio paired=1 connected=0 battery=-1', 'ok']
+
+
+def bt_device(binary, work):
+    """Settings > Bluetooth and a device's page on VampOS over Q2BT/1 (ui/page_bluetooth.c, docs/platform/bt.md), as
+    today's payload has them (patch/bt_ui.c, patch/bt_detail.c, patch/bt_name.c, patch/bt_relay.c): the switch, Name
+    (alias=, grayed: no rename word), My Devices and Other Devices from `devices` with a scan's `found` added, Relay to
+    Computer with its caption; `scan` as the page opens, `power on` from the switch, `pair ADDR` from a found row; a
+    device's page with Battery, Disconnect (`disconnect ADDR`), Volume Limit (an inline slider writing today's file),
+    Volume Curve (its picker, Gentle a line of the file), Rename (grayed) and Forget This Device on the danger card
+    (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Also each
+    device row's kind glyph, the device page's head (the path and the codec line), Forget's danger inks in both halves
+    and Relay to Computer's caption. Those runs speak as a Q2BT/1 without the later words (BTD_CAPS_OLD); then with them
+    (BTV_CAPS): the limit and curve read from the device line and sent as `limit ADDR N` and `curve ADDR even|gentle`,
+    today's file never touched, Forget setting them back first; the codec line with rate= and kbps=; Name and Rename on
+    the letter strip (`alias NAME`, `rename ADDR NAME`, today's name rule first, the service's err its toast, the status
+    line's alias= and a watch's device line taken over the rows); Relay to Computer sending `relay on|off`, following
+    relay=. Pictures to $Q2UI_PAGES/bluetooth when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+    to_bt = BT_PAGE
+
+    def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0, caps=BTD_CAPS_OLD,
+            answers=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            bt_glyphs(d)
+            said = {'caps': [caps], 'status': [status], 'devices': devices, 'watch': ['ok', BTD_FOUND]}
+            said.update(answers or {})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', said)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            if limits is not None:
+                (d/'btlimits').write_text(limits)
+            if relay is not None or light:
+                (d/'config.ini').write_text(f'[IPOD]\nLIGHT={light}\n[Q2POD]\nBTRELAY={relay or 0}\n')
+            held['d'] = d
+        trace, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', '--bt-limits', '@btlimits',
+                                    now=PLAY_FILE, before=start, code=None)[:3]
+        for k in ('bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            pathlib.Path(keep, 'bluetooth').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep, 'bluetooth', f'{name}-{pic}.png'))
+        rows = {f.stem: f.read_text().splitlines() for f in d.glob('*.txt')}
+        verbs = [v for v in held['bt'].lines[1:] if v.split(' ')[0] not in ('caps', 'status', 'watch', 'devices')]
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        left = (d/'btlimits').read_text() if (d/'btlimits').exists() else None
+        return rows, pics, verbs, frames, stats, left
+
+    # the page, a device's page and its rows' verbs; the limit and the curve into today's file
+    rows, pics, verbs, frames, stats, left = run('page', to_bt + [
+        'rows @bt.txt', 'shot @bluetooth.ppm',
+        'tick 1', 'rest', 'key centre', 'rest', 'rows @dev.txt', 'shot @device.ppm',
+        'key centre', 'api', 'rest',  # Disconnect, selected as the page opens
+        'tick 1', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @limit.txt',
+        'shot @limit.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @curve.txt', 'tick 1', 'rest', 'key centre', 'rest',
+        'shot @curve.ppm', 'key return', 'rest', 'rows @after.txt'], limits=BTD_LIMITS)
+    good &= check("Bluetooth on VampOS: the switch, Name (alias=), My Devices (the paired, with their state), Other Devices "
+                  "(the speaker `devices` gives and the keys a scan's found line adds) and Relay to Computer",
+                  rows.get('bt') == BTD_ROWS, rows.get('bt'))
+    good &= check("The page asks for a scan as it opens, and the headphones' Disconnect sends disconnect ADDR",
+                  verbs[:2] == ['scan', 'disconnect AA:BB:CC:DD:EE:11'], verbs)
+    good &= check("A connected device's page: Battery, Disconnect, Volume Limit (No Limit), Volume Curve (Even), Rename and "
+                  "Forget This Device, as patch/bt_detail.c's; the file's lower-case line read as its limit (50)",
+                  rows.get('dev', [None])[:1] == ['Battery\t70%'] and rows.get('dev', [])[1:2] == ['Disconnect']
+                  and rows.get('dev', [])[2:] == [BTD_DEV_ROWS[2].replace('No Limit', '50')] + BTD_DEV_ROWS[3:], rows.get('dev'))
+    page, device = pics.get('bluetooth'), pics.get('device')
+    kinds = [glyph_band(page, 58 + 32 * k + 16) if page else None for k in (3, 4, 6)]
+    good &= check("Device rows lead with their kind's glyph (kind=): the headphones', the car's and the speaker's",
+                  kinds == [BT_GLYPH_BANDS[k] for k in ('headphones', 'car', 'speaker')], kinds)
+    head = bt_head(device) if device else None
+    good &= check("A device's page opens under its head, as the payload's (patch/bt_detail.c): \"Q2 -> Fixture Phones\" "
+                  "in Text Primary, and the codec the status line gives (SBC) in Text Tertiary; its rows from y 122",
+                  head is not None and head['path'] is not None and head['path'][0] <= TEXT_LEFT + 4
+                  and BT_PATH_W[0] <= head['path'][1] - head['path'][0] <= BT_PATH_W[1] and head['codec'] is not None
+                  and head['codec'][0] <= TEXT_LEFT + 4 and head['codec'][1] - head['codec'][0] <= SBC_MAX_W
+                  and device.at(200, BT_DEV_TOP + 48) == ACCENT and device.at(200, BT_DEV_TOP + 16) != ACCENT, head)
+    good &= check("Volume Limit is an inline slider: two ticks down from 50 read 48 on the row and in today's file, "
+                  "the old lower-case line gone and the car's lines kept",
+                  'Volume Limit\t48' in rows.get('limit', []) and left is not None and 'AA:BB:CC:DD:EE:11 48' in left.splitlines()
+                  and 'aa:bb:cc:dd:ee:11 50' not in left and 'AA:BB:CC:DD:EE:12 40' in left and 'AA:BB:CC:DD:EE:12 gentle' in left,
+                  f"{rows.get('limit')} {left!r}")
+    curve = [f for f in frames if 'checked' in f]
+    good &= check("Volume Curve's picker: Even and Gentle, Even checked as the page opens, Gentle checked once picked and "
+                  "saved as the device's gentle line, the device's page then reading Gentle",
+                  rows.get('curve') == ['Even', 'Gentle'] and curve[:1] and curve[0]['checked'] == '0' and curve[-1]['checked'] == '1'
+                  and left is not None and 'AA:BB:CC:DD:EE:11 gentle' in left.splitlines()
+                  and 'Volume Curve\tGentle' in rows.get('after', []), f"{rows.get('curve')} {curve[:1]} {curve[-1:]} {left!r}")
+
+    # Forget This Device on the danger card: Cancel keeps it, Forget Device forgets it and its lines
+    to_car = to_bt + ['tick 2', 'rest', 'key centre', 'rest']  # the car's page, on Connect
+    to_forget = to_car + ['tick 3', 'rest']  # ... on Forget This Device
+    rows, pics, verbs, frames, stats, left = run('forget', to_car + ['shot @carpage.ppm', 'tick 3', 'rest', 'shot @carforget.ppm',
+        'rows @car.txt', 'key centre', 'rest', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'rows @kept.txt',
+        'key centre', 'rest', 'tick 1', 'rest', 'shot @lit.ppm', 'key centre', 'api', 'rest', 'rows @gone.txt'], limits=BTD_LIMITS)
+    good &= check("A device not connected: Connect first, no Battery", rows.get('car', [None])[0] == 'Connect', rows.get('car'))
+    gray = (0x3a, 0x3a, 0x3c)  # the danger card's lit row (ui/notice.c), whichever row is lit
+    ask, lit = pics.get('ask'), pics.get('lit')
+    lit_gray = [sum(1 for y in range(44, 302) if pic.at(55, y) == gray) for pic in (ask, lit) if pic]
+    good &= check("Forget asks on the danger card, Cancel lit on the gray platter as it opens and Forget Device lit on it "
+                  "after a tick, never the accent", len(lit_gray) == 2 and all(n >= 28 for n in lit_gray)
+                  and all(ACCENT not in {pic.at(x, 150) for x in range(20, 355)} for pic in (ask, lit)), lit_gray)
+    good &= check("Cancel forgets nothing; Forget Device sends forget ADDR, toasts Device Forgotten and leaves for the "
+                  "Bluetooth page", verbs == ['scan', 'forget AA:BB:CC:DD:EE:12'] and rows.get('kept', [''])[0] == 'Connect'
+                  and rows.get('gone', [''])[0] == 'Bluetooth' and stats.get('toast_text') == 'Device Forgotten',
+                  f"{verbs} {rows.get('kept')} {rows.get('gone', [''])[:1]} {stats.get('toast_text')}")
+    good &= check("Its limit and curve lines go with it, the headphones' kept", left == 'aa:bb:cc:dd:ee:11 50\n', repr(left))
+    # the danger rule on the device page's Forget This Device (docs/oled-design.md#bluetooth): Negative while not
+    # selected; selected, the danger card's gray platter (#3A3A3C, Light #E5E5EA) with its words in Text Primary, never
+    # the accent, in each half
+    forget_y = BT_DEV_TOP + 4 * 32 + 16  # the car's page: Connect, Volume Limit, Volume Curve, Rename, Forget This Device
+    for half, light, negative, platter, primary in (('dark', 0, NEGATIVE, (0x3a, 0x3a, 0x3c), (255, 255, 255)),
+                                                     ('light', 1, NEGATIVE_L, (0xe5, 0xe5, 0xea), (0, 0, 0))):
+        if light:
+            pics = run('forget-light', to_car + ['shot @carpage.ppm', 'tick 3', 'rest', 'shot @carforget.ppm'], light=1)[1]
+        rest, sel = pics.get('carpage'), pics.get('carforget')
+        head = bt_head(rest, light) if rest else None
+        good &= check(f"{half}: the car's page's head reads \"Q2 -> Fixture Car\" and \"Not Connected\" (not connected)",
+                      head is not None and head['path'] is not None and BT_PATH_W[0] <= head['path'][1] - head['path'][0] <= BT_PATH_W[1]
+                      and head['codec'] is not None and head['codec'][1] - head['codec'][0] >= NOT_CONNECTED_MIN_W, head)
+        unlit = ink_count(rest, forget_y, negative) if rest else 0
+        lit = (sel.at(55, forget_y), ink_count(sel, forget_y, primary, 60, 250), ink_count(sel, forget_y, negative),
+               any(sel.at(x, forget_y) == ACCENT for x in range(20, 355))) if sel else None
+        good &= check(f"{half}: Forget This Device in Negative while not selected; selected, on the gray platter in Text "
+                      "Primary, no Negative and no accent in its row",
+                      unlit >= 20 and lit is not None and lit[0] == platter and lit[1] >= 20 and lit[2] == 0 and not lit[3],
+                      f'unlit {unlit} lit {lit}')
+
+    # off: the switch and Name; the switch sends power on
+    rows, pics, verbs, frames, stats, left = run('off', to_bt + ['rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'],
+                                                 status=BTD_OFF)
+    good &= check("Off, the page is the switch and Name (alias=, there with the radio off); the switch sends power on, "
+                  "then the scan as Bluetooth comes on", rows.get('off') == ['Bluetooth', 'Name\tFixture Vamp']
+                  and verbs == ['power on', 'scan'], f"{rows.get('off')} {verbs}")
+
+    # a found row pairs; Relay to Computer shows BTRELAY with its caption and is not changed here
+    rows, pics, verbs, frames, stats, left = run('relay', to_bt + [
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 2', 'rest', 'shot @relay.ppm', 'captions @caps.txt', 'key centre',
+        'rest'], relay=1)
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("Centre on a found device sends pair ADDR", verbs == ['scan', 'pair AA:BB:CC:DD:EE:13'], verbs)
+    good &= check("Relay to Computer's switch is on as config.ini's [Q2POD] BTRELAY=1 says, its caption shown while "
+                  "selected, and Centre says it can't be changed on VampOS",
+                  relay[-1:] and relay[-1]['relay'] == '1' and float(relay[-1].get('cap', 0)) > 0
+                  and stats.get('toast_text') == "Can't change this on VampOS yet", f"{relay[-1:]} {stats.get('toast_text')}")
+    good &= check("Relay to Computer's caption is today's whole: a headset paired while it is on won't reconnect at startup",
+                  rows.get('caps', [None])[-1:] == [BTD_RELAY_CAPTION], rows.get('caps', [None])[-1:])
+
+    # the other kinds: a headset leads with the headphones' glyph and a phone with the phone's, as the payload's
+    # (patch/bt_ui.c bt_kind); a computer and another audio device with the Bluetooth rune, the payload having no glyph
+    # of their own
+    pics = run('kinds', to_bt + ['shot @kinds.ppm'], devices=BTD_KINDS)[1]
+    kinds = [glyph_band(pics['kinds'], 58 + 32 * k + 16) if 'kinds' in pics else None for k in (3, 4, 5, 6)]
+    good &= check("Kind glyphs: a headset the headphones', a phone the phone's, a computer and another audio device the rune",
+                  kinds == [BT_GLYPH_BANDS[k] for k in ('headphones', 'phone', 'bt', 'bt')], kinds)
+
+    # connected with no codec said: no codec line, never a made-up one
+    pics = run('nocodec', to_bt + ['tick 1', 'rest', 'key centre', 'rest', 'shot @dev.ppm'],
+               status=BTD_STATUS.replace('codec=SBC', 'codec='))[1]
+    head = bt_head(pics['dev']) if 'dev' in pics else None
+    good &= check("Connected with codec= empty, the head has its path and no codec line",
+                  head is not None and head['path'] is not None and head['codec'] is None, head)
+
+    # With Q2BT/1's alias, rename, relay, limit and curve (BTV_CAPS). The rows: the switch, Name (now chosen, not
+    # passed), My Devices, the phones, the car, Other Devices, the speaker, the keys, Relay to Computer
+    def heads(frames):
+        return [urllib.parse.unquote(f['head']) for f in frames if 'head' in f]
+    to_phones = to_bt + ['tick 2', 'rest', 'key centre', 'rest']  # the phones' page, on Disconnect
+
+    # the limit and curve read from the device line and sent as verbs; today's file, there with another limit, never
+    # read or written
+    kept = 'aa:bb:cc:dd:ee:11 50\n'
+    rows, pics, verbs, frames, stats, left = run('verbs', to_phones + [
+        'rows @dev.txt', 'tick 1', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'key centre', 'rest',
+        'rows @limit.txt', 'tick 1', 'rest', 'key centre', 'rest', 'rows @curve.txt', 'tick -1', 'rest', 'key centre', 'rest',
+        'key return', 'rest', 'rows @after.txt'], status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS, limits=kept)
+    curve = [f for f in frames if 'checked' in f]
+    good &= check("With limit and curve in caps, a device's page reads its Volume Limit (60) and Curve (Gentle) from its "
+                  "device line, not today's file (50)", 'Volume Limit\t60' in rows.get('dev', [])
+                  and 'Volume Curve\tGentle' in rows.get('dev', []) and curve[:1] and curve[0]['checked'] == '1', rows.get('dev'))
+    good &= check("Two ticks down send limit ADDR 59 and 58, and Even picked sends curve ADDR even, the page reading 58 and Even",
+                  verbs == ['scan', 'limit AA:BB:CC:DD:EE:11 59', 'limit AA:BB:CC:DD:EE:11 58', 'curve AA:BB:CC:DD:EE:11 even']
+                  and 'Volume Limit\t58' in rows.get('limit', []) and 'Volume Curve\tEven' in rows.get('after', []),
+                  f"{verbs} {rows.get('limit')} {rows.get('after')}")
+    good &= check("... and today's limits file is left as it was", left == kept, repr(left))
+    good &= check("The codec line has the rate and the bit rate the status line gives: aptX HD · 48 kHz · 576 kbps",
+                  heads(frames)[:1] == ['aptX HD · 48 kHz · 576 kbps'], heads(frames)[:1])
+
+    # kbps 0 (SBC, AAC, LDAC for now): the rate alone
+    frames = run('aac', to_phones, status=BTV_STATUS.replace('codec=aptX-HD rate=48000 kbps=576', 'codec=AAC rate=44100 kbps=0'),
+                 devices=BTV_DEVICES, caps=BTV_CAPS)[3]
+    good &= check("With kbps=0 the codec line has no bit rate: AAC · 44.1 kHz", heads(frames)[:1] == ['AAC · 44.1 kHz'],
+                  heads(frames)[:1])
+
+    # Forget: the limit and curve set back first by the verbs (no file), then forget
+    rows, pics, verbs, frames, stats, left = run('vforget', to_phones + [
+        'tick 4', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest'],
+        status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS)
+    good &= check("Forget with the verbs sends limit ADDR 100 and curve ADDR even, then forget ADDR, and creates no limits file",
+                  verbs == ['scan', 'limit AA:BB:CC:DD:EE:11 100', 'curve AA:BB:CC:DD:EE:11 even', 'forget AA:BB:CC:DD:EE:11']
+                  and left is None, f'{verbs} {left!r}')
+
+    # Name: the letter strip, alias NAME sent, the new alias= of the status line that follows on the row
+    renamed = BTV_STATUS.replace('alias=Fixture%20Vamp', 'alias=Fixture%20Vampa')
+    to_name = to_bt + ['tick 1', 'rest', 'rows @bt.txt', 'key centre', 'run 100', 'key centre', 'key play', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('name', to_name + ['rows @named.txt'], status=BTV_STATUS, devices=BTV_DEVICES,
+                                                 caps=BTV_CAPS, answers={'alias': ['ok', renamed]})
+    good &= check("With alias in caps, Name is chosen (not passed) and opens the strip: a typed sends alias Fixture%20Vampa, "
+                  "Renamed, and the status line's new alias= is the row's",
+                  rows.get('bt', [None, None])[1] == 'Name\tFixture Vamp' and verbs == ['scan', 'alias Fixture%20Vampa']
+                  and stats.get('toast_text') == 'Renamed' and rows.get('named', [None, None])[1] == 'Name\tFixture Vampa',
+                  f"{verbs} {stats.get('toast_text')} {rows.get('named', [])[:2]}")
+    rows, pics, verbs, frames, stats, left = run('nameerr', to_name + ['rows @named.txt'], status=BTV_STATUS,
+                                                 devices=BTV_DEVICES, caps=BTV_CAPS, answers={'alias': ['err alias']})
+    good &= check("err alias is shown: Can't rename it now, the row keeping its name",
+                  verbs == ['scan', 'alias Fixture%20Vampa'] and stats.get('toast_text') == "Can't rename it now"
+                  and rows.get('named', [None, None])[1] == 'Name\tFixture Vamp', f"{verbs} {stats.get('toast_text')}")
+    rows, pics, verbs, frames, stats, left = run('badname', to_name, status=BTV_STATUS.replace('Fixture%20Vamp', 'Fixture%22Vamp'),
+                                                 devices=BTV_DEVICES, caps=BTV_CAPS)
+    good &= check("A name today's Vamp would not take (a double quote) is turned away on the strip, nothing sent",
+                  verbs == ['scan'] and stats.get('toast_text') == "Can't use that name", f"{verbs} {stats.get('toast_text')}")
+
+    # Rename: rename ADDR NAME, and the device line that follows (outside a devices answer) updates its row
+    to_rename = to_phones + ['tick 3', 'rest', 'key centre', 'run 100', 'key centre', 'key play', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('rename', to_rename + ['rows @renamed.txt', 'key return', 'rest', 'rows @back.txt'],
+                                                 status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'rename': ['ok', BTV_PHONES.replace('Phones', 'Phonesa')]})
+    good &= check("With rename in caps, Rename opens the strip and sends rename ADDR NAME; the device line after it renames "
+                  "the device's page and its row", verbs == ['scan', 'rename AA:BB:CC:DD:EE:11 Fixture%20Phonesa']
+                  and stats.get('toast_text') == 'Renamed' and 'Rename\tFixture Phonesa' in rows.get('renamed', [])
+                  and 'Fixture Phonesa\tConnected' in rows.get('back', []),
+                  f"{verbs} {stats.get('toast_text')} {rows.get('renamed')} {rows.get('back')}")
+    rows, pics, verbs, frames, stats, left = run('renameerr', to_rename, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'rename': ['err name']})
+    good &= check("err name from the service is shown: Can't use that name",
+                  stats.get('toast_text') == "Can't use that name", stats.get('toast_text'))
+
+    # Relay to Computer: relay on sent, the switch following the status line's relay=; err relay shown, the switch back
+    to_relay = to_bt + ['tick 6', 'rest', 'captions @caps.txt', 'key centre', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('vrelay', to_relay, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'relay': ['ok', BTV_STATUS.replace('relay=0', 'relay=1')]})
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("With relay in caps, Relay to Computer sends relay on, no toast, and is on as the status line's relay=1 says",
+                  verbs == ['scan', 'relay on'] and stats.get('toast_text') != "Can't change this on VampOS yet"
+                  and relay[-1:] and relay[-1]['relay'] == '1' and rows.get('caps', [None])[-1:] == [BTD_RELAY_CAPTION],
+                  f"{verbs} {stats.get('toast_text')} {relay[-1:]} {rows.get('caps', [None])[-1:]}")
+    rows, pics, verbs, frames, stats, left = run('vrelayerr', to_relay, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'relay': ['err relay']}, relay=1)
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("err relay is shown (Couldn't Change) and the switch stays as the status line says (relay=0, over "
+                  "config.ini's 1)", verbs == ['scan', 'relay on'] and stats.get('toast_text') == "Couldn't Change"
+                  and relay[-1:] and relay[-1]['relay'] == '0', f"{verbs} {stats.get('toast_text')} {relay[-1:]}")
     return good
 
 
@@ -3682,6 +4236,14 @@ def strip_entry(binary, work):
     else:
         good &= check('The password picture was taken', False, sorted(pics))
 
+    # the character just typed shows in place of its dot, whatever frame the press falls on (odd or even us in)
+    peeks = []
+    for extra in ([], ['run 1']):
+        _, _, frames, _ = run('peek', TO_PASS + ['run 100'] + extra + ['key centre', 'run 100'])
+        peeks.append(frames[-1].get('peek') if frames else None)
+    good &= check("A password's character just typed shows for a second, on frames an odd and an even number of us in",
+                  peeks == [1, 1], peeks)
+
     # a password under 8 bytes is turned away, the strip staying open
     _, verbs, frames, text = run('short', TO_PASS + [
         'down prev', 'run 4000', 'up prev', 'key centre', 'key centre', 'key centre', 'key play', 'api', 'run 300', 'key return',
@@ -3715,7 +4277,9 @@ def strip_entry(binary, work):
     return good
 
 
-NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+# Q2NET/1's caps with join (network.md's since 3b09f775, as NET_CAPS below), and a Q2NET/1's from before join
+NET_CAPS_JOIN = 'caps status scan networks add forget join wake hold off smart time watch'
+NET_CAPS_NO_JOIN = 'caps status scan networks add forget wake hold off smart time watch'
 NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
 NET_OFF = 'status state=off ssid= ip= smart=1 held=0'
 NET_SEARCH = 'status state=searching ssid= ip= smart=1 held=300'  # on, joined to none
@@ -3732,25 +4296,28 @@ def wifi_net(binary, work):
     the connected one first and its state, each signal's glyph and a lock for secure=1, and Search Again (scan); the
     switch stands as status says and sends off and wake; Centre on an open network sends add SSID; on a secure one not
     saved the letter strip opens for its password (dots, a field of its own) and its submit sends add SSID PASSPHRASE,
-    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre held on a saved
-    network asks Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget.
-    Pictures to $Q2UI_PAGES/wifi when set."""
+    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre on a saved one
+    sends join SSID (wake without join in caps), a watch's join failed showing Wrong password or Couldn't connect on it,
+    an err a toast; a name in wpa_supplicant's \\xNN escapes is drawn decoded; Centre held on a saved network asks
+    Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget. Pictures to
+    $Q2UI_PAGES/wifi when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
+    toasts = []  # each run's last toast (ui/notice.c toast_text), None for none
 
-    def run(name, lines, answers=None, status=NET_ON):
+    def run(name, lines, answers=None, status=NET_ON, caps=NET_CAPS_JOIN):
         held = {}
 
         def start(d):
             (d/'vamp').mkdir()
-            got = {'caps': [NET_CAPS], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
+            got = {'caps': [caps], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
             got.update(answers or {})
             held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', got)
             held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
-        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
-                            code=None)[:3]
+        _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                                code=None)[:3]
         for k in ('net', 'bt', 'play'):
             held[k].close()
         d = held['d']
@@ -3758,7 +4325,8 @@ def wifi_net(binary, work):
             (pathlib.Path(keep)/'wifi').mkdir(parents=True, exist_ok=True)
             for pic in pics:
                 save_png(pics[pic], pathlib.Path(keep)/'wifi'/f'{name}-{pic}.png')
-        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        rows = {p.stem: p.read_text(encoding='utf-8').splitlines() for p in d.glob('*.txt')}
+        toasts.append(stats.get('toast_text'))
         text = (d/'trace').read_text()
         strip = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines()
                  if ' strip=' in f]
@@ -3803,9 +4371,57 @@ def wifi_net(binary, work):
                   'is joining, first', 'toast=on' in after and verbs.count('add Fixture%20Net bbbbbbbb') == 2 and
                   ' strip=' not in text.splitlines()[-1] and
                   rows.get('joining', [''] * 3)[2:3] == [f'Fixture Net{joining}wifi_2 lock'], rows.get('joining'))
-    good &= check('Centre on a saved network sends wake (Q2NET/1 has no join verb), it joining first',
-                  verbs[7:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+    good &= check('Centre on a saved network not joined sends join SSID, it joining first',
+                  verbs[7:] == ['join Fixture%20Home'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
                   f"{verbs} {rows.get('saved')}")
+    rows, _, verbs, _, _ = run('wake', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @saved.txt'],
+                               status=NET_SEARCH, caps=NET_CAPS_NO_JOIN)
+    good &= check("With a Q2NET/1 whose caps has no join, Centre on a saved network sends wake, it joining first",
+                  verbs[2:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+                  f"{verbs} {rows.get('saved')}")
+
+    # a join that fails, told to watchers: Wrong password for reason=key, Couldn't connect for reason=other, the network
+    # first with it; a second Centre joins again
+    failed = [['ok', 'join failed ssid=Fixture%20Home reason=key'], ['ok', 'join failed ssid=Fixture%20Home reason=other']]
+    rows, _, verbs, _, _ = run('joinfail', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @key.txt',
+                                                      'key centre', 'api', 'rest', 'rows @other.txt'], {'join': failed},
+                               status=NET_SEARCH)
+    good &= check("A join failed with reason=key shows Wrong password on that network, first",
+                  rows.get('key', [''] * 3)[2:3] == ['Fixture Home\t\tWrong password\twifi_3 lock'], rows.get('key'))
+    good &= check("Centre on it joins again; reason=other shows Couldn't connect, first",
+                  verbs[2:] == ['join Fixture%20Home'] * 2 and
+                  rows.get('other', [''] * 3)[2:3] == ["Fixture Home\t\tCouldn't connect\twifi_3 lock"],
+                  f"{verbs} {rows.get('other')}")
+
+    # a join refused: err card boot a toast, the network not joining; err no such network the toast Network not saved,
+    # the saved networks asked again
+    none = ['Wi-Fi', 'Networks', 'Fixture Cafe\t\t\twifi_1', 'Fixture Home\t\t\twifi_3 lock', 'Fixture Net\t\t\twifi_2 lock',
+            'Search Again']
+    rows, _, verbs, _, _ = run('cardboot', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @boot.txt'],
+                               {'join': ['err card boot']}, status=NET_SEARCH)
+    good &= check("join's err card boot is the toast Can't join on a card boot, the network not joining",
+                  verbs[2:] == ['join Fixture%20Home'] and rows.get('boot') == none and toasts[-1] == "Can't join on a card boot",
+                  f"{verbs} {rows.get('boot')} {toasts[-1]}")
+    rows, _, verbs, _, _ = run('notsaved', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
+                               {'join': ['err no such network']}, status=NET_SEARCH)
+    good &= check("join's err no such network is the toast Network not saved, the saved networks asked again",
+                  verbs[2:] == ['join Fixture%20Home', 'networks'] and rows.get('gone') == none
+                  and toasts[-1] == 'Network not saved', f"{verbs} {rows.get('gone')} {toasts[-1]}")
+
+    # a name past ASCII: status and a scan's ap lines carry wpa_supplicant's \xNN escapes (q2netd passes its text on),
+    # networks and join percent-encoded UTF-8; each drawn as the same name, the joined one once
+    cafe_on = r'status state=connected ssid=Caf\xc3\xa9%20Test ip=10.0.0.3 smart=1 held=300'
+    esc = {'scan': [r'ap ssid=Caf\xc3\xa9%20Test signal=-50 secure=1', 'ap ssid=Fixture%20Cafe signal=-70 secure=0', 'ok'],
+           'networks': ['network ssid=Caf%C3%A9%20Test', 'ok'], 'join': ['ok', cafe_on]}
+    rows, _, verbs, _, _ = run('escapes', TO_WIFI + ['rows @heard.txt', 'tick 1', 'rest', 'key centre', 'api', 'rest',
+                                                     'rows @joined.txt'], esc, status=NET_SEARCH)
+    good &= check("A scan's \\xNN-escaped name is drawn decoded, and is the saved network of that name",
+                  rows.get('heard', [''] * 3)[2:4] == ['Café Test\t\t\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
+                  rows.get('heard'))
+    good &= check("Centre on it sends join with the name percent-encoded UTF-8; status's \\xNN-escaped name is the same "
+                  "network, Connected, once", verbs[2:] == ['join Caf%C3%A9%20Test'] and
+                  rows.get('joined', [''] * 5)[2:4] == ['Café Test\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
+                  f"{verbs} {rows.get('joined')}")
     dots = pics.get('dots')
     if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
         ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
@@ -4245,22 +4861,32 @@ def lyrics_tap(binary, work):
 
 
 def lyrics_server(binary, work):
-    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
-    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are asked of Q2LIB/1 as a card song's
+    are: its answer (source=server) is the page's lines; err offline, its server never answering, is No Lyrics."""
     now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
-    held = {}
+    server = ['lyrics id=1073741824 kind=line source=server lines=2', 'line at=0 text=First%20line words=',
+              'line at=5000 text=Second%20line words=', 'ok']
+    good = True
+    for name, answer in (('server', server), ('offline', ['err offline'])):
+        held = {}
 
-    def start(d):
-        (d/'vamp').mkdir()
-        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
-        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
-    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
-                            '--page', 'lyrics', queue=True, before=start)
-    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
-    for svc in held.values():
-        svc.close()
-    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
-                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
+        def start(d):
+            (d/'vamp').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics': answer})
+        trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp',
+                                '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+        asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+        for svc in held.values():
+            svc.close()
+        last = trace[-1] if trace else {}
+        if name == 'server':
+            good &= check("a server song's lyrics are asked with lyrics ID; its source=server answer is the page's lines",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 3 and last.get('lines') == 2, f'{asked} {last}')
+        else:
+            good &= check("a server song's err offline: the page says it has none",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 0 and last.get('lines') == 0, f'{asked} {last}')
+    return good
 
 
 def api_checks(runs, sent, mode):
@@ -4328,7 +4954,7 @@ BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
-NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
 
 def told_text(out, bt, btbatt, wifi, bton, cable, vol):
@@ -4784,12 +5410,12 @@ def notices(binary, work):
             return []
     r.rest()
     blocks = transcripts((ROOT/'docs/ui-rewrite.md').read_text())
-    spec = subprocess.run(['git', '-C', str(ROOT), 'show', 'feat/vamp-os-base:docs/platform/notices.md'], capture_output=True, text=True)
-    if spec.returncode == 0:
-        blocks += transcripts(spec.stdout)
+    spec = vamp_page('notices')
+    if spec:
+        blocks += transcripts(spec)
     failed = [f'block {k}: {why}' for k, b in enumerate(blocks) if (why := replay(sock, b))]
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
-                  f'{"among them" if spec.returncode == 0 else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
+                  f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
     for _ in range(80):  # the transcripts' toasts gone, one after another
         time.sleep(0.1)
         if not r.stats()['toast'] and not r.stats()['toasts_waiting']:
@@ -5108,17 +5734,18 @@ SIDE_CAPS = PLAY_CAPS + ' scan'  # Q2PLAY/1's caps with its scan (docs/platform/
 SIDE_VERBS = ('toggle', 'next', 'previous', 'scan')
 
 
-def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None):
+def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None, source=''):
     """A script over Vamp OS's Q2PLAY/1 stand-in (with --api demo it is there and must hear nothing) with what plays
     in `state` (1 playing, 2 paused, 0 nothing): the transport verbs it heard, the lines down demo's queue, the side
     keys' trace ((ms, "down KEY" or "sent VERB") at q2ui's own clock, ui/sidekeys.c side_said), the top page and,
-    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them."""
+    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them; source,
+    given, is the now line's source= (a stream's URL, pcm for the tuner)."""
     held = {}
 
     def start(d):
         (d/'vamp').mkdir()
         held['extra'] = extra(d) if extra else []
-        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}')],
+        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}') + (f' source={source}' if source else '')],
                                                                 'rating 0': ['rating id=2 stars=3 liked=1']})
     out = script(binary, work, 40, ['api', 'rest'] + lines + ['api', 'rest'], '--api-dir', '@vamp', *options, queue=True,
                  ctl=clicks, clicks=True, now=PLAY_FILE.replace('state=1', f'state={state}'), before=start)
@@ -5164,12 +5791,29 @@ def side_keys(binary, work):
     good &= check('Paused, a held Next scans (the song stays paused: the service\'s)', verbs == ['scan 1', 'scan 0'], verbs)
     verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=0)
     good &= check('With nothing loaded a held Next is no scan: its release skips', verbs == ['next'], verbs)
+    for source in ('http%3A%2F%2Fradio.example%2Fs', 'pcm'):
+        verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], source=source)
+        good &= check(f'With now naming a source ({source.split("%")[0]}) a held Next is no scan: its release skips', verbs == ['next'], verbs)
     verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 100', 'key prev', 'run 200', 'up next',
                                                 'down prev', 'run 700', 'key next', 'run 200', 'hold prev', 'let prev'])
     good &= check('The other button pressed while one is down is dropped whole, before the hold and during a scan',
                   verbs == ['next', 'scan -1', 'scan 0'], verbs)
-    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'])
-    good &= check('Play/Pause held toggles once, at its release', verbs == ['toggle'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'], '--page', 'home')
+    good &= check('Play/Pause held on Home toggles once, at its release', verbs == ['toggle'], verbs)
+    # the payload's Play/Pause held on a song's row opens its hold menu at KEY_HOLD_MS (patch/nav/hold_menu.c
+    # ringnav_keylong, qm_hold) and the release plays nothing; on Songs' Shuffle row, no song's, it toggles
+    hold_play = ['down play', 'run 760', 'hold play', 'run 100', 'let play', 'rest']
+    verbs, _, side, top, _ = side_run(binary, work, ['tick 1', 'rest'] + hold_play, '--page', 'songs')
+    menu_at = [t for t, w in side if w == 'hold menu']
+    down = [t for t, w in side if w == 'down play']
+    good &= check("Play/Pause held on a song's row opens its hold menu 700-717 ms after the press (q2ui's clock), "
+                  'its release toggling nothing', top == 'menu' and verbs == [] and menu_at and down and
+                  700 <= menu_at[0] - down[0] < 717, f'{top} {verbs} {side}')
+    verbs, _, _, top, _ = side_run(binary, work, ['down play', 'run 400', 'up play', 'rest'], '--page', 'songs')
+    good &= check("let go before 700 ms on a song's row it toggles", verbs == ['toggle'] and top != 'menu', f'{top} {verbs}')
+    verbs, _, _, top, _ = side_run(binary, work, ['tick -5', 'rest'] + hold_play, '--page', 'songs')
+    good &= check("held on Songs' Shuffle row (no song's) it toggles at the release", verbs == ['toggle'] and top != 'menu',
+                  f'{top} {verbs}')
     gs = []
 
     def guest(d):  # Guest Play's Name opens the strip (strip_entry's services)
@@ -5195,7 +5839,8 @@ SIDE_HOLD_FROM = 500  # ui/sidekeys.c SIDE_HOLD_MS, patch/seek.c SEEK_HOLD_MS
 def side_keys_dark(binary, work):
     """The side keys with Q2SYS/1 saying the screen is off (docs/internals.md#wake, the payload's wake_key and
     keylock_holds): under Wake: Any Button a press lights the screen (one `screen on`) and acts, a hold scanning; under
-    Double Press it acts and asks nothing; Buttons Lock on drops it whole and asks nothing."""
+    Double Press it acts and asks nothing, and Return does nothing; Buttons Lock on drops it whole and shows its card
+    (lock_card_dark)."""
     good = True
     d = folder(work, 40)
     (d/'input').mkdir()
@@ -5204,7 +5849,7 @@ def side_keys_dark(binary, work):
     os.mkfifo(d/'cmdq')
     (d/'vamp').mkdir()
     (d/'now').write_text(PLAY_FILE)
-    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS + ' hold'], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
                                                        'screen': ['screen off']})  # `screen on` answered ok: it stays dark
     play = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW], 'rating 0': ['rating id=2 stars=3 liked=1']})
     r = Run(binary, work, 40, '--api-dir', d/'vamp', '--api', 'auto', at=d)
@@ -5243,16 +5888,144 @@ def side_keys_dark(binary, work):
         verbs, ons = heard(at, lambda v: len(v) >= 2)
         good &= check('Dark, Wake: Double Press: Previous and Play/Pause act and ask for no screen on',
                       verbs == ['previous', 'toggle'] and ons == [], f'{verbs} {ons}')
-        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
         at = counts()
-        r.key(KEY_NEXT)
-        r.key(KEY_PLAY)
-        r.hold(KEY_PREV, 0.9)
+        r.key(KEY_RETURN)
         verbs, ons = heard(at, wait=0.5)
-        good &= check('Dark, Buttons Lock on: Next, Play/Pause and Previous held do nothing and ask for no screen on',
+        # the payload's wake_gate (patch/nav/input.c) drops a dark Return under Double Press: it never wakes
+        good &= check('Dark, Wake: Double Press: Return does nothing and asks for no screen on',
                       verbs == [] and ons == [], f'{verbs} {ons}')
+        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
+        good &= lock_card_dark(r, d, play, sys_svc)
     finally:
         r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue), sys_svc.close(), play.close()
+    return good
+
+
+LOCK_CARD = (95, 92, 185, 140)  # patch/keylock.c CARD_X, CARD_Y, CARD_W, CARD_H; ui/lockcard.c
+LOCK_GLYPH = (0x12, 0x34, 0x56)  # the card's padlock, made up here as one colour (tools/art.py keylock_card_d)
+LOCK_MS = 1500  # patch/keylock.c KEYLOCK_CARD_MS
+LOCK_KEEP = 115  # what KEYLOCK_DIM (0x8c black over it) leaves of the page, of 255
+
+
+def lock_card_dark(r, d, play, sys_svc):
+    """Buttons Lock's card on Vamp OS (ui/lockcard.c, the payload's patch/keylock.c), in side_keys_dark's run with the
+    lock on and the screen dark, Q2SYS/1's stand-in now telling `screen on` and `screen off` as q2sysd's set_screen
+    does: a dark Return does nothing; a dark Next asks `screen on` and shows the card over the page dimmed, acting
+    not; the card's 1.5 s (q2ui's own clock, its stats) ends in `screen off`; a locked key on it starts the 1.5 s
+    again; a touch and the wheel on it go nowhere; Centre on it is the wake, the card gone and the screen left lit."""
+    good = True
+    png(d/'oled_keylock_card_d.png', 56, 56, LOCK_GLYPH)
+    sys_svc.answers['screen on'] = ['screen on', 'ok']  # q2sysd's set_screen tells its watchers, then answers
+    sys_svc.answers['screen off'] = ['screen off', 'ok']
+    acts = ('play',) + SIDE_VERBS
+
+    def said():
+        return ([x for x in play.lines if x.split(' ')[0] in acts], [x for x in sys_svc.lines if x in ('screen on', 'screen off')])
+
+    def drops():
+        return sys_svc.lines.count('hold drop')
+
+    def since(at):
+        v, s = said()
+        return v[len(at[0]):], s[len(at[1]):]
+
+    def lock(n_shows=None, n_ends=None, n_wakes=None):
+        return r.settle(lambda s: (n_shows is None or s.get('lock_shows', 0) >= n_shows) and
+                        (n_ends is None or s.get('lock_ends', 0) >= n_ends) and (n_wakes is None or s.get('lock_wakes', 0) >= n_wakes),
+                        deadline=6.0)
+
+    def timed(st):
+        return st.get('lock_ended_ms', 0) - st.get('lock_armed_ms', 0)
+
+    at = said()
+    r.key(KEY_RETURN)
+    time.sleep(0.6)
+    verbs, screen = since(at)
+    st = r.stats()
+    # the payload's wake_gate drops a dark Return before keylock_gate, which never shows the card for it
+    good &= check('Dark, Buttons Lock on: Return does nothing: no screen on, no card', verbs == [] and screen == [] and
+                  st.get('lock_shows', 0) == 0, f'{verbs} {screen} shows {st.get("lock_shows")}')
+
+    before = r.picture()
+    at = said()
+    r.key(KEY_NEXT)
+    st = lock(n_shows=1)
+    pic = r.picture()
+    verbs, screen = since(at)
+    good &= check('Dark, Buttons Lock on: Next asks Q2SYS/1 for screen on once and shows the card, skipping nothing',
+                  st.get('lock_card') == 1 and st.get('lock_shows') == 1 and verbs == [] and screen == ['screen on'],
+                  f'card {st.get("lock_card")} shows {st.get("lock_shows")} {verbs} {screen}')
+    x0, y0, w, h = LOCK_CARD
+
+    def near(got, want, tol):
+        return all(abs(a - b) <= tol for a, b in zip(got, want))
+    fill = shot.pixel(pic, x0 + 5, y0 + 70)
+    glyph = [y for y in range(y0, y0 + h) if near(shot.pixel(pic, x0 + w // 2, y), LOCK_GLYPH, 2)]  # its column's rows
+    title = sum(1 for x in range(x0, x0 + w) for y in range(183, 202) if min(shot.pixel(pic, x, y)) > 0xe0)
+    hint = [shot.pixel(pic, x, y) for x in range(x0, x0 + w) for y in range(204, 221)]
+    grey = sum(1 for c in hint if min(c) >= 0x80 and max(c) - min(c) <= 4)  # Text Secondary's #ABABAB, a 13 px stem's core
+    bright = max(max(c) for c in hint)
+    outside = [(x, y) for y in range(60, H, 3) for x in range(0, W, 3)
+               if not (x0 - 2 <= x < x0 + w + 2 and y0 - 2 <= y < y0 + h + 2) and max(shot.pixel(before, x, y)) > 180]
+    dimmed = [(shot.pixel(before, x, y), shot.pixel(pic, x, y)) for x, y in outside[:40]]
+    dim_ok = bool(dimmed) and all(near(a, tuple(v * LOCK_KEEP // 255 for v in b), 6) for b, a in dimmed)
+    good &= check('The card: #1C1C1E 185 x 140 at (95, 92), its padlock centred on y 140, "Buttons Locked" in white on '
+                  'y 192, the hint in Text Secondary on y 212, the page round it at 45% of its light',
+                  near(fill, (0x1c, 0x1c, 0x1e), 2) and glyph[:1] + glyph[-1:] == [112, 167] and title > 20 and grey > 10 and
+                  bright < 0xb8 and dim_ok,
+                  f'fill {fill} glyph rows {glyph[:1]}-{glyph[-1:]} title px {title} hint grey {grey} brightest {bright} dim {dimmed[:3]}')
+
+    st = lock(n_ends=1)
+    verbs, screen = since(at)
+    good &= check(f'The card ends {LOCK_MS}-{LOCK_MS + 100} ms after the press (q2ui\'s clock) in one screen off',
+                  st.get('lock_ends') == 1 and st.get('lock_card') == 0 and LOCK_MS <= timed(st) < LOCK_MS + 100 and
+                  verbs == [] and screen == ['screen on', 'screen off'],
+                  f'ends {st.get("lock_ends")} card {st.get("lock_card")} {timed(st)} ms {verbs} {screen}')
+
+    at = said()
+    r.key(KEY_NEXT)
+    first = lock(n_shows=2)
+    time.sleep(0.8)
+    r.key(KEY_PLAY)
+    st = lock(n_ends=2)
+    verbs, screen = since(at)
+    good &= check(f'Play/Pause on the card starts its {LOCK_MS} ms again from its press, toggling nothing',
+                  st.get('lock_shows') == 2 and st.get('lock_armed_ms', 0) - first.get('lock_shown_ms', 0) >= 600 and
+                  LOCK_MS <= timed(st) < LOCK_MS + 100 and verbs == [] and screen == ['screen on', 'screen off'],
+                  f'armed {st.get("lock_armed_ms", 0) - first.get("lock_shown_ms", 0)} ms after the show, '
+                  f'{timed(st)} ms {verbs} {screen}')
+
+    was = r.stats()
+    sel, top = was.get('trace'), was.get('top')
+    at = said()
+    r.key(KEY_PREV)
+    lock(n_shows=3)
+    r.swipe([(180, 150)])
+    r.ticks(3)
+    st = lock(n_ends=3)
+    verbs, screen = since(at)
+    good &= check('A tap and the wheel on the card go nowhere: nothing plays, the list stays where it was',
+                  verbs == [] and st.get('trace') == sel and st.get('top') == top and screen == ['screen on', 'screen off'],
+                  f'{verbs} {screen} {sel} -> {st.get("trace")} {top} -> {st.get("top")}')
+
+    at, dropped = said(), drops()
+    r.key(KEY_NEXT)
+    lock(n_shows=4)
+    r.key(KEY_CENTRE)
+    st = lock(n_wakes=1)
+    api_settle = time.monotonic() + 2
+    while drops() == dropped and time.monotonic() < api_settle:  # the word is sent as the press is read
+        time.sleep(0.02)
+    good &= check("Centre taken as the card's wake sends Q2SYS/1 `hold drop` once, so holding it powers nothing off",
+                  drops() == dropped + 1, str(sys_svc.lines[-4:]))
+    time.sleep(LOCK_MS / 1000 + 0.5)  # past the card's end, had Centre left it
+    st = r.stats()
+    verbs, screen = since(at)
+    good &= check('Centre on the card is the wake: the card goes, no screen off follows, and its press selects nothing',
+                  st.get('lock_wakes') == 1 and st.get('lock_card') == 0 and st.get('lock_ends') == 3 and verbs == [] and
+                  screen == ['screen on'] and st.get('top') == top,
+                  f'wakes {st.get("lock_wakes")} card {st.get("lock_card")} ends {st.get("lock_ends")} {verbs} {screen} '
+                  f'{st.get("top")}')
     return good
 
 
@@ -5273,7 +6046,689 @@ def pages_listed(engine):
     return ok
 
 
+NS_CAPS = PLAY_CAPS + ' queue mode speed retry'  # playback.md's caps: speed and retry among them
+NS_FRAME_US = 16667  # a script's frame (ui/main.c FRAME_US)
+
+
+def ns_keep(pictures, name):
+    """Q2UI_PAGES=DIR keeps a run's pictures as DIR/npstream/NAME-SHOT.png."""
+    if os.environ.get('Q2UI_PAGES'):
+        out = pathlib.Path(os.environ['Q2UI_PAGES'])/'npstream'
+        out.mkdir(parents=True, exist_ok=True)
+        for shot_name, picture in pictures.items():
+            save_png(picture, out/f'{name}-{shot_name}.png')
+
+
+def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto')):
+    """Now Playing on Vamp OS (--page now) over a stand-in Q2PLAY/1 saying now, and a Q2LIB/1 given lib's answers (demo's
+    now file says the same song, for --api demo): the trace, the pictures, the play socket's lines and the lib socket's
+    (each after the hello), and the run's folder."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        got = {'caps': [NS_CAPS], 'now': [now], 'rating 0': ['err none']}
+        got.update(answers or {})
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', got)
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {})
+    trace, pictures, _, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', *opts, queue=True,
+                                           now=PLAY_FILE, before=start, code=None)
+    play, lib_lines = held['play'].lines[1:], held['lib'].lines[1:]
+    held['play'].close(), held['lib'].close()
+    return trace, pictures, play, lib_lines, d
+
+
+def ns_ink(picture, x0, x1, y0, y1):
+    """How many pixels in the box are lit above the ground (text, the spinner's spokes)."""
+    return sum(1 for y in range(y0, y1) for x in range(x0, x1) if max(picture.at(x, y)) > 40)
+
+
+def np_stream(binary, work):
+    """A server song the queue waits for on Vamp OS (ui/page_now.c NS_*, patch/np_stream.c, playback.md's now wait= and
+    down=): waiting, the spinner turns alone in the times row's middle; with the server down, why beside it, then
+    exactly NS_TRYING_MS (10 s) later by q2ui's own clock why alone and Retry (selected, the accent, ringed) and Skip
+    (grey) in the modes row's place; Centre at rest and a tap on Retry's half send `retry`, a tap on Skip's `next`,
+    and the wheel stays the volume's."""
+    good = True
+    song = 'now title=Made-Up%20Stream artist=Ann album=First state=1 pos=0 len=0 volume=40 id=2 shuffle=0 repeat=0'
+    trace, pics, _, _, _ = ns_run(binary, work, song + ' wait=1 down=0', ['api', 'run 600', 'shot @load.ppm'])
+    ns_keep(pics, 'loading')
+    spins = {f['spin'] for f in trace if 'spin' in f}
+    load = pics.get('load')
+    good &= check('waiting (wait=1), the spinner turns: a new head spoke every 83 ms, no Retry, no why',
+                  len(spins - {0}) >= 6 and all(f.get('err', 0) == 0 and f.get('stuck', 0) == 0 for f in trace), f'{sorted(spins)}')
+    good &= check('... drawn alone in the times row\'s middle (ink at x 180-194, none from x 205)',
+                  load is not None and ns_ink(load, 179, 196, 240, 258) > 6 and ns_ink(load, 205, 300, 240, 258) == 0,
+                  load and f'{ns_ink(load, 179, 196, 240, 258)} {ns_ink(load, 205, 300, 240, 258)}')
+    lines = ['api', 'run 2000', 'shot @trying.ppm', 'run 9000', 'shot @retry.ppm', 'key centre', 'api', 'run 100',
+             'touch 120 286', 'lift', 'api', 'run 100', 'touch 260 286', 'lift', 'api', 'run 100', 'tick 1', 'api', 'run 100']
+    trace, pics, play, _, _ = ns_run(binary, work, song + ' wait=1 down=1', lines)
+    ns_keep(pics, 'down')
+    stuck = [f['t'] for f in trace if f.get('stuck') == 1]
+    err = [f['t'] for f in trace if f.get('err') == 1]
+    gap = err[0] - stuck[0] if stuck and err else None
+    good &= check('with the server down (down=1), Retry and Skip come 10 s after the page saw it, by q2ui\'s clock (one frame)',
+                  gap is not None and 10_000_000 <= gap < 10_000_000 + NS_FRAME_US, f'{gap} us')
+    trying, retry = pics.get('trying'), pics.get('retry')
+    good &= check('... meanwhile why goes beside the spinner (ink from x 205)',
+                  trying is not None and ns_ink(trying, 205, 300, 240, 258) > 20, trying and str(ns_ink(trying, 205, 300, 240, 258)))
+    ring = retry and max(max(retry.at(x, 286)) for x in range(55, 61))
+    good &= check('... then Retry in the accent, ringed, and Skip grey, in the modes row\'s place',
+                  retry is not None and retry.platter(75, 286) and ring > 200 and
+                  max(retry.at(300, 286)) - min(retry.at(300, 286)) < 6 and 20 < retry.at(300, 286)[0] < 120,
+                  retry and f'{retry.at(75, 286)} {ring} {retry.at(300, 286)}')
+    verbs = [v for v in play if v.split(' ')[0] not in ('caps', 'now', 'watch', 'rating')]
+    good &= check('Centre at rest and a tap on Retry send retry, a tap on Skip next, and the wheel stays the volume\'s',
+                  verbs == ['retry', 'retry', 'next', 'volume 41'], str(verbs))
+    return good
+
+
+def np_more(binary, work):
+    """Now Playing's More on Vamp OS (ui/page_now.c more_open, patch/menu_modal.c's): Centre held opens q2ui's own sheet
+    with Speed, its value `speed`'s answer, and a card song's Get Lyrics and Get Album Lyrics; Speed opens the picker
+    of the four on the current one, a pick sends `speed M`, `speed` is asked again and More's value follows the
+    answer; Get Lyrics sends Q2LIB/1's `lyrics fetch ID`; off Vamp OS the hold still opens demo's More."""
+    good = True
+    song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
+    speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
+    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+                    'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
+    _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
+    ns_keep(pics, 'speed')
+    rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
+                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
+                  str(more))
+    good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
+    verbs = [v for v in play if v.split(' ')[0] == 'speed']
+    good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
+                  verbs == ['speed', 'speed 2', 'speed'], str(verbs))
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+                             {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
+    asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+    good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
+                  f'{asked!r} {play}')
+    return good
+
+
+# Q2RADIO/1's stand-ins (docs/platform/radio.md's conformance transcript): two made-up stations, 99.9 WXYZ with a
+# stream and 101.1 WABC with none, the ZIP 12345
+RADIO_CAPS = 'caps status stations place refresh tune seek pause resume stop watch'
+RADIO_ST = ['station freq=9990 band=FM call=WXYZ name=Example%2099 city=Springfield km=12 db=55 stream=1',
+            'station freq=10110 band=FM call=WABC name=WABC city=Springfield km=30 db=41 stream=0']
+RADIO_READY = ['ok', 'list state=loading stations=0 why=', 'list state=ready stations=2 why=']
+PLAY_IDLE = 'now title= artist= album= state=0 pos=0 len=0 volume=40 id=0'  # nothing loaded: Home has no Playing row
+TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Home's second row with nothing playing
+
+
+def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
+    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order; the receiver running
+    (receiver=1) in every state but idle."""
+    who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
+    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle")} zip={zip_} near=Springfield'
+
+
+def radio(binary, work):
+    """Radio on Vamp OS (ui/page_radio.c over Q2RADIO/1, docs/platform/radio.md; patch/radio_tuner.c's rules): Home's
+    Radio row opening q2ui's page; the loading screen until the list, then the tuner on the station the dial was on,
+    told with `tune`; the words waiting for the station's sound and title (or 4 s); the wheel's fine and fast steps, a
+    station's detent and its capture; Next and Previous seeking; Play/Pause pausing and resuming; Centre's volume band
+    (its wheel, its 3 s, a tap closing it, a double press turning the screen off) and Centre held opening the stations
+    list, whose rows tune (the station sounding too, back to the tuner), `place here` and open the ZIP entry on 60601,
+    which asks `place zip`; the words kept over a paused receiver when Radio is opened again, and held back over an
+    ended one; a failed fetch's screen, Centre
+    trying again and Return opening the ZIP entry; "No Wi-Fi" standing while Q2NET/1 is not connected; a tap and a drag
+    on the dial; Return leaving with the receiver playing on. Pictures to $Q2UI_PAGES/radio when set."""
+    good = True
+    page = vamp_page('radio')
+    if page:
+        said = [text for b in transcripts(page) for kind, text in b if kind == '<'] + \
+            [line[2:] for line in page.splitlines() if line.startswith('< ')]
+        keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+        doc_status = next((t for t in said if t.startswith('status ')), '')
+        doc_station = next((t for t in said if t.startswith('station ')), '')
+        good &= check("The stand-in's caps, station and status lines are radio.md's, their fields in its order",
+                      RADIO_CAPS in said and keys(doc_station) == keys(RADIO_ST[0]) and keys(doc_status) == keys(rstatus()),
+                      (keys(doc_station), keys(doc_status)))
+        good &= check("The stand-in's stations are radio.md's own", all(st in said for st in RADIO_ST), RADIO_ST[0])
+    else:
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against radio.md)')
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, answers=None, net=None, status=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [RADIO_CAPS], 'status': [status or rstatus()], 'stations': [['err none'], RADIO_ST + ['ok']],
+                   'refresh': RADIO_READY,
+                   'tune 9990': ['ok', rstatus('connecting'), rstatus('playing'), rstatus('playing', title='Ann%20-%20Alpha')]}
+            got.update(answers or {})
+            held['radio'] = Service(d/'vamp/radio.sock', 'Q2RADIO/1', got)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+            held['sys'] = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY],
+                                                                  'jack': ['jack po=0 bal=0'], 'screen': ['screen on']})
+            if net:
+                held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': [net]})
+            held['d'] = d
+        _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', before=start, code=None)[:3]
+        for k in ('radio', 'play', 'sys', 'net'):
+            if k in held:
+                held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'radio').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'radio'/f'{name}-{pic}.png')
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        sent = [g for g in held['radio'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch')]
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        return [f for f in frames if 'radio' in f], sent, held['play'].lines, held['sys'].lines, stats, pics, rows
+
+    # Home's Radio row opens q2ui's page: loading until the list, then the tuner on 99.9, told `tune 9990`; the words
+    # once the station sounds with its title
+    fr, sent, _, _, stats, pics, _ = run('open', TO_RADIO + ['shot @tuner.ppm'],
+                                         {'stations': [['err none'], RADIO_ST + ['ok']]})
+    good &= check("On Vamp OS Home's Radio row opens q2ui's Radio page, demo asked for nothing",
+                  stats.get('top') == 'radio' and fr and fr[0]['radio'] == '0', (stats.get('top'), fr[:1]))
+    good &= check('Opening Radio with no receiver asks for the list and a fresh fetch, and once the list comes tunes to the '
+                  'station the dial was on (stations, refresh, stations, tune 9990)',
+                  sent == ['stations', 'refresh', 'stations', 'tune 9990'], sent)
+    good &= check('The tuner shows once the list has come, on 99.9 with its words (WXYZ sounding, its title in)',
+                  fr and fr[-1]['radio'] == '2' and fr[-1]['freq'] == '9990' and fr[-1]['words'] == '1', fr[-1:])
+
+    # the words wait: playing with no title, 4 s of sound before they come; the name's ink at y 84 then
+    lines = TO_RADIO[:-1] + ['run 3000', 'shot @wait.ppm', 'run 1500', 'shot @words.ppm']  # no rest: its wake is the 4 s
+    fr, _, _, _, _, pics, _ = run('words', lines, {'tune 9990': ['ok', rstatus('connecting'), rstatus('playing')]})
+    ink = lambda p: sum(1 for x in range(120, 255) for y in range(76, 92) if max(p.at(x, y)) > 128)  # noqa: E731
+    good &= check('With no title the words wait 4 s of sound, then the name is drawn at y 84',
+                  'wait' in pics and 'words' in pics and ink(pics['wait']) == 0 and ink(pics['words']) > 40 and fr[-1]['words'] == '1',
+                  (ink(pics['wait']) if 'wait' in pics else None, ink(pics['words']) if 'words' in pics else None))
+
+    # the wheel: three steps held on 99.9's detent, then 0.02 a slow tick; a fast spin 0.06 a tick, captured by 101.1
+    # within 0.04 and held there three steps; Next seeks up (round to 99.9), Previous down (none: it stays)
+    slow = [x for _ in range(6) for x in ('tick 1', 'run 100')]
+    lines = TO_RADIO + slow + ['tick 23', 'rest', 'key next', 'api', 'rest', 'key prev', 'api', 'rest']
+    fr, sent, _, _, _, _, _ = run('wheel', lines, {'seek up': ['tuned freq=9990', rstatus('playing', title='Ann%20-%20Alpha')],
+                                                  'seek down': ['err none']})
+    tunes = [int(t.split()[1]) for t in sent if t.startswith('tune ')]
+    good &= check("Six slow ticks from 99.9: three held by its detent, then 99.92, 99.94, 99.96 told and no more (the spin's "
+                  "first two next, 99.98 and 100.04)", tunes[1:6] == [9992, 9994, 9996, 9998, 10004], tunes[:6])
+    fast = tunes[4:]
+    good &= check('A fast spin steps 0.06 a tick, lands on 101.1 from 101.06 (within 0.04), holds three, then 101.16',
+                  fast[:2] == [9998, 10004] and 10110 in fast and 10106 not in fast and fast[-1] == 10116,
+                  fast[:3] + fast[-3:])
+    good &= check('Next sends seek up and the needle goes where it says (99.9); Previous sends seek down, err none leaves it',
+                  'seek up' in sent and 'seek down' in sent and fr[-1]['freq'] == '9990', (sent[-2:], fr[-1].get('freq')))
+
+    # Play/Pause pauses, and resumes the paused receiver; the song line reads Paused
+    fr, sent, _, _, _, pics, _ = run('pause', TO_RADIO + ['key play', 'api', 'rest', 'shot @paused.ppm', 'key play', 'api', 'rest'],
+                                     {'pause': ['ok', rstatus('paused', title='Ann%20-%20Alpha')],
+                                      'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
+    good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
+                  [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
+    # a receiver that could not take the player (state=error, q2tuner's until the next tune): Play/Pause tunes again
+    _, sent, _, _, _, _, _ = run('refused', TO_RADIO + ['key play', 'api', 'rest'],
+                                 {'tune 9990': [['ok', rstatus('error')], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
+    good &= check('Play/Pause over a receiver in error (the player refused) tunes again, as pause would do nothing',
+                  sent.count('tune 9990') == 2 and 'pause' not in sent, sent)
+    # the words stay with the receiver: Radio left paused and opened again shows them at once (Paused under the name);
+    # left playing and found idle (the Library's Play took the player), they wait for its sound again
+    again = ['key return', 'api', 'rest', 'key centre', 'api', 'rest']
+    fr, _, _, _, stats, _, _ = run('reopen', TO_RADIO + ['key play', 'api', 'rest'] + again,
+                                   {'pause': ['ok', rstatus('paused', title='Ann%20-%20Alpha')]})
+    good &= check('Radio left paused and opened again is the tuner with the words up at once',
+                  stats.get('top') == 'radio' and fr[-1]['radio'] == '2' and fr[-1]['words'] == '1', fr[-1:])
+    fr, _, _, _, stats, _, _ = run('ended', TO_RADIO + again,
+                                   {'stations': [['err none'], RADIO_ST + ['ok'], [rstatus('idle')] + RADIO_ST + ['ok']]})
+    good &= check('Radio opened again on a receiver that has ended (idle) holds the words back',
+                  stats.get('top') == 'radio' and fr[-1]['words'] == '0', fr[-1:])
+
+    # Centre's volume band: a tap shows it, the wheel sets the volume on Q2PLAY/1, 3 s after the last turn the dial is
+    # back; a tap while it shows ends it; a double press turns the screen off
+    lines = TO_RADIO + ['key centre', 'run 300', 'shot @volume.ppm', 'tick 1', 'api', 'run 2900', 'shot @still.ppm', 'rest',
+                        'shot @gone.ppm', 'key centre', 'run 300',
+                        'key centre', 'run 300', 'key centre', 'key centre', 'api', 'run 300']
+    fr, sent, plines, slines, _, pics, _ = run('volume', lines)
+    vols = [f['vol'] for f in fr]
+    runs_ = [v for i, v in enumerate(vols) if not i or vols[i - 1] != v]  # the band's ups and downs in turn
+    good &= check('A Centre tap shows the volume band, whose tick sends volume 41 to Q2PLAY/1',
+                  'volume 41' in plines and runs_[:2] == ['0', '1'], (runs_, [p for p in plines if p.startswith('volume')]))
+    needle = lambda p: p.platter(187, 240)  # noqa: E731  the dial's needle, in the accent, above the band's row
+    good &= check('The band stays 2.9 s after the last turn and is the dial again by 3 s; a tap opens it and a second '
+                  'tap closes it', not needle(pics['still']) and needle(pics['gone']) and runs_[:5] == ['0', '1', '0', '1', '0'],
+                  (needle(pics['still']), needle(pics['gone']), runs_))
+    good &= check('A double press undoes its first tap and turns the screen off (Q2SYS/1 screen off)',
+                  'screen off' in slines and runs_ == ['0', '1', '0', '1', '0', '1', '0'], (slines[-2:], runs_))
+
+    # Centre held: the stations list on the station heard; its rows; Centre on 101.1 tunes there and goes back
+    lines = TO_RADIO + ['down centre', 'run 700', 'up centre', 'rest', 'rows @list.txt', 'shot @list.ppm', 'tick 1', 'rest',
+                        'key centre', 'api', 'rest', 'key centre', 'run 300']
+    fr, sent, _, _, stats, pics, rows = run('list', lines)
+    good &= check('Centre held 550 ms opens the stations list: each station and its frequency, then the two places',
+                  rows.get('list') == ['Example 99\t99.9', 'WABC\t101.1', 'Use My Location', 'Enter ZIP Code…'], rows.get('list'))
+    good &= check("Centre on the list's 101.1 tunes there and is the tuner again", sent[-1:] == ['tune 10110'] and
+                  stats.get('top') == 'radio' and fr[-1]['freq'] == '10110', (sent[-2:], stats.get('top')))
+    good &= check('Back from the list, a Centre tap on the tuner is a tap (the volume band), the hold having shown none',
+                  fr[-1]['vol'] == '1' and all(f['vol'] == '0' for f in fr[:-20]), [f['vol'] for f in fr[-3:]])
+    hold = ['down centre', 'run 700', 'up centre', 'rest']
+    # the list opens on the station sounding (marked playing); Centre on it is the tuner again, not Now Playing
+    fr, sent, _, _, stats, _, _ = run('listnow', TO_RADIO + hold + ['key centre', 'api', 'rest'])
+    good &= check("Centre on the list's station sounding goes back to the tuner on it (not to Now Playing)",
+                  stats.get('top') == 'radio' and fr[-1]['radio'] == '2' and fr[-1]['freq'] == '9990', (stats.get('top'), sent[-2:]))
+    # Use My Location, and Enter ZIP Code... on the payload's 60601 whatever ZIP is saved (the status line's 12345):
+    # the first digit turned to 7, place zip 70601
+    _, sent, _, _, _, _, _ = run('here', TO_RADIO + hold + ['tick 2', 'rest', 'key centre', 'api', 'rest'])
+    good &= check('Use My Location sends place here', 'place here' in sent, sent[-2:])
+    fr, sent, _, _, _, pics, _ = run('zip', TO_RADIO + hold + ['tick 3', 'rest', 'key centre', 'rest', 'tick 1', 'shot @zip.ppm',
+                                                                'key centre', 'key centre', 'key return', 'key centre', 'key centre',
+                                                                'key centre', 'key centre', 'api', 'rest'])
+    good &= check('Enter ZIP Code opens the entry on 60601 (the payload\'s start); the wheel turns a digit, Return goes back '
+                  'one, and the fifth Centre asks place zip 70601', [s for s in sent if s.startswith('place')] == ['place zip 70601'],
+                  [s for s in sent if s.startswith('place')])
+
+    # a fetch that brought nothing: the error screen, Centre trying again, Return opening the ZIP entry
+    fails = ['ok', 'list state=loading stations=0 why=', 'list state=failed stations=0 why=offline']
+    fr, sent, _, _, _, pics, _ = run('failed', TO_RADIO + ['shot @failed.ppm', 'key centre', 'api', 'rest', 'key return', 'rest'],
+                                     {'stations': ['err none'], 'refresh': fails})
+    screens = [f['radio'] for f in fr]
+    good &= check("A fetch that fails with no list is the error screen; Centre sends refresh again, Return opens the ZIP entry",
+                  '1' in screens and sent.count('refresh') == 2 and screens[-1] == '3', (sent, screens[-1:]))
+
+    # No Wi-Fi standing while Q2NET/1 is not connected; none while it is
+    fr, _, _, _, _, pics, _ = run('nowifi', TO_RADIO + ['shot @nowifi.ppm'], net=NET_SEARCH)
+    fr2, _, _, _, _, pics2, _ = run('wifi', TO_RADIO + ['shot @wifi.ppm'], net=NET_ON)
+    good &= check('"No Wi-Fi" stands over the tuner while Wi-Fi is not connected (its pill at y 252), none when it is',
+                  fr[-1]['nowifi'] == '1' and fr2[-1]['nowifi'] == '0' and pics['nowifi'].at(145, 252) != pics2['wifi'].at(145, 252),
+                  (fr[-1].get('nowifi'), fr2[-1].get('nowifi')))
+
+    # the dial by touch: a tap lands on 101.1 within 0.15; a drag scrubs a MHz; Return leaves, the receiver playing on
+    lines = TO_RADIO + ['touch 258 262', 'lift', 'api', 'rest', 'swipe 250 262 188 262 300', 'api', 'rest', 'key return', 'api', 'rest']
+    fr, sent, _, _, stats, _, _ = run('touch', lines)
+    tunes = [s for s in sent if s.startswith('tune')]
+    good &= check('A tap on the dial at 101.04 lands on 101.1; a drag 62 px left scrubs to 102.1',
+                  tunes[1:2] == ['tune 10110'] and tunes[-1] == 'tune 10210', tunes)
+    good &= check('Return leaves Radio for Home and the receiver plays on (no stop)', stats.get('top') == 'home' and 'stop' not in sent,
+                  (stats.get('top'), sent[-2:]))
+    return good
+
+
+# library.md's caps
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
+TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
+SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
+
+
+def ascii_fold(s):
+    """s with ASCII letters lower-cased and the rest kept, as C's strcasecmp and strcasestr compare."""
+    return ''.join(c.lower() if c.isascii() else c for c in s)
+
+
+class Library(dict):
+    """A stand-in Q2LIB/1's answers (docs/platform/library.md) over the fixture's library.db: `search TEXT [count=N]`,
+    the songs whose title, artist, album artist or album holds TEXT, ASCII case aside, in its order (album artist,
+    album, disc, track, title, id), as `song` lines; any other command its fixed answer."""
+
+    def __init__(self, db, fixed):
+        super().__init__(fixed)
+        with sqlite3.connect(db) as c:
+            self.songs = c.execute('select id, name, songer, albumsonger, album, style, year, track, cd_num from songtable').fetchall()
+
+    @staticmethod
+    def line(s):
+        q = lambda v: urllib.parse.quote(str(v), safe='')  # noqa: E731
+        i, title, artist, aa, album, genre, year, track, disc = s
+        return (f'song id={i} title={q(title)} artist={q(artist)} albumartist={q(aa)} album={q(album)} genre={q(genre)} composer= '
+                f'year={year} track={track} disc={disc} time=0 source=card')
+
+    def get(self, line, default=None):
+        if not line.startswith('search '):
+            return super().get(line, default)
+        words = line.split(' ')[1:]
+        count = int(next((w[6:] for w in words if w.startswith('count=')), 100))
+        text = ascii_fold(urllib.parse.unquote(next(w for w in words if not w.startswith('count='))))
+        hit = [s for s in self.songs if any(text in ascii_fold(f) for f in (s[1], s[2], s[3], s[4]))]
+        hit.sort(key=lambda s: (ascii_fold(s[3] or s[2]), ascii_fold(s[4]), s[8], s[7], ascii_fold(s[1]), s[0]))
+        return [self.line(s) for s in hit[:count]] + ['ok']
+
+
+def search_expected(db, text, tab=0, group=32):
+    """Search's rows for text as patch/search_strip.c ss_filter lists them (All, tab 0: 32 at most of each): the songs
+    whose title, artist or album holds it, by title then id; then the artists, then the albums, whose name holds it,
+    one row a name, in the order their songs come (a group's own tab: all of them, A to Z). (kind, title, id) each."""
+    with sqlite3.connect(db) as c:
+        songs = c.execute('select id, name, songer, album from songtable').fetchall()
+    t = ascii_fold(text)
+    songs.sort(key=lambda s: (ascii_fold(s[1]).encode(), s[0]))
+    hit = [s for s in songs if t in ascii_fold(s[1]) or t in ascii_fold(s[2]) or t in ascii_fold(s[3])]
+    out = [('song', s[1], s[0]) for s in hit[:group if tab == 0 else len(hit)]] if tab in (0, 1) else []
+    for kind, field in (('artist', 2), ('album', 3)):
+        if tab not in (0, 2 if kind == 'artist' else 3):
+            continue
+        names, seen = [], set()
+        for s in hit:
+            if t in ascii_fold(s[field]) and ascii_fold(s[field]) not in seen:
+                seen.add(ascii_fold(s[field]))
+                names.append((kind, s[field], s[0]))
+        if tab:
+            names.sort(key=lambda r: ascii_fold(r[1]).encode())
+        out += names[:group] if tab == 0 else names
+    return out
+
+
+def search_page(binary, work):
+    """Search on Vamp OS (ui/page_search.c over Q2LIB/1's `search`, docs/platform/library.md; patch/search_strip.c's
+    rules): Home's Search row opening q2ui's own page on the letter strip, demo asked for nothing; each character typed
+    asking Q2LIB/1 again and the results following it, songs by title, then artists, then albums, 32 of each; the
+    return key or Play/Pause handing the wheel to the results; Centre playing the song results from the one chosen with
+    Now Playing over them; Centre held on a song opening its hold menu; an artist's result opening its songs; the tabs
+    a turn up from the first result, each picked as the wheel reaches it; No Matches; Return shutting the strip and the
+    next leaving; off Vamp OS the row still asking demo for its page. Pictures to $Q2UI_PAGES/search when set."""
+    good = True
+    page = vamp_page('library')
+    if page:
+        said = [line[2:] for line in page.splitlines() if line.startswith('< ')]  # its conformance blocks' answers
+        keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+        doc_song = next((x for x in said if x.startswith('song ')), '')
+        good &= check("The stand-in's caps and song lines are library.md's, its fields in its order",
+                      LIB_CAPS in said and keys(doc_song) == keys(Library.line((1, 'a', 'b', 'c', 'd', 'e', 0, 0, 0))),
+                      keys(doc_song))
+    else:
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against library.md)')
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, vamp=True):
+        held = {}
+
+        def start(d):
+            held['d'] = d
+            if not vamp:
+                return
+            (d/'vamp').mkdir()
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}))
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+        opts = ('--page', 'home', '--api-dir', '@vamp') if vamp else ('--page', 'home')
+        _, pics, stats = script(binary, work, 60, lines, *opts, before=start, code=None)[:3]
+        for k in ('lib', 'play'):
+            if k in held:
+                held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'search').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'search'/f'{name}-{pic}.png')
+        raw = (d/'trace').read_text()
+        frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()[2:])} for f in raw.splitlines() if ' search=' in f]
+        asked = [g for g in held['lib'].lines[1:] if g.split(' ')[0] == 'search'] if 'lib' in held else []
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        plays = held['play'].lines if 'play' in held else []
+        return frames, asked, stats, pics, rows, plays, raw, d
+
+    H, A = ['key centre'], ['tick 17', 'run 400', 'key centre']  # a, then r, from the strip's a
+    fr, asked, stats, pics, rows, plays, raw, d = run('type', TO_SEARCH + ['shot @open.ppm'] + H + ['api', 'rest', 'rows @a.txt'] + A
+                                                     + ['api', 'rest', 'shot @typed.ppm', 'rows @ar.txt', 'key play', 'rest',
+                                                        'shot @results.ppm', 'key centre', 'api', 'rest'])
+    good &= check("On Vamp OS Home's Search row opens q2ui's Search on the letter strip, no toast and demo asked for nothing",
+                  bool(fr) and fr[0]['strip'] == 1 and fr[0]['results'] == 0 and 'toast=on' not in raw and not (d/'ask').exists(),
+                  (fr[:1], 'toast=on' in raw))
+    good &= check('Each character typed asks Q2LIB/1 again for the text so far (search a, then search ar, each count=500)',
+                  asked == [f'search a count={SEARCH_COUNT}', f'search ar count={SEARCH_COUNT}'], asked)
+    want_h, want = search_expected(d/'library.db', 'a'), search_expected(d/'library.db', 'ar')
+    kinds = {k: sum(1 for r in want if r[0] == k) for k in ('song', 'artist', 'album')}
+    good &= check(f'The results follow the text: for "ar" the songs by title, then the artists, then the albums '
+                  f'({kinds["song"]}, {kinds["artist"]} and {kinds["album"]}), 32 of each at most, one row a name',
+                  rows.get('a') == [r[1] for r in want_h] and rows.get('ar') == [r[1] for r in want] and all(kinds.values()),
+                  (rows.get('ar', [])[:4], [r[1] for r in want][:4]))
+    good &= check('... the trace counts them by kind', bool(fr) and (fr[-1]['songs'], fr[-1]['artists'], fr[-1]['albums'])
+                  == (kinds['song'], kinds['artist'], kinds['album']) or stats.get('top') == 'now', fr[-1:])
+    at = [i for i, x in enumerate(plays) if x.startswith('play ')]
+    ids = [str(r[2]) for r in want if r[0] == 'song']
+    good &= check('Play/Pause hands the wheel to the results; Centre on the first plays the song results from it (Q2PLAY/1 '
+                  'play with their ids) and opens Now Playing', len(at) == 1 and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
+                  and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
+
+    # Centre held on the second song: its hold menu; on the first artist (under the Artists tab, Next twice from All, then
+    # Centre back to the results): its songs
+    fr, _, stats, _, _, _, _, _ = run('hold', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick 1', 'rest', 'down centre',
+                                                                 'hold centre', 'rest'])
+    good &= check('Centre held on a song result opens its hold menu', stats.get('top') == 'menu', stats.get('top'))
+    _, _, stats, _, _, plays, _, _ = run('playhold', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'down play', 'run 760',
+                                                                        'hold play', 'run 100', 'let play', 'rest'])
+    good &= check('Play/Pause held on a song result opens its hold menu too, and toggles nothing',
+                  stats.get('top') == 'menu' and 'toggle' not in plays, (stats.get('top'), [x for x in plays if x == 'toggle']))
+    fr, _, stats, _, rows, _, _, d = run('artist', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'key next',
+                                                                       'key next', 'rest', 'key centre', 'rest', 'key centre', 'rest',
+                                                                       'rows @songs.txt'])
+    with sqlite3.connect(d/'library.db') as c:
+        name = next(r[1] for r in want if r[0] == 'artist')
+        theirs = [r[0] for r in c.execute('select name from songtable where songer = ? order by name collate nocase, id', (name,))]
+    good &= check("Centre on an artist's result opens the artist's songs, as the Library's Artists row does",
+                  stats.get('top') == 'list' and rows.get('songs') == theirs, (stats.get('top'), rows.get('songs', [])[:3]))
+
+    # the tabs: a turn up from the first result; a tick on is Songs (its rows songs alone), Next is Artists (A to Z)
+    fr, _, _, pics, rows, _, _, d = run('tabs', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'shot @tabs.ppm',
+                                                                     'tick 1', 'rest', 'rows @songs.txt', 'key next', 'rest',
+                                                                     'rows @artists.txt', 'tick 3', 'rest'])
+    good &= check('A turn up from the first result lands on the tabs; the wheel picks Songs (its rows the songs alone), Next '
+                  'Artists (A to Z), and a turn down past Albums goes back to the results',
+                  rows.get('songs') == [r[1] for r in search_expected(d/'library.db', 'ar', 1)]
+                  and rows.get('artists') == [r[1] for r in search_expected(d/'library.db', 'ar', 2)]
+                  and bool(fr) and fr[-1]['tab'] == 3 and fr[-1]['search'] == 2,
+                  (rows.get('songs', [])[:2], rows.get('artists', [])[:2], fr[-1:]))
+
+    # No Matches: "az" holds nothing; Return shuts the strip, the next leaves for Home
+    Z = ['tick 25', 'run 400', 'key centre']
+    fr, asked, stats, pics, _, _, _, _ = run('none', TO_SEARCH + H + Z + ['api', 'rest', 'shot @none.ppm', 'key return', 'rest',
+                                                                         'shot @shut.ppm', 'key return', 'rest'])
+    ink = (lambda p: sum(1 for x in range(100, 275) for y in range(150, 200) if max(p.at(x, y)) > 128)) if 'none' in pics else None
+    good &= check('With nothing holding the text, No Matches stands between the query and the strip',
+                  bool(fr) and any(f['results'] == 0 and f['empty'] == 1 for f in fr) and ink and ink(pics['none']) > 100,
+                  (fr[-1:], ink(pics['none']) if ink else None))
+    good &= check('Return shuts the strip (the wheel on the query line), the next Return leaves for Home',
+                  any(f['strip'] == 0 and f['search'] == 0 for f in fr) and stats.get('top') == 'home', (fr[-1:], stats.get('top')))
+
+    # off Vamp OS the row still asks demo for its page (today's Vamp keeps demo's Search)
+    _, _, _, _, _, _, _, d = run('demo', ['rest', 'tick 5', 'rest', 'key centre', 'rest'], vamp=False)
+    asked_demo = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    good &= check("Off Vamp OS Home's Search row still asks demo for searchstrip_page", asked_demo == 'searchstrip_page', asked_demo)
+    return good
+
+
+CF_TOP_Y = 71  # the centre cover's top on the screen: the frame under the status row (58) and the shelf's top (13)
+CF_FOLLOW_TAU = 0.081  # docs/internals.md#coverflow-step's follow, seconds
+TO_COVERFLOW = ['api', 'rest', 'tick 4', 'rest', 'key centre', 'api', 'rest']  # Home's fifth row with nothing playing
+
+
+def jpeg_baseline(data):
+    """What today's payload asks of a cache file before stb_image decodes it (patch/coverflow.c fx_fill, art_exists,
+    names_of): its frame header as (width, height, components) when it is a whole baseline JPEG (SOI, an SOF0 of 8-bit
+    samples, no progressive frame, EOI), else None."""
+    if data[:2] != b'\xff\xd8' or data[-2:] != b'\xff\xd9':
+        return None
+    at, frame = 2, None
+    while at + 4 <= len(data) and data[at] == 0xff:
+        kind, size = data[at + 1], struct.unpack('>H', data[at + 2:at + 4])[0]
+        if kind in (0xc2, 0xc1, 0xc3) or kind in range(0xc5, 0xd0) and kind not in (0xc8, 0xcc):
+            return None  # progressive, extended or lossless: not what the cache holds
+        if kind == 0xc0:
+            p, h, w, n = struct.unpack('>BHHB', data[at + 4:at + 10])
+            frame = (w, h, n) if p == 8 else None
+        if kind == 0xda:  # the scan: the header is whole
+            return frame
+        at += 2 + size
+    return None
+
+
+def payload_reads(path):
+    """Whether today's payload takes path as an album's cover: its name an art cache key (names_of's name_hash, 8 hex
+    digits then .jpg), not the empty "no art" marker (build_art), and within stock's decoder's limits (a JPEG to 6 MB,
+    4096 px a side, cf_decode)."""
+    data = path.read_bytes()
+    frame = jpeg_baseline(data)
+    return bool(re.fullmatch('[0-9a-f]{8}\\.jpg', path.name)) and 0 < len(data) <= 6 << 20 and frame is not None and \
+        max(frame[:2]) <= 4096
+
+
+def cover_flow(binary, work):
+    """Cover Flow, q2ui's own (ui/page_coverflow.c, docs/ui-rewrite.md#cover-flow-plan), step 1: on Vamp OS Home's Cover
+    Flow row opening it (off Vamp OS still asking demo for coverflow_page); the shelf, the centre cover its texture
+    pixel for pixel at rest between its neighbours mirrored; a tick moving the covers by the follow (an 81 ms time
+    constant, exactly its curve) and a tick mid-run carrying the speed on; Centre opening the album's songs as the
+    Library's Albums row does, Return going back; covers made on Vamp OS from Q2LIB/1's `art` written into the shared
+    cache as today's payload reads them, never over a file there; and a held spin turning only the shelf's band, with
+    no frame dropped or late by q2ui's own stats. Pictures to $Q2UI_PAGES/coverflow when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+    probe = folder(work, 60)
+    with sqlite3.connect(probe/'library.db') as db:
+        albums = [r[0] for r in db.execute('select distinct album from songtable order by album collate nocase')]
+        first = [db.execute('select songer from songtable where album = ? order by track, name collate nocase, id',
+                            (a,)).fetchone()[0] for a in albums]
+    key = [art_key(first[i], albums[i]) for i in range(len(albums))]
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
+
+    def run(name, lines, art, vamp=True, cover=None, page='home'):
+        held = {}
+
+        def start(d):
+            held['d'] = d
+            if not vamp:
+                return
+            (d/'vamp').mkdir()
+            fixed = {'caps': [LIB_CAPS], 'art': [f'art id=1 file={cover}'] if cover else ['err none']}
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', fixed))
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+        opts = ('--page', page, '--api-dir', '@vamp', '--art', art) if vamp else ('--page', page, '--art', art)
+        trace, pics, stats = script(binary, work, 60, lines, *opts, before=start, code=None)[:3]
+        for k in ('lib', 'play'):
+            if k in held:
+                held[k].close()
+        if keep:
+            (pathlib.Path(keep)/'coverflow').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'coverflow'/f'{name}-{pic}.png')
+        d = held['d']
+        raw = (d/'trace').read_text()
+        frames = [dict((k, float(v)) for k, v in (p.split('=', 1) for p in f.split() if '=' in p))
+                  for f in raw.splitlines() if ' albums=' in f]
+        asked = [g for g in held['lib'].lines[1:] if g.startswith('art ')] if 'lib' in held else []
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        return frames, pics, stats, rows, asked, raw, d
+
+    # the shelf: the first three albums' covers in the cache, the rest the placeholder
+    art = pathlib.Path(tempfile.mkdtemp(dir=work))
+    for i, rgb in enumerate(colours):
+        png(art/f'{key[i]:08x}.jpg', 160, 160, rgb)
+    fr, pics, stats, _, asked, raw, d = run('shelf', TO_COVERFLOW + ['shot @rest.ppm', 'tick 1', 'run 33', 'shot @turning.ppm', 'rest',
+                                                                   'shot @next.ppm'], art)
+    good &= check("On Vamp OS Home's Cover Flow row opens q2ui's Cover Flow, no toast and demo asked for nothing",
+                  stats.get('top') == 'coverflow' and 'toast=on' not in raw and not (d/'ask').exists() and bool(fr),
+                  (stats.get('top'), 'toast=on' in raw))
+    p = pics.get('rest')
+    inside = [p.at(x, y) for x in range(107 + 8, 267 - 8) for y in range(CF_TOP_Y + 8, CF_TOP_Y + 160 - 8)] if p else []
+    good &= check('At rest the centre cover is its texture pixel for pixel, 160 px square from y 71, its corners rounded',
+                  bool(inside) and set(inside) == {colours[0]} and p.at(107, CF_TOP_Y) != colours[0] and p.at(187, CF_TOP_Y) == colours[0]
+                  and p.at(187, CF_TOP_Y - 1) == (0, 0, 0) and p.at(187, CF_TOP_Y + 160) != colours[0],
+                  (set(inside), p.at(107, CF_TOP_Y) if p else None))
+    right = [p.at(x, 150) for x in range(268, 330)] if p else []
+    good &= check('... the next album turned and dimmed beside it on the right (192 of 256 one out)',
+                  any(c[1] > 100 and c[1] < 200 and c[0] < 60 for c in right), right[::12])
+    good &= check('... and the status row is not part of the band a frame turns', bool(fr) and min(f['band0'] for f in fr) >= 58
+                  and max(f['band1'] for f in fr) <= 58 + 220, (min(f['band0'] for f in fr), max(f['band1'] for f in fr)) if fr else None)
+    t = pics.get('turning')
+    good &= check('Mid-turn the next cover is coming in: the picture differs from rest and from the next rest',
+                  t and pics.get('next') and t.rgb != p.rgb and t.rgb != pics['next'].rgb and pics['next'].at(187, 151) == colours[1],
+                  pics['next'].at(187, 151) if pics.get('next') else None)
+
+    # the follow: one tick from rest, the position frame by frame on 1 - (1 + t / tau) e^(-t / tau), never past the goal
+    fr, _, _, _, _, _, _ = run('follow', TO_COVERFLOW + ['tick 1', 'run 900'], art)
+    moving = [f for f in fr if f['goal'] == 1]
+    t0 = moving[0]['t'] - 1e6 / 60 if moving else 0
+    err = max((abs(f['pos'] - (1 - (1 + (f['t'] - t0) / 1e6 / CF_FOLLOW_TAU) * math.exp(-(f['t'] - t0) / 1e6 / CF_FOLLOW_TAU)))
+               for f in moving if f['pos'] < 1), default=9)
+    good &= check('A tick moves the covers an album by the follow, a time constant of 81 ms: each frame on its curve',
+                  err < 2e-3 and moving and moving[-1]['pos'] == 1 and max(f['pos'] for f in moving) <= 1,
+                  f'largest error {err:.4f} albums over {len(moving)} frames')
+    fr, _, _, _, _, _, _ = run('carry', TO_COVERFLOW + ['tick 1', 'run 50', 'tick 1', 'run 900'], art)
+    pos = [f['pos'] for f in fr if f['goal'] >= 1]
+    steps = [b - a for a, b in zip(pos, pos[1:])]
+    at = next((i for i, f in enumerate([f for f in fr if f['goal'] >= 1]) if f['goal'] == 2), 0)
+    good &= check('A tick mid-run carries the speed on: the covers never slow at it, never pass the goal and rest on it',
+                  bool(steps) and min(steps) >= 0 and steps[at - 1] >= steps[at - 2] and pos[-1] == 2 and max(pos) <= 2,
+                  [round(s, 3) for s in steps[max(0, at - 3):at + 2]])
+
+    # Centre: the album's songs, as the Library's Albums row opens them; Return goes back
+    _, _, stats, rows, _, _, _ = run('centre', TO_COVERFLOW + ['tick 2', 'rest', 'key centre', 'rest', 'rows @songs.txt', 'key return',
+                                                            'rest', 'key return', 'rest'], art)
+    _, _, _, lib_rows, _, _, _ = run('library', ['api', 'rest', 'key centre', 'rest', 'tick 3', 'rest', 'key centre', 'rest', 'tick 2',
+                                                 'rest', 'key centre', 'rest', 'rows @songs.txt'], art)
+    good &= check("Centre opens the centre album's songs, those the Library's Albums row opens; Return twice is Home again",
+                  rows.get('songs') and rows.get('songs') == lib_rows.get('songs') and stats.get('top') == 'home',
+                  (rows.get('songs', [])[:2], lib_rows.get('songs', [])[:2], stats.get('top')))
+
+    # covers made on Vamp OS: album 0 has the payload's empty "no art" marker, album 1 a cover of its own; album 2 none
+    art = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (art/f'{key[0]:08x}.jpg').write_bytes(b'')
+    png(art/f'{key[1]:08x}.jpg', 160, 160, colours[1])
+    before = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in art.iterdir()}
+    cover = pathlib.Path(tempfile.mkdtemp(dir=work))/'cover.png'
+    png(cover, 240, 120, (30, 160, 220))  # wide: fitted whole, between black bars
+    fr, pics, _, _, asked, _, _ = run('made', TO_COVERFLOW + ['tick 2', 'rest', 'shot @made.ppm'], art, cover=cover)
+    made = art/f'{key[2]:08x}.jpg'
+    good &= check("On Vamp OS a cover the cache has none of is made from Q2LIB/1's art of its album's first song",
+                  bool(asked) and made.exists() and pics.get('made') and pics['made'].at(187, 151) == (30, 160, 220)
+                  and pics['made'].at(187, CF_TOP_Y + 20) == (0, 0, 0), (asked[:2], made.exists()))
+    good &= check("... written into the cache as today's payload reads it: <key>.jpg, a baseline 160 x 160 JPEG of three "
+                  "components, whole, and no name of q2ui's own left behind",
+                  made.exists() and payload_reads(made) and jpeg_baseline(made.read_bytes()) == (160, 160, 3)
+                  and not list(art.glob('*.q2ui')), (sorted(q.name for q in art.iterdir())[:4]))
+    after = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in art.iterdir() if q.name in before}
+    good &= check('... and a file already in the cache, the empty "no art" marker among them, is never written over or deleted',
+                  after == before, sorted(set(before) - set(after)) or [n for n in before if before[n] != after.get(n)])
+    names = sorted(q.name for q in art.iterdir())
+    fr, pics, _, _, _, _, _ = run('read', ['rest', 'tick 2', 'rest', 'shot @read.ppm'], art, vamp=False, page='coverflow')
+    got = pics['read'].at(187, 151) if pics.get('read') else None
+    good &= check("Off Vamp OS the cache is only read: the cover q2ui made is shown from its file, and nothing is written",
+                  got and all(abs(a - b) <= 6 for a, b in zip(got, (30, 160, 220))) and sorted(q.name for q in art.iterdir()) == names,
+                  got)
+
+    # off Vamp OS the row still asks demo for its page (today's Vamp keeps demo's Cover Flow)
+    _, _, _, _, _, _, d = run('demo', ['rest', 'tick 4', 'rest', 'key centre', 'rest'], art, vamp=False)
+    asked_demo = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    good &= check("Off Vamp OS Home's Cover Flow row still asks demo for coverflow_page", asked_demo == 'coverflow_page', asked_demo)
+
+    # a held spin, live: no frame dropped or late by q2ui's own stats, and only the shelf's band turned
+    run_ = Run(binary, work, 400, '--page', 'coverflow')
+    try:
+        run_.rest()
+        base = run_.stats()
+        run_.ticks(60, 0.03)
+        s = run_.rest()
+        moved = s['frames'] - base['frames']
+        good &= check('A held spin (60 ticks 30 ms apart): no frame dropped or late by q2ui\'s stats, under a refresh\'s work',
+                      moved > 30 and s['dropped'] == base['dropped'] and s['late'] == base['late'] and s['work_us_max'] < 16667,
+                      f"{moved} frames, dropped {base['dropped']} -> {s['dropped']}, late {base['late']} -> {s['late']}, "
+                      f"work max {s['work_us_max']} us")
+        good &= check('... each frame turning the shelf\'s band, not the screen (under 90,000 px a frame, the screen 120,000)',
+                      s['px_turned_per_frame'] < 90000, s['px_turned_per_frame'])
+    finally:
+        run_.proc.kill(), run_.proc.wait(timeout=5), os.close(run_.queue)
+    return good
+
+
 def main():
+    flags = ('--allow-skip', '--docs-latest')
+    only = [a for a in sys.argv[1:] if a not in flags]
+    docs_good = True
+    if not only or 'vampdocs' in only:  # the pinned protocol pages against the branch's tip; needs no q2ui
+        docs_good = vamp_docs_drift('--docs-latest' in sys.argv[1:])
+        if only == ['vampdocs']:
+            return 0 if docs_good else 1
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
         if not ui.HOST_SQLITE.exists():
@@ -5281,12 +6736,11 @@ def main():
     except (SystemExit, OSError) as e:
         if '--allow-skip' in sys.argv[1:]:
             print(f'skipped: q2ui cannot be built here ({e})')
-            return 0
+            return 0 if docs_good else 1
         print(f'test/ui.py: q2ui cannot be built here, missing {e} (--allow-skip to pass without it)')
         return 2
     binary, engine = ui.build('host'), ui.build('host', 'q2ui-test')
-    only = [a for a in sys.argv[1:] if a != '--allow-skip']
-    good = True
+    good = docs_good
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
             d = folder(work, 1)
@@ -5360,12 +6814,22 @@ def main():
             good &= abs_seeded(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
+        if not only or 'npstream' in only:
+            good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
             good &= guest_play(binary, work)
+        if not only or 'radio' in only:
+            good &= radio(binary, work)
+        if not only or 'search' in only:
+            good &= search_page(binary, work)
+        if not only or 'coverflow' in only:
+            good &= cover_flow(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
+        if not only or 'btdevice' in only:
+            good &= bt_device(binary, work)
         if not only or 'strip' in only:
             good &= strip_entry(binary, work)
         if not only or 'wifinet' in only:
@@ -5386,10 +6850,18 @@ def main():
             good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
+        if 'btdevices' in only:  # demo's Bluetooth devices alone ('pages' runs it too)
+            good &= bt_devices(binary, work, ('--page', 'home'))
         if 'danger' in only:  # the danger card alone ('pages' runs it too)
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'vampmissing' in only:
+            good &= vamp_missing(binary, work)
+        if not only or 'vampset' in only:
+            good &= vamp_set(binary, work)
+        if not only or 'librarymedia' in only:
+            good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
             good &= side_keys(binary, work) & side_keys_dark(binary, work)
         if not only or 'notices' in only:

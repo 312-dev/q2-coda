@@ -4,12 +4,12 @@
  *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
  *          [--panel-bits 8|6|5|565]
  *          [--panel-mode 24|keep] [--panel-mem FILE]
- *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card] [--stats FILE] [--bench] [--pan-blocks]
+ *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card|coverflow] [--stats FILE] [--bench] [--pan-blocks]
  *          [--frame-log N] [--fb-flush 0|1|2] [--script FILE]
  *          [--trace FILE] [--clock HH:MM] [--state FILE] [--cmdq FIFO] [--ctl FD] [--playlist FILE]
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
- *          [--bt-devices FILE] [--art DIR] [--config FILE] [--card DIR]
+ *          [--bt-devices FILE] [--bt-limits FILE] [--art DIR] [--config FILE] [--card DIR]
  *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
@@ -21,7 +21,7 @@
  * same path, take effect with no restart of the Q2.
  * --living 0 leaves the selected row's cells out (ui/list.c live), --living-fps their frame rate.
  * --page depth is the card that finds it by eye; gallery and card are the toolkit's examples
- * (ui/page_gallery.c). --text awtk lays text out on whole pixels, as
+ * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script. --text awtk lays text out on whole pixels, as
  * demo does, for comparing screens.
  *
  * Options also come from /mnt/data/q2ui.args (one line), as demo starts it with none
@@ -37,8 +37,10 @@
  * folder whose state says the screen is dark, --power, --wifi and --wireless where the status
  * row reads the battery and Wi-Fi, --told the file demo says the rest of its states in
  * (ui/status.c), --networks and --bt-devices the ones it lists Wi-Fi's networks and Bluetooth's devices in
- * (ui/page_wifi.c, ui/page_bluetooth.c), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
- * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures
+ * (ui/page_wifi.c, ui/page_bluetooth.c), --bt-limits today's file of the Bluetooth devices' Volume Limits and
+ * Curves, which Settings > Bluetooth sets on VampOS when Q2BT/1 has no `limit` and `curve` words
+ * (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
+ * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures and the Library looks on for its Podcasts and Audiobooks folders
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where
@@ -144,6 +146,8 @@ static void parse(int argc, char **argv) {
             wifi_networks_file = v, ++i;
         else if (!strcmp(a, "--bt-devices"))
             bt_devices_file = v, ++i;
+        else if (!strcmp(a, "--bt-limits"))
+            bt_limits_file = v, ++i;
         else if (!strcmp(a, "--art"))
             art_dir = v, ++i;
         else if (!strcmp(a, "--config"))
@@ -227,8 +231,9 @@ static void write_stats(void) {
     FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[1400], title[256];
+    char notices[1400], lock[300], title[256];
     notice_stats(notices, sizeof notices);
+    lock_stats(lock, sizeof lock);
     size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
         if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) title[tn++] = *c;
@@ -256,7 +261,7 @@ static void write_stats(void) {
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
             " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
-            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s%s%s",
+            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s,\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
             (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
             (double)s->work_us / frames, (unsigned long long)s->work_max_us, s->over_budget, s->cpu_over, s->dropped,
@@ -270,7 +275,7 @@ static void write_stats(void) {
             text_stats.glyphs, text_stats.bytes,
             text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
-            now_get()->hearts, now_get()->liked, title, trace, notices,
+            now_get()->hearts, now_get()->liked, title, trace, notices, lock,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
     /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
     static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };
@@ -343,6 +348,11 @@ static void then_open(void) {
 }
 
 void ui_demo_page(const char *name) {
+    /* Vamp OS has no demo to open it: ending would only have runsv start q2ui again on the same page */
+    if (api_vamp) {
+        notice_toast("Not on VampOS yet");
+        return;
+    }
     FILE *f = fopen(opt.ask, "w");
     if (!f) return;
     fprintf(f, "%s\n", name);
@@ -384,6 +394,8 @@ static void first_page(void) {
         gallery_push();
     else if (!strcmp(opt.page, "card"))
         ui_push(&page_card, 0);
+    else if (!strcmp(opt.page, "coverflow"))
+        coverflow_push();
     else
         songs_push();
 }
@@ -484,7 +496,7 @@ static void script_frame(const input_t *in, int n) {
     ui_clock_fake(fake_us);
     int shown = ui_frame(in, n);
     if (trace) {
-        char line[160];
+        char line[320]; /* a page's own fields after the list's: a device page's head= is percent-encoded text */
         ui_trace(line, sizeof line);
         fprintf(trace, "t=%llu shown=%d %s\n", (unsigned long long)fake_us, shown, line);
         if (notice_trace(line, sizeof line)) fprintf(trace, "t=%llu %s\n", (unsigned long long)fake_us, line);
@@ -504,7 +516,8 @@ static int key_code(const char *name) {
                                      : atoi(name);
 }
 /* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | let NAME (a held key's release) | run MS | rest |
- * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
+ * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) |
+ * captions FILE (each row's caption, a line a row, empty for none) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
  * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
@@ -595,6 +608,7 @@ static int script(const char *path) {
         } else if (!strncmp(line, "api", 3) && (line[3] == '\n' || !line[3])) {
             api_wait(2000); /* every answer from Vamp OS's services in, a script's clock stopped meanwhile */
             lyrics_wait(2000);
+            search_wait(2000);
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);
@@ -612,6 +626,8 @@ static int script(const char *path) {
             list_rows_dump(arg);
         } else if (sscanf(line, "layout %319s", arg) == 1) {
             list_layout_dump(arg);
+        } else if (sscanf(line, "captions %319s", arg) == 1) {
+            list_captions_dump(arg);
         } else if (sscanf(line, "record %255s", arg) == 1) {
             if (!strcmp(arg, "off"))
                 *record_dir = 0;
@@ -709,6 +725,7 @@ int main(int argc, char **argv) {
     notice_open();
     notice_wake = wake_screen;
     notice_changed = write_stats; /* the card's state is seen in the stats file while the loop is not at rest */
+    lock_changed = write_stats;   /* and Buttons Lock's card's */
     ui_on_rest(at_rest);
     ui_on_second(write_stats); /* and while it moves: the stats file is live, not only at rest */
     ui_on_stack(state_save); /* a page that never rests (Now Playing while a song plays) is still come back to */
