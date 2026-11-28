@@ -215,9 +215,18 @@ class Run:
         raise RuntimeError('no voluntary_ctxt_switches')
 
     def rest(self):
-        """Wait out the motion (the indicator's second) and read the stats q2ui writes once it rests."""
+        """Wait out the motion (the indicator's second) and read the stats q2ui writes once it rests: the second and a
+        half, then, on a machine busy enough that q2ui is not done by then, until its stats say it rests or its frame
+        count stands still over a quarter second (a page that never rests, Now Playing while a song plays), ten
+        seconds at most."""
         time.sleep(1.5)
-        return self.stats()
+        end, last = time.time() + 10, None
+        while True:
+            st = self.settle(lambda s: True)
+            if st.get('resting') == 1 or (last is not None and st['frames'] == last) or time.time() > end:
+                return st
+            last = st['frames']
+            time.sleep(0.25)
 
     def quiet_second(self, since=None):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
@@ -629,6 +638,10 @@ def pages(binary, work):
     trace, _, stats, _ = script(binary, work, 60, ['rest', 'tick 2', 'rest', 'key centre', 'rest', 'key return', 'rest'], queue=True)
     good &= check('Return from that Now Playing is the list again on the same row', stats['top'] != 'now' and trace[-1]['sel'] == 3,
                   f"{stats['top']} {trace[-1]['sel']}")
+    # the stats file carries the top page's trace line as it stands, for a device check between inputs
+    live = dict(w.split('=', 1) for w in stats.get('trace', '').split() if '=' in w)
+    good &= check("The stats file's trace is the top page's line as it rests (the list's sel=3)", live.get('sel') == '3',
+                  stats.get('trace'))
     good &= control_center_sheet(binary, work, home)
     good &= control_center_touch(binary, work, home)
     # a row whose page is demo's: the page is named for demo and q2ui ends with the code that says so
@@ -3389,6 +3402,7 @@ GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'As
               'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
               'Guests play through the Q2 to what it plays to.']
 GC_QR_X, GC_QR_Y, HS_QR_X, HS_QR_Y = 24, 160, 24, 186  # ui/guest_set.c's codes' corners (QR_PX 86 a side)
+BT_OFF_GREY = (0xab, 0xab, 0xab)  # tools/art.py's bttoast_bt_off ink
 
 
 def qr_sampled(engine, picture, text, x0, y0, side_px=86):
@@ -3411,12 +3425,16 @@ def guest_settings(binary, engine, work):
     says and each row's verb (on|off, allow ask|trusted, leave resume|stay); the rows drawn again when the line changes;
     Let a Guest Connect's open, its ring and code, and close on Done by Centre, Return or a tap; a Trusted Guest's page with
     Ask Before Playing (ask MAC 0|1) and Forget asked on the danger card (forget MAC only at Forget); Hotspot's switch
-    (hotspot on|off) and its code while it runs; and Name, Password and Rename sending nothing (no keyboard yet).
+    (hotspot on|off) and its code while it runs; and Name, Password and Rename opening the letter strip, which Return shuts
+    and a second Return leaves, sending nothing (the strip group types on it); and the Bluetooth glyph before "in Bluetooth
+    settings" on Let a Guest Connect, in its file's own ink.
     Pictures of each page to $Q2UI_PAGES when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
 
-    def run(name, status, lines, answers=None):
+    seen = {}  # the last run's every trace line, a strip's among them
+
+    def run(name, status, lines, answers=None, bt=GS_BT):
         held = {}
 
         def start(d):
@@ -3424,10 +3442,10 @@ def guest_settings(binary, engine, work):
             got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
             got.update(answers or {})
             held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
-            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
-                                                                                          'kind= codec= battery=-1 output=dac']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [bt]})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
+            png(d/'oled_bttoast_bt_off.png', 15, 15, BT_OFF_GREY)  # the icons folder is the run's (base_args)
         _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
                             code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
         for k in ('guest', 'bt', 'play'):
@@ -3440,6 +3458,7 @@ def guest_settings(binary, engine, work):
         rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
         frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
         verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+        seen['frames'] = frames
         return rows, pics, verbs, [f for f in frames if 'gpage' in f]
 
     def last(frames, page, **want):
@@ -3462,7 +3481,7 @@ def guest_settings(binary, engine, work):
         'rows @bt.txt', 'key centre', 'rest', 'rows @on.txt', 'shot @on.ppm',
         'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest',
         'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @after.txt',
-        'tick -5', 'rest', 'key centre', 'rest',  # Name: nothing
+        'tick -5', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest',  # Name's strip, shut and left
         'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
         {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
     good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
@@ -3472,7 +3491,7 @@ def guest_settings(binary, engine, work):
                   'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
     good &= check('Ask Every Time and Resume My Music are checked as the line says (allow=ask leave=resume), the switch on',
                   first(frames, 1).get('gchk') == bits(4, 7) and first(frames, 1).get('gon') == bits(0), first(frames, 1))
-    good &= check('Each choice sends its verb, and Name sends nothing (no keyboard yet)',
+    good &= check("Each choice sends its verb, and Name's strip left by Return twice sends nothing",
                   verbs == ['allow ask', 'allow trusted', 'leave resume', 'leave stay', 'off'], verbs)
     good &= check("The checks move as the service's lines say allow=trusted and leave=stay",
                   [f.get('gchk') for f in frames if f['gpage'] == '1' and f.get('gon') == bits(0)][-1:] == [bits(5, 8)],
@@ -3497,21 +3516,34 @@ def guest_settings(binary, engine, work):
         ok, why = qr_sampled(engine, w, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', GC_QR_X, GC_QR_Y)
         good &= check("Let a Guest Connect's ring starts at its top in the accent (window=95), the hotspot's code under it",
                       top[0] > 140 and top[0] - top[1] > 60 and ok, f'ring {top}, {why}')
+        glyph = w.at(GC_QR_X + 7, 134)  # ui/guest_set.c GC_X, GC_BT_Y: the glyph's middle
+        good &= check('The Bluetooth glyph is drawn before "in Bluetooth settings", in its own ink', glyph == BT_OFF_GREY, glyph)
     else:
         good &= check("Let a Guest Connect's picture was taken", False, sorted(pics))
+
+    # Guest Play with no name of its own: the Q2's Bluetooth name (Q2BT/1's alias=) on Name, its strip and the page
+    rows, pics, verbs, frames = run('guestalias', guest_line(name=''), GS_TO_BT + [
+        'key centre', 'rest', 'rows @on.txt', 'tick 1', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest',
+        'tick 1', 'rest', 'key centre', 'api', 'rest', 'shot @connect.ppm'], {'open': ['ok', guest_line(name='', state='open')]}, bt=GS_BT_ALIAS)
+    strip = [f for f in seen['frames'] if f.get('strip') == '1']
+    good &= check("With Guest Play's name empty, Name shows the Q2's Bluetooth name (alias=), its strip starts with it (10 bytes) "
+                  "and Let a Guest Connect names it, the alias read past a connected device's 248-byte name; "
+                  "set, Guest Play's own name shows (the other runs, alias=Fixture%20Adapter)",
+                  'Name\tFixture Q2' in rows.get('on', []) and bool(strip) and strip[-1].get('len') == '10'
+                  and last(frames, 4).get('gname') == '10', f"{rows.get('on')} {strip[-1:] } {last(frames, 4)}")
 
     # a Trusted Guest's page: Rename (nothing yet), Ask Before Playing, Forget on the danger card
     asked = SAM.replace('ask=0', 'ask=1')
     rows, pics, verbs, frames = run('guesttrust', GUEST_IDLE, GS_TO_BT + [
         'key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'rows @trust.txt', 'shot @trust.ppm',
-        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
+        'key centre', 'run 100', 'key return', 'key return', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
         'tick 1', 'rest', 'key centre', 'rest', 'shot @forget.ppm', 'key centre', 'rest', 'rows @kept.txt',
         'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
         {'ask AA:BB:CC:DD:EE:03 1': ['ok', 'trusted changed'], 'trusted': [[SAM, 'ok'], [asked, 'ok']]})
     good &= check("A Trusted Guest's page: Rename with the short name, Ask Before Playing, Forget and the note",
                   rows.get('trust') == ['Rename\tSam', 'Ask Before Playing', 'Forget', 'Trusted guests play without a prompt.'],
                   rows.get('trust'))
-    good &= check('Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename sends nothing; '
+    good &= check("Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename's strip left sends nothing; "
                   'Cancel forgets nothing; Forget sends forget MAC and leaves', verbs == ['ask AA:BB:CC:DD:EE:03 1', 'forget AA:BB:CC:DD:EE:03']
                   and last(frames, 2).get('gon') == bits(1) and rows.get('kept', [''])[0] == 'Rename\tSam'
                   and rows.get('gone', [''])[0] == 'Guest Play', f"{verbs} {last(frames, 2).get('gon')} {rows.get('kept')} {rows.get('gone')}")
@@ -3519,12 +3551,13 @@ def guest_settings(binary, engine, work):
     # Hotspot: its switch, its code while it runs; Name and Password send nothing
     rows, pics, verbs, frames = run('hotspot', GUEST_IDLE, GS_TO_BT + [
         'key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'rows @hot.txt', 'shot @off.ppm',
-        'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick -2', 'rest',
+        'tick 1', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest', 'tick 1', 'rest', 'key centre', 'run 100',
+        'key return', 'key return', 'rest', 'tick -2', 'rest',
         'key centre', 'api', 'rest', 'shot @up.ppm', 'key centre', 'api', 'rest'],
         {'hotspot on': ['ok', GUEST_HOT], 'hotspot off': ['ok', GUEST_IDLE]})
     good &= check("Hotspot's rows: the switch, its name and password as the line says",
                   rows.get('hot') == ['Hotspot', 'Name\tTest Q2', 'Password\ttulip-river-42'], rows.get('hot'))
-    good &= check('Its switch sends hotspot on, then hotspot off once the line says it is on; Name and Password send nothing',
+    good &= check("Its switch sends hotspot on, then hotspot off once the line says it is on; Name's and Password's strips left send nothing",
                   verbs == ['hotspot on', 'hotspot off'], verbs)
     up, down = pics.get('up'), pics.get('off')
     if up and down:
@@ -3533,6 +3566,466 @@ def guest_settings(binary, engine, work):
                       why)
     else:
         good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
+STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
+# the alias last on the longest line Q2BT/1 can send: a connected device's 248-byte name (BlueZ's most), every byte
+# percent-encoded, so the alias is read only when the whole line is kept
+GS_BT_ALIAS = ('status power=1 state=connecting device=AA:BB:CC:DD:EE:01 name=' + '%C3%A9' * 124 + ' kind=headphones '
+               'codec=aptX-HD battery=100 output=bluetooth alias=Fixture%20Q2')
+TO_NAME = GS_TO_BT + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'run 100']  # Guest Play > Name, on the strip
+TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'run 100']  # Sam's Rename
+TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']
+
+
+def strip_run(binary, work, name, lines, answers=None, options=()):
+    """A script on Guest Play's settings with its services answering (answers over the usual ones): the pictures (also
+    to $Q2UI_PAGES/strip as NAME-PIC.png when set), the Q2GUEST/1 verbs sent, the strip's trace lines (each a dict,
+    its frame's time t in microseconds among them) and the whole trace."""
+    held = {}
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def start(d):
+        (d/'vamp').mkdir()
+        got = {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
+        got.update(answers or {})
+        held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+        held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
+                                                                                      'kind= codec= battery=-1 output=dac']})
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+        held['d'] = d
+    _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
+                        code=None)[:3]
+    for k in ('guest', 'bt', 'play'):
+        held[k].close()
+    if keep:
+        (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
+        for pic in pics:
+            save_png(pics[pic], pathlib.Path(keep)/'strip'/f'{name}-{pic}.png')
+    text = (held['d']/'trace').read_text()
+    frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split())} for f in text.splitlines() if ' strip=' in f]
+    verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+    return pics, verbs, frames, text
+
+
+def strip_entry(binary, work):
+    """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
+    Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
+    with the text typed: a word by the wheel and Centre, the set switch and the space, the cursor moved and a character put
+    in the middle, Previous held erasing sooner each time, one turn stopping at either end, Return shutting the strip and
+    then leaving with nothing sent, the return key and Play/Pause submitting, done's error kept on the strip as a toast,
+    the most bytes, a password's dots, taps and a drag on the strip, a tap in the text, the key pop and the cursor's blink.
+    Pictures to $Q2UI_PAGES/strip when set."""
+    good = True
+
+    def run(name, lines, answers=None):
+        return strip_run(binary, work, name, lines, answers)
+
+    # a word by the wheel and Centre: Previous held erases "Test Q2" to "Te" (five erases in 2.1 s, the gaps 500, 425,
+    # 361 and 306 ms; even gaps of 500 make four), Previous puts the cursor after T, Centre types a there; Next, three
+    # ticks to d; a turn back stops on the switcher, Centre picks ABC; B; a turn on stops on the return key, one tick
+    # back is the space, one more Z; Play/Pause submits. The hold goes as the Q2's keys send it (ui/input.c): down, the
+    # hold at KEY_HOLD_MS, and its release as a let, not a key up
+    pics, verbs, frames, _ = run('type', TO_NAME + [
+        'shot @open.ppm', 'down prev', 'run 600', 'hold prev', 'run 1500', 'let prev', 'run 100', 'key prev', 'key centre', 'key next', 'tick 3', 'run 400',
+        'key centre', 'tick -10', 'run 400', 'key centre', 'tick 2', 'run 400', 'key centre', 'shot @typed.ppm', 'tick 30', 'run 400',
+        'tick -1', 'run 400', 'key centre', 'tick -1', 'run 400', 'key centre', 'key play', 'api', 'rest'])
+    good &= check('Typed on the strip: Previous held erases sooner each time, Previous moves the cursor and Centre types there, '
+                  'a turn stops at the switcher (Centre: ABC) and at the return key, the space; Play/Pause sends name TEXT',
+                  verbs == ['name TaedB%20Z'], verbs)
+    good &= check('The strip opens on a, the cursor after the name, and closes as the name is sent',
+                  bool(frames) and frames[0]['stop'] == 1 and frames[0]['cur'] == 7 and frames[0]['len'] == 7 and frames[-1]['strip'] == 1,
+                  frames[:1])
+
+    # Return shuts the strip (the ticks then move nothing, Centre opens it again and types nothing), the next Return leaves
+    pics, verbs, frames, text = run('return', TO_NAME + [
+        'key centre', 'key return', 'run 100', 'shot @shut.ppm', 'tick 2', 'run 100', 'key centre', 'run 100', 'key return',
+        'key return', 'api', 'rest', 'rows @back.txt'])
+    shut = [f for f in frames if not f['strip']]
+    good &= check('Return shuts the strip, never a submit: the wheel moves nothing while it is shut, Centre opens it again '
+                  'without typing, and Return twice leaves with nothing sent',
+                  not verbs and bool(shut) and all(f['stop'] == 1 and f['len'] == 8 for f in shut) and frames[-1]['len'] == 8
+                  and frames[-1]['strip'] == 0 and any(f['strip'] for f in frames[frames.index(shut[0]):]),
+                  f'{verbs} {[(f["strip"], f["stop"], f["len"]) for f in frames[::20]]}')
+    good &= check('... back on the settings', 'gpage=1' in text.splitlines()[-1], text.splitlines()[-1][:80])
+
+    # done's error stays on the strip: an empty Rename is not a name; then a by the return key, reached by one turn
+    pics, verbs, frames, text = run('rename', TO_RENAME + [
+        'down prev', 'run 4000', 'up prev', 'run 100', 'key play', 'api', 'run 200', 'shot @error.ppm', 'key centre', 'tick 40',
+        'run 400', 'shot @onret.ppm', 'key centre', 'api', 'rest'])
+    after = text[text.index('len=0'):] if 'len=0' in text else ''
+    good &= check("done's error keeps the strip open with the reason as a toast (an empty Rename); the return key, one turn "
+                  'away, then sends rename MAC TEXT', verbs == ['rename AA:BB:CC:DD:EE:03 a'] and 'toast=on' in after
+                  and bool(frames) and frames[-1]['stop'] == 28, f'{verbs} {frames[-1:]}')
+
+    # the most bytes: Guest Play's name takes 30
+    _, verbs, frames, _ = run('max', TO_NAME + ['key centre'] * 30 + ['key play', 'api', 'rest'])
+    good &= check('The name takes 30 bytes at most, the rest of the presses typing nothing', verbs == ['name Test%20Q2' + 'a' * 23]
+                  and max(f['len'] for f in frames) == 30, f'{verbs} {max(f["len"] for f in frames) if frames else None}')
+
+    # the hotspot's password: dots (the picture 700 ms open, the cursor's blink unlit); a tap types a, a tap on the switcher picks ABC, a drag of 95 px to the left moves the
+    # highlight five cells on (to E) and types nothing, Centre types E, a tap at the text's start puts the cursor there,
+    # Centre types E again, and a tap on the return key submits
+    pics, verbs, frames, _ = run('password', TO_PASS + [
+        'run 600', 'shot @dots.ppm', f'touch {STRIP_RUN_X + 9} 271', 'lift', 'run 50', 'touch 60 271', 'lift',
+        'swipe 250 271 155 271 300', 'run 50', 'key centre', 'touch 56 128', 'lift', 'key centre', 'touch 318 271', 'lift', 'api', 'rest'])
+    good &= check('Taps type a character, cycle the set and submit; a drag along the strip moves the highlight a cell per 19 px '
+                  'and types nothing; a tap in the text puts the cursor at its start: hotspot pass TEXT sent',
+                  verbs == ['hotspot pass Etulip-river-42aE'], verbs)
+    dots = pics.get('dots')
+    if dots:
+        ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(56, 300) if dots.at(x, y)[0] > 120)
+        good &= check("The password shows as dots: ink on the dots' line, none where tulip's t and l rise",
+                      ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
+    else:
+        good &= check('The password picture was taken', False, sorted(pics))
+
+    # a password under 8 bytes is turned away, the strip staying open
+    _, verbs, frames, text = run('short', TO_PASS + [
+        'down prev', 'run 4000', 'up prev', 'key centre', 'key centre', 'key centre', 'key play', 'api', 'run 300', 'key return',
+        'key return', 'api', 'rest'])
+    good &= check('A password under 8 bytes is not sent: its toast, and the strip still open after it',
+                  not verbs and 'toast=on' in text and any(f['strip'] and f['len'] == 3 for f in frames[-30:]), verbs)
+
+    # the key pop: a tick lands on b, its bubble up at once and gone 300 ms on; inside a spin none until it stops, then one
+    pics, verbs, frames, _ = run('pop', TO_NAME + ['run 400', 'tick 1', 'run 100', 'shot @pop.ppm', 'run 400', 'shot @nopop.ppm',
+                                                   'tick 8', 'run 1000', 'run 1300'])
+    lit = next((i for i, f in enumerate(frames) if f['stop'] == 2), None)
+    if lit is None:
+        good &= check('A tick moved the highlight to b', False, frames[-1:])
+    else:
+        up = [f['pop'] for f in frames[lit:lit + 30]]
+        spin = next(i for i, f in enumerate(frames) if f['stop'] == 3)
+        during = [f['pop'] for f in frames[spin + 1:spin + 8]]
+        later = [f['pop'] for f in frames[spin + 8:spin + 60]]
+        good &= check('The pop shows as the wheel lands on a character and goes 300 ms after',
+                      up[0] == 1 and 16 <= up.count(1) <= 20 and up[-1] == 0, up)
+        good &= check('A spin shows no pop until it stops, then one', during == [0] * 7 and 1 in later and later[-1] == 0, f'{during} {later}')
+        blink = [f['lit'] for f in frames[spin + 60:]]
+        flips = [i for i in range(1, len(blink)) if blink[i] != blink[i - 1]]
+        good &= check('The cursor blinks, 530 ms on and 530 off', len(flips) >= 2 and all(29 <= b - a <= 34 for a, b in zip(flips, flips[1:])),
+                      flips)
+    shot, gone = pics.get('pop'), pics.get('nopop')
+    head = (STRIP_RUN_X + STRIP_CELL - 6 + 3, STRIP_Y + 5 + 24 - 66 + 15)  # b's bubble: its head, left of the big b
+    good &= check("The pop's bubble is drawn in the accent over the strip, and gone after",
+                  bool(shot and gone) and shot.at(*head) == ACCENT and gone.at(*head) != ACCENT,
+                  f'{shot.at(*head) if shot else None} {gone.at(*head) if gone else None}')
+    return good
+
+
+NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
+NET_OFF = 'status state=off ssid= ip= smart=1 held=0'
+NET_SEARCH = 'status state=searching ssid= ip= smart=1 held=300'  # on, joined to none
+# a scan: Fixture Net heard twice (its stronger kept), an open network, the connected one, a name with a space and a %
+NET_SCAN = ['ap ssid=Fixture%20Cafe signal=-70 secure=0', 'ap ssid=Fixture%20Home signal=-50 secure=1',
+            'ap ssid=Fixture%20Net signal=-80 secure=1', 'ap ssid=Fixture%20Net signal=-60 secure=1', 'ok']
+NET_SAVED = ['network ssid=Fixture%20Home', 'ok']
+TO_WIFI = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'api', 'rest', 'api', 'rest']  # Settings > Wi-Fi
+
+
+def wifi_net(binary, work):
+    """Settings > Wi-Fi on Vamp OS over Q2NET/1 (ui/page_wifi.c, docs/platform/network.md): the page asks for the saved
+    networks and a scan as it opens; the rows are the switch, the networks heard (a name once, at its strongest) with
+    the connected one first and its state, each signal's glyph and a lock for secure=1, and Search Again (scan); the
+    switch stands as status says and sends off and wake; Centre on an open network sends add SSID; on a secure one not
+    saved the letter strip opens for its password (dots, a field of its own) and its submit sends add SSID PASSPHRASE,
+    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre held on a saved
+    network asks Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget.
+    Pictures to $Q2UI_PAGES/wifi when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, answers=None, status=NET_ON):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [NET_CAPS], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
+            got.update(answers or {})
+            held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', got)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                            code=None)[:3]
+        for k in ('net', 'bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'wifi').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'wifi'/f'{name}-{pic}.png')
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        text = (d/'trace').read_text()
+        strip = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines()
+                 if ' strip=' in f]
+        verbs = [v for v in held['net'].lines[1:] if v.split(' ')[0] not in ('caps', 'status', 'watch')]
+        return rows, pics, verbs, strip, text
+
+    # the rows; Search Again; then the switch off, its rows, and on again
+    rows, pics, verbs, _, _ = run('networks', TO_WIFI + [
+        'rows @rows.txt', 'shot @rows.ppm', 'tick 4', 'rest', 'key centre', 'api', 'rest', 'tick -9', 'rest', 'key centre', 'api',
+        'rest', 'rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'], {'off': ['ok', NET_OFF], 'wake': ['ok', NET_ON]})
+    want = ['Wi-Fi', 'Networks', 'Fixture Home\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1',
+            'Fixture Net\t\t\twifi_2 lock', 'Search Again']
+    good &= check("Wi-Fi's rows from Q2NET/1: the switch, the connected network first with its state, each network once with "
+                  'its signal and a lock for secure=1, then Search Again', rows.get('rows') == want, rows.get('rows'))
+    good &= check('Opening the page asks for the saved networks and a scan; Search Again scans; the switch sends off, then '
+                  'wake and a scan', verbs == ['networks', 'scan', 'scan', 'off', 'wake', 'scan'], verbs)
+    good &= check('Off (status state=off), the page is the switch', rows.get('off') == ['Wi-Fi'], rows.get('off'))
+    rows, _, verbs, _, _ = run('off', TO_WIFI + ['rows @off.txt'], status=NET_OFF)
+    good &= check('Opened while status says state=off, the page is the switch, standing off, and nothing is scanned',
+                  rows.get('off') == ['Wi-Fi'] and verbs == ['networks'], f"{rows.get('off')} {verbs}")
+
+    # joined to none (Cafe, Home saved, Net): Centre on the open network saves it, joining first; a secure one's password
+    # on the strip, an err staying on it as the toast, then ok closing it with that network joining; Centre on the saved
+    # one asks for the radio, it joining
+    pw = TO_WIFI + ['rows @none.txt', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @added.txt', 'tick 2', 'rest',
+                    'key centre', 'run 400', 'tick 1', 'run 400'] + ['key centre'] * 8 + ['key prev'] * 8 + [
+        'run 100', 'shot @dots.ppm', 'key play', 'api', 'run 200', 'shot @err.ppm', 'key play', 'api', 'rest', 'rows @joining.txt',
+        'tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @saved.txt']
+    rows, pics, verbs, strip, text = run('password', pw, {'add': [['ok'], ['err network'], ['ok']]}, status=NET_SEARCH)
+    joining = '\t\tConnecting…\t'
+    good &= check("Joined to none, the networks in the scan's order, none with a state", rows.get('none') ==
+                  ['Wi-Fi', 'Networks', 'Fixture Cafe\t\t\twifi_1', 'Fixture Home\t\t\twifi_3 lock', 'Fixture Net\t\t\twifi_2 lock',
+                   'Search Again'], rows.get('none'))
+    good &= check('Centre on an open network sends add SSID and asks for the saved networks again; it is joining, first',
+                  verbs[2:4] == ['add Fixture%20Cafe', 'networks'] and
+                  rows.get('added', [''] * 3)[2:3] == [f'Fixture Cafe{joining}wifi_1'], f"{verbs} {rows.get('added')}")
+    good &= check('Centre on a secure network not saved opens the strip for its password and each submit sends add SSID '
+                  'PASSPHRASE percent-encoded', verbs[4:7] == ['add Fixture%20Net bbbbbbbb', 'add Fixture%20Net bbbbbbbb',
+                                                               'networks'] and bool(strip), f'{verbs} {strip[:1]}')
+    after = text[text.index('strip=1'):] if 'strip=1' in text else ''
+    good &= check("The err answer keeps the strip open (a second submit) with its toast; the ok closes it and the network "
+                  'is joining, first', 'toast=on' in after and verbs.count('add Fixture%20Net bbbbbbbb') == 2 and
+                  ' strip=' not in text.splitlines()[-1] and
+                  rows.get('joining', [''] * 3)[2:3] == [f'Fixture Net{joining}wifi_2 lock'], rows.get('joining'))
+    good &= check('Centre on a saved network sends wake (Q2NET/1 has no join verb), it joining first',
+                  verbs[7:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+                  f"{verbs} {rows.get('saved')}")
+    dots = pics.get('dots')
+    if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
+        ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
+        good &= check("The password shows as dots: ink on the dots' line, none where b's ascenders rise",
+                      ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
+    else:
+        good &= check('The password picture was taken', False, sorted(pics))
+
+    # Centre held on the saved network: the danger card, its lit row gray; Cancel forgets nothing, Forget Network does
+    rows, pics, verbs, _, text = run('forget', TO_WIFI + [
+        'tick 1', 'rest', 'down centre', 'hold centre', 'rest', 'shot @cancel.ppm', 'key centre', 'rest',
+        'down centre', 'hold centre', 'rest', 'tick 1', 'rest', 'shot @forget.ppm', 'key centre', 'api', 'rest'],
+        {'forget': ['ok'], 'networks': [NET_SAVED, ['ok']]})
+    good &= check('Centre held on a saved network asks first: Cancel sends nothing, Forget Network sends forget SSID and '
+                  'asks for the saved networks again', verbs[2:] == ['forget Fixture%20Home', 'networks'], verbs)
+    lit = pics.get('forget')
+    platter = (0x3a, 0x3a, 0x3c)
+    grey = [y for y in range(44, 302) if lit and lit.at(55, y) == platter]
+    accent = lit and any(lit.at(x, y) == ACCENT for y in range(44, 302, 2) for x in range(42, 333, 3))
+    good &= check("On the danger card the lit row, Forget Network, is the gray platter, never the accent",
+                  len(grey) >= 28 and not accent, f'{len(grey)} gray rows, accent {accent}')
+    return good
+
+
+def strip_first(frames, test, start=0):
+    """The index of the first frame from start that passes test, else None."""
+    return next((i for i in range(start or 0, len(frames)) if test(frames[i])), None)
+
+
+PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
+
+
+def strip_touch(binary, work):
+    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
+    grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
+    once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
+    that end is in view. On Guest Play's Name, a double tap selects a word (the accent behind it, a handle at either end)
+    and a triple tap the text; typing replaces it, Previous held deletes it, Previous and Next collapse it; a drag on
+    from the double tap or on a handle moves an end. Return held shows its card at 200 ms and closes the page at 600 ms,
+    never Control Center; let go sooner it is a press. A swipe right from the left edge shuts the open strip. Times are
+    q2ui's own, the trace's t. Pictures to $Q2UI_PAGES/strip when set."""
+    good = True
+
+    # held still at x 120: the cursor there, the loupe 250 ms on and grown 100 ms later; the lift leaves the cursor
+    pics, _, frames, _ = strip_run(binary, work, 'loupe', TO_PASS + ['run 600', 'touch 120 128', 'run 400', 'shot @loupe.ppm', 'lift',
+                                                                     'run 100', 'shot @after.ppm'])
+    press = strip_first(frames, lambda f: f['cur'] != PASS_LEN)
+    shown = strip_first(frames, lambda f: f['loupe'] >= 0, press)
+    if press is None or shown is None:
+        good &= check('A finger held in the text moved the cursor and showed the loupe', False, frames[-1:])
+    else:
+        at, whole = frames[press]['cur'], strip_first(frames, lambda f: f['loupe'] == 100, shown)
+        dt = (frames[shown]['t'] - frames[press]['t']) / 1000
+        grow = [f['loupe'] for f in frames[shown:(whole or shown) + 1]]
+        good &= check('A finger held still in the text puts the cursor at the press and shows the loupe 250 ms on',
+                      0 < at < PASS_LEN and 250 <= dt < 267 and all(f['cur'] == at for f in frames[press:]), f'cur {at}, {dt} ms')
+        good &= check('The loupe grows in from half its size over 100 ms, a step each frame',
+                      whole is not None and grow[0] == 0 and grow == sorted(set(grow)) and
+                      100 <= (frames[whole]['t'] - frames[shown]['t']) / 1000 < 117, grow)
+        good &= check('The lift takes the loupe away and leaves the cursor', frames[-1]['loupe'] == -1 and frames[-1]['cur'] == at,
+                      frames[-1:])
+    up, gone = pics.get('loupe'), pics.get('after')
+    if up and gone:
+        line = [x for x in range(W) if up.at(x, LOUPE_TOP) == LOUPE_LINE]
+        lens = sum(up.at(x, LOUPE_TOP + 2) == RAISED for x in line) >= len(line) - 3  # the zoomed cursor's 3 px reach that high
+        ink = sum(1 for y in range(LOUPE_TOP + 6, LOUPE_TOP + 40) for x in line if up.at(x, y)[0] > 150)
+        good &= check("The loupe's lens is drawn over the status row, its #6E6E6E line and raised ground, the text large in it, "
+                      'and gone after the lift', len(line) >= 70 and lens and ink > 60 and
+                      not any(gone.at(x, LOUPE_TOP) == LOUPE_LINE for x in range(W)), f'{len(line)} px of line, lens {lens}, ink {ink}')
+    else:
+        good &= check("The loupe's pictures were taken", False, sorted(pics))
+
+    # a drag: the loupe at once, the cursor following the finger right
+    _, _, frames, _ = strip_run(binary, work, 'drag', TO_PASS + ['run 600', 'touch 100 128', 'move 112 128', 'move 160 128',
+                                                                 'move 220 128', 'lift', 'run 100'])
+    press = strip_first(frames, lambda f: f['cur'] != PASS_LEN)
+    curs = [f['cur'] for f in frames[press:]] if press is not None else []
+    good &= check('A drag in the text shows the loupe at once and the cursor follows the finger; the lift leaves it',
+                  bool(curs) and frames[press]['loupe'] == -1 and frames[press + 1]['loupe'] >= 0 and curs == sorted(curs)
+                  and curs[-1] >= curs[0] + 4 and frames[-1]['loupe'] == -1, curs)
+
+    # Reduce Motion: whole at once
+    _, _, frames, _ = strip_run(binary, work, 'still', TO_PASS + ['run 600', 'touch 120 128', 'run 400', 'lift'],
+                                options=('--reduce-motion',))
+    shown = strip_first(frames, lambda f: f['loupe'] >= 0)
+    good &= check('Under Reduce Motion the loupe shows whole at once', shown is not None and frames[shown]['loupe'] == 100,
+                  frames[shown:shown + 1] if shown is not None else frames[-1:])
+
+    # the nudge: 26 more characters cut the field's left; held at x 58 the cursor steps left every 150 ms, the text
+    # scrolling under it, until the start is in view, when it goes to the finger's boundary
+    _, _, frames, _ = strip_run(binary, work, 'nudge', TO_PASS + ['key centre'] * 26 + ['run 1100', 'touch 62 128', 'run 300',
+                                                                                       'move 58 128', 'run 3000', 'lift'])
+    start = strip_first(frames, lambda f: f['nudge'] == -1)
+    steps = [frames[i]['t'] / 1000 for i in range(start or 0, len(frames)) if start is not None and frames[i]['nudge'] == -1
+             and frames[i]['cur'] != frames[i - 1]['cur']]
+    gaps = [b - a for a, b in zip(steps, steps[1:])]
+    end = frames[-1]
+    good &= check('Held at an edge that cuts the text, the finger nudges the cursor a character every 150 ms, the text '
+                  'scrolling, until the start is in view',
+                  start is not None and frames[start - 1]['scroll'] > 0 and len(gaps) >= 4 and all(133 < g < 167 for g in gaps)
+                  and 145 <= sum(gaps) / len(gaps) <= 155 and end['scroll'] == 0 and end['nudge'] == 0 and end['cur'] == 0,
+                  f'gaps {gaps}, end {end}')
+
+    # selecting, on Guest Play's Name, "Test Q2" right-aligned in its box (y 90 to 122): a double tap on Test selects it
+    # (the accent behind it, a handle at either end) and Centre's a replaces it
+    tap = lambda x: [f'touch {x} {NAME_Y}', 'lift']
+    pics, verbs, frames, _ = strip_run(binary, work, 'select', TO_NAME + ['run 600', 'shot @none.ppm'] + tap(291) + ['run 100'] + tap(291)
+                                       + ['run 600', 'shot @word.ppm', 'key centre', 'key play', 'api', 'rest'])
+    word = strip_first(frames, lambda f: f['mark'] >= 0)
+    good &= check('A double tap selects the word there; typing replaces it: name a%20Q2 sent',
+                  word is not None and (frames[word]['mark'], frames[word]['cur']) == (0, 4) and verbs == ['name a%20Q2'],
+                  f'{frames[word:word + 1] if word is not None else None} {verbs}')
+    none, sel = pics.get('none'), pics.get('word')
+    if none and sel:
+        lit = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if p.at(x, y)[0] > p.at(x, y)[1] + 40)
+        near = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if all(abs(a - b) <= 12 for a, b in zip(p.at(x, y), ACCENT)))
+        # the dots ride the box's 2 px accent line (y 90 and 120): seen past it, above and below
+        band, lines, over, under = range(NAME_Y - 8, NAME_Y + 9), range(95, 118), range(86, 89), range(123, 125)
+        good &= check("The selection is the accent behind the word, a handle's line at either end, its dot over the start "
+                      'and under the end', lit(sel, band) > 80 and lit(none, band) == 0 and near(sel, lines) >= 30
+                      and near(none, lines) == 0 and near(sel, over) >= 2 and near(sel, under) >= 2
+                      and near(none, over) == near(none, under) == 0,
+                      f'{lit(sel, band)} lit ({lit(none, band)} before), lines {near(sel, lines)}, dots {near(sel, over)} {near(sel, under)}')
+    else:
+        good &= check("The selection's pictures were taken", False, sorted(pics))
+
+    # a triple tap selects the text; Previous held deletes it (and erases nothing more by 500 ms): name a sent
+    _, verbs, frames, _ = strip_run(binary, work, 'all', TO_NAME + ['run 600'] + tap(291) * 3 + [
+        'run 400', 'down prev', 'run 500', 'up prev', 'key centre', 'key play', 'api', 'rest'])
+    whole = strip_first(frames, lambda f: f['mark'] == 0 and f['cur'] == 7)
+    good &= check('A triple tap selects all of the text; Previous held deletes it, and typing goes in its place: name a sent',
+                  whole is not None and verbs == ['name a'], verbs)
+
+    # Next collapses a selection to its end, Previous to its start: then a typed at the start
+    _, verbs, frames, _ = strip_run(binary, work, 'collapse', TO_NAME + ['run 600'] + tap(291) * 2 + ['run 400', 'key next', 'run 100']
+                                    + tap(291) * 2 + ['run 400', 'key prev', 'key centre', 'key play', 'api', 'rest'])
+    ends = [(f['mark'], f['cur']) for f in frames]
+    nexted = strip_first(frames, lambda f: f['mark'] == -1 and f['cur'] == 4, strip_first(frames, lambda f: f['mark'] >= 0))
+    good &= check('Next puts the cursor at a selection\'s end and Previous at its start: name aTest%20Q2 sent',
+                  nexted is not None and verbs == ['name aTest%20Q2'], f'{verbs} {sorted(set(ends))}')
+
+    # a drag on from a double tap on Q2 keeps the word and takes the end on the finger's side to the text's start; a
+    # press on that end's handle then drags it right; Centre's a replaces what is left selected
+    _, verbs, frames, _ = strip_run(binary, work, 'handle', TO_NAME + ['run 600'] + tap(335) + ['run 100', f'touch 335 {NAME_Y}',
+                                    f'move 300 {NAME_Y}', f'move 276 {NAME_Y}', 'lift', 'run 400', f'touch 276 {NAME_Y}', f'move 287 {NAME_Y}',
+                                    f'move 297 {NAME_Y}', 'lift', 'run 100', 'key centre', 'key play', 'api', 'rest'])
+    dragged = strip_first(frames, lambda f: (f['mark'], f['cur']) == (7, 0))
+    last = frames[-1] if frames else {}
+    held = next((f for f in reversed(frames) if f['mark'] == 7 and f['cur'] > 0), None)
+    good &= check("A drag on from a double tap keeps the word and moves the end on the finger's side; a handle drags its end; "
+                  'typing replaces what is selected', dragged is not None and held is not None and 0 < held['cur'] < 5
+                  and verbs == ['name ' + 'Test Q2'[:held['cur']] + 'a'], f'{verbs} {held} {last}')
+
+    # Return held: Previous first marks the frame before Return goes down; the card 200 ms into the hold, its ring filling
+    # a step each frame, and the page closed at 600 ms with nothing sent; the hold's own IN_KEY_HOLD after it opens no
+    # Control Center on the settings under
+    pics, verbs, frames, text = strip_run(binary, work, 'hold', TO_NAME + ['key prev', 'down return', 'run 300', 'shot @hold.ppm',
+                                                                           'run 400', 'hold return', 'run 300', 'api', 'rest'])
+    prev = strip_first(frames, lambda f: f['cur'] == 6)
+    shown = strip_first(frames, lambda f: f['held'] >= 0)
+    if prev is None or shown is None:
+        good &= check('Return held showed its card', False, frames[-1:])
+    else:
+        down = frames[prev]['t'] + 16667
+        ring = [f['held'] for f in frames[shown:]]
+        good &= check('Return held shows its card 200 ms into the hold, the ring filling a step each frame, and closes the page '
+                      'at 600 ms with nothing sent', 200 <= (frames[shown]['t'] - down) / 1000 < 217 and ring == sorted(set(ring))
+                      and ring[0] < 10 and ring[-1] > 90 and 583 <= (frames[-1]['t'] - down) / 1000 < 600 and not verbs,
+                      f"{(frames[shown]['t'] - down) / 1000} ms, ring {ring[:3]}..{ring[-2:]}, closed {(frames[-1]['t'] - down) / 1000} ms, {verbs}")
+        good &= check("... back on the settings, the hold's own IN_KEY_HOLD opening no Control Center there",
+                      'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, text.splitlines()[-1][:80])
+    card = pics.get('hold')
+    if card:
+        near = lambda xy, rgb, d=14: all(abs(a - b) <= d for a, b in zip(card.at(*xy), rgb))
+        white = sum(1 for y in range(182, 201) for x in range(90, 286) if min(card.at(x, y)) > 200)
+        dim = card.at(305, 271)  # the return key's accent under the scrim, left of its check
+        good &= check("The hold's card: the screen dimmed (the return key's accent too), the #1C1C1E card, the accent arc a quarter "
+                      'round from the top, the #3A3A3C track still empty at the foot, its line in white',
+                      near((80, 160), RAISED, 2) and near((203, 127), ACCENT, 40) and near((188, 165), OFF, 6) and white > 60
+                      and 70 <= dim[0] <= 95, f'{card.at(80, 160)} {card.at(203, 127)} {card.at(188, 165)} {white} {dim}')
+    else:
+        good &= check("The hold's picture was taken", False, sorted(pics))
+
+    # let go at 300 ms: the card goes and the release is Return's press, the strip shut, the page kept; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'letgo', TO_NAME + ['down return', 'run 300', 'up return', 'run 100', 'key return',
+                                                                         'api', 'rest'])
+    card = strip_first(frames, lambda f: f['held'] >= 0)
+    after = strip_first(frames, lambda f: f['held'] == -1, card)
+    good &= check('Let go before 600 ms, the card goes and the release shuts the strip, the page kept; Return then leaves',
+                  card is not None and after is not None and frames[after]['strip'] == 0 and len(frames) > after + 3
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, f'{frames[after:after + 1]} {verbs}')
+
+    # a press of Return shuts the strip whatever frame it falls on: a frame's time is odd or even by turns (16667 us)
+    kept = []
+    for extra in ([], ['run 1']):
+        _, verbs, frames, text = strip_run(binary, work, 'press', TO_NAME + extra + ['key return', 'run 100'])
+        kept.append(' strip=0 ' in text.splitlines()[-1] and not verbs)
+    good &= check('A press of Return shuts the strip and keeps the page, on frames an odd and an even number of us in', kept == [True, True],
+                  kept)
+
+    # a hold whose press the strip never saw leaves at once
+    _, verbs, frames, text = strip_run(binary, work, 'unseen', TO_NAME + ['hold return', 'run 300', 'api', 'rest'])
+    good &= check("A Return hold whose press the strip never saw closes its page at once, not Control Center",
+                  'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text and not verbs, text.splitlines()[-1][:80])
+
+    # the edge swipe: a drag right from x 60, and one down from the edge, leave the strip open; one right from the edge
+    # shuts it as Return does (the ticks then move nothing); a second, on the shut strip, does nothing; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'swipe', TO_NAME + [
+        'swipe 60 170 180 170 200', 'run 100', 'swipe 6 140 26 230 200', 'run 100', 'swipe 6 170 120 170 200', 'run 100', 'tick 2',
+        'run 100', 'swipe 6 170 120 170 200', 'run 100', 'key return', 'api', 'rest'])
+    shut = strip_first(frames, lambda f: f['strip'] == 0)
+    after = frames[shut:] if shut is not None else []
+    swipes = (shut or 0) > 30 and all(f['strip'] for f in frames[:shut])
+    good &= check('A swipe right from the left edge shuts the open strip, the page kept, the ticks moving nothing after; a drag '
+                  'from further in, or down from the edge, does not; a second swipe on the shut strip does nothing, and Return '
+                  'leaves with nothing sent', swipes and len(after) > 30 and all(f['strip'] == 0 and f['stop'] == 1 for f in after)
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text,
+                  f'shut at {shut} of {len(frames)}, {verbs}, {text.splitlines()[-1][:60]}')
     return good
 
 
@@ -3606,6 +4099,168 @@ def lyrics_page(binary, work):
         svc.close()
     good &= check('a swipe to the left on Now Playing opens the lyrics', bool(trace) and trace[-1].get('lines') == 3, str(trace[-1:]))
     return good
+
+
+def first_song(d):
+    """The library's first song by the Songs page's order (ui/lib.c: name case aside, then id), held at row 1 under
+    the Shuffle row: its id, title and album."""
+    with sqlite3.connect(d/'library.db') as db:
+        return db.execute('select id, name, album from songtable order by name collate nocase, id limit 1').fetchone()
+
+
+def lyrics_fetch(binary, work):
+    """Get Lyrics and Get Album Lyrics (ui/lyrics.c, Q2LIB/1's `lyrics fetch`, patch/onlinematch.c's words): on Vamp
+    OS a card song's hold menu ends with them; each sends `watch`, then the fetch, on a connection of its own, and the
+    outcome's watch line is said in a toast; a server song's menu has neither. A saved song's lyrics, held as none,
+    are asked again when the lyrics page opens on it."""
+    import urllib.parse
+    good = True
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    menu_lines = ['rest', 'down centre', 'hold centre', 'rest', 'rows @menu.txt']
+
+    def fetched(pick, answers_for):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['song'] = first_song(d)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', answers_for(*held['song']))
+        _, pictures, stats, (_, _, d) = script(binary, work, 60, menu_lines + [f'tick {pick}', 'rest', 'shot @menu.ppm', 'key centre', 'rest',
+                                                                       'api', 'run 30', 'shot @toast.ppm', 'rest'],
+                                               '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start)
+        held['pictures'] = pictures
+        menu = [r.split('\t')[0] for r in (d/'menu.txt').read_text().splitlines()] if (d/'menu.txt').exists() else []
+        lines = list(held['lib'].lines)
+        for svc in ('play', 'lib'):
+            held[svc].close()
+        return menu, lines, stats.get('toast_text'), held['song'], held['pictures']
+
+    def keep(pictures, name):  # Q2UI_PAGES=DIR saves the pictures there as lyrics-NAME.png
+        for shot_name, picture in pictures.items():
+            if os.environ.get('Q2UI_PAGES'):
+                save_png(picture, pathlib.Path(os.environ['Q2UI_PAGES'])/f'lyrics-{name}-{shot_name}.png')
+
+    words = {'saved': 'Lyrics saved', 'none': 'Lyrics not found', 'offline': "Can't reach LRCLIB",
+             'busy': 'LRCLIB stopped answering', 'unwritable': "Can't write to the card"}
+    for state, said in words.items():
+        menu, lines, toast, (sid, _, _), pictures = fetched(4, lambda sid, t, a, state=state: {f'lyrics fetch {sid}': ['ok', f'lyrics id={sid + 1} state=saved',
+                                                                                                          f'lyrics id={sid} state={state}']})
+        if state == 'saved':
+            keep(pictures, 'fetch')
+            good &= check('on Vamp OS a card song\'s hold menu ends with Get Lyrics and Get Album Lyrics',
+                          menu == ['Play Next', 'Play Last', 'Go to Album', 'Go to Artist', 'Get Lyrics', 'Get Album Lyrics'], str(menu))
+            good &= check('Get Lyrics sends watch, then lyrics fetch ID, on a connection of its own',
+                          lines == ['Q2LIB/1', 'watch', f'lyrics fetch {sid}'], str(lines))
+        good &= check(f'the song\'s outcome {state} (another song\'s passed over) says "{said}"', toast == said, repr(toast))
+    album_cases = (
+        ('done', lambda q, s: ['ok', f'lyrics id={s} state=saved', f'lyrics id={s + 1} state=had',
+                               f'lyrics album={q}Other artist= state=done saved=9 none=0 had=0 failed=0',
+                               f'lyrics album={q} artist= state=done saved=1 none=0 had=1 failed=0'], 'Album lyrics: 1 saved, 1 already had lyrics'),
+        ('offline', lambda q, s: ['ok', f'lyrics id={s} state=offline', f'lyrics album={q} artist= state=offline saved=0 none=0 had=0 failed=2'],
+         "Can't reach LRCLIB"),
+        ('stopped', lambda q, s: ['ok', f'lyrics album={q} artist= state=offline saved=1 none=1 had=0 failed=2'],
+         'LRCLIB stopped answering: 1 saved, 1 not found, 2 failed'),
+        ('empty', lambda q, s: ['ok', f'lyrics album={q} artist= state=done saved=0 none=0 had=0 failed=0'],
+         'Album lyrics: no songs on the card'),
+        ('none', lambda q, s: ['err none'], 'No album songs on the card'))
+    for name, answer, said in album_cases:
+        menu, lines, toast, (sid, _, album), pictures = fetched(5, lambda sid, t, a, answer=answer: {
+            f'lyrics fetch album={urllib.parse.quote(a, safe="")}': answer(urllib.parse.quote(a, safe=''), sid)})
+        if name == 'done':
+            keep(pictures, 'album')
+            good &= check('Get Album Lyrics sends watch, then lyrics fetch album=AL, the album percent-encoded',
+                          lines == ['Q2LIB/1', 'watch', f'lyrics fetch album={urllib.parse.quote(album, safe="")}'], str(lines))
+        good &= check(f'the album\'s end ({name}) is summed up as Get Album Lyrics\' toast: "{said}"', toast == said, repr(toast))
+
+    # a server song held first (its title sorts before the card's): no lyrics rows
+    cat = pathlib.Path(work)/'lyrics-catalogue.db'
+    db = sqlite3.connect(cat)
+    db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
+               'style, time_create integer)')
+    db.execute("insert into servertable values (?, '0 Fixture Server Song', 'Artist', 'Album', 1, 'http://server/0', 0, 0, '', 0)", (0x40000000,))
+    db.commit()
+    db.close()
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'rows @songs.txt'] + menu_lines[1:], '--api-dir', '@vamp', '--api', 'auto', '--catalogue', cat,
+                                queue=True, before=start)
+    held['lib'].close()
+    menu = [r.split('\t')[0] for r in (d/'menu.txt').read_text().splitlines()] if (d/'menu.txt').exists() else []
+    songs = (d/'songs.txt').read_text().splitlines() if (d/'songs.txt').exists() else []
+    good &= check("a server song's hold menu has no lyrics rows", songs[1:2] == ['0 Fixture Server Song'] and
+                  menu == ['Play Next', 'Play Last', 'Go to Album', 'Go to Artist'], f'{songs[1:2]} {menu}')
+
+    # lyrics held as none for the playing song, then saved: the lyrics page asks again
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        sid = first_song(d)[0]
+        held['sid'] = sid
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now.replace('id=2', f'id={sid}')],
+                                                                 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {f'lyrics {sid}': [['err none'], LYRICS['line']],
+                                                             f'lyrics fetch {sid}': ['ok', f'lyrics id={sid} state=saved']})
+    to_lyrics = ['key centre', 'rest', 'swipe 300 160 100 160 200', 'rest', 'api', 'run 300', 'api', 'run 300', 'rest']
+    trace, _, _, _ = script(binary, work, 60, ['rest'] + to_lyrics + ['key return', 'rest', 'key return', 'rest', 'down centre', 'hold centre',
+                                                                      'rest', 'tick 4', 'rest', 'key centre', 'rest', 'api', 'rest'] + to_lyrics,
+                            '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start)
+    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+    for svc in ('play', 'lib'):
+        held[svc].close()
+    sid = held['sid']
+    good &= check('a song whose lyrics the page held as none, saved, is asked again: its lyrics show',
+                  asked == [f'lyrics {sid}', f'lyrics fetch {sid}', f'lyrics {sid}'] and bool(trace) and trace[-1].get('lines') == 3,
+                  f'{asked} {trace[-1:]}')
+    return good
+
+
+def lyrics_tap(binary, work):
+    """A tap on a timed line of the lyrics page other than the playing one seeks the song to its start, a whole second
+    (Q2PLAY/1 `seek`, patch/nav/now_playing.c np_lyric_line); a tap on the playing line seeks nothing. Four one-row
+    lines 51 px apart (page_lyrics.c: PITCH 30 and GAP 21), the second playing one second in, centred."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    answer = ['lyrics id=2 kind=line source=file lines=4'] + [f'line at={ms} text=Line%20{i} words=' for i, ms in enumerate((0, 1000, 3000, 5000))] + ['ok']
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': answer})
+    view_y, step = 36, 51
+    scroll = step + 30 / 2 - (320 - view_y) / 2  # the second line centred
+    mid = lambda i: int(view_y + i * step - scroll + 15)
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest', f'touch 100 {mid(1)}', 'lift', 'rest', 'api',
+                                               f'touch 100 {mid(2)}', 'lift', 'rest', 'api'],
+                            '--api-dir', '@vamp', '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+    seeks = [x for x in held['play'].lines if x.startswith('seek')]
+    for svc in held.values():
+        svc.close()
+    return check('a tap on the third line seeks to its 3 s, one on the playing line nothing',
+                 seeks == ['seek 3'] and [t.get('scroll') for t in trace if t.get('lines') == 4][:1] == [scroll], f'{seeks} {trace[-1:]}')
+
+
+def lyrics_server(binary, work):
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
+    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
+                            '--page', 'lyrics', queue=True, before=start)
+    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+    for svc in held.values():
+        svc.close()
+    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
+                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
 
 
 def api_checks(runs, sent, mode):
@@ -4448,6 +5103,159 @@ def qr_codes(engine, work):
     return ok and refused
 
 
+KEY_PLAY, KEY_NEXT, KEY_PREV = 108, 163, 165  # ui/q2ui.h KEY_UI_*: md-gpio-keys' Play/Pause, Next, Previous
+SIDE_CAPS = PLAY_CAPS + ' scan'  # Q2PLAY/1's caps with its scan (docs/platform/playback.md on feat/vamp-os-base)
+SIDE_VERBS = ('toggle', 'next', 'previous', 'scan')
+
+
+def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None):
+    """A script over Vamp OS's Q2PLAY/1 stand-in (with --api demo it is there and must hear nothing) with what plays
+    in `state` (1 playing, 2 paused, 0 nothing): the transport verbs it heard, the lines down demo's queue, the side
+    keys' trace ((ms, "down KEY" or "sent VERB") at q2ui's own clock, ui/sidekeys.c side_said), the top page and,
+    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['extra'] = extra(d) if extra else []
+        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}')],
+                                                                'rating 0': ['rating id=2 stars=3 liked=1']})
+    out = script(binary, work, 40, ['api', 'rest'] + lines + ['api', 'rest'], '--api-dir', '@vamp', *options, queue=True,
+                 ctl=clicks, clicks=True, now=PLAY_FILE.replace('state=1', f'state={state}'), before=start)
+    stats, (fifo, _, d) = out[2], out[3]
+    svc = held['svc']
+    verbs = [x for x in svc.lines if x.split(' ')[0] in SIDE_VERBS]
+    for x in [svc] + held['extra']:
+        x.close()
+    side = [(int(x.split()[0][2:]) / 1000, x.split(' side ', 1)[1]) for x in (d/'trace').read_text().splitlines() if ' side ' in x]
+    return verbs, [f.split(' ', 1)[1] for f in fifo], side, stats.get('top'), (out[4] if clicks else [])
+
+
+def side_keys(binary, work):
+    """Play/Pause, Previous and Next on Vamp OS (ui/sidekeys.c, the payload's patch/seek.c and stock's skips): a press
+    sends one verb at its release, a hold of the skips past 500 ms (SEEK_HOLD_MS) scans with `scan 1|-1` again within
+    2 s while held and `scan 0` at the release, the other button meanwhile dropped; a page that keeps the keys keeps
+    them; and with --api demo (today's Vamp, where demo's gate keeps these keys) q2ui sends nothing anywhere."""
+    good = True
+    taps = ['key next', 'api', 'key prev', 'api', 'key play', 'api']
+    verbs, fifo, side, _, clicks = side_run(binary, work, taps, clicks=True)
+    good &= check('On Vamp OS a press of Next, Previous and Play/Pause sends Q2PLAY/1 next, previous and toggle, one each, '
+                  'nothing down demo\'s queue, and each clicks once', verbs == ['next', 'previous', 'toggle'] and fifo == []
+                  and clicks == ['click 1'] * 3, f'{verbs} {fifo} {clicks}')
+    verbs, fifo, side, _, clicks = side_run(binary, work, taps + ['down next', 'run 600', 'hold next', 'run 400', 'let next'],
+                                            '--api', 'demo', clicks=True)
+    good &= check('With --api demo (demo running) the same presses and a hold send nothing: no Q2PLAY/1 word, nothing down '
+                  'the queue, no click (demo clicks its own keys)', verbs == [] and fifo == [] and side == [] and clicks == [],
+                  f'{verbs} {fifo} {side} {clicks}')
+    for key, word in (('next', 'scan 1'), ('prev', 'scan -1')):
+        hold = [f'down {key}', 'run 600', f'hold {key}', 'run 2600', f'let {key}']
+        verbs, fifo, side, _, _ = side_run(binary, work, hold)
+        down = [t for t, w in side if w.startswith('down ')]
+        scans = [t for t, w in side if w == f'sent {word}']
+        gaps = [b - a for a, b in zip(scans, scans[1:])]
+        good &= check(f'{key} held 3.2 s scans: {word} {SIDE_HOLD_FROM}-{SIDE_HOLD_FROM + 17} ms after the press (q2ui\'s clock), '
+                      'again under 2 s apart while held, and scan 0 once at the release; no skip',
+                      len(down) == 1 and scans and SIDE_HOLD_FROM <= scans[0] - down[0] < SIDE_HOLD_FROM + 17 and gaps and
+                      all(g < 2000 for g in gaps) and verbs == [word] * len(scans) + ['scan 0'] and fifo == [],
+                      f'{verbs} {fifo} down {down} scans {scans}')
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 480', 'up next'])
+    good &= check('Next let go 480 ms after its press skips and scans nothing', verbs == ['next'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=2)
+    good &= check('Paused, a held Next scans (the song stays paused: the service\'s)', verbs == ['scan 1', 'scan 0'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=0)
+    good &= check('With nothing loaded a held Next is no scan: its release skips', verbs == ['next'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 100', 'key prev', 'run 200', 'up next',
+                                                'down prev', 'run 700', 'key next', 'run 200', 'hold prev', 'let prev'])
+    good &= check('The other button pressed while one is down is dropped whole, before the hold and during a scan',
+                  verbs == ['next', 'scan -1', 'scan 0'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'])
+    good &= check('Play/Pause held toggles once, at its release', verbs == ['toggle'], verbs)
+    gs = []
+
+    def guest(d):  # Guest Play's Name opens the strip (strip_entry's services)
+        gs[:] = [Service(d/'vamp/guest.sock', 'Q2GUEST/1', {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'],
+                                                            'trusted': [SAM, 'ok'], 'name': ['err name']}),
+                Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= kind= '
+                                                                                   'codec= battery=-1 output=dac']})]
+        return gs
+    verbs, fifo, _, top, _ = side_run(binary, work, TO_NAME + ['key next', 'key prev', 'down prev', 'run 900', 'up prev', 'key play', 'api'],
+                                      '--page', 'home', extra=guest)
+    names = [x for x in gs[0].lines if x.startswith('name ')]
+    good &= check('On the letter strip, which keeps the three keys, none sends a transport verb: Play/Pause submits the name',
+                  verbs == [] and fifo == [] and len(names) == 1, f'{top} {verbs} {fifo} {names}')
+    verbs, fifo, _, top, _ = side_run(binary, work, ['down centre', 'hold centre', 'rest'] + taps, '--page', 'home')
+    good &= check('In Edit Home Play/Pause is the editor\'s; Next and Previous still skip', top == 'edit' and
+                  verbs == ['next', 'previous'], f'{top} {verbs}')
+    return good
+
+
+SIDE_HOLD_FROM = 500  # ui/sidekeys.c SIDE_HOLD_MS, patch/seek.c SEEK_HOLD_MS
+
+
+def side_keys_dark(binary, work):
+    """The side keys with Q2SYS/1 saying the screen is off (docs/internals.md#wake, the payload's wake_key and
+    keylock_holds): under Wake: Any Button a press lights the screen (one `screen on`) and acts, a hold scanning; under
+    Double Press it acts and asks nothing; Buttons Lock on drops it whole and asks nothing."""
+    good = True
+    d = folder(work, 40)
+    (d/'input').mkdir()
+    for k in (0, 1, 2, 3):
+        os.mkfifo(d/'input'/f'event{k}')
+    os.mkfifo(d/'cmdq')
+    (d/'vamp').mkdir()
+    (d/'now').write_text(PLAY_FILE)
+    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                       'screen': ['screen off']})  # `screen on` answered ok: it stays dark
+    play = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW], 'rating 0': ['rating id=2 stars=3 liked=1']})
+    r = Run(binary, work, 40, '--api-dir', d/'vamp', '--api', 'auto', at=d)
+
+    def heard(since, want=None, wait=4.0):
+        """The transport verbs and screen ons since the counts `since`, once want(verbs) holds (or wait runs out), and
+        half a second more for a second send to show."""
+        end = time.time() + wait
+        def now():
+            return ([x for x in play.lines if x.split(' ')[0] in SIDE_VERBS][since[0]:],
+                    [x for x in sys_svc.lines if x == 'screen on'][since[1]:])
+        while want and not want(now()[0]) and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        return now()
+
+    def counts():
+        return (len([x for x in play.lines if x.split(' ')[0] in SIDE_VERBS]), len([x for x in sys_svc.lines if x == 'screen on']))
+    try:
+        r.rest()
+        at = counts()
+        r.key(KEY_NEXT)
+        verbs, ons = heard(at, lambda v: v)
+        good &= check('Dark, Wake: Any Button: Next lights the screen (screen on once) and skips (next once)',
+                      verbs == ['next'] and ons == ['screen on'], f'{verbs} {ons}')
+        at = counts()
+        r.hold(KEY_NEXT, 1.3)
+        verbs, ons = heard(at, lambda v: 'scan 0' in v)
+        good &= check('Dark, Any Button: Next held 1.3 s lights the screen and scans: scan 1 then scan 0, no skip',
+                      verbs[:1] == ['scan 1'] and verbs[-1:] == ['scan 0'] and set(verbs) == {'scan 1', 'scan 0'} and ons == ['screen on'],
+                      f'{verbs} {ons}')
+        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[Q2POD]\nWAKEDOUBLE=1\n')
+        at = counts()
+        r.key(KEY_PREV)
+        r.key(KEY_PLAY)
+        verbs, ons = heard(at, lambda v: len(v) >= 2)
+        good &= check('Dark, Wake: Double Press: Previous and Play/Pause act and ask for no screen on',
+                      verbs == ['previous', 'toggle'] and ons == [], f'{verbs} {ons}')
+        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
+        at = counts()
+        r.key(KEY_NEXT)
+        r.key(KEY_PLAY)
+        r.hold(KEY_PREV, 0.9)
+        verbs, ons = heard(at, wait=0.5)
+        good &= check('Dark, Buttons Lock on: Next, Play/Pause and Previous held do nothing and ask for no screen on',
+                      verbs == [] and ons == [], f'{verbs} {ons}')
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue), sys_svc.close(), play.close()
+    return good
+
+
 def pages_listed(engine):
     """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
     walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
@@ -4492,6 +5300,9 @@ def main():
             good &= pages(binary, work)
         if not only or 'lyrics' in only:
             good &= lyrics_page(binary, work)
+            good &= lyrics_fetch(binary, work)
+            good &= lyrics_tap(binary, work)
+            good &= lyrics_server(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
             good &= live_stats(binary, work)
@@ -4555,6 +5366,12 @@ def main():
             good &= guest_play(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
+        if not only or 'strip' in only:
+            good &= strip_entry(binary, work)
+        if not only or 'wifinet' in only:
+            good &= wifi_net(binary, work)
+        if not only or 'striptouch' in only:
+            good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
@@ -4573,6 +5390,8 @@ def main():
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'sidekeys' in only:
+            good &= side_keys(binary, work) & side_keys_dark(binary, work)
         if not only or 'notices' in only:
             good &= notices(binary, work)
         if not only or 'genres' in only:

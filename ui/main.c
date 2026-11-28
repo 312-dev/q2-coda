@@ -227,12 +227,18 @@ static void write_stats(void) {
     FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[300], title[256];
+    char notices[1400], title[256];
     notice_stats(notices, sizeof notices);
     size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
         if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) title[tn++] = *c;
     title[tn] = 0;
+    /* the top page's trace line as it stands (a device check reads Now Playing's vol_shown or a list's sel from it
+     * between inputs, where input_log holds only what was true at each input); its words and numbers have no quote */
+    char trace[256];
+    if (ui_trace(trace, sizeof trace) < 0) *trace = 0;
+    for (char *c = trace; *c; ++c)
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '_';
     double frames = s->frames ? (double)s->frames : 1;
     fprintf(f,
             "{\"rows\": %d, \"open_ms\": %u, \"first_frame_ms\": %u, \"frames\": %u, \"ticks\": %u,\n"
@@ -250,7 +256,7 @@ static void write_stats(void) {
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
             " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
-            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\",\n %s%s%s",
+            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
             (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
             (double)s->work_us / frames, (unsigned long long)s->work_max_us, s->over_budget, s->cpu_over, s->dropped,
@@ -264,7 +270,7 @@ static void write_stats(void) {
             text_stats.glyphs, text_stats.bytes,
             text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
-            now_get()->hearts, now_get()->liked, title, notices,
+            now_get()->hearts, now_get()->liked, title, trace, notices,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
     /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
     static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };
@@ -284,7 +290,7 @@ static void write_stats(void) {
     for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
         const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
         if (!r->kind) continue;
-        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhdmu"[r->kind < 9 ? r->kind : 0], r->x, r->y, r->by);
+        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmu"[r->kind < 10 ? r->kind : 0], r->x, r->y, r->by);
         for (const char *c = r->page; *c; ++c) /* a page's trace is its own words and numbers: no quote can be in it */
             fputc(*c == '"' || *c == '\\' ? '_' : *c, f);
         fputc('"', f);
@@ -356,9 +362,10 @@ static void wake_screen(void) {
 }
 
 /* Return held on any page: Control Center, unless it is on top already (a finger pulled down from the top edge is
- * page_control.c's control_pull) */
+ * page_control.c's control_pull), or the hold is the letter strip's (strip_hold: its card closes its page) */
 static void control_center(void) {
     char route[256];
+    if (strip_hold()) return;
     ui_route(route, sizeof route);
     const char *last = strrchr(route, '/') ? strrchr(route, '/') + 1 : route;
     if (strncmp(last, "control:", 8)) control_push();
@@ -496,7 +503,7 @@ static int key_code(const char *name) {
            : !strcmp(name, "prev")   ? KEY_UI_PREV
                                      : atoi(name);
 }
-/* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | run MS | rest |
+/* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | let NAME (a held key's release) | run MS | rest |
  * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
@@ -510,6 +517,9 @@ static int key_code(const char *name) {
 static void script_said(const char *line) {
     if (trace) fprintf(trace, "t=%llu said %s\n", (unsigned long long)fake_us, line);
 }
+static void script_side(const char *what) { /* a side key taken or its verb sent, at the script's clock (ui/sidekeys.c) */
+    if (trace) fprintf(trace, "t=%llu side %s\n", (unsigned long long)fake_us, what);
+}
 static int script(const char *path) {
     FILE *f = fopen(path, "r");
     char line[400], arg[320];
@@ -519,6 +529,7 @@ static int script(const char *path) {
     if (opt.trace) trace = fopen(opt.trace, "w");
     ui_clock_fake(fake_us);
     notice_said = script_said;
+    side_said = script_side;
     first_page();
     state_restore(); /* as a start does: a --state another run left is come back to */
     then_open();
@@ -557,8 +568,9 @@ static int script(const char *path) {
             script_frame(&in[0], 1);
             script_frame(&in[1], 1);
         } else if (sscanf(line, "down %319s", arg) == 1 || sscanf(line, "up %319s", arg) == 1 ||
-                   sscanf(line, "hold %319s", arg) == 1) {
-            input_t in = { *line == 'd' ? IN_KEY_DOWN : *line == 'u' ? IN_KEY_UP : IN_KEY_HOLD, key_code(arg), 0, ms };
+                   sscanf(line, "hold %319s", arg) == 1 || sscanf(line, "let %319s", arg) == 1) {
+            int type = *line == 'd' ? IN_KEY_DOWN : *line == 'u' ? IN_KEY_UP : *line == 'h' ? IN_KEY_HOLD : IN_KEY_LET;
+            input_t in = { type, key_code(arg), 0, ms };
             script_frame(&in, 1);
         } else if (sscanf(line, "touch %d %d", &tx, &ty) == 2 || sscanf(line, "move %d %d", &tx, &ty) == 2 ||
                    !strncmp(line, "lift", 4)) {

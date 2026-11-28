@@ -1451,3 +1451,7 @@ static void lp_shown(void *st) {
 }
 const ui_page list_page = { "list", lp_open, lp_event, lp_step, lp_draw, lp_close, lp_shown, lp_where, lp_select };
 ui_list *list_page_list(void *st) { return ((struct list_page_st *)st)->list; }
+int list_selected_y(const ui_list *l, int *h) {
+    if (h) *h = l->row_h;
+    return (int)l->bar.to;
+}

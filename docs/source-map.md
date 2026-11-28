@@ -279,6 +279,8 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_gallery.c`, `page_depth.c` | The toolkit's examples (every row kind, a card); the panel's colour depth card | [The toolkit](ui-rewrite.md#the-toolkit), [Gradients](ui-rewrite.md#gradients) |
 | `qr.c`              | A QR code of a text (the hotspot's join code): byte mode, level M, versions 1 to 10        |                                                 |
 | `guest_set.c`       | Guest Play's settings over Q2GUEST/1: the settings page, Let a Guest Connect, a Trusted Guest's page, Hotspot and its code | [Guest Play screens](internals.md#guest-play-screens) |
+| `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
+| `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename and the hotspot's password | [Text entry](oled-design.md#text-entry) |
 | `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |
 | `test_engine.c`     | The toolkit's own checks, built by `tools/ui.py test host`                              |                                                 |
 | `bluenoise.inc`, `tools/bluenoise.py` | The dither's noise table and the script that makes it                  | [Gradients](ui-rewrite.md#gradients)            |

@@ -209,8 +209,9 @@ struct text_stats {
 extern struct text_stats text_stats;
 
 /* ---- input.c ---- */
-/* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen */
-enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
+/* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen. IN_KEY_LET: a key let go after its
+ * IN_KEY_HOLD, which is no IN_KEY_UP (a press), for what times a hold itself (a side key's scan, sidekeys.c) */
+enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
 enum {
     KEY_UI_CENTRE = 116,
     KEY_UI_RETURN = 103,
@@ -405,7 +406,7 @@ int notice_ask_timed(const char *from, const char *title, const char *body, cons
 void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
-void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting" */
+void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text" */
 /* ---- status.c: the status row, an overlay drawn over every page ---- */
 void status_draw(rect_t r);
 #define HOME_PANE_X 196   /* Home's art from here to the right edge, from the top (page_home.c) */
@@ -517,6 +518,8 @@ int settings_route(const char *name); /* a page of Settings' by its route name (
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
 extern const char *wifi_networks_file; /* demo's list of the networks for it (--networks) */
 void wifi_networks_changed(void);      /* ... which has changed (now.c's watch) */
+void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network */
+void wifi_net_answer(char kind, const char *line); /* ... an ok or err, answering 'a' scan, 'n' networks or 'o' another */
 extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (--bt-devices) */
 void bt_devices_changed(void);
 void bluetooth_push(void);       /* Settings > Bluetooth (page_bluetooth.c) */
@@ -624,11 +627,17 @@ int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no 
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
+const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
+const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
+int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
+int api_net_ask(const char *verb, char *out, size_t room, unsigned ms); /* ... its ok or err waited for up to ms into out ("" none) */
+void api_pct(const char *s, char *out, size_t room); /* free text percent-encoded as the services take it */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
-/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID` ---- */
+/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
 enum { LYR_NONE, LYR_ASKING, LYR_PLAIN, LYR_LINE, LYR_WORD };
+#define LIB_SERVER_ID 0x40000000 /* a server song's id is this or more, a card song's below (docs/platform/library.md) */
 #define LYRICS_ANSWER_MAX (512u * 1024u) /* q2libd reads 64 KB of text at most; percent-encoded, three times that */
 typedef struct {
     int ms;      /* the word's start */
@@ -649,7 +658,10 @@ typedef struct {
 const lyrics_t *lyrics_for(int id); /* song id's lyrics, asked when another song's are held; LYR_ASKING until they come */
 unsigned lyrics_seq(void);          /* moves when what lyrics_for holds changes */
 const lyrics_t *lyrics_held(void);  /* what lyrics_for holds, asking for nothing */
-void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for, up to ms */
+void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for and each fetch's outcome, up to ms */
+void lyrics_fetch(int id);          /* Get Lyrics: card song id's from LRCLIB, the outcome a toast */
+void lyrics_fetch_album(const char *album); /* Get Album Lyrics: every card song's of the album, summed up in a toast */
+int lyrics_fetching(void);          /* the fetches whose outcome has not come */
 int lyrics_line_at(const lyrics_t *l, int ms);
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
@@ -661,6 +673,14 @@ int player_set(const char *name, int value); /* a setting of demo's, down q2ui's
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */
+
+/* ---- sidekeys.c: Play/Pause, Previous and Next, q2ui's on Vamp OS (api_vamp), demo's otherwise ---- */
+int side_takes(int key);              /* key is a side key q2ui acts on now (not demo's, nor the top page's own) */
+int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
+void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
+int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
+int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
+extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
 
 /* ---- page_edit.c: a list's own order and choice of rows (demo's Edit Library file), and its editor ---- */
 #define ORDER_MAX 64 /* the file's bytes, its letters and marks and a NUL: patch/library_edit.c LR_MAX */
@@ -721,6 +741,7 @@ void guest_set_push(void);
 void guest_connect_push(void);     /* Let a Guest Connect: sends open */
 void guest_hotspot_push(void);
 int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
+void guest_name_edit(void);        /* Guest Play's Name on the letter strip, over the settings' selected row */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
@@ -731,6 +752,25 @@ extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+
+/* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
+#define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
+enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+typedef struct {
+    const char *text; /* the text it opens with, the cursor after it (copied) */
+    int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
+    const char *label; /* shown before the text in its row (a cell), or over its field; a password's field says "Password" */
+    const char *note;  /* who sees the text, under it; 0 none */
+    int secret;        /* a password: dots, the character just typed shown a second */
+    int ret;           /* STRIP_GO or STRIP_SAVE */
+    int row_y, row_h;  /* the row it was opened from, on the screen (list_selected_y), typed in its place; row_h 0: a field of its own */
+    /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
+     * the strip staying open */
+    const char *(*done)(const char *text);
+} strip_opts;
+void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
+int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
