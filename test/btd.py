@@ -517,6 +517,21 @@ def test_a_busy_card_or_no_q2ui_refuses_or_falls_back(q2):
     q.out.wait(lambda l: l == f'agent RequestConfirmation {SPEAKER}: org.bluez.Error.Rejected')
 
 
+def test_the_adapters_alias_is_in_the_status(q2):
+    """the name phones see (Adapter1's Alias, which today's Vamp shows on Let a Guest Connect and Guest Play's Name
+    row): in `status`, a watch line at a rename, and kept with the radio off"""
+    q = q2(devs=(), state='')
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    assert a.status()['alias'] == 'Vamp'
+    assert a.ask('watch') == 'ok'
+    q.tell('alias Den Q2')
+    a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Den%20Q2'))
+    assert a.ask('power off') == 'ok'
+    s = a.status()
+    assert (s['state'], s['alias']) == ('off', 'Den%20Q2'), s
+
+
 def test_codec_chosen_is_asked_for_and_kept(q2):
     q = q2()
     connected(q)

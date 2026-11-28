@@ -4,7 +4,7 @@
 
 | Command | Answer |
 | --- | --- |
-| `status` | `status power=0\|1 state=absent\|off\|on\|scanning\|connecting\|connected device=ADDR name=... kind=KIND codec=CODEC battery=PERCENT output=dac\|bluetooth`; `device`, `name`, `kind` and `codec` are empty and `battery` -1 with no headset connected, `battery` -1 too while the headset has sent none. `absent` is no adapter (the radio not attached) |
+| `status` | `status power=0\|1 state=absent\|off\|on\|scanning\|connecting\|connected device=ADDR name=... kind=KIND codec=CODEC battery=PERCENT output=dac\|bluetooth alias=...`; `device`, `name`, `kind` and `codec` are empty and `battery` -1 with no headset connected, `battery` -1 too while the headset has sent none. `absent` is no adapter (the radio not attached). `alias` is the adapter's Bluetooth name as phones see it (BlueZ's `Adapter1.Alias`), there with the radio off too, empty with no adapter; a rename is a `status` line to watchers |
 | `power on`, `power off` | `ok` once BlueZ has it, `err power`, `err no adapter`; the choice is kept across boots |
 | `scan` | `ok` once discovery runs, `err power` with the radio off: 60 s of discovery, the Q2 discoverable for as long; each device heard is a `found` line to watchers |
 | `devices` | a `device addr=ADDR name=... kind=KIND paired=0\|1 connected=0\|1 battery=PERCENT` line for each device BlueZ knows (the paired ones, and those a scan heard), and `ok` |
@@ -21,7 +21,7 @@
 
 **Pairing questions.** A numeric comparison is asked of the owner on `q2ui`'s pairing card through [Q2UI/1](notices.md) and only its Pair is a yes ([q2btd: The pairing card](../btd.md#the-pairing-card)); with no Q2UI/1, and for the other questions, the agent says yes to the device `pair` names, and to a device pairing with the Q2 during a `scan`'s 60 s, and no to any other ([q2btd: The agent](../btd.md#the-agent)). The `pair-request` line says what was answered.
 
-The transcripts' stand-in (`test/btd.py`): a pair of headphones, `Fixture Buds` (`AA:BB:CC:DD:EE:01`, paired, the last device, battery 80 %, offering SBC, aptX and LDAC), connected by the auto-reconnect before the first line, and a speaker a scan hears, `Fixture Speaker` (`AA:BB:CC:DD:EE:02`).
+The transcripts' stand-in (`test/btd.py`): an adapter named `Vamp`, a pair of headphones, `Fixture Buds` (`AA:BB:CC:DD:EE:01`, paired, the last device, battery 80 %, offering SBC, aptX and LDAC), connected by the auto-reconnect before the first line, and a speaker a scan hears, `Fixture Speaker` (`AA:BB:CC:DD:EE:02`).
 
 ```conformance
 > Q2BT/1
@@ -29,7 +29,7 @@ The transcripts' stand-in (`test/btd.py`): a pair of headphones, `Fixture Buds` 
 > caps
 < caps status power scan devices pair connect disconnect forget codec watch
 > status
-< status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 output=bluetooth
+< status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 output=bluetooth alias=Vamp
 > devices
 < device addr=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones paired=1 connected=1 battery=80
 < ok

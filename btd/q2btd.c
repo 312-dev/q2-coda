@@ -98,7 +98,7 @@ static struct pcm {
 } pcms[PCMS];
 static struct {
     int have, powered, discovering;
-    char path[64];
+    char path[64], alias[256]; /* alias: the Bluetooth name phones see, BlueZ's whether powered or not */
 } adapter;
 static unsigned seq; /* a change to anything a status line shows */
 
@@ -307,6 +307,7 @@ static void props_apply(const char *p, const char *iface, DBusMessageIter *dict)
             else if (!strcmp(k, "Volume")) m->vol = iter_volume(&e);
         } else {
             if (!strcmp(k, "Powered") && iter_num(&e, &n)) adapter.powered = (int)n;
+            else if (!strcmp(k, "Alias")) iter_str(&e, adapter.alias, sizeof adapter.alias);
             else if (!strcmp(k, "Discovering") && iter_num(&e, &n)) adapter.discovering = (int)n;
         }
     }
@@ -341,7 +342,8 @@ static void object_removed(const char *p, DBusMessageIter *names) {
             d->used = 0;
         } else if (!strcmp(iface, "org.bluez.Battery1") && d) d->battery = -1;
         else if (!strcmp(iface, "org.bluealsa.PCM1") && m) m->used = 0;
-        else if (!strcmp(iface, "org.bluez.Adapter1") && !strcmp(p, adapter.path)) adapter.have = adapter.powered = adapter.discovering = 0;
+        else if (!strcmp(iface, "org.bluez.Adapter1") && !strcmp(p, adapter.path))
+            adapter.have = adapter.powered = adapter.discovering = 0, adapter.alias[0] = 0;
         ++seq;
     }
 }
@@ -725,7 +727,7 @@ static unsigned gens;
 static int api = -1;
 
 static void client_say(struct client *c, const char *fmt, ...) {
-    char line[1200];
+    char line[1700];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(line, sizeof line - 1, fmt, ap);
@@ -736,7 +738,7 @@ static void client_say(struct client *c, const char *fmt, ...) {
     if (send(c->fd, line, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT) != n) close(c->fd), c->fd = -1;
 }
 static void tell(const char *fmt, ...) {
-    char line[1100];
+    char line[1600];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
@@ -783,11 +785,13 @@ static const char *state_word(void) {
 static void status_line(char *out, size_t room) {
     struct dev *d = the_dev();
     struct pcm *m = the_pcm();
-    char name[400];
+    char name[400], alias[800];
     enc(name, sizeof name, d ? d->name : "");
-    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s", adapter.powered,
+    enc(alias, sizeof alias, adapter.have ? adapter.alias : "");
+    /* alias last: a client that keeps the line in less room loses the name, not the fields before it */
+    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s alias=%s", adapter.powered,
              state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", d ? d->battery : -1,
-             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac");
+             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", alias);
 }
 static void device_line(struct client *c, const struct dev *d) {
     char name[400];
@@ -1344,7 +1348,7 @@ static void paired_cb(DBusMessage *r, void *ctx) {
 }
 
 static void client_line(struct client *c, char *line) {
-    char a[1200], b[64];
+    char a[1600], b[64];
     if (!c->hello) {
         if (strcmp(line, "Q2BT/1")) { client_say(c, "err version"); close(c->fd), c->fd = -1; return; }
         c->hello = 1;
@@ -1536,9 +1540,9 @@ int main(int argc, char **argv) {
         if (scan_until && t >= scan_until) scan_stop();
         reconnect_poll();
         if (seq != seen) {
-            char s[1200];
+            char s[1600];
             status_line(s, sizeof s);
-            static char told[1200];
+            static char told[1600];
             if (strcmp(s, told)) tell("%s", s), snprintf(told, sizeof told, "%s", s);
             seen = seq;
         }

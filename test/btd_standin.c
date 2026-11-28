@@ -3,7 +3,7 @@
  * the two daemons would. It answers the calls q2btd makes in the shapes BlueZ 5.88 and bluez-alsa 5.0.0 use (their
  * doc/ folders), sends their signals, and prints a line for each thing done to it on stdout; lines on stdin are what a
  * radio and a headset would do (`drop ADDR`, `come ADDR`, `reach ADDR 0|1`, `hvol ADDR LEVEL`, `battery ADDR N`,
- * `button Play`, `playerget`, `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
+ * `button Play`, `playerget`, `alias NAME` (the adapter renamed, its PropertiesChanged), `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
  *
  *     btd_standin --dev ADDR,NAME,CLASS,PAIRED,REACHABLE,BATTERY,CODECS ... --found ADDR,NAME,CLASS ... --late SPEC ...
  *
@@ -27,6 +27,7 @@ static struct dev {
     char addr[18], name[64], path[64], codecs[96], codec[24], pcm[128];
 } devs[DEVS];
 static int powered, discovering, discoverable;
+static char alias[64] = "Vamp"; /* the adapter's Alias, the name phones see */
 static char agent_owner[64], agent_path[128], player_owner[64], player_path[128];
 
 static void out(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -104,7 +105,7 @@ static void entry_vol(DBusMessageIter *d, int level) {
 }
 static void adapter_props(DBusMessageIter *d) {
     entry_s(d, "Address", "00:11:22:33:44:55");
-    entry_s(d, "Alias", "Vamp");
+    entry_s(d, "Alias", alias);
     entry_b(d, "Powered", powered);
     entry_b(d, "Discovering", discovering);
     entry_b(d, "Discoverable", discoverable);
@@ -513,6 +514,11 @@ static void control(char *line) {
         out("button %s: %s", a1, r ? "ok" : err.name);
         if (r) dbus_message_unref(r);
         dbus_message_unref(m), dbus_error_free(&err);
+    } else if (!strcmp(cmd, "alias")) { /* the rest of the line, spaces and all */
+        const char *n = line + strspn(line, " ") + 5;
+        snprintf(alias, sizeof alias, "%s", n + strspn(n, " "));
+        changed(bz, "/org/bluez/hci0", "org.bluez.Adapter1", "Alias", 's', alias);
+        out("alias %s", alias);
     } else if (!strcmp(cmd, "playerget") && player_owner[0]) { /* the player's properties as BlueZ reads them: GetAll */
         DBusMessage *m = dbus_message_new_method_call(player_owner, player_path, "org.freedesktop.DBus.Properties", "GetAll"), *r;
         const char *pi = "org.mpris.MediaPlayer2.Player";
