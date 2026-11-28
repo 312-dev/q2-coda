@@ -9,6 +9,8 @@
 | `awake` | `ok`: a use, as a key press is, so the screen's off time starts again ([q2sysd: The screen off time](../sysd.md#the-screen-off-time)); for an app that shows something with no key pressed (a video, a game); capability word `awake` |
 | `brightness P` | `ok` for 0 to 100 percent, else `err brightness` |
 | `hold drop` | `ok`, or `err hold` with no power key press down: the Centre press down now is the UI's (Buttons Lock's card took it as its wake), so holding it powers nothing off and restarts nothing in the charge wait, as today's Vamp's `keylock_gate` drops that press's long press ([internals: Buttons lock](../internals.md#buttons-lock)). That press only: its release ends it, and the next press is timed afresh whoever sent the word, so a UI that dies leaves the hold working. Sent as the UI reads the press: `q2sysd` reads its own input first, so a press the UI has seen is there; one already released is `err hold`, and no drop is kept for a press to come ([q2sysd: What it does](../sysd.md#what-it-does)); capability word `hold` |
+| `get SECTION KEY` | `config SECTION KEY VALUE` (`config SECTION KEY` for an empty value), `err none` with no such key, `err config` for a name that is not capitals, digits and `_` (letters of either case allowed), `err permission` (below): `[SECTION] KEY` of `/mnt/data/config.ini`, stock's settings file, which today's Vamp shares ([q2sysd: The settings](../sysd.md#the-settings)). VALUE on the wire is percent-encoded (a byte under 0x21, `%` and DEL as `%XX`), so `BTNAME=Den Q2` is `Den%20Q2`; capability word `get` |
+| `set SECTION KEY [VALUE]` | `ok`, `err config` (a bad name, a bad escape, a CR, LF or NUL in the value, or the file not written), `err permission`: the one value changed and every other byte of the file kept (CRLF or LF as the file has it, its order, keys nobody here knows), a new key after its section's header, a new section at the end; no VALUE sets it empty. A value already so writes nothing and tells nothing. `q2sysd` is the image's one writer of the file: every service and `q2ui` set through here, one line at a time, so two sets at once both land. Root (the image's services and `q2ui`) may get and set any key; a package with the `settings` permission only stock's screen, power and clock keys, `[SYSSET]` `LIGHTNESS`, `LIGHTTIME`, `STANDBYMODE`, `SAVEPOWERMODE`, `TIME24H` and `TIMEZONE`, anything else `err permission` with the connection kept; capability word `set` |
 | `battery` | `battery level=PERCENT mv=MILLIVOLTS status=TEXT cable=0\|1`; `status` is the kernel's text, percent-encoded (`Not%20charging`) |
 | `usb` | `usb adb`, `usb storage`, `usb dac` or `usb car` |
 | `usb adb`, `usb storage` | `ok`, or `err usb` (a card that is busy is not shared) |
@@ -25,14 +27,14 @@
 | `click` | `ok`: one click of the internal buzzer, Key Tone's ([q2sysd: Key Tone](../sysd.md#key-tone)); `err click` while one sounds, while Find My Vamp's jingle plays, or with no buzzer driver |
 | `find state` | `find 1` while it plays, else `find 0` |
 | `heat cancel` | `ok`: the load warning's Cancel, for a UI that does not serve Q2UI/1's `ask` |
-| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `power off` and `reboot` lines as they happen |
-| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch` |
+| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `config SECTION KEY VALUE` (a `set` that changed a value, the value as `get` answers it), `power off` and `reboot` lines as they happen |
+| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold get set watch` |
 
 ```conformance
 > Q2SYS/1
 < Q2SYS/1 ok
 > caps
-< caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch
+< caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold get set watch
 > screen
 < screen on
 > find state
@@ -45,6 +47,20 @@
 < ok
 > hold drop
 < err hold
+> get SYSSET TIME24H
+< ~ config SYSSET TIME24H( [0-9]+)?|err none
+> set SYSSET TIME24H 1
+< ok
+> get SYSSET TIME24H
+< config SYSSET TIME24H 1
+> set Q2POD BTNAME Den%20Q2
+< ~ ok|err permission
+> set Q2-POD KEY 1
+< err config
+> set Q2POD BTNAME a%0Db
+< ~ err config|err permission
+> get SYSSET
+< err config
 > screen off
 < ok
 > screen
@@ -88,6 +104,16 @@
 < err time
 > watch
 < ok
+> set SYSSET TIME24H 0
+<* ~ battery .*
+< ok
+<* ~ battery .*
+< config SYSSET TIME24H 0
+> set SYSSET TIME24H 1
+<* ~ battery .*
+< ok
+<* ~ battery .*
+< config SYSSET TIME24H 1
 > standby
 <* ~ standby|screen off
 < ok

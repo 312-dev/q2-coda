@@ -120,6 +120,37 @@ class Play:
             c.sendall(f'now title={title} artist=Ann album=First state={state} pos=3 len=200 volume={volume} id=1\n'.encode())
 
 
+class Sys:
+    """a stand-in q2sysd, config.ini's one writer (docs/sysd.md#the-settings): Q2SYS/1's hello and an `ok` to every
+    line, each line kept; it writes nothing, so a file q2btd's set leaves as it was shows q2btd wrote none itself"""
+    def __init__(self, sock):
+        self.got = Lines()
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.bind(str(sock))
+        self.s.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        try:
+            for line in c.makefile('r'):
+                line = line.rstrip('\n')
+                self.got.add(line)
+                c.sendall(b'Q2SYS/1 ok\n' if line == 'Q2SYS/1' else b'ok\n')
+        except OSError:
+            return
+
+    def sets(self):
+        return [line for line in self.got.lines if line.startswith('set ')]
+
+
 class Ui:
     """a stand-in q2ui serving Q2UI/1 (docs/platform/notices.md): the hello, `ok` to an ask (or `err busy` when told),
     `answer ID gone` after a withdraw; answer() sends the owner's choice; each line kept"""
@@ -284,6 +315,7 @@ class Q2:
         self.args = ([a for d in devs for a in ('--dev', d)] + [a for f in found for a in ('--found', f)]
                      + [a for d in late for a in ('--late', d)])
         self.play = Play(tmp/'run/vamp/play.sock')
+        self.sys = Sys(tmp/'run/vamp/sys.sock')
         self.ui = Ui(tmp/'run/vamp/ui.sock') if ui else None
         self.guest = Guest(tmp/'run/vamp/guest.sock') if guest else None
         self.aacp = Aacp(tmp/'a', PODS) if aacp else None
@@ -593,9 +625,10 @@ INI = '[SYSSET]\r\nBTLINKMAC=\r\n[Q2POD]\r\nTHEME=2\r\n[PLAYSET]\r\nVOLUME=30\r\
 
 
 def test_alias_renames_the_q2_and_config_ini_keeps_it(q2):
-    """`alias NAME` sets Adapter1.Alias and writes today's record of it, [Q2POD] BTNAME (patch/bt_name.c: the default,
-    Vamp, saved as none and set as "", main.conf's Name), every other line kept byte for byte; a watcher gets the
-    status line with the new alias=; a new key goes after its section's header, in the header's CRLF; a name today's bt_name_valid refuses is refused"""
+    """`alias NAME` sets Adapter1.Alias and saves today's record of it, [Q2POD] BTNAME (patch/bt_name.c: the default,
+    Vamp, saved as none and set as "", main.conf's Name), through q2sysd's Q2SYS/1 set, the file's one writer, and
+    never by writing the file itself; a watcher gets the status line with the new alias=; a name today's
+    bt_name_valid refuses is refused, and a set q2sysd refuses is `err alias`"""
     q = q2(devs=(), state='')
     (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
     a = q.api()
@@ -604,11 +637,15 @@ def test_alias_renames_the_q2_and_config_ini_keeps_it(q2):
     assert a.ask('alias Den%20Q2') == 'ok'
     q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Den Q2')
     a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Den%20Q2'))
-    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=Den Q2\r\n').encode()
+    assert q.sys.sets() == ['set Q2POD BTNAME Den%20Q2']
     assert a.ask('alias Vamp') == 'ok'
     q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias ')
     a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Vamp'))
-    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=\r\n').encode()
+    assert q.sys.sets() == ['set Q2POD BTNAME Den%20Q2', 'set Q2POD BTNAME']
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.encode(), 'q2sysd\'s to write: the file as it was'
+    q.sys.s.close()
+    (q.tmp/'run/vamp/sys.sock').unlink()
+    assert a.ask('alias Den%20Q2') == 'err alias', 'no q2sysd: not saved, and said'
     for bad in ('Den%22Q2', '%20Den', 'D%C3%A9n', 'A' * 31, ''):
         assert a.ask(f'alias {bad}'.rstrip()) == 'err name', bad
     assert a.ask('alias') == 'err name'
@@ -666,8 +703,8 @@ def control(q):
 
 
 def test_relay_on_and_off_is_config_inis_btrelay_and_restarts_bluealsa(q2):
-    """`relay on|off` writes today's [Q2POD] BTRELAY (bt_relay_set), every other byte kept, says relay= in `status` (a
-    watcher gets the line) and has runsv end bluealsa, whose run script reads BTRELAY as it starts again"""
+    """`relay on|off` saves today's [Q2POD] BTRELAY (bt_relay_set) through q2sysd's Q2SYS/1 set, says relay= in `status`
+    (a watcher gets the line) and has runsv end bluealsa, whose run script reads BTRELAY as it starts again"""
     q = q2()
     (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
     ctl = control(q)
@@ -677,15 +714,17 @@ def test_relay_on_and_off_is_config_inis_btrelay_and_restarts_bluealsa(q2):
     assert a.ask('watch') == 'ok'
     assert a.ask('relay on') == 'ok'
     a.wait_event(lambda e: e.startswith('status ') and ' relay=1 ' in e)
-    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=1\r\n').encode()
+    assert q.sys.sets() == ['set Q2POD BTRELAY 1']
     assert ctl.read_text() == 't'
     assert a.ask('relay on') == 'ok' and ctl.read_text() == 't', 'bluealsa ended for a relay already on'
     assert a.ask('relay off') == 'ok'
-    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=0\r\n').encode()
+    assert q.sys.sets() == ['set Q2POD BTRELAY 1', 'set Q2POD BTRELAY 0']
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.encode(), 'q2sysd\'s to write: the file as it was'
     assert ctl.read_text() == 'tt' and a.status()['relay'] == '0'
     assert a.ask('relay maybe') == 'err relay maybe'
     assert a.ask('relay on') == 'ok'
     q.stop_btd()
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=1\r\n').encode())  # as q2sysd wrote it
     q.start()
     assert q.api().status()['relay'] == '1', "the relay's setting was not read again at the start"
 

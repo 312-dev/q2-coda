@@ -217,7 +217,7 @@ static void state_save(void) {
     if (fclose(f) || rename(tmp, path("/mnt/data/q2btd.state"))) say("the state not saved: %s", strerror(errno));
 }
 
-/* ---- stock's config.ini, which today's Vamp shares: a key read, and one written with every other byte kept ---- */
+/* ---- stock's config.ini, which today's Vamp shares: a key read here, and one written through q2sysd ---- */
 
 #define CONFIG "/mnt/data/config.ini"
 static char *read_all(const char *p) {
@@ -253,35 +253,37 @@ static int ini_get(const char *section, const char *key, char *out, size_t room)
     if (f) fclose(f);
     return found;
 }
-/* KEY=VALUE under [SECTION]: the key's first line there rewritten up to its own line end, else a line after the
- * section's header (ending as the header does, CRLF or LF), else the section at the end; every other byte as it was.
- * Written whole, a .q2btd beside it renamed into place. 0 when written. */
+/* KEY=VALUE under [SECTION], through q2sysd, the file's one writer (Q2SYS/1 set, docs/sysd.md#the-settings), which
+ * keeps every other byte; two services writing it whole at once would lose one's change. 0 when q2sysd says it is
+ * written; -1 when it says not, or does not answer within a second (its loop busy, or not running). */
+static void enc(char *out, size_t room, const char *in);
 static int ini_set(const char *section, const char *key, const char *value) {
-    char *t = read_all(path(CONFIG)), head[64], tmp[620];
-    if (!t) return -1;
-    size_t k = strlen(key), hl = (size_t)snprintf(head, sizeof head, "[%s]", section);
-    char *at = 0, *at_end = 0, *after = 0; /* the key's line and where its value ends; just past the section's header */
-    const char *eol = "\n";
-    int in = 0;
-    for (char *l = t; *l;) {
-        char *end = l + strcspn(l, "\r\n"), *next = end + (*end == '\r') + (end[*end == '\r'] == '\n');
-        if (*l == '[') {
-            in = (size_t)(end - l) == hl && !strncmp(l, head, hl);
-            if (in && !after) after = next, eol = *end == '\r' ? "\r\n" : "\n";
-        } else if (in && !at && !strncmp(l, key, k) && l[k] == '=') at = l, at_end = end;
-        l = next;
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    char v[200], req[320], b[256];
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/sys.sock"));
+    enc(v, sizeof v, value);
+    int len = snprintf(req, sizeof req, "Q2SYS/1\nset %s %s%s%s\n", section, key, *v ? " " : "", v);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    size_t n = 0;
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) || send(fd, req, (size_t)len, MSG_NOSIGNAL) != len) {
+        close(fd);
+        return say("[%s] %s not saved: q2sysd is not there", section, key), -1;
     }
-    snprintf(tmp, sizeof tmp, "%s.q2btd", path(CONFIG));
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return free(t), say("%s: %s", tmp, strerror(errno)), -1;
-    if (at) fprintf(f, "%.*s%s=%s%s", (int)(at - t), t, key, value, at_end);
-    else if (after) /* a header with no line end, the file's last, is given one */
-        fprintf(f, "%.*s%s%s=%s%s%s", (int)(after - t), t, after > t && (after[-1] == '\n' || after[-1] == '\r') ? "" : eol, key,
-                value, eol, after);
-    else fprintf(f, "%s%s%s\n%s=%s\n", t, *t && t[strlen(t) - 1] != '\n' ? "\n" : "", head, key, value);
-    free(t);
-    if (fclose(f) || rename(tmp, path(CONFIG))) return say("%s not written: %s", CONFIG, strerror(errno)), unlink(tmp), -1;
-    return 0;
+    for (char *nl; n < sizeof b - 1;) { /* the greeting and the answer: two lines */
+        ssize_t k = recv(fd, b + n, sizeof b - 1 - n, 0);
+        if (k <= 0) break;
+        n += (size_t)k, b[n] = 0;
+        if ((nl = strchr(b, '\n')) && strchr(nl + 1, '\n')) break;
+    }
+    close(fd);
+    b[n] = 0;
+    if (!strcmp(b, "Q2SYS/1 ok\nok\n")) return 0;
+    char *said = strchr(b, '\n') ? strchr(b, '\n') + 1 : b;
+    said[strcspn(said, "\n")] = 0;
+    return say("[%s] %s not saved: q2sysd said %s", section, key, *said ? said : "nothing"), -1;
 }
 
 /* ---- Relay to Computer (docs/btd.md#relay-to-computer) ----

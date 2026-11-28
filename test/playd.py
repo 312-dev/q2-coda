@@ -133,6 +133,65 @@ class Player:
         return [n for n, _ in self.got]
 
 
+def ini_set(text, section, key, value):
+    """q2sysd's Q2SYS/1 set (sysd/q2sysd.c config_put), for the stand-in below: the key's first line in its section
+    rewritten, else one after the header in the file's line end, else the section at the end"""
+    eol = '\r\n' if re.search(r'^[^\n]*\r\n', text) else '\n'
+    lines = re.findall(r'[^\r\n]*(?:\r\n|\n|\r)?', text)[:-1]
+    inside, after = False, None
+    for i, line in enumerate(lines):
+        bare = line.rstrip('\r\n')
+        if bare.startswith('['):
+            inside = bare == f'[{section}]'
+            if inside and after is None:
+                after = i + 1
+        elif inside and bare.startswith(key + '='):
+            lines[i] = f'{key}={value}' + line[len(bare):]
+            return ''.join(lines)
+    if after is not None:
+        if not lines[after - 1].endswith(('\n', '\r')):
+            lines[after - 1] += eol
+        lines.insert(after, f'{key}={value}{eol}')
+        return ''.join(lines)
+    return text + (eol if text and not text.endswith('\n') else '') + f'[{section}]{eol}{key}={value}{eol}'
+
+
+class ConfigSys:
+    """a stand-in q2sysd, config.ini's one writer (docs/sysd.md#the-settings): `set SECTION KEY VALUE` applied to the
+    file as q2sysd applies it (write=False: only kept), every line kept in sets, anything else answered ok"""
+    def __init__(self, root, write=True):
+        import threading
+        self.root, self.write, self.sets = root, write, []
+        (root/'run/vamp').mkdir(parents=True, exist_ok=True)
+        (root/'run/vamp/sys.sock').unlink(missing_ok=True)
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.bind(str(root/'run/vamp/sys.sock'))
+        self.s.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            f = c.makefile('rw', newline='')
+            try:
+                for line in f:
+                    line = line.rstrip('\n')
+                    if line.startswith('set '):
+                        self.sets.append(line)
+                        if self.write:
+                            _, sec, key, *v = line.split(' ')
+                            ini = self.root/'mnt/data/config.ini'
+                            ini.write_text(ini_set(ini.read_text(newline=''), sec, key, urllib.parse.unquote(v[0] if v else '')), newline='')
+                    f.write(('Q2SYS/1 ok' if line == 'Q2SYS/1' else 'ok') + '\n')
+                    f.flush()
+            except OSError:
+                pass
+            c.close()
+
+
 @pytest.fixture
 def config():
     return CONFIG
@@ -158,6 +217,7 @@ def run(binary, shim, tmp_path, config, prepare):
     db.close()
     if prepare:
         prepare(tmp_path)
+    ConfigSys(tmp_path)  # q2sysd: q2playd's settings are saved through it
     env = dict(os.environ, LD_PRELOAD=str(shim), Q2_IOCTL_LOG=str(tmp_path/'dac.log'), Q2_DAC_LOG=str(tmp_path/'dacpower.log'))
     p = subprocess.Popen([str(binary), '--root', str(tmp_path)], stderr=subprocess.PIPE, env=env)
     player = Player(tmp_path)
@@ -374,6 +434,17 @@ def test_the_volume_starts_as_saved_reaches_the_dac_is_capped_and_is_saved(run):
     assert now(root)['volume'] == '80' and dac(root)[-1] == (80, 80), "Max Volume's cap"
     time.sleep(2.5)
     assert (root/'mnt/data/config.ini').read_text() == CONFIG.replace('VOLUME=37', 'VOLUME=80'), 'only the one line changed'
+
+
+def test_the_volume_is_saved_through_q2sysd_and_never_written_here(run):
+    """config.ini has one writer, q2sysd (Q2SYS/1 set, docs/sysd.md#the-settings): q2playd asks it, and leaves the file
+    alone, so no two services' whole-file rewrites can overlap and lose one's change"""
+    root, pl = run
+    s = ConfigSys(root, write=False)
+    fifo(root, 'volume 61')
+    time.sleep(2.5)  # VOLUME_SAVE_MS
+    assert s.sets == ['set PLAYSET VOLUME 61']
+    assert (root/'mnt/data/config.ini').read_text() == CONFIG, 'q2sysd\'s to write: the file as it was'
 
 
 @pytest.mark.parametrize('config', [CONFIG.replace('MAXVOLUME=80', 'MAXVOLUME=80\nBOOTVOLFLAG=1\nBOOTVOLUME=12')])
@@ -3312,6 +3383,7 @@ class FakeSys:
         import threading
         self.lines, self.answer = [], answer
         (root/'run/vamp').mkdir(parents=True, exist_ok=True)
+        (root/'run/vamp/sys.sock').unlink(missing_ok=True)  # the run fixture's ConfigSys's, taken over
         self.s = socket.socket(socket.AF_UNIX)
         self.s.bind(str(root/'run/vamp/sys.sock'))
         self.s.listen(4)

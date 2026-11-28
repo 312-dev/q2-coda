@@ -728,7 +728,9 @@ static void volume_load(void) {
     free(t);
 }
 
-/* KEY=v in [SECTION], the rest of the file as it was */
+/* KEY=v in [SECTION], through q2sysd, the file's one writer (Q2SYS/1 set, docs/sysd.md#the-settings), which keeps
+ * every other byte; two services writing it whole at once would lose one's change. Answered once written, so a read
+ * after it sees the value; logged when q2sysd refuses it or is not there within a second. */
 static void ini_set(const char *section, const char *key, int v);
 
 /* ---- the EQ switch (docs/playd.md#the-eq-switch): Control Center's EQ circle, as patch/peq_ui.c has it ---- */
@@ -767,25 +769,12 @@ static void eq_boot(void) {
     if (changed && !eq_save_to(path(eq_rel), &s)) logf_("%s: not saved", eq_rel);
 }
 
+static int sys_ask(const char *cmd, char *out, size_t room);
 static void ini_set(const char *section, const char *key, int v) {
-    char *t = read_all(path("/mnt/data/config.ini")), tmp[340], line[64], head[64], k[40];
-    if (!t) return;
-    snprintf(line, sizeof line, "%s=%d", key, v), snprintf(head, sizeof head, "[%s]", section), snprintf(k, sizeof k, "%s=", key);
-    char *sec = strstr(t, head), *at = 0, *end = 0;
-    for (char *l = sec ? strchr(sec, '\n') : 0; l && *++l && *l != '['; l = strchr(l, '\n'))
-        if (!strncmp(l, k, strlen(k))) { at = l, end = l + strcspn(l, "\r\n"); break; }
-    snprintf(tmp, sizeof tmp, "%s.q2playd", path("/mnt/data/config.ini"));
-    FILE *f = fopen(tmp, "w");
-    if (f) {
-        if (at) fprintf(f, "%.*s%s%s", (int)(at - t), t, line, end);
-        else if (sec) { /* no KEY line: one after the section's header */
-            char *nl = strchr(sec, '\n');
-            if (nl) fprintf(f, "%.*s%s\n%s", (int)(nl + 1 - t), t, line, nl + 1);
-            else fprintf(f, "%s\n%s\n", t, line);
-        } else fprintf(f, "%s%s%s\n%s\n", t, *t && t[strlen(t) - 1] != '\n' ? "\n" : "", head, line);
-        if (!fclose(f)) rename(tmp, path("/mnt/data/config.ini"));
-    }
-    free(t);
+    char cmd[120], r[64];
+    snprintf(cmd, sizeof cmd, "set %s %s %d", section, key, v);
+    if (sys_ask(cmd, r, sizeof r)) logf_("[%s] %s=%d not saved: q2sysd did not answer", section, key, v);
+    else if (strcmp(r, "ok")) logf_("[%s] %s=%d not saved: q2sysd said %s", section, key, v, r);
 }
 
 static struct { int on, local, limit; } air_vol; /* a speaker playing: the earphones' level and Max Volume kept */
