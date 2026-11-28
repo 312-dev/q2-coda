@@ -881,6 +881,8 @@ int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
+/* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
+void folder_push(const char *path, int media); /* the card folder path's rows; media 1 Podcasts', 2 Audiobooks' */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
@@ -897,6 +899,8 @@ extern const ui_named ui_pages[];
 extern const unsigned ui_pages_n;
 extern const char *const ui_demo_missing[]; /* demo's pages q2ui names and has not got (pages.c) */
 extern const unsigned ui_demo_missing_n;
+extern const char *const ui_demo_today[]; /* demo's pages q2ui opens on today's Vamp alone: Vamp OS has q2ui's own */
+extern const unsigned ui_demo_today_n;
 int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

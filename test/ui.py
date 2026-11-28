@@ -726,10 +726,21 @@ def vamp_missing(binary, work):
     for c in sorted((ROOT/'ui').glob('*.c')):
         named |= set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', c.read_text()))
     table = (ROOT/'ui'/'pages.c').read_text()
-    listed = set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split('ui_demo_missing[]', 1)[1].split('};', 1)[0])) \
-        if 'ui_demo_missing[]' in table else set()
-    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table", named and named <= listed,
-                  str(sorted(named - listed)))
+    of = lambda name: set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split(name + '[]', 1)[1].split('};', 1)[0])) \
+        if name + '[]' in table else set()  # noqa: E731
+    listed, today = of('ui_demo_missing'), of('ui_demo_today')
+    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table or its ui_demo_today, never both",
+                  named and named <= listed | today and not listed & today, str(sorted(named - listed - today) + sorted(listed & today)))
+    # ui_demo_today's pages: on Vamp OS the row that names one opens q2ui's own page, no toast (each one is tried here)
+    opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)})}
+    good &= check('Each page in ui_demo_today has its Vamp OS run here', today == set(opens), str(sorted(today ^ set(opens))))
+    for name, (path, lib) in sorted(opens.items()):
+        if name not in today:
+            continue
+        out = lib_walk(binary, work, path, lib)
+        good &= check(f'On Vamp OS the row naming {name} opens q2ui\'s own page: no toast, the page left Home',
+                      not out['stats'].get('toast_text') and out['stats'].get('top') != 'home' and bool(out['rows']),
+                      f"{out['stats'].get('toast_text')} {out['stats'].get('top')}")
 
     def svc(d):
         (d/'vamp').mkdir()
@@ -6542,6 +6553,144 @@ def library_media_vamp(binary, work):
     return good
 
 
+def lib_walk(binary, work, path, lib, then=(), icons=()):
+    """lib_home's walk (Vamp OS's Home, then the rows named by path opened in turn, each found by its label), then the
+    script lines then: the last page's rows and layout, Q2LIB/1's lines, Q2PLAY/1's and the stats. icons: the theme's
+    glyphs (oled_NAME_w.png) put in the icons folder, so a row's leading glyph takes its room."""
+    def start(d):
+        (d/'vamp').mkdir()
+        for name in icons:
+            png(d/f'oled_{name}_w.png', 20, 20, (255, 255, 255))
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: (v if callable(v) else list(v)) for k, v in lib.items()})
+    lines = ['api', 'rest']
+    for name in list(path) + [None]:
+        held = {}
+        tail = list(then) if name is None else []
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest'] + tail + ['rows @rows.txt', 'layout @layout.txt'],
+                                    '--page', 'home', '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        read = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
+        out = {'rows': read('rows.txt'), 'layout': [r.split('\t') for r in read('layout.txt')], 'lib': held['lib'].lines[1:],
+               'play': held['play'].lines, 'stats': json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}}
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in out['rows']]
+        if name is None or name not in titles:
+            out['missing'] = name
+            return out
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return out
+
+
+def folder_answer(tree):
+    """A stand-in Q2LIB/1's `folder PATH [from=N] [count=N]` over tree (a decoded card path to its lines, library.md's
+    folder, m3u and song lines in stock's order), as library.md says: from= and count= page them; a path not in tree
+    is err none; one off the card, or with a name that is empty or starts with '.', err argument"""
+    def answer(line):
+        words = line.split(' ')
+        path = urllib.parse.unquote(words[1]) if len(words) > 1 else ''
+        opts = dict(w.split('=', 1) for w in words[2:] if '=' in w)
+        if not (path == '/mnt/mmc' or path.startswith('/mnt/mmc/')) or any(not p or p.startswith('.') for p in path.split('/')[3:]):
+            return ['err argument']
+        if path not in tree:
+            return ['err none']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return tree[path][at:at + n] + ['ok']
+    return answer
+
+
+def folder_song(i, title, track, sec):
+    return (f'song id={i} title={urllib.parse.quote(title, safe="")} artist=Ann albumartist= album=First genre= composer= '
+            f'year=0 track={track} disc=0 time={sec} source=card')
+
+
+def folder_line(kind, path):
+    q = lambda v: urllib.parse.quote(v, safe='/')  # noqa: E731
+    return f'{kind} name={q(path.rsplit("/", 1)[1])} path={q(path)}'
+
+
+FOLDER_TREE = {  # a made-up card, in stock's Folder view order: folders, then M3U playlists, then songs
+    '/mnt/mmc': [folder_line('folder', '/mnt/mmc/Alpha Band'), folder_line('folder', '/mnt/mmc/Beta'),
+                 folder_line('folder', '/mnt/mmc/Long'), folder_line('folder', '/etc'),  # a path q2libd refuses
+                 folder_line('m3u', '/mnt/mmc/Road Trip.m3u'), folder_song(3, 'Loose', 0, 65)],
+    '/mnt/mmc/Alpha Band': [folder_song(1, 'Opening', 1, 200), folder_song(2, 'Second Song', 2, 3725)],
+    '/mnt/mmc/Beta': [],
+    '/mnt/mmc/Long': [folder_song(1000 + k, f'Track {k:03d}', k + 1, 120) for k in range(450)],
+}
+
+
+def folders_vamp(binary, work):
+    """Home's Folders on Vamp OS (ui/page_folder.c): q2ui's own Folder view over Q2LIB/1's folder at the card's root,
+    as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
+    playlists after the folder glyph with a chevron, songs by title with their track number's column and length
+    (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
+    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. A long folder is read 200 rows at a
+    time; an empty folder is No Folders, a card with no root No SD Card, a refused path a toast."""
+    good = True
+    page = vamp_page('library')
+    if page:
+        block = page.split("Folder view of the stand-in card's", 1)[1].split('```conformance', 1)[1].split('```', 1)[0]
+        asks = []  # each folder command of the transcript and the lines answering it
+        for line in block.strip().splitlines():
+            if line.startswith('> '):
+                asks.append((line[2:], []))
+            elif line.startswith('< ') and asks:
+                asks[-1][1].append(line[2:])
+        asks = [(t, out) for t, out in asks if t.startswith('folder ')]
+        doc_tree = {urllib.parse.unquote(t.split(' ')[1]): out[:-1] for t, out in asks if out[-1:] == ['ok']}
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        doc_song = next((o for _, out in asks for o in out if o.startswith('song ')), '')
+        good &= check("The folder stand-in answers library.md's Folder view transcript (folder and song lines, err none, "
+                      "err argument) and its song lines have the doc's fields in order",
+                      bool(asks) and all(folder_answer(doc_tree)(t) == out for t, out in asks)
+                      and keys(doc_song) == keys(folder_song(1, 'a', 1, 1))
+                      and all(keys(o) == ['folder', 'name', 'path'] for _, out in asks for o in out if o.startswith('folder '))
+                      and 'folder' in LIB_CAPS.split(), str(asks))
+    else:
+        print('  (no pinned Vamp OS docs here: the folder stand-in is not checked against library.md)')
+    lib = {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    root = ['Alpha Band', 'Beta', 'Long', 'etc', 'Road Trip.m3u', 'Loose']
+
+    out = lib_walk(binary, work, ['Folders'], lib, icons=['folder'])
+    lay = {r[0]: r for r in out['layout']}
+    good &= check("Home's Folders asks Q2LIB/1 for the card's root, 200 rows at most, and lists its folders, then its M3U, "
+                  "then its songs, in the service's order", titles(out) == root and out['lib'][-1:] == ['folder /mnt/mmc from=0 count=200'],
+                  f"{titles(out)} {out['lib']}")
+    good &= check("... a folder's and the M3U's names after the folder glyph (x 54), a song's in the track number's place "
+                  "(x 50) with its length", all(float(lay[str(i)][1].split()[0]) == 54.0 for i in range(5))
+                  and float(lay['5'][1].split()[0]) == 50.0 and lay['5'][-1] == '1:05', str(out['layout']))
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, icons=['folder'])
+    lay = {r[0]: r for r in out['layout']}
+    good &= check("Centre on a folder opens it (its path percent-encoded): its songs by title, each length as Now Playing's",
+                  titles(out) == ['Opening', 'Second Song'] and 'folder /mnt/mmc/Alpha%20Band from=0 count=200' in out['lib']
+                  and [lay[k][-1] for k in ('0', '1')] == ['3:20', '1:02:05'], f"{titles(out)} {out['lib'][-1:]} {out['layout']}")
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band', 'Second Song'], lib)
+    at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+    good &= check("Centre on a song plays the folder's songs from it (Q2PLAY/1 play 1 0 2 with their ids) and opens Now Playing",
+                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '1', '2'] and out['stats'].get('top') == 'now',
+                  f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest'])
+    back = titles(out)
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest', 'key return', 'rest'])
+    good &= check('Return climbs to the folder above, and from the root leaves for Home', back == root
+                  and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Folders', 'Beta'], lib)
+    good &= check('An empty folder is one greyed row, No Folders', titles(out) == ['No Folders'], titles(out))
+    out = lib_walk(binary, work, ['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer({})})
+    good &= check('With no card (err none for its root) the page says No SD Card', titles(out) == ['No SD Card'], titles(out))
+    for row, toast in (('etc', "Can't open the folder"), ('Road Trip.m3u', 'Not on VampOS yet')):
+        out = lib_walk(binary, work, ['Folders', row], lib)
+        good &= check(f'Centre on {row} toasts "{toast}" and the folder stays', titles(out) == root
+                      and out['stats'].get('toast_text') == toast, f"{titles(out)} {out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Folders', 'Long'], lib)
+    asked = [x for x in out['lib'] if x.startswith('folder /mnt/mmc/Long')]
+    good &= check('A long folder is read 200 rows at a time, each next part asked once a whole one has come: all 450 rows',
+                  asked == [f'folder /mnt/mmc/Long from={k} count=200' for k in (0, 200, 400)] and len(out['rows']) == 450
+                  and titles(out)[449] == 'Track 449', f"{asked} {len(out['rows'])}")
+    return good
+
+
 def np_loading(binary, work):
     """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
     reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
@@ -7337,6 +7486,8 @@ def main():
             good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
             good &= library_media_vamp(binary, work)
+        if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
+            good &= folders_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
