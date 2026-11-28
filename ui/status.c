@@ -119,12 +119,19 @@ static void word_of(const char *line, const char *key, char *out, size_t room) {
     if (!strncmp(line, key, k) && line[k] == '=') snprintf(out, room, "%.*s", (int)strcspn(line + k + 1, "\r\n"), line + k + 1);
 }
 static void read_told(void);
+/* The states read again when they changed since, but never while a frame is drawn: a read that finds them changed
+ * marks the screen, so a draw (a page drawn into a slide's snapshot in the pass a change came) shows them as last
+ * read, and the next frame's step (status_step) reads them and draws again. */
+static void told_fresh(void) {
+    if (S.told && !ui_painting) S.told = 0, read_told();
+}
 /* The link for Control Center's Wi-Fi circle (page_control.c), read again when a second has gone by since it
  * was, as demo polls it for its own circle (control_center.c cc_wifi_poll) */
 int status_wifi_bars(void) {
     static uint64_t read_at;
-    if (!read_at || ui_time() - read_at >= 1000000u) read_at = ui_time() | 1, read_glyphs();
-    if (S.told) S.told = 0, read_told();
+    /* as told_fresh: the glyphs' files are not read while a frame is drawn (Control Center's circle) */
+    if (!ui_painting && (!read_at || ui_time() - read_at >= 1000000u)) read_at = ui_time() | 1, read_glyphs();
+    told_fresh();
     return S.wifi && !S.net ? 4 : S.wifi;
 }
 /* demo's word on key (Control Center's switches too, page_control.c) into out; 0 when it said nothing.
@@ -132,7 +139,7 @@ int status_wifi_bars(void) {
  * start comes back to, main.c state_restore, counting its rows) has demo's word too. */
 int status_told_value(const char *key, char *out, size_t room) {
     size_t k = strlen(key);
-    if (S.told) S.told = 0, read_told();
+    told_fresh();
     *out = 0;
     for (const char *line = S.told_text; *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : "")
         if (!strncmp(line, key, k) && line[k] == '=') {
@@ -144,7 +151,7 @@ int status_told_value(const char *key, char *out, size_t room) {
 
 /* the states' text as last read, read again first when it changed (a script's `told`, main.c) */
 const char *status_told_text(void) {
-    if (S.told) S.told = 0, read_told();
+    told_fresh();
     return S.told_text;
 }
 static void read_told(void) {

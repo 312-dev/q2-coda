@@ -199,6 +199,50 @@ static void now_snapshot(void) {
     check("Now Playing snapshotted before its first step, the told file changed, draws without marking", WIFEXITED(status) &&
           !WEXITSTATUS(status), "status %x", status);
 }
+static void home_push_test(void) { ui_push(&page_home, 0); }
+/* Every page of q2ui's own, drawn into a snapshot (a page pushed over it) in the pass its states changed (demo's told
+ * file, or the services' lines, newer than the page's last step), draws without marking: a draw shows the states as
+ * last read and leaves the reading, and the marks it makes, to the next step. */
+static void pure_snapshots(void) {
+    static const struct {
+        const char *name;
+        void (*push)(void);
+    } pages[] = { { "Home", home_push_test },        { "Settings", settings_push }, { "Wi-Fi", wifi_push },
+                  { "Bluetooth", bluetooth_push },   { "Display", display_push },   { "General", general_push },
+                  { "Playback", playback_push },     { "Control Center", control_push },
+                  { "Guest Play's Now Playing", guest_np_push } };
+    char told[64];
+    snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
+    for (unsigned k = 0; k < sizeof pages / sizeof *pages; ++k) {
+        FILE *f = fopen(told, "w");
+        if (!f) return check("pages snapshotted as their states change", 0, "no %s", told);
+        fputs("wifi=0\nbton=0\ncable=1\nusb=Automatic\nbright=20\nvolmax=100\n", f), fclose(f);
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            static const ui_page over = { .name = "over", .draw = draw_none };
+            setrlimit(RLIMIT_CORE, &(struct rlimit){ 0, 0 });
+            fclose(stderr);
+            status_told = told;
+            list_motion = 1;
+            ui_clock_fake(1000000);
+            pages[k].push();
+            ui_clock_fake(1016667);
+            ui_frame(0, 0); /* opened, stepped and drawn: the states read */
+            f = fopen(told, "w");
+            if (f) fputs("wifi=1\nbton=1\ncable=0\nusb=USB Audio\nbright=80\nvolmax=60\n", f), fclose(f);
+            status_told_changed(); /* told in the same pass as the push below */
+            list_rows_changed();
+            ui_push(&over, 0); /* a slide: the page drawn into its snapshot */
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        check("a page snapshotted in the pass its states changed draws without marking", WIFEXITED(status) && !WEXITSTATUS(status),
+              "%s: status %x", pages[k].name, status);
+    }
+    unlink(told);
+}
 /* a page whose draw marks is stopped, not shown */
 static void paint_guard(void) {
     fflush(stdout);
@@ -429,6 +473,7 @@ int main(int argc, char **argv) {
     turned_exactly(argv[1]);
     flats(argv[1]);
     now_snapshot();
+    pure_snapshots();
     paint_guard();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;
