@@ -3850,6 +3850,20 @@ def strip_touch(binary, work):
     _, verbs, frames, text = strip_run(binary, work, 'unseen', TO_NAME + ['hold return', 'run 300', 'api', 'rest'])
     good &= check("A Return hold whose press the strip never saw closes its page at once, not Control Center",
                   'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text and not verbs, text.splitlines()[-1][:80])
+
+    # the edge swipe: a drag right from x 60, and one down from the edge, leave the strip open; one right from the edge
+    # shuts it as Return does (the ticks then move nothing); a second, on the shut strip, does nothing; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'swipe', TO_NAME + [
+        'swipe 60 170 180 170 200', 'run 100', 'swipe 6 140 26 230 200', 'run 100', 'swipe 6 170 120 170 200', 'run 100', 'tick 2',
+        'run 100', 'swipe 6 170 120 170 200', 'run 100', 'key return', 'api', 'rest'])
+    shut = strip_first(frames, lambda f: f['strip'] == 0)
+    after = frames[shut:] if shut is not None else []
+    swipes = (shut or 0) > 30 and all(f['strip'] for f in frames[:shut])
+    good &= check('A swipe right from the left edge shuts the open strip, the page kept, the ticks moving nothing after; a drag '
+                  'from further in, or down from the edge, does not; a second swipe on the shut strip does nothing, and Return '
+                  'leaves with nothing sent', swipes and len(after) > 30 and all(f['strip'] == 0 and f['stop'] == 1 for f in after)
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text,
+                  f'shut at {shut} of {len(frames)}, {verbs}, {text.splitlines()[-1][:60]}')
     return good
 
 

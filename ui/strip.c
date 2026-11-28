@@ -15,7 +15,9 @@
  * (the highlight stays there) and submits on the return key; Play/Pause submits from anywhere.
  * Return shuts the strip, never a submit: the strip goes, the text and its cursor stay, the wheel
  * does nothing, Centre or a tap in the text opens it again, and the next Return leaves with nothing
- * changed. Previous and Next move the cursor; Previous held erases the character before it, again
+ * changed. A finger that comes down within SWIPE_EDGE of the left edge and drags right shuts it the
+ * same way (the payload's search_strip_close); q2ui has no swipe back, so on the shut strip that
+ * swipe does nothing. Previous and Next move the cursor; Previous held erases the character before it, again
  * and again, sooner each time (ERASE_*). Submitting hands the text to the caller's done, which
  * closes the page (0) or names what is wrong, shown as a toast with the strip left open.
  *
@@ -42,10 +44,7 @@
  * Where the text shows (the payload's ss_place): given the row it was opened from, a box over that
  * row, the page under as it was above it, the text the row's whole width, or after the caller's label
  * at the right column (a cell); else a field of its own under its label (a password's "Password").
- * A password shows as dots, the character just typed for a second.
- *
- * ponytail: the payload's edge swipe shutting the strip is not here: it needs search_strip_close's
- * claim brought over. */
+ * A password shows as dots, the character just typed for a second. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -151,6 +150,10 @@ enum { DRAG_CARET, DRAG_WORD, DRAG_HANDLE }; /* what a finger in the text moves 
 #define HOLD_CARD_H 122
 #define HOLD_RING 22 /* the ring's radius to its line's middle */
 #define HOLD_LINE "Keep holding to go back"
+/* The edge swipe (patch/swipe_back.c SB_*): a finger down within SWIPE_EDGE of the left edge, claimed
+ * once it has moved SWIPE_CLAIM right and more right than up or down */
+#define SWIPE_EDGE 24
+#define SWIPE_CLAIM 10
 #define PEEK_MS 1000 /* a password's last character typed shows this long */
 /* The key pop (tools/art.py POP_*): a 30 px head with 9 px corners, its sides running an S-curve over
  * POP_NECK px down to the key, 18 by 24 with 5 px corners, the lit key's own box; the big character
@@ -198,6 +201,7 @@ typedef struct {
     /* a finger: 1 on the strip, 2 in the text (grab), 3 in the text of the shut strip (a tap opens it);
      * where it went down, cells it moved */
     int touch, down_x, down_y, swiped;
+    int from_edge; /* ... it came down within SWIPE_EDGE of the left edge on the open strip: maybe the edge swipe */
     /* ... in the text: the loupe shows, the edge it nudges toward (-1, 1; 0 none), where it is */
     int grab, loupe, nudge, grab_x;
     uint64_t grab_at, loupe_at, nudge_at; /* its press; the loupe shown; the next nudge */
@@ -480,7 +484,7 @@ static void hold_end(strip_st *s) {
 
 /* the strip shut: the text and its cursor stay where they are; Previous's hold, the pop and a finger in the text end */
 static void shut(strip_st *s) {
-    s->open = 0, s->prev_down = s->erased = 0, s->pop = 0, s->touch = 0;
+    s->open = 0, s->prev_down = s->erased = 0, s->pop = 0, s->touch = s->from_edge = 0;
     ungrab(s);
 }
 
@@ -577,21 +581,28 @@ static void grab_move(strip_st *s, int x, int tap) {
 
 /* A finger: on the strip a drag moves the highlight (CELL px a stop, as one turn), a tap types,
  * cycles the set or submits by where it went down; in the text it is grab_down's, and a tap in the
- * shut strip's text opens it with the cursor there. 1: the page closed. */
+ * shut strip's text opens it with the cursor there. From the left edge, wherever it lands, its swipe
+ * right shuts the open strip once claimed, whatever it was doing till then. 1: the page closed. */
 static int finger(strip_st *s, const input_t *e) {
     if (e->type == IN_TOUCH_DOWN) {
         s->touch = s->open && e->y >= STRIP_Y ? 1 : !in_text(s, e->x, e->y) ? 0 : s->open ? 2 : 3;
         s->down_x = e->x, s->down_y = e->y, s->swiped = 0;
+        s->from_edge = s->open && e->x < SWIPE_EDGE;
         if (s->touch == 2) grab_down(s, e->x);
         return 0;
     }
-    if (!s->touch) return 0;
     int dx = e->x - s->down_x, dy = e->y - s->down_y, tap = abs(dx) < TAP && abs(dy) < TAP;
     if (e->type == IN_TOUCH_UP && e->value) { /* Control Center's pull took the touch (ui.c pulled): over, no tap */
         ungrab(s);
-        s->touch = 0;
+        s->touch = s->from_edge = 0;
         return 0;
     }
+    if (s->from_edge && !tap) { /* the edge swipe's claim shuts the strip, the page kept; a drag first another way is the page's */
+        if (dx >= SWIPE_CLAIM && dx > abs(dy)) return shut(s), 0;
+        if (abs(dx) >= SWIPE_CLAIM || abs(dy) >= SWIPE_CLAIM) s->from_edge = 0;
+    }
+    if (e->type == IN_TOUCH_UP) s->from_edge = 0;
+    if (!s->touch) return 0;
     if (s->touch == 2) {
         if (e->type == IN_TOUCH_MOVE)
             grab_move(s, e->x, tap);
