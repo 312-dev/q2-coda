@@ -12,16 +12,14 @@
  *    keylock_gate, wheel_lock_gate), and Centre is the wake: the card goes, its press and release dropped, and the
  *    screen stays lit. Centre is the power key (116), q2sysd's: a press shorter than 3 s while the screen is lit is
  *    q2ui's and q2sysd leaves it, which the card's screen is, and any key restarts q2sysd's screen off time, as the
- *    payload's reset_poweroptions_timer does.
+ *    payload's reset_poweroptions_timer does. Taking Centre, q2ui sends Q2SYS/1 `hold drop` (when its caps name
+ *    `hold`), so a Centre held on the card powers nothing off, as the payload's keylock_gate drops its long press.
  *  - At its end q2ui asks `screen off`, as keylock.c card_end turns the screen off as stock's timeout does. The card is
  *    still drawn until Q2SYS/1 says the screen is dark (or LOCK_DARK_MS has passed), so the page is never shown lit
  *    without it, as stock's paint gate keeps the payload's page unpainted once the light is off.
  *
  * On today's Vamp (api_vamp 0) demo's own keylock.c shows the card, and nothing here runs.
- *
- * ponytail: the payload drops Centre's long press on the card with its press, so a held Centre there never reaches
- * stock's Shut Down; here q2sysd times the power key's 3 s hold itself, and a Centre held on the card powers off. A
- * Q2SYS/1 word to cancel the hold of a press q2ui has taken would match it. */
+ */
 #include <stdio.h>
 
 #include "q2ui.h"
@@ -99,6 +97,7 @@ int lock_input(input_t *in, int n, int dark) {
             if (e->type == IN_TICK || e->type == IN_TUG || e->type >= IN_TOUCH_DOWN) continue; /* the page out of reach */
             if (e->type == IN_KEY_DOWN && key == KEY_UI_CENTRE) { /* the wake: the card goes, the screen stays lit */
                 lk.eat |= bit, lk.shown = 0, ++lk.wakes;
+                if (api_sys_has("hold")) api_sys_send("hold drop"); /* the press is q2ui's: q2sysd times no 3 s off */
                 ui_mark_all();
                 changed();
                 continue;

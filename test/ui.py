@@ -5774,7 +5774,7 @@ def side_keys_dark(binary, work):
     os.mkfifo(d/'cmdq')
     (d/'vamp').mkdir()
     (d/'now').write_text(PLAY_FILE)
-    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS + ' hold'], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
                                                        'screen': ['screen off']})  # `screen on` answered ok: it stays dark
     play = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW], 'rating 0': ['rating id=2 stars=3 liked=1']})
     r = Run(binary, work, 40, '--api-dir', d/'vamp', '--api', 'auto', at=d)
@@ -5846,6 +5846,9 @@ def lock_card_dark(r, d, play, sys_svc):
 
     def said():
         return ([x for x in play.lines if x.split(' ')[0] in acts], [x for x in sys_svc.lines if x in ('screen on', 'screen off')])
+
+    def drops():
+        return sys_svc.lines.count('hold drop')
 
     def since(at):
         v, s = said()
@@ -5930,11 +5933,16 @@ def lock_card_dark(r, d, play, sys_svc):
                   verbs == [] and st.get('trace') == sel and st.get('top') == top and screen == ['screen on', 'screen off'],
                   f'{verbs} {screen} {sel} -> {st.get("trace")} {top} -> {st.get("top")}')
 
-    at = said()
+    at, dropped = said(), drops()
     r.key(KEY_NEXT)
     lock(n_shows=4)
     r.key(KEY_CENTRE)
     st = lock(n_wakes=1)
+    api_settle = time.monotonic() + 2
+    while drops() == dropped and time.monotonic() < api_settle:  # the word is sent as the press is read
+        time.sleep(0.02)
+    good &= check("Centre taken as the card's wake sends Q2SYS/1 `hold drop` once, so holding it powers nothing off",
+                  drops() == dropped + 1, str(sys_svc.lines[-4:]))
     time.sleep(LOCK_MS / 1000 + 0.5)  # past the card's end, had Centre left it
     st = r.stats()
     verbs, screen = since(at)
