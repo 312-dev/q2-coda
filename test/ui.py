@@ -31,6 +31,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -5416,11 +5417,14 @@ def notices(binary, work):
     failed = [f'block {k}: {why}' for k, b in enumerate(blocks) if (why := replay(sock, b))]
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
                   f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
-    for _ in range(80):  # the transcripts' toasts gone, one after another
-        time.sleep(0.1)
-        if not r.stats()['toast'] and not r.stats()['toasts_waiting']:
-            break
-    r.rest()
+    r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)  # the last of the transcripts' toasts leaving
+    # a loaded machine, made to happen: q2ui held stopped from the last toast's leaving for longer than rest() looks
+    # (the complete run's "page back False" on the card check below, which compared the page under the card with a
+    # picture that still had the toast's pill); so the picture is taken once q2ui says it rests (nothing due, the
+    # pill's fade done) with no toast up or waiting
+    r.proc.send_signal(signal.SIGSTOP)
+    threading.Timer(2.2, r.proc.send_signal, (signal.SIGCONT,)).start()
+    r.settle(lambda st: st['resting'] == 1 and not st['toast'] and not st['toasts_waiting'], 30)
     wakes()
     before = r.picture()
     a = Client(sock)
