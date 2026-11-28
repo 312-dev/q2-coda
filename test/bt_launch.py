@@ -24,6 +24,9 @@ Scenarios, each in a fresh chroot with a fresh /tmp and config.ini:
   crashes  BLUEALSA=1 and an own bluealsa that exits at once: started again twice, then stock's, logged and
            marked, and bluealsa-aplay and the plugins follow stock's
   restart  BLUEZ=1 and an own bluetoothd that exits once, then runs: started again, up, no fallback
+  relay    BTRELAY=1 alone (the Bluetooth relay, docs/bt-relay.md#the-relay-as-a-feature): the main bluealsa is
+           Vamp's in the A2DP source role alone, whatever -p its caller gave (Guest Play's too), with its
+           plugins; bluetoothd stays stock's, and Guest Play's sink daemon (-B sink) is Vamp's in its own role
 
 Each launcher line on stderr must be a unified log line (patch/ulog_line.h's shape, source bt).
 """
@@ -72,7 +75,7 @@ snap() {
         c=$(tr '\0' ' ' < $p/cmdline 2>/dev/null) || continue
         echo "${p#/proc/} $(awk '{ print $4 }' $p/stat 2>/dev/null) $(cat $p/comm 2>/dev/null) $c"
     done > $O/$1.ps
-    for n in org.bluez org.bluealsa; do echo "$n $(owner $n)"; done > $O/$1.own
+    for n in org.bluez org.bluealsa org.bluealsa.sink; do echo "$n $(owner $n)"; done > $O/$1.own
     ls /tmp/q2-bt > $O/$1.files 2>/dev/null
     cat /tmp/q2-bt/bluealsa.which > $O/$1.which 2>/dev/null
     readlink /tmp/q2-bt/libasound_module_pcm_bluealsa.so > $O/$1.link 2>/dev/null
@@ -95,6 +98,9 @@ SCENARIOS = {
                 '[ -e /tmp/q2-bt/bluealsa.fallback ] && [ "$(owner org.bluealsa)" ] && break; sleep 1; i=$((i+1)); done\n'
                 'sleep 2; snap up\n' + DEMO_OFF),
     'restart': ('BLUEZ=1\n', 'bluetoothd &\nwaitown org.bluez 60; sleep 3; snap up\n' + DEMO_OFF + 'snap off\n'),
+    'relay': ('BTRELAY=1\n', 'bluetoothd &\nwaitown org.bluez 60\nbluealsa -p a2dp-source --keep-alive=5 -c LDAC -c AAC &\n'
+              'waitown org.bluealsa 60\nbluealsa -B sink -p a2dp-sink -c AAC &\nwaitown org.bluealsa.sink 60; sleep 3; snap up\n'
+              + DEMO_OFF + 'snap off\n'),
 }
 # what stands in for the own daemon in a scenario: (its path, the script)
 FAKES = {
@@ -286,7 +292,29 @@ def restart(s):
     check('restart: Bluetooth off ends it and its watcher', not s.comms('off', 'bt-watch') and not s.comms('off', 'bluetoothd'))
 
 
-CHECKS = {'stock': stock, 'own': own, 'notup': notup, 'crashes': crashes, 'restart': restart}
+def relay(s):
+    a = s.owner('up', 'org.bluealsa')
+    words = a[3].split() if a else []
+    profiles = [words[i + 1] for i, w in enumerate(words[:-1]) if w == '-p']
+    check('relay: org.bluealsa is Vamp\'s bluealsa in the A2DP source role alone',
+          bool(a) and a[2] == 'bluealsa' and OWN_BLUEALSA in a[3] and profiles == ['a2dp-source'], str(a))
+    check('relay: with the compatibility service and its caller\'s other options',
+          bool(a) and all(w in words for w in ('--shanling', '--keep-alive=5', 'LDAC', 'AAC')), str(a))
+    parent = s.ps('up').get(a[1], ('', '', '')) if a else ('', '', '')
+    check('relay: its parent is a bt-watch', parent[1] == 'bt-watch', str(parent))
+    o = s.owner('up', 'org.bluez')
+    check('relay: bluetoothd stays stock\'s', bool(o) and STOCK_BLUEZ in o[3] and OWN_BLUEZ not in o[3], str(o))
+    k = s.owner('up', 'org.bluealsa.sink')
+    check('relay: Guest Play\'s sink daemon is Vamp\'s too, in its own role',
+          bool(k) and OWN_BLUEALSA in k[3] and '-p a2dp-sink' in k[3] and 'a2dp-source' not in k[3], str(k))
+    check('relay: the ALSA plugins are Vamp\'s', s.text('up.which') == 'own'
+          and s.text('up.link') == '/usr/lib/vamp-bluealsa/libasound_module_pcm_bluealsa.so', s.text('up.link'))
+    check('relay: the relay is logged', any('relay' in line for line in s.lines), str(s.lines))
+    left = [c for c in ('bluealsa', 'bt-watch') if s.comms('off', c)]
+    check('relay: Bluetooth off ends it and its watcher', not left, str(left))
+
+
+CHECKS = {'stock': stock, 'own': own, 'notup': notup, 'crashes': crashes, 'restart': restart, 'relay': relay}
 
 
 def main(argv):

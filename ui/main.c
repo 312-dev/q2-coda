@@ -277,7 +277,16 @@ static void write_stats(void) {
         }
         fputc(']', f);
     }
-    fputs("}\n", f);
+    fputs(",\n \"input_log\": [", f);
+    for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
+        const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
+        if (!r->kind) continue;
+        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhdmu"[r->kind < 9 ? r->kind : 0], r->x, r->y, r->by);
+        for (const char *c = r->page; *c; ++c) /* a page's trace is its own words and numbers: no quote can be in it */
+            fputc(*c == '"' || *c == '\\' ? '_' : *c, f);
+        fputc('"', f);
+    }
+    fputs("]}\n", f);
     if (fclose(f) || rename(tmp, opt.stats)) remove(tmp);
 }
 

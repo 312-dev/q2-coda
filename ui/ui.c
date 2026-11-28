@@ -37,6 +37,13 @@
 
 int ui_reduce_motion, ui_painting;
 struct ui_stats ui_stats;
+struct ui_input_rec ui_input_log[UI_INPUT_LOG];
+unsigned ui_input_log_at;
+static void input_logged(const input_t *e, unsigned char by) {
+    struct ui_input_rec *r = &ui_input_log[ui_input_log_at++ % UI_INPUT_LOG];
+    r->kind = (unsigned char)e->type, r->by = by, r->x = (short)e->x, r->y = (short)e->y, r->page[0] = 0;
+    if (by == 'g') ui_trace(r->page, sizeof r->page);
+}
 
 static struct {
     const ui_page *page;
@@ -340,13 +347,19 @@ int ui_frame(const input_t *in, int n) {
         if (in[i].type == IN_TICK) ++ui_stats.ticks;
         /* every press clicks as it goes down, as stock's keys do (on_wm_keydown) */
         if (in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_CENTRE || in[i].value == KEY_UI_RETURN)) ui_click(1);
-        if (notice_event(&in[i])) /* a question on the card takes every input while it asks (notice.c) */
+        if (notice_event(&in[i])) { /* a question on the card takes every input while it asks (notice.c) */
+            input_logged(&in[i], 'n');
             continue;
-        if (pulled(&in[i])) continue;
+        }
+        if (pulled(&in[i])) {
+            input_logged(&in[i], 'p');
+            continue;
+        }
         if (in[i].type == IN_KEY_HOLD && hold_fn && in[i].value == hold_key)
             hold_fn();
         else if (stack[depth - 1].page->event)
             stack[depth - 1].page->event(stack[depth - 1].st, &in[i]);
+        if (depth) input_logged(&in[i], 'g');
     }
     if (!depth || quit) return 0;
     status_step();

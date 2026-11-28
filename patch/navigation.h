@@ -1165,6 +1165,9 @@ int ringnav_btrows(void *win, void *ctx); /* nav/rows_settings.c: stock's btmenu
 /* bt_trace.c: stock's Bluetooth connection state in the unified log
  * (docs/internals.md#bluetooth-connection-trace); whether the kernel holds an ACL link to a MAC */
 void bt_trace_poll(void), bt_trace_why(const char *why, const char *mac), bt_trace_page(void);
+/* bt_relay.c: the relay's hold on the saved device (docs/bt-relay.md#the-relay-as-a-feature) */
+void bt_relay_poll(void), bt_relay_set(int on), bt_relay_toggle(void);
+void *bt_relay_row(void *view);
 void bt_trace_shown(const char *mac);
 void headset_bt_usb(void); /* headset.c: a cable in, one connect to the saved device */
 int bt_acl_up(const char *mac), bt_acl_listed(const unsigned char *req, int max, const char *mac);
