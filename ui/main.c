@@ -218,13 +218,16 @@ static void parse_file(const char *path) {
     parse(n, args);
 }
 
+/* the stats file being written as the loop comes to rest (its "resting"): every frame drawn and nothing due, so what
+ * it says is what the screen shows; a write while it moves (each second, a card's change) says 0 */
+static int resting;
 static void write_stats(void) {
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.new", opt.stats); /* whole or not at all: a reader mid-run sees the last one */
     FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[200], title[256];
+    char notices[300], title[256];
     notice_stats(notices, sizeof notices);
     size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
@@ -246,7 +249,7 @@ static void write_stats(void) {
             " \"lcd_site_reads\": %u, \"lcd_site_outside\": %u, \"lcd_site_into\": %u,\n"
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
-            " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\",\n"
+            " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
             " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\",\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
             (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
@@ -260,7 +263,7 @@ static void write_stats(void) {
             s->lcd_site_reads, s->lcd_site_outside, s->lcd_site_into,
             text_stats.glyphs, text_stats.bytes,
             text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
-            now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), api_vamp, api_play_live(),
+            now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
             now_get()->hearts, now_get()->liked, title, notices,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
     /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
@@ -342,7 +345,7 @@ void ui_demo_page(const char *name) {
     ui_quit(UI_EXIT_ASK); /* demo reads the name on this exit code (patch/q2ui_gate.c) */
 }
 static void at_rest(void) {
-    write_stats();
+    resting = 1, write_stats(), resting = 0;
     state_save();
 }
 

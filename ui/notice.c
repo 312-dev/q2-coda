@@ -730,7 +730,8 @@ void notice_draw(rect_t r) {
 
 int notice_up(void) { return card.on && !card.leaving; }
 
-/* the stats file's part: the question on the card (its id, who asked) and the toast up, JSON */
+/* the stats file's part: the question on the card (its id, who asked; "" once answered), whether the card is still
+ * drawn (its fade out included) and the toast up, JSON */
 void notice_stats(char *out, size_t room) {
     char from[100];
     size_t n = 0;
@@ -739,8 +740,8 @@ void notice_stats(char *out, size_t room) {
         n += (unsigned char)*f < 0x20 || *f == '"' || *f == '\\' ? (size_t)sprintf(from + n, "\\u%04x", (unsigned char)*f)
                                                                 : (size_t)sprintf(from + n, "%c", *f);
     from[n] = 0;
-    snprintf(out, room, "\"card\": \"%s\", \"card_from\": \"%s\", \"toast\": %d, \"toasts_waiting\": %d",
-             card.on && !card.leaving ? card.a.id : "", from, toast.on && !toast.leaving, n_toasts);
+    snprintf(out, room, "\"card\": \"%s\", \"card_from\": \"%s\", \"card_drawn\": %d, \"toast\": %d, \"toasts_waiting\": %d",
+             card.on && !card.leaving ? card.a.id : "", from, card.on, toast.on && !toast.leaving, n_toasts);
 }
 
 int notice_trace(char *out, size_t room) {

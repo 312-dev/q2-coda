@@ -216,24 +216,45 @@ class Run:
         time.sleep(1.5)
         return self.stats()
 
-    def quiet_second(self):
+    def quiet_second(self, since=None):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
-        wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
-        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
-        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
-        count apart; None when it did not sleep."""
+        wake from its wait and another as the frame waits for the panel. Near the turn (after :56, or before :04) it
+        first waits for the turn's frame as q2ui reports it, the stats' clock changing (q2ui writes them once it rests
+        after that frame), however late a busy machine makes it, and the third value is what q2ui drew for it,
+        (frames, the upright pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a
+        check of frames since `since` (the stats at the motion's end) must count apart. Called before the turn, all
+        three are measured from the call; called after it, from `since`, the screen's change unknown (None); None
+        when no turn's frame came between `since` and the quiet second."""
         at = time.time() % 60
         minute = None
-        if at > 57 or at < 1.5:
-            before, was = self.stats(), self.picture()
-            time.sleep((61.5 - at) % 60)
-            after, now = self.stats(), self.picture()
-            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
-            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
+        if at > 56 or at < 4:
+            boundary = time.time() + (60 - at if at > 56 else -at)
+            before = self.stats() if at > 56 else (since or self.stats())
+            was = self.picture() if at > 56 else None
+            while time.time() < boundary + 15 and self.stats()['clock'] == before['clock']:
+                time.sleep(0.05)
+            after = self.stats()
+            if after['clock'] != before['clock']:
+                now = self.picture()
+                changed = None if was is None else [(x, y) for x in range(W) for y in range(H)
+                                                    if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+                minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
         return self.wakes() - woke, self.stats()['frames'] - frames, minute
+
+    def settle(self, done, deadline=15.0):
+        """The stats once done(stats) holds, read as q2ui writes them, however long a busy machine makes that (up to
+        deadline seconds; then the last ones read, for the check to judge)."""
+        end = time.time() + deadline
+        while True:
+            try:
+                st = self.stats()
+            except (OSError, ValueError):  # replaced between the look and the read
+                st = None
+            if st is not None and (done(st) or time.time() > end):
+                return st
+            time.sleep(0.05)
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -2530,7 +2551,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew, _ = r.quiet_second()
+    woke, drew, _ = r.quiet_second(playing)
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2813,33 +2834,42 @@ CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSE
 
 def at_rest(r, moved):
     """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
-    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
-    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
-    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
-    woke, drew, minute = r.quiet_second()
+    the clock's when the minute turned since, which is one frame that draws the clock's box and no more
+    (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it alone
+    (when quiet_second saw the screen before the turn). Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second(moved)
     good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
                  f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
     if minute:
         x0, y0, w, h = CLOCK_BOX
-        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        outside = [(x, y) for x, y in minute[1] or [] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
         good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
-                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
-                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      minute[0] == 1 and (minute[1] is None or (minute[1] and not outside)) and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1] or [])} px changed, '
                       f'{len(outside)} outside the box {outside[:6]}')
     return good, woke
 
 
 def live_minute(binary, work):
-    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
-    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
-    failed every time ("52 then 53"), as live() did once in a while."""
+    """live()'s rest check across the minute's turn, made to happen (up to two minutes' wait; not in the default run):
+    the list stops at :56, so quiet_second waits over the turn; then it stops at :58 and the check starts at :01, the
+    turn's frame drawn before it. Before the check counted the clock's frame apart, the first failed every time ("52
+    then 53"), as live() did once in a while; before quiet_second waited on q2ui's clock rather than a fixed window, the
+    second failed every time ("0 frames", vd52's first try)."""
     r = Run(binary, work, 300)
     try:
         r.rest()
         time.sleep((56.0 - time.time() % 60) % 60)
         r.ticks(3)
         moved = r.rest()
-        return at_rest(r, moved)[0]
+        good = at_rest(r, moved)[0]
+        # the check called just after the turn, its frame already drawn (vd52's "0 frames" under a complete run's
+        # load): the list stops before the turn and the check starts at :01
+        time.sleep((58.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        time.sleep((61.0 - time.time() % 60) % 60)
+        return good & at_rest(r, moved)[0]
     finally:
         r.proc.kill()
         r.proc.wait(timeout=5)
@@ -4100,7 +4130,12 @@ def notices(binary, work):
     w.say('watch')
     first = w.line(), w.line()
     r.key(KEY_CENTRE)
-    r.rest()
+    # a loaded machine, made to happen: q2ui held stopped past the second and a half a fixed wait gave the card's fade
+    # (vd51's "page back False"); the picture is taken once q2ui says it rests with the card gone
+    r.proc.send_signal(signal.SIGSTOP)
+    time.sleep(1.6)
+    r.proc.send_signal(signal.SIGCONT)
+    r.settle(lambda st: st['resting'] == 1 and st['card_drawn'] == 0)
     nxt = w.line()
     good &= check('watch tells the page in front as it changes, by its route name', first == ('ok', 'front home') and nxt == 'front library',
                   f'{first} {nxt!r}')
