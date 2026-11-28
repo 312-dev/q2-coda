@@ -1039,9 +1039,17 @@ static int card_path(const char *p) {
     }
 }
 
+/* A file's identity for "has it changed": its inode, its time to the nanosecond and its size. A writer that renames a
+ * new file over it (ini/q2ini.h, an app's whole-file writes) changes the inode, so two writes inside one second that
+ * leave it the same size (MONO=1, then MONO=0) are two changes; -1 for no file. */
 static long long file_stamp(const char *p) {
     struct stat st;
-    return stat(p, &st) ? -1 : (long long)st.st_mtime * 1000000007LL + (long long)st.st_size;
+    if (stat(p, &st)) return -1;
+    unsigned long long h = 1469598103934665603ull; /* FNV-1a over the three */
+    unsigned long long f[3] = {(unsigned long long)st.st_ino, (unsigned long long)st.st_mtime * 1000000000ull + (unsigned long long)st.st_mtim.tv_nsec,
+                               (unsigned long long)st.st_size};
+    for (int i = 0; i < 3; ++i) h = (h ^ f[i]) * 1099511628211ull;
+    return (long long)(h >> 1);
 }
 
 /* the m3u's entries from mq.next on into q.paths, up to the first not there yet (mq.want); an entry off the card is
@@ -1486,18 +1494,9 @@ static void reshuffle(int first) {
     q.at = 0, q.shuffle = 1, ++q.seq;
 }
 
-/* Car Remote's SetMode, "mode SHUFFLE REPEAT" (shuffle 0 or 1, repeat 0 Off, 1 One, 2 All; -1 leaves either), as
- * np_bar.c np_mode_set saves Now Playing's two controls: Repeat One plays as 1 whatever shuffle says, shuffle with
- * Off or All as 2, All alone as 3, neither as 0. The queue playing follows a shuffle turned on (the song playing
- * first, the rest drawn) or off (its own order, at the song playing). 0 set; -1 refused. */
-static int set_mode(int shuffle, int repeat) {
-    if (shuffle < -1 || shuffle > 1 || repeat < -1 || repeat > 2) return -1;
-    gapless_forget();
-    int on = shuffle >= 0 ? shuffle : pm_shuffle(), rep = repeat >= 0 ? repeat : pm_repeat();
-    if (rep != 1 && pm.rep_off != (rep == 0)) pm.rep_off = rep == 0, ini_set("IPOD", "NPREPOFF", pm.rep_off);
-    if (pm.shuf_one != on) pm.shuf_one = on, ini_set("IPOD", "NPSHUFONE", pm.shuf_one);
-    int to = rep == 1 ? 1 : on ? 2 : rep == 2 ? 3 : 0;
-    if (to != pm.mode) pm.mode = to, ini_set("PLAYSET", "PLAYMODE", to);
+/* The queue playing follows a shuffle turned on (the song playing first, the rest drawn) or off (its own order, at
+ * the song playing); a source's URL and an app's list keep their own order */
+static void mode_follow(int on) {
     if (q.n && !q.paths && !src.on && on != q.shuffle) {
         pn = 0; /* another order: Playing Next's songs where they stand */
         if (on) reshuffle(q.at);
@@ -1508,7 +1507,56 @@ static int set_mode(int shuffle, int repeat) {
         }
     }
     ++q.seq;
+}
+
+/* Car Remote's SetMode, "mode SHUFFLE REPEAT" (shuffle 0 or 1, repeat 0 Off, 1 One, 2 All; -1 leaves either), as
+ * np_bar.c np_mode_set saves Now Playing's two controls: Repeat One plays as 1 whatever shuffle says, shuffle with
+ * Off or All as 2, All alone as 3, neither as 0, and the queue playing follows (mode_follow). 0 set; -1 refused. */
+static int set_mode(int shuffle, int repeat) {
+    if (shuffle < -1 || shuffle > 1 || repeat < -1 || repeat > 2) return -1;
+    gapless_forget();
+    int on = shuffle >= 0 ? shuffle : pm_shuffle(), rep = repeat >= 0 ? repeat : pm_repeat();
+    if (rep != 1 && pm.rep_off != (rep == 0)) pm.rep_off = rep == 0, ini_set("IPOD", "NPREPOFF", pm.rep_off);
+    if (pm.shuf_one != on) pm.shuf_one = on, ini_set("IPOD", "NPSHUFONE", pm.shuf_one);
+    int to = rep == 1 ? 1 : on ? 2 : rep == 2 ? 3 : 0;
+    if (to != pm.mode) pm.mode = to, ini_set("PLAYSET", "PLAYMODE", to);
+    mode_follow(on);
     return 0;
+}
+
+/* ---- the Playback settings written by others (docs/playd.md#the-playback-settings) ----
+ * Read again whenever config.ini changes (q2gate's `set`, or anyone's): Max Volume ([PLAYSET] MAXVOLUME), as
+ * inline_slider.c set_value IS_MAXVOL sets it, the cap from then on and a level above it brought down to it at once,
+ * set on the output and saved; and the play mode as stock's Play Mode page writes it (PLAYMODE alone,
+ * config_playmode), the queue playing following it as set_mode's does, with Now Playing's kept pair (NPSHUFONE,
+ * NPREPOFF) read too. q2playd's own writes read back as what it has. Default Volume (BOOTVOLFLAG, BOOTVOLUME) is a
+ * start's alone, so volume_load's read at the start is all it needs. */
+static void settings_poll(void) {
+    static long long stamp = -2;
+    long long st = file_stamp(path("/mnt/data/config.ini"));
+    if (st == stamp) return;
+    stamp = st;
+    char *t = read_all(path("/mnt/data/config.ini"));
+    if (!t) return;
+    int top = ini_get(t, "PLAYSET", "MAXVOLUME", 100), mode = ini_get(t, "PLAYSET", "PLAYMODE", 0);
+    pm.shuf_one = ini_get(t, "IPOD", "NPSHUFONE", 0) != 0, pm.rep_off = ini_get(t, "IPOD", "NPREPOFF", 0) != 0;
+    free(t);
+    if (top < 0 || top > 100) top = 100;
+    if (air_vol.on) { /* a speaker plays at its own top: the earphones' is what changes */
+        air_vol.limit = top;
+        if (air_vol.local > top) air_vol.local = top, ini_set("PLAYSET", way ? "BT_VOLUME" : "VOLUME", top);
+    } else if (top != max_volume) {
+        max_volume = top;
+        if (q.volume > top) {
+            q.volume = top, lim.pulled = 0, ++q.seq;
+            volume_apply(), volume_save(), volume_dirty_at = 0;
+            logf_("Max Volume %d: the volume brought down to it", top);
+        }
+    }
+    if (mode < 0 || mode > 3 || mode == pm.mode) return;
+    gapless_forget();
+    pm.mode = mode;
+    mode_follow(pm_shuffle());
 }
 
 /* play AT SHUFFLE over ids (n of them): the song at AT first, then on in order, or, shuffled, the rest in a random order */
@@ -2680,8 +2728,7 @@ static struct {
 } mp = {.at = -1, .sec = -1};
 
 static void memory_mode(void) {
-    struct stat st;
-    long long stamp = stat(path("/mnt/data/config.ini"), &st) ? 0 : (long long)st.st_mtime * 1000000000 + st.st_size;
+    long long stamp = file_stamp(path("/mnt/data/config.ini"));
     if (stamp == mp.stamp) return;
     mp.stamp = stamp;
     char *t = read_all(path("/mnt/data/config.ini"));
@@ -4444,6 +4491,7 @@ int main(int argc, char **argv) {
         catplay_poll();
         m3u_poll();
         words_poll();
+        settings_poll();
         find_poll();
         dac_poll(now_ms());
         car_poll(now_ms());
