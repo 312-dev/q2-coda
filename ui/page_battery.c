@@ -66,7 +66,8 @@ static void chosen(void *ctx, int i) {
     if (i == B_SLEEP || i == B_STANDBY || i == B_HISTORY) {
         if (i == B_SLEEP) ui_demo_page("systemset/sleepshutdown_page");
         else if (i == B_STANDBY) standby_push();
-        else battery_history_push();
+        else if (api_sys_has("battery-history")) battery_history_push();
+        else notice_toast(NOT_YET);
         return;
     }
     static const char *const verb[] = { [B_LIMIT] = "standbylimit", [B_CHARGE] = "chargelimit", [B_DAC] = "dacharge",
@@ -303,12 +304,9 @@ static void *bh_page_open(void *arg) {
 }
 static const ui_page page_battery_history = { .name = "batteryhistory", .open = bh_page_open, .event = bh_event,
                                               .draw = bh_draw, .trace = bh_trace };
-void battery_history_push(void) {
-    if (api_sys_has("battery-history"))
-        ui_push(&page_battery_history, 0);
-    else
-        notice_toast(NOT_YET);
-}
+/* Battery's row asks q2sysd's caps before it pushes; pages.c's list (the engine check) pushes it straight, the page
+ * then asking `battery history` and showing no rows if q2sysd does not answer */
+void battery_history_push(void) { ui_push(&page_battery_history, 0); }
 
 /* ---- In-Vehicle Mode's countdown: today's autoshutdown_dialog ("In-Vehicle Mode", "(10s)Shutdown", Cancel) ---- */
 static int car_card;
