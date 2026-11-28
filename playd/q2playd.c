@@ -3604,8 +3604,11 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
      * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat) */
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
-        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d", q.shuffle != 0 || pm_shuffle(),
-                 pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b);
+        /* source: what holds the player instead of the queue (docs/playd.md#sources-and-audio-focus): url, pcm (the PCM FIFO,
+         * q2tuner's radio), empty while the Library's own queue plays; a held key scans only then (seek.c seek_allowed) */
+        const char *kind = !src.on ? "" : !strcmp(q.file, path(pcm_rel)) ? "pcm" : "url";
+        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s", q.shuffle != 0 || pm_shuffle(),
+                 pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind);
     }
 }
 

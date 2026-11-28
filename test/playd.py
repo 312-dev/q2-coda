@@ -3862,3 +3862,31 @@ def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_nex
     f = fields(a.line())
     assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'
 
+
+# ---- what holds the player (docs/playd.md#sources-and-audio-focus, patch/seek.c seek_allowed) ----
+
+def test_now_says_which_source_holds_the_player(run):
+    """A held Next or Previous scans only the Library's own song (seek.c seek_allowed: no stream, radio or other player
+    owns the buttons); now's source says which holds the player, so the UI skips instead of sending a refused scan"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 1')
+    a.say('1')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('now')
+    assert fields(a.line())['source'] == '', 'the Library plays'
+    a.say('source http://192.168.1.20:8200/a.mp3')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == 'url'
+    a.say('scan 1')
+    assert a.line() == 'err scan 1', 'refused while it holds the player'
+    a.say('source pcm')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == 'pcm', "q2tuner's radio"
+    a.say('focus release')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == ''
