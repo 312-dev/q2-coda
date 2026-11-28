@@ -6,8 +6,8 @@
  * wakes the loop and a page's step sees now_seq() move, and at rest nothing runs. The same watch
  * tells the status row when demo's file of the states only it knows changes (ui/status.c
  * status_told), and the Wi-Fi and Bluetooth pages when demo's files of the networks and devices do (ui/page_wifi.c,
- * ui/page_bluetooth.c). When q2ui owns the player this file reads its own state instead
- * (docs/ui-rewrite.md#cutover). */
+ * ui/page_bluetooth.c). On Vamp OS, Q2PLAY/1's now line and rating are laid over the file's (ui/api.c
+ * api_now_overlay; docs/ui-rewrite.md#cutover). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,13 +71,17 @@ void now_read(void) {
     }
     if (f) fclose(f);
     now.read_us = mono_us();
+    api_now_overlay(&now); /* on Vamp OS, Q2PLAY/1's word over the file's (ui/api.c) */
     if (memcmp(&was, &now, offsetof(ui_now, read_us))) ++seq;
 }
 
 /* The cover, decoded again only when its file or the file's bytes changed; 0 with none. The file is
  * the one demo names (cover=, empty for none), as the player writes an embedded picture and a folder
- * image to two files and leaves the last song's behind; now_cover_file while demo names none. */
-const image_t *now_cover(void) {
+ * image to two files and leaves the last song's behind; now_cover_file while demo names none.
+ * now_cover_update looks and loads, reading demo's states (which marks the screen when they changed), so it
+ * belongs in a page's open and step; now_cover only hands back what it found, so a draw may call it. */
+const image_t *now_cover(void) { return cover; }
+const image_t *now_cover_update(void) {
     char named[sizeof cover_path];
     struct stat st;
     const char *file = status_told_value("cover", named, sizeof named) ? named : now_cover_file;
@@ -129,4 +133,13 @@ void now_open(void) {
     if (ok) inotify_add_watch(watch, folder(bt_devices_file, other, sizeof other), IN_MOVED_TO | IN_CLOSE_WRITE);
     if (ok) ui_watch(watch, changed);
     now_read();
+}
+
+/* The playing position, ms: between the writes of it the song goes on by the clock */
+int now_pos_ms(void) {
+    const ui_now *n = now_get();
+    int pos = n->pos_ms;
+    if (n->playing) pos += (int)((mono_us() - n->read_us) / 1000u);
+    if (n->len_s && pos > n->len_s * 1000) pos = n->len_s * 1000;
+    return pos;
 }

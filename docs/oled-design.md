@@ -140,11 +140,11 @@ its glyphs' inks. A test fails on a colour literal equal to a token anywhere els
 | Accent         | `#B8141C` | Selection bar, progress fill, switch on, slider knob ring, big status glyphs | Arterial, the default; Blue `#2160D8` when chosen (the concept's bar `#1544B2` to `#225BCB`) |
 | Accent Pressed | `#C03038` | The selection bar while Centre is held ([Press](#selection-bar))             | The Accent 12% of the way to white                         |
 | Accent Text    | `#C84C50` | Words in the accent on black (an action row, a link); on white `#B8141C`     | The Accent lifted until 4.5:1 on black                     |
-| Status Blue    | `#2160D8` | The sync download's ring and Guest Play's phone in the status row, whatever the Accent | The blue they had before Arterial (the owner's, 2026-11-27) |
+| Status Blue    | `#2160D8` | A download's tray and Guest Play's phone in the status row, whatever the Accent | The blue they had before Arterial (the owner's, 2026-11-27) |
 | On Accent      | `#FFFFFF` | Text and chevrons on the selection bar                                       |                                                            |
 | Positive       | `#34C759` | "Connected" dots, charging, OK to Disconnect, a song added                    | Green dot on Bluetooth                                     |
 | Warning        | `#FF9F0A` | A charger too weak, Charge to Update                                         |                                                            |
-| Negative       | `#FF453A` | The low battery (under 20%), a failed step                                  |                                                            |
+| Negative       | `#FF453A` (Light `#D70015`) | The low battery (under 20%), a failed step                                  |                                                            |
 | Favorite       | `#FF375F` | Now Playing's heart while the song is liked (iOS's dark systemPink; not Negative, which means a failure) | the same in Light Mode |
 | Raised         | `#1C1C1E` | Toasts, cards, the modal's panel, keys                                       |                                                            |
 | Raised 2       | `#2C2C2E` | Pills and placeholders on a raised surface, a lifted row                     |                                                            |
@@ -267,14 +267,16 @@ All lists share one grid.
     baseline (15.6 x 11 px), cut into a dot (radius 3) and two 2 px bands (5 to 7, 9 to 11) with 2 px gaps, on whole
     pixels up its centre so the gaps are wholly dark (the owner's, chosen by eye on a Q2, 2026-11-27);
     the signal lights the dot, then the bands, in Text Primary and the rest is Text Primary at 30% (iOS's rule,
-    the owner's, 2026-11-27: faint white on black, faint black in Light Mode), so the shape keeps its size; Phosphor `wifi-x` (bold) connected with no internet; nothing with Wi-Fi
+    the owner's, 2026-11-27: faint white on black, faint black in Light Mode), so the shape keeps its size; connected with no internet, the fan whole and faint with a small x at full ink where its right edge meets the baseline, the fan cut away round it (`tools/art.py` status_wifi_none; the review sheet's No net option A, taken by default 2026-11-28, the owner may revisit); nothing with Wi-Fi
     off or not connected (`mock_wifi_status.py`, `mock_status_icons.py`).
   - **Sync**, left of the glyph before it: while a card app checks its server or its metadata, Phosphor
     `arrows-clockwise` (bold) turning in Text Primary, 30 frames a second, a half turn a second (S1, the user's
     30 fps and white, 2026-11-20, `sync-heart-1120/sync-arrows-white.mp4`), its box its upright ink's 12 px so
-    the 6 px either side match the row's (turning, its corners pass up to 1 px nearer); while it downloads songs, a 14 px ring (1.6 px) in
-    `#333333` filling clockwise from 12 o'clock in Status Blue, Phosphor `arrow-down` (bold, 8 px, Text Primary) in
-    it (S2, `mock_sync_status.py`).
+    the 6 px either side match the row's (turning, its corners pass up to 1 px nearer); while it downloads songs, a 14 px box: a 12 x 2 tray on
+    its rows 11 and 12 in Text Primary at 30%, filling from the left in Status Blue to the share downloaded, and over it
+    an arrow (2 px stem, open head) falling 4 px onto it once a second, eased in and fading out over the last 30%, 30
+    frames a second (`tools/art.py` status_drop; the review sheet's Download option A, taken by default 2026-11-28,
+    the owner may revisit).
   - **Wired headphones**, left of the sync: Phosphor `headphones` (regular) in Text Primary, 12 px tall on rows 16 to
     27 as the battery's body (its ink 13.6 px wide), while the sound goes to a jack (3.5 mm or 4.4 mm) or a USB DAC
     (USB-C headphones among them) (the user's, 2026-11-25, `hpicon/mockup2.png`); nothing otherwise, with no output
@@ -282,9 +284,9 @@ All lists share one grid.
   - **Bluetooth** (P9 in `design/bt-redesign`), left of wired headphones: nothing while Bluetooth is off or nothing
     is connected, or while wired headphones take the sound (a jack plugged in over a linked headset plays there, and
     the row shows where the sound goes: one glyph, never both); Phosphor `bluetooth` (bold, 12 px tall on rows 16 to
-    27 as wired headphones, 8.4 px wide) in Text Tertiary while a device connects and in Text Primary once one is connected; a
-    headset that reports its level, `headphones` (bold) and a 15x8 battery 2 px after it, filled to the level as
-    the status battery's (red under 20%); a car, `car-profile` (bold, 18.5 px wide at 11 tall). While a guest plays
+    27 as wired headphones, 8.4 px wide) in Text Tertiary while a device connects and in Text Primary once one is connected,
+    a headset that reports its battery level too (option A, 2026-11-28: the level is on Settings > Bluetooth, and
+    the row stays short); a car, `car-profile` (bold, 18.5 px wide at 11 tall). While a guest plays
     ([Guest Play](#guest-play)), `device-mobile` (fill) in Status Blue, and while it is relayed to the Q2's
     Bluetooth device a `›` (8 px, Text Secondary) and that device's glyph.
   - **Buttons Lock**: the padlock (Phosphor `lock-simple`, fill, 13 px, Text Primary).
@@ -296,7 +298,7 @@ All lists share one grid.
     says why. On Now Playing too (`mock_subsonic_offline.py`, the user's, 2026-11-19;
     [internals](internals.md#cloud-reach)).
 - **The strip.** The glyphs left of the battery have the room from 8 px past the widest clock, at the row's left, to
-  the battery (about 170 px: every slot at once with a headset's battery takes about 145). When they need more, that strip (never the battery) scrolls as a marquee: at rest its
+  the battery (about 170 px: every slot at once takes 112, or 148 with a guest relayed to a car). When they need more, that strip (never the battery) scrolls as a marquee: at rest its
   left end shows, the first glyph after the clock, for 2.75 s; then it slides left at 35 px/s until its right end
   meets the battery's 6 px, holds there 1.5 s and goes back, as Now Playing's lines do. Each end whose glyphs are cut
   fades over 6 px, the house marquee's 12 tightened: the right at rest, both while it slides, the left at its end.
@@ -761,7 +763,12 @@ has no place for keeps a place of its own:
 - **The volume** and the scrub draw on the bar where it is. The volume (the "A: iPod speakers"
   mock-up) keeps the bar's rows, inset to x 48 to 323, white on the track, with Phosphor's
   `speaker-simple-none` and `speaker-simple-high` (fill, 16 px, Text Secondary) centered at x 32
-  and 339 on its center line, and no number; the times' row stays blank meanwhile. The scrub is
+  and 339 on its center line, and no number; the times' row stays blank meanwhile. Its fill eases
+  to each new level on Control Center's spring (no step a tick), and while it shows a finger on it
+  sets the level as Control Center's Volume slider does: dragged sideways it follows the finger, a
+  tap sets the level where it lands, and the bar stays while the finger is down; its touch target
+  is 36 px tall round the 4 px track. The wheel, a drag and a tap all stop at Max Volume (demo's
+  volmax, its `vol_cap`), as Control Center's Volume does. The scrub is
   a 14 px white knob on the fill's end. The A-B markers sit on the bar,
   centered on it (`ringnav_ab_move`, which stock's placement (`0x53baa4`) calls for its y in place
   of widget_move), at the same share of its width as the point is of the song (`ringnav_ab_x`).
@@ -979,11 +986,14 @@ as its callers move onto it.
   case, wrapped at words to the text column on as many lines as it needs (four at most), the card growing with it; a code (a pairing's "482
   913") in Inter Medium 30; then 14 px down an optional switch row (label at the text column, the switch at the right
   column) and the answers, 32 px rows of Inter Regular 20 centered, stacked; 8 px of padding.
-- **Kinds:** destructive (Cancel, then the verb in Negative red; opens on Cancel), consequential
-  (Cancel, the verb; opens on Cancel), neutral (the safe answer, the verb; opens on the verb), info (OK). The lit
-  answer's bar is the accent, 8 px in from the card's sides, or Negative red on a destructive verb. Every kind's
+- **Kinds:** destructive (Cancel, then the verb in Negative red after an 18 px trash in Negative; opens on Cancel),
+  consequential (Cancel, the verb; opens on Cancel), neutral (the safe answer, the verb; opens on the verb), info (OK).
+  The lit answer's bar is the accent, 8 px in from the card's sides; on a destructive card it is a neutral gray
+  platter (`#3A3A3C`, Light `#E5E5EA`) whichever answer is lit, Cancel too, with the words in Text Primary, the trash staying Negative, so red never fills a
+  row (the owner's danger-card ruling, 2026-11-28). The trash and verb are centred together and show the same lit or
+  not, so the verb never moves with the selection. Every kind's
   answers stand 32 px apart, with no gap before a destructive one, as Shut Down's (the user's, 2026-11-19).
-- **Red:** Negative `#FF453A`, the design's one red, not the mock's `#FF3B30` (iOS's light-mode red, darker on black).
+- **Red:** Negative `#FF453A`, the design's one red, not the mock's `#FF3B30` (iOS's light-mode red, darker on black). In Light Mode Negative is `#D70015` (iOS's high-contrast light red), 5.38:1 on the white card where `#FF453A` was 3.6:1.
 - **Input:** the wheel moves the bar; Center answers the lit row or flips the switch;
   Return answers the safe row; Play/Pause, Next and Previous do nothing while the card asks.
 - **Timeout:** a card that answers itself (Guest Play's 30 s Decline) shows the seconds left on that row in 15 px
@@ -1554,7 +1564,7 @@ one is a bare one the strip takes in its first frame (`patch/keyboard.c` `kb_hos
   `heart-slash.svg` for Favorites' empty state: Phosphor's regular heart cut as its outline `bell-slash`
   is (a 16 unit slash from (48,40) to (208,216) joined to the ring below it, the ring above it ending in
   round caps 32 units from the slash), traced to filled paths.
-- Weights by role: `fill` for the padlock and a favorite's heart, `bold` for chevrons, the status row's `wifi-x`, sync, Bluetooth and `cloud-slash`, Now
+- Weights by role: `fill` for the padlock and a favorite's heart, `bold` for chevrons, the status row's sync, Bluetooth and `cloud-slash`, Now
   Playing's and the confirmation's shuffle and repeat, About's quality badge and Now Playing's heart while off, `regular`
   for row symbols and Now Playing's More. Sizes are the design's: 13 px padlock, 11 px tall status glyphs ([Status row](#status-row)), 15 px chevron, 20 px row symbols,
   heart and More, 22 px state row, 56 px confirmation, 12 px for About's quality badge
@@ -1612,7 +1622,8 @@ and the blocks, the block and the right column, Now Playing and the sliders, the
   `#E5E5EA` fill to the level and an 18 px `#1C1C1E` sun or speaker at their start (white in Light Mode, where the
   fill is dark). Volume ends at y 248, the toggles block's foot.
 - <a id="cc-usb-row"></a>**USB row** (approved 2026-11-17 from `design/usb-row` `mock_usb_row.py`), only while a cable is
-  in: 335 x 38 from (20, 258), 10 px under the blocks, fully round as the sliders, in the block's color: Phosphor's
+  in: 319 x 38 from (28, 258), 10 px under the blocks, its ends 8 px in from theirs so that it, its ring and the landing's
+  overshoot stay inside the glass's bottom corners ([Corners](#corners); the owner's, 2026-11-28: it ran off the rounded edge), fully round as the sliders, in the block's color: Phosphor's
   `usb` (fill, 20 px, Text Primary) centered 22 px in, "USB" in Inter Medium 15 from 40 px in, the remembered choice
   (Automatic, Transfer Files, USB Audio, Charge Only, Ask Every Time, USB Debugging) in 15 px Text Secondary ending 30 px from its
   end, and a 13 px bold `caret-right` in the chevron's gray centered 18 px from it. The wheel's ring round it is the
@@ -1637,7 +1648,12 @@ and the blocks, the block and the right column, Now Playing and the sliders, the
 - **Coming and going** (the owner's, 2026-11-27: it comes down from the top, never in from the side): a finger pulled
   down from the top edge holds the sheet's foot under it as it moves (an interactive transition), and let go the sheet
   settles open, or back up when let go less than a third of the way down unless flung down (faster than 300 px/s; a
-  fling up closes it from anywhere). Return held drops it from the top; Return or a swipe up sends it back up. Each
+  fling up closes it from anywhere). Open, a finger dragged up or down anywhere on it (the owner's, 2026-11-28: "move
+  WITH finger up and down and have a trigger point to collapse") holds its foot as far above the screen's foot as the
+  finger has gone up once it has gone 10 px up or down, even after going sideways first (a thumb from the screen's
+  foot does), in the frame that takes each move, and let go the sheet goes back up past a third of the way up or
+  flung up, else it settles open again: the pull's rule from the other side. A slider dragged across is still a slider.
+  Return held drops it from the top; Return sends it back up. Each
   settle is cubic out, 260 ms over the whole screen and its share of that for less; under Reduce Motion it stands
   or goes at once, and a finger still pulls it. The page under it stays as it was.
 - **Now Playing block**: a tap anywhere on it but the transport, or Center on it, closes the page and opens Now

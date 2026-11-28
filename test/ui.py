@@ -13,7 +13,8 @@
    the wheel's own events, the frame read back from the file, no frame and no wake at rest, Return ends it.
 
 Without the build's inputs (stb_truetype, stb_image and SQLite's header in the third-party cache, the host's SQLite)
-it prints why it is skipped and passes.
+it fails with one line naming what is missing, so a run that forgot them cannot pass unseen; with --allow-skip it
+prints why it is skipped and passes instead.
 """
 import json
 import os
@@ -54,9 +55,12 @@ def folder(work, n):
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     fixture.make(n, d/'library.db')
     (d/'fonts').mkdir()
-    shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', d/'fonts/inter.ttf')
-    shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', d/'fonts/inter-medium.ttf')
-    (d/'fb').write_bytes(bytes(320 * 375 * 2 * 4))
+    # Links and a sparse panel file: the suite makes a few hundred folders on the gate's shared /tmp (tools/ci/gate.py
+    # TMP), and copies took 1.8 MB each before q2ui drew a pixel.
+    (d/'fonts/inter.ttf').symlink_to(ROOT/'assets/fonts/Inter-Regular.ttf')
+    (d/'fonts/inter-medium.ttf').symlink_to(ROOT/'assets/fonts/Inter-Medium.ttf')
+    with open(d/'fb', 'wb') as f:
+        f.truncate(320 * 375 * 2 * 4)
     (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n')  # dark, as these checks were written for (Light Mode is Auto unset)
     return d
 
@@ -111,13 +115,15 @@ class Picture:
 NOW = 'seq=3\nstate=1\npos=14000\nlen=180\nid=5\nvolume=40\nsource=library\ntitle=A Made-Up Song\nartist=Its Artist\nalbum=Its Album\n'
 
 
-def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False):
+def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None):
     """q2ui run over a script; the trace (a dict a frame), the pictures it saved by name, and the stats. now is what
     plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
     whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
-    settings, or with clicks its key clicks ("click 0|1") alone."""
+    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service)."""
     d = folder(work, n)
+    if before:
+        before(d)
     if now:
         (d/'now').write_text(now)
     fifo = None
@@ -125,6 +131,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
         os.mkfifo(d/'cmdq')
         fifo = os.open(d/'cmdq', os.O_RDWR | os.O_NONBLOCK)
     text = '\n'.join(lines).replace('@', str(d) + '/') + '\n'
+    options = [o.replace('@', str(d) + '/', 1) if isinstance(o, str) and o.startswith('@') else o for o in options]
     (d/'script').write_text(text)
     pipe = os.pipe() if ctl else None
     given = ['--ctl', str(pipe[1])] if pipe else []
@@ -164,7 +171,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
 class Run:
     """One live q2ui over a library of n songs, with its panel file, inputs and stats in a folder of its own."""
 
-    def __init__(self, binary, work, n, *options, at=None, fds=()):
+    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True):
         self.dir = at or folder(work, n)
         if not at:
             (self.dir/'input').mkdir()
@@ -172,7 +179,12 @@ class Run:
                 os.mkfifo(self.dir/'input'/f'event{k}')
             os.mkfifo(self.dir/'cmdq')
         self.queue = os.open(self.dir/'cmdq', os.O_RDWR | os.O_NONBLOCK)  # demo's end of the player's queue
-        self.proc = subprocess.Popen(base_args(binary, self.dir) + ['--input', self.dir/'input', *options], pass_fds=fds)
+        args = base_args(binary, self.dir)
+        self.stats_file = self.dir/'stats.json' if stats else pathlib.Path('/tmp/q2ui-stats.json')
+        if not stats:  # q2ui's own stats file, where it puts it with no --stats
+            k = args.index('--stats')
+            del args[k:k + 2]
+        self.proc = subprocess.Popen(args + ['--input', self.dir/'input', *options], pass_fds=fds)
         self.wheel = open(self.dir/'input/event3', 'wb', buffering=0)
         self.keys = open(self.dir/'input/event1', 'wb', buffering=0)
         self.touch = open(self.dir/'input/event2', 'wb', buffering=0)
@@ -190,7 +202,7 @@ class Run:
             time.sleep(gap)
 
     def stats(self):
-        return json.loads((self.dir/'stats.json').read_text())
+        return json.loads(self.stats_file.read_text())
 
     def wakes(self):
         """How often the program has been woken from a wait (its voluntary context switches)."""
@@ -207,13 +219,21 @@ class Run:
     def quiet_second(self):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
         wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58."""
+        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
+        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
+        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
+        count apart; None when it did not sleep."""
         at = time.time() % 60
+        minute = None
         if at > 57 or at < 1.5:
+            before, was = self.stats(), self.picture()
             time.sleep((61.5 - at) % 60)
+            after, now = self.stats(), self.picture()
+            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
-        return self.wakes() - woke, self.stats()['frames'] - frames
+        return self.wakes() - woke, self.stats()['frames'] - frames, minute
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -628,6 +648,7 @@ def pages(binary, work):
     good &= wireless(binary, work, home)
     good &= wifi_networks(binary, work, home)
     good &= bt_devices(binary, work, home)
+    good &= danger_card(binary, work, home)
     good &= clicks(binary, work)
     good &= comebacks(binary, work, home)
     good &= general(binary, work, home)
@@ -969,7 +990,7 @@ def bt_devices(binary, work, home):
     # Phones' page: Disconnect; the found one; Car's page: Forget; then the found one selected as demo's new list comes
     lines = to + ['rows @rows.txt', 'tick 1', 'rest', 'key centre', 'rest', 'rows @phones.txt', 'key centre', 'rest',
                   'tick 2', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @car.txt',
-                  'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest',
+                  'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest',
                   f'btdevices {d/"later"}', 'rest', 'rows @later.txt', 'key centre', 'rest', 'rows @again.txt']
     _, _, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', d/'told', '--bt-devices', d/'devs',
                                         queue=True, ctl=True)
@@ -983,12 +1004,71 @@ def bt_devices(binary, work, home):
     good &= check("a connected device's page offers Disconnect and Forget, a paired one's Connect",
                   rows('phones.txt') == ['Disconnect', 'Forget This Device'] and
                   rows('car.txt') == ['Connect', 'Forget This Device'], f"{rows('phones.txt')} {rows('car.txt')}")
-    good &= check('the page scans as it opens; Disconnect, a found device and Forget go down the pipe by MAC',
+    good &= check('the page scans as it opens; Disconnect, a found device and Forget (asked, then Forget Device) go down '
+                  'the pipe by MAC',
                   said[:4] == ['btscan', 'btlink AA:BB:CC:DD:EE:01', 'btlink AA:BB:CC:DD:EE:03',
                                'btforget AA:BB:CC:DD:EE:02'], repr(said))
     good &= check('a new list from demo is shown and keeps the selection on its device (moved up into My Devices)',
                   rows('later.txt')[:4] == ['Bluetooth', 'My Devices', 'Fixture Phones\tNot Connected', 'Fixture Back\\sl']
                   and rows('again.txt') == ['Disconnect', 'Forget This Device'], f"{rows('later.txt')} {rows('again.txt')}")
+    return good
+
+
+TRASH = (0x12, 0x34, 0x56)  # the card's trash glyph, made up here as one colour (tools/art.py cardtrash_d and _l)
+
+
+def danger_card(binary, work, home):
+    """Forget This Device asks first (ui/page_bluetooth.c, demo's bt_detail.c forget_ask), on the confirmation card's
+    destructive kind (ui/notice.c, docs/oled-design.md#confirmation-card, the owner's ruling 2026-11-28): it opens on
+    Cancel, so Centre at once forgets nothing; the verb has the trash before it whether lit or not and does not move;
+    unlit the verb is Negative (#FF453A, #D70015 on Light's white card); the lit answer, Cancel as it opens or the verb,
+    sits on a gray platter (#3A3A3C, Light #E5E5EA) in Text Primary, never the accent. Before/after PNGs with Q2UI_KEEP."""
+    good = True
+    car = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest',  # Settings > Bluetooth
+           'tick 2', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']  # Car's page, Forget This Device
+    for half, light, negative, platter, primary in (('dark', 0, (0xff, 0x45, 0x3a), (0x3a, 0x3a, 0x3c), (255, 255, 255)),
+                                                     ('light', 1, (0xd7, 0x00, 0x15), (0xe5, 0xe5, 0xea), (0, 0, 0))):
+        def before(d, light=light):
+            (d/'told').write_text('bton=1\n')
+            (d/'devs').write_text(DEVICES)
+            (d/'config.ini').write_text(f'[IPOD]\nLIGHT={light}\n')
+            for k in 'dl':
+                png(d/f'oled_cardtrash_{k}.png', 18, 18, TRASH)
+        lines = car + ['shot @ask.ppm', 'tick 1', 'rest', 'shot @lit.ppm', 'tick -1', 'rest', 'key centre', 'rest', 'rows @after.txt']
+        _, pics, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', '@told', '--bt-devices', '@devs',
+                                               queue=True, ctl=True, before=before)
+        ask, lit = pics['ask'], pics['lit']
+        if os.environ.get('Q2UI_KEEP'):
+            for name, pic in (('ask', ask), ('lit', lit)):
+                pathlib.Path(f"{os.environ['Q2UI_KEEP']}/danger-{half}-{name}.ppm").write_bytes(b'P6\n%d %d\n255\n' % (W, H) + pic.rgb)
+        cancel = [y for y in range(44, 302) if ask.at(55, y) == platter]
+        top = cancel[-1] + 1 if cancel else 0  # the verb's row is the 32 px under Cancel's bar
+
+        def row(pic):
+            return {pic.at(x, y) for y in range(top + 2, top + 30) for x in range(60, 316)}
+
+        def inked(colours, ink):  # a glyph's core in ink: text's edges blend into the ground, its cores do not
+            return any(sum(abs(a - b) for a, b in zip(c, ink)) <= 24 for c in colours)
+
+        def trash_x(pic):
+            xs = [x for x in range(60, 316) if sum(abs(a - b) for a, b in zip(pic.at(x, top + 16), TRASH)) <= 3]  # blend rounding
+            return (xs[0], xs[-1]) if xs else None
+        unlit, lit_row = row(ask), row(lit)
+        cancel_row = {ask.at(x, y) for y in range(top - 30, top - 2) for x in range(60, 316)}
+        good &= check(f'({half}) the card opens on Cancel, lit on the same gray platter {platter} in Text Primary, never the '
+                      'accent, the verb under it unlit', len(cancel) >= 28 and inked(cancel_row, primary) and
+                      ACCENT not in cancel_row | unlit, f'{len(cancel)} gray rows, primary {inked(cancel_row, primary)}')
+        good &= check(f'({half}) unlit, the verb is Negative {negative} after the trash', inked(unlit, negative) and trash_x(ask) is not None,
+                      f'negative {inked(unlit, negative)}, trash {trash_x(ask)}')
+        good &= check(f'({half}) lit, a gray platter {platter} and the verb in Text Primary, no accent and no Negative ink',
+                      lit.at(55, top + 16) == platter and inked(lit_row, primary) and ACCENT not in lit_row
+                      and not inked(lit_row, negative),
+                      f'platter {lit.at(55, top + 16)}, primary {inked(lit_row, primary)}, accent {ACCENT in lit_row}')
+        good &= check(f'({half}) the trash shows lit and unlit in the same place', trash_x(ask) == trash_x(lit) and trash_x(lit) is not None,
+                      f'{trash_x(ask)} {trash_x(lit)}')
+        after = (out/'after.txt').read_text().splitlines() if (out/'after.txt').exists() else []
+        good &= check(f'({half}) Cancel forgets nothing and the device page stays', not any('btforget' in x for x in said)
+                      and after == ['Connect', 'Forget This Device'], f'{said} {after}')
     return good
 
 
@@ -1365,7 +1445,7 @@ def control_center(binary, work, home):
         if ticks == 9:
             u = pics['at']
             good &= check('with a cable in, the USB row under the blocks, ringed white 2 px wide 5 px out when the wheel is on it',
-                          u.at(100, 277) == RAISED and u.at(16, 277) == (255, 255, 255), f'{u.at(100, 277)} {u.at(16, 277)}')
+                          u.at(100, 277) == RAISED and u.at(24, 277) == (255, 255, 255), f'{u.at(100, 277)} {u.at(24, 277)}')
     good &= check("AirPlay's Centre, the USB row's Centre, EQ held and Car held each open demo's page for it",
                   asks == [('systemset/netservice_page', []), ('usbpick_page', []), ('playset/equalizer_page', []), ('carremote_page', [])], str(asks))
     rows = {}
@@ -1425,6 +1505,9 @@ def control_center_touch(binary, work, home):
     good &= check('a swipe up closes the sheet, from the grab bar or over the Brightness slider, which it leaves alone',
                   shut == [('home', []), ('home', [])], str(shut))
     good &= control_center_motion(binary, work, home, told)
+    good &= control_center_lift(binary, work, home, told)
+    good &= control_center_lift_device(binary, work, home, told)
+    good &= control_center_usb(binary, work, home)
     return good
 
 
@@ -1481,12 +1564,198 @@ def control_center_motion(binary, work, home, told):
     return good
 
 
+
+def control_center_lift(binary, work, home, told):
+    """The open sheet held by a finger (the owner's, 2026-11-28: "control center drag should move WITH finger up and
+    down and have a trigger point to collapse"): a drag up or down anywhere on it moves its foot with the finger, in the
+    frame that takes the move, and the lift closes it past a third of the way up or on a fast flick up, else it springs
+    back open; a tap still acts and a slider dragged sideways is still a slider."""
+    good = True
+    opened = ['rest', 'hold return', 'rest']
+    lines = opened + ['touch 187 250', 'move 187 240', 'move 187 200', 'move 187 150', 'move 187 230', 'move 187 245', 'run 300',
+                      'lift', 'rest']
+    trace, _, stats, _, said = script(binary, work, 60, lines, *home, '--told', told, queue=True, ctl=True)
+    feet = [int(r['reveal']) for r in trace if 'reveal' in r]
+    want = [320 - 10, 320 - 50, 320 - 100, 320 - 20, 320 - 5]  # the foot 320 + (finger - 250) after each move
+    rest = feet.index(320) if 320 in feet else len(feet)  # open: the drop is over
+    lifted = feet[rest:]
+    at = next((i for i in range(len(lifted)) if lifted[i:i + len(want)] == want), None)
+    good &= check("dragged up and back down, the open sheet's foot is where the finger is in each move's own frame, up and down",
+                  at is not None, lifted[:20])
+    good &= check('let go a sixth of the way up, held still, it springs back open; the circle under the finger is not flipped',
+                  stats['top'] == 'control' and feet[-1] == 320 and said == [], f"{stats['top']} {feet[-3:]} {said}")
+    _, _, stats = script(binary, work, 60, opened + ['touch 187 250', 'move 187 200', 'move 187 130', 'run 300', 'lift', 'rest'], *home,
+                         '--told', told)
+    good &= check('let go more than a third of the way up, held still, it closes', stats['top'] == 'home', stats['top'])
+    _, _, stats = script(binary, work, 60, opened + ['touch 187 250', 'move 187 238', 'move 187 226', 'lift', 'rest'], *home,
+                         '--told', told)
+    good &= check('flicked up fast a tenth of the way, it closes', stats['top'] == 'home', stats['top'])
+    _, _, stats = script(binary, work, 60, opened + ['touch 187 250', 'move 187 100', 'run 200', 'move 187 120', 'move 187 140', 'lift', 'rest'], *home,
+                         '--told', told)
+    good &= check('dragged past the third, then flung back down short of it, it stays open', stats['top'] == 'control', stats['top'])
+    trace, _, stats = script(binary, work, 60, opened + ['touch 200 181', 'move 230 181', 'move 300 181', 'lift', 'rest'], *home,
+                             '--told', told)
+    good &= check('a slider dragged sideways moves its level and the sheet stays put',
+                  stats['top'] == 'control' and all(int(r.get('reveal', 320)) == 320 for r in trace[[int(r.get('reveal', 0)) for r in trace].index(320):]),
+                  stats['top'])
+    return good
+
+
+
+def device_strokes(path):
+    """A Q2's hyn_ts capture (16-byte input_events: a 32-bit timeval, type, code, value) as strokes, each a list of (ms
+    from its start, x, y) upright: x is the panel's ABS_Y, y 319 minus its ABS_X; a finger is ABS_PRESSURE 1 to 0."""
+    data = pathlib.Path(path).read_bytes()
+    strokes, cur, ax, ay, t0 = [], None, 0, 0, 0
+    for i in range(0, len(data) - 15, 16):
+        sec, usec, kind, code, value = struct.unpack_from('<IIHHi', data, i)
+        ms = sec * 1000 + usec // 1000
+        if kind == EV_ABS and code == ABS_X:
+            ax = value
+        elif kind == EV_ABS and code == ABS_Y:
+            ay = value
+        elif kind == EV_ABS and code == ABS_PRESSURE:
+            if value:
+                cur, t0 = [], ms
+            elif cur is not None:
+                strokes.append(cur)
+                cur = None
+        elif kind == EV_SYN and cur is not None:
+            cur.append((ms - t0, ay, 319 - ax))
+    return strokes
+
+
+def control_center_lift_device(binary, work, home, told):
+    """The owner's own drags closing the open sheet, recorded on a Q2 (test/data/ccdrag-20261127.bin; the owner's,
+    2026-11-28: "its just closing after i finish drag vs. moving with my thumb"): each starts at the screen's foot
+    and goes sideways before it goes up. Replayed at their own times, the sheet's foot is under the finger (320 px
+    below where it went down, moved as far as the finger) in the frame of every move once the finger has gone 10 px
+    up, and the lift closes it."""
+    good = True
+    for n, stroke in enumerate([s for s in device_strokes(ROOT/'test/data/ccdrag-20261127.bin') if s[0][2] > 200]):
+        lines, t = ['rest', 'hold return', 'rest'], 0
+        x0, y0 = stroke[0][1], stroke[0][2]
+        lines.append(f'touch {x0} {y0}')
+        for ms, x, y in stroke[1:]:
+            if ms > t + 1:
+                lines.append(f'run {ms - t}')
+                t = ms
+            lines.append(f'move {x} {y}')
+        lines += ['lift', 'rest']
+        trace, _, stats = script(binary, work, 60, lines, *home, '--told', told)
+        feet = [int(r['reveal']) for r in trace if 'reveal' in r]
+        rest = feet.index(320) if 320 in feet else len(feet)
+        want = [max(0, 320 + y - y0) for _, _, y in stroke[1:] if y0 - y >= 10]
+        moved = [f for f in feet[rest:] if f < 320]
+        good &= check(f"the owner's drag {n + 1} up from the foot: the sheet's foot follows the finger move by move, and it closes",
+                      want and all(w in moved for w in want) and stats['top'] == 'home', (len(want), want[:5], moved[:8]))
+    return good
+
+def control_center_usb(binary, work, home):
+    """The USB row (a cable in) inside the glass's rounded corners (oled-design.md#corners: GLASS_R, CORNER_SLACK more for
+    text and icons; the owner's, 2026-11-28: "the USB row is currently running off the rounded edge a bit"), at rest, with
+    the wheel's ring round it, and through the landing's overshoot."""
+    sys.path.insert(0, str(ROOT/'tools'))
+    import ipod
+    r, slack = ipod.CORNER_R, ipod.CORNER_SLACK
+    told = cc_told(work, CC_TOLD.replace('cable=0', 'cable=1').replace('usb=Automatic', 'usb=Ask Every Time'))
+    lines = ['rest', 'hold return', 'run 270'] + [f'run 17\nshot @f{k}.ppm' for k in range(20)] + ['rest', 'tick 9', 'run 50', 'shot @ring.ppm']
+    _, pics, _ = script(binary, work, 60, lines, *home, '--told', told)
+    out = []
+    for name, pic in pics.items():
+        for y in range(320 - r, 320):
+            for x in list(range(0, r)) + list(range(375 - r, 375)):
+                cx = r if x < r else 374 - r
+                cy = 319 - r
+                if (x - cx) ** 2 + (y - cy) ** 2 > (r - slack) ** 2 and pic.at(x, y) != (0, 0, 0):
+                    out.append((name, x, y))
+    return check("the USB row, its ring and its landing's overshoot stay inside the glass's corners, slack included", not out,
+                 out[:6] + [len(out)])
+
 # A Q2's own hyn_ts, recorded from /dev/input/event2 on the owner's Q2 (2026-11-27) while a finger pulled down from the
 # screen's top edge: (ms from the first, type, code, value). The panel says a finger only by ABS_PRESSURE 1 and 0, never
 # BTN_TOUCH, on its portrait axes: ABS_X from 320 at the upright screen's top edge, ABS_Y across it.
 HYN_PULL = [(0, 3, 0, 308), (0, 3, 1, 73), (0, 3, 24, 1), (0, 0, 0, 0), (11, 3, 0, 303), (11, 0, 0, 0), (22, 3, 0, 292),
             (22, 3, 1, 74), (22, 0, 0, 0), (34, 3, 0, 274), (34, 0, 0, 0), (45, 3, 0, 245), (45, 0, 0, 0), (56, 3, 0, 216),
             (56, 0, 0, 0), (68, 3, 0, 180), (68, 0, 0, 0), (78, 3, 24, 0), (78, 0, 0, 0)]
+
+
+def list_touch(binary, work, home):
+    """A finger on a list (ui/list.c list_touch, docs/ui-rewrite.md#the-toolkit): a tap on Home's Library row opens the
+    Library and a tap on a song plays it; a drag moves the rows with the finger and, let go fast, flings them on to rest
+    on whole rows; a slow one only settles; past the top the rows give and spring back; a still finger held on a song
+    opens its hold menu; and a pull down from the status row opens Control Center with no tap on the row under it."""
+    good = True
+    rows = lambda d, name: [r.split('\t')[0] for r in (d/name).read_text().splitlines()] if (d/name).exists() else []
+    # Home's rows from y 40, 32 px each: Library is the first when nothing plays
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'rows @home.txt', 'touch 60 56', 'lift', 'rest', 'rows @after.txt'], *home,
+                                queue=True)
+    home_rows, after = rows(d, 'home.txt'), rows(d, 'after.txt')
+    good &= check('a tap on Home\'s Library row opens the Library', home_rows[:1] == ['Library']
+                  and 'Songs' in after and after != home_rows, f'{home_rows[:3]} {after[:3]}')
+    # Songs: Shuffle pinned at y 58, the songs from y 90; a tap on the second song (y 138) plays it
+    _, _, _, (sent, ids, d) = script(binary, work, 60, ['rest', 'rows @songs.txt', 'touch 150 138', 'lift', 'rest'], queue=True)
+    songs = rows(d, 'songs.txt')
+    good &= check('a tap on a song plays it', any(' play' in f' {s}' for s in sent), str(sent))
+    # a fast drag up 150 px over 100 ms: the rows follow, then fling on and come to rest on whole rows
+    trace, _, _ = script(binary, work, 400, ['rest', 'swipe 150 260 150 110 100', 'rest'])
+    at_lift = [t['scroll'] for t in trace]
+    peak, end = max(at_lift), at_lift[-1]
+    good &= check('a fast drag up flings the rows past where the finger left them, to rest on a whole row',
+                  end > 160 and end % 32 == 0 and any(120 <= s <= 150 for s in at_lift), f'end {end} trace {at_lift[:12]}')
+    trace, _, _ = script(binary, work, 400, ['rest', 'swipe 150 260 150 110 1500', 'rest'])
+    end = trace[-1]['scroll']
+    good &= check('a slow drag of 150 px settles on the nearest whole row, no fling', end in (128.0, 160.0), str(end))
+    trace, _, _ = script(binary, work, 400, ['rest', 'touch 150 120', 'move 150 140', 'move 150 220', 'rest'])
+    given = min(t['scroll'] for t in trace)
+    trace2, _, _ = script(binary, work, 400, ['rest', 'touch 150 120', 'move 150 140', 'move 150 220', 'lift', 'rest'])
+    good &= check('dragged down past the top the rows give, less than the finger, and spring back on the lift',
+                  -80 < given < -10 and trace2[-1]['scroll'] == 0, f'{given} {trace2[-1]["scroll"]}')
+    _, _, _, (sent, _, d) = script(binary, work, 60, ['rest', 'touch 150 138', 'run 700', 'lift', 'rest', 'rows @menu.txt'], queue=True)
+    good &= check('a still finger held on a song opens its hold menu, and plays nothing', rows(d, 'menu.txt')[:2] == ['Play Next', 'Play Last']
+                  and not sent, f'{rows(d, "menu.txt")[:2]} {sent}')
+    trace, _, _, (sent, _, d) = script(binary, work, 60, ['rest', 'swipe 150 10 150 200 300', 'rest', 'rows @cc.txt'], queue=True)
+    good &= check('a pull from the status row opens Control Center, and the list under it neither scrolls nor plays',
+                  not sent and all(t['scroll'] == 0 for t in trace if 'scroll' in t), f'{sent}')
+    return good
+
+
+def list_touch_device(binary, work, home):
+    """List touch through q2ui's own reader (ui/input.c), events as a Q2's panel sends them (ABS_PRESSURE alone, the
+    panel's portrait axes: upright (x, y) is ABS_X 319 - y, ABS_Y x): a tap on Home's Library row opens the Library, and
+    a drag on Songs moves its rows. The device read of the same is ~/.cache/q2-xfer/q2touch.py tap and drag."""
+    good = True
+
+    def stroke(run, points, gap=0.016):
+        for k, (x, y) in enumerate(points):
+            run.touch.write(event(3, 0, 319 - y) + event(3, 1, x) + (event(3, 24, 1) if not k else b'') + event(0, 0, 0))
+            time.sleep(gap)
+        run.touch.write(event(3, 24, 0) + event(0, 0, 0))
+
+    run = Run(binary, work, 60, *home, '--clock', '12:00')
+    try:
+        run.rest()
+        stroke(run, [(60, 56)])
+        top = run.rest().get('top')
+        good &= check("a tap the panel's way on Home's Library row opens the Library", top == 'list', str(top))
+    finally:
+        run.proc.kill()
+        run.proc.wait(timeout=5)
+        os.close(run.queue)
+    run = Run(binary, work, 400, '--clock', '12:00')
+    try:
+        run.rest()
+        before = run.picture()
+        stroke(run, [(150, 260 - 10 * k) for k in range(16)], gap=0.03)
+        run.rest()
+        after = run.picture()
+        changed = sum(shot.pixel(before, x, y) != shot.pixel(after, x, y) for x in range(10, 300, 10) for y in range(100, 280, 4))
+        good &= check("a drag the panel's way on Songs moves its rows", changed > 300, str(changed))
+    finally:
+        run.proc.kill()
+        run.proc.wait(timeout=5)
+        os.close(run.queue)
+    return good
 
 
 def touch_device(binary, work, home):
@@ -1623,6 +1892,162 @@ def wheel_volume(binary, work):
             os.close(r.queue)
     good &= check('live, eight ticks spun fast take the volume further than the same eight turned slowly, which go 1 a tick',
                   levels[0.3] == 48 and (levels[0.02] or 0) > 60, str(levels))
+    return good
+
+
+VOL_X0, VOL_Y, VOL_W = 48, 231, W - 96  # Now Playing's volume track (ui/page_now.c BAR_X + VOL_INSET, BAR_Y + 2)
+VOL_UNIT = (VOL_W - 4) / 100  # the fill's pixels a volume step (its length BAR_H + (w - BAR_H) * level)
+
+
+def vol_fill(p):
+    """The volume bar's drawn length on Now Playing, in pixels to a tenth: each pixel of the track's middle row counted
+    by how far it is from the track's grey to white, so an eased fill's soft end reads between pixels."""
+    track = p.at(VOL_X0 + VOL_W - 1, VOL_Y)[0]
+    return sum(max(0, min(1, (p.at(x, VOL_Y)[0] - track) / max(1, 255 - track))) for x in range(VOL_X0, VOL_X0 + VOL_W))
+
+
+def recorded(binary, work, walk, now=NOW):
+    """Now Playing over walk with every shown frame saved from its 'record @rec' on: the pictures in order, the volumes
+    sent and the folder."""
+    box = []
+
+    def before(d):
+        (d/'rec').mkdir()
+        box.append(d)
+    _, _, _, (sent, _, _) = script(binary, work, 5, walk, '--page', 'now', now=now, queue=True, before=before)
+    return [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))], [int(s.split()[-1]) for s in sent if ' volume ' in f' {s} '], box[0]
+
+
+def vol_shown(p):
+    """Now Playing's volume is up: its track starts VOL_INSET in, so the song bar's first 24 px (filled from the left,
+    the song under way) are bare, and its track is drawn."""
+    return all(max(p.at(x, VOL_Y)) < 30 for x in range(26, 44)) and max(p.at(VOL_X0 + VOL_W - 10, VOL_Y)) > 30
+
+
+def vol_level_at(x):
+    """The level a finger at x sets on Now Playing's volume track (ui/page_now.c vol_at), rounded."""
+    return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
+
+
+def volume_bar_cap(binary, work):
+    """Now Playing's volume stops at the owner's Max Volume, as Control Center's does (demo's told volmax, its vol_cap:
+    Max Volume and a Bluetooth device's Volume Limit): the wheel, a drag and a tap all stop there, and the fill is never
+    drawn past it. demo (patch/coda_rc_shim.c) and q2playd cap what they are sent anyway, so before this the sound held
+    at the cap while the bar ran on past it, and a turn back down sent levels still over it."""
+    good = True
+    told = cc_told(work)
+    now = NOW.replace('volume=40', 'volume=30')
+    top = 4 + 33 * VOL_UNIT  # vol_fill reads about 3 px more, the round end's soft pixels; 34 would read 2.75 px further
+
+    def walk(lines):
+        box = []
+
+        def before(d):
+            (d/'rec').mkdir()
+            box.append(d)
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', '--told', told, now=now, queue=True,
+                                       before=before)
+        pics = [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))]
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], max([vol_fill(p) for p in pics] or [0])
+
+    sent, most = walk(['record @rec', 'tick 6', 'run 400', 'tick -1', 'run 100'])
+    good &= check('six ticks up from 30 stop at Max Volume (33), and one back down goes under it', sent == [31, 32, 33, 33, 33, 33, 32] and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px (33 is {top:.1f} and its end)')
+    sent, most = walk(['tick 1', 'run 200', 'record @rec', 'swipe 150 231 372 231 300', 'run 100'])
+    good &= check('a drag past the end of the bar stops at Max Volume, the fill with it', sent[-1:] == [33] and max(sent) == 33 and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px')
+    sent, _ = walk(['tick 1', 'run 200', 'touch 280 231', 'lift', 'run 100'])
+    good &= check('a tap past Max Volume on the bar sets Max Volume', sent == [31, 33], str(sent))
+    return good
+
+
+def cc_slider_motion(binary, work):
+    """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
+    fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
+    0.01 fell under spring_step's rest test (0.01) on the first frame and landed. Measured from the trace's fill1."""
+    told = cc_told(work)
+    lines = ['rest', 'hold return', 'rest', 'tick 1', 'run 50', 'tick 7', 'run 50', 'key centre', 'run 200'] + \
+        ['tick 1', 'run 150'] * 4
+    trace, _, _, (sent, _, _) = script(binary, work, 60, lines, '--page', 'home', '--told', told, queue=True)
+    fills = [t['fill1'] for t in trace if 'fill1' in t]
+    steps = [b - a for a, b in zip(fills, fills[1:]) if b != a]
+    return check("Control Center's Volume, grabbed, eases each wheel tick over several frames, none more than three quarters "
+                 'of the step', len(sent) >= 3 and len(steps) > 2 * len(sent) and max(steps or [99]) < 7.5,
+                 f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
+
+
+def volume_bar_touch(binary, work):
+    """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
+    control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
+    sideways it follows the finger (to 0 and 100 past either end), a tap sets the level where it lands, the bar stays
+    while the finger is down and goes VOLUME_SHOW_US after the lift. Its touch target is 36 px tall round the 4 px
+    track. Not shown, the same drag is not the volume's, and a drag up or down on it is never the volume's."""
+    good = True
+
+    def walk(lines):
+        trace, pics, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=NOW, queue=True)
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], pics
+
+    up = ['tick 1', 'run 200']  # the bar up at 41
+    sent, pics = walk(up + ['swipe 150 231 300 231 300', 'run 100', 'shot @after.ppm'])
+    good &= check('a finger dragged along the shown volume bar sets the level under it, sent as it goes, and the bar stays',
+                  sent[:1] == [41] and len(sent) > 3 and sent == sorted(sent) and sent[-1] == vol_level_at(300) and vol_shown(pics['after']),
+                  f'{sent}, wanted ...{vol_level_at(300)}, shown {vol_shown(pics["after"])}')
+    ends = {}
+    for name, x in (('right', 372), ('left', 2)):
+        sent, pics = walk(up + [f'swipe 150 231 {x} 231 200', 'run 100', 'shot @after.ppm'])
+        ends[name] = (sent[-1:], vol_shown(pics['after']))
+    good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
+                  ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
+    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+                            'shot @gone.ppm'])
+    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+                  vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
+                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+    sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
+    good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
+    sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])
+    good &= check('the touch target is taller than the drawn bar: a tap 15 px above the track sets the level', sent == [41, vol_level_at(200)], str(sent))
+    sent, _ = walk(up + ['touch 200 250', 'lift', 'run 100'])
+    good &= check('a tap 19 px below the track is not the volume', sent == [41], str(sent))
+    sent, _ = walk(['swipe 150 231 300 231 300', 'run 100'])
+    good &= check('with the bar not shown, the same drag over the song bar sends no volume', sent == [], str(sent))
+    sent, _ = walk(up + ['swipe 150 231 156 300 200', 'run 100'])
+    good &= check('a drag down from the shown bar is not the volume', sent == [41], str(sent))
+    return good
+
+
+def volume_bar_motion(binary, work):
+    """The owner's report (2026-11-28): Now Playing's volume bar was "very jumpy, not smooth like" Control Center's
+    sliders. Measured frame by frame over a paced turn it held still between ticks and jumped the whole step at each
+    (2.7 px a volume step, 8 px at three), and it came up snapped to the new level. It eases now as Control Center's
+    fills do (page_control.c LEVEL_EASE): it comes up short of the tick's level and goes on to it over the next frames,
+    each tick of a steady turn moves it over several frames, no frame takes more than three quarters of a tick's change,
+    and at rest it is the exact picture of its level (as the same level set from elsewhere and settled draws it)."""
+    good = True
+    walk = ['rest', 'record @rec', 'wheel 60 4', 'wheel lift', 'run 500', 'record off']
+    pics, sent, _ = recorded(binary, work, walk)
+    fills = [vol_fill(p) for p in pics]
+    song = fills[0]  # the song's bar before the first tick
+    shown = [f for f in fills if f > song + 20]
+    steps = [b - a for a, b in zip(shown, shown[1:])]
+    biggest = max([b - a for a, b in zip([40] + sent, sent)] or [0]) * VOL_UNIT
+    rim = fills[-1] - (4 + sent[-1] * VOL_UNIT) if sent else 0  # what vol_fill reads past the length: the round end's soft pixels
+    good &= check('the volume bar comes up short of the level the tick set and goes on to it on the next frames',
+                  len(shown) > 2 and shown[0] < shown[1] < shown[2] and shown[0] < 4 + sent[0] * VOL_UNIT + rim,
+                  f'first {[round(f, 1) for f in shown[:3]]} px, sent {sent[:1]}, that level {4 + sent[0] * VOL_UNIT + rim:.1f} px')
+    moving = sum(1 for d in steps if abs(d) > 0.05)
+    good &= check(f'a steady turn ({len(sent)} ticks) moves the volume bar over several frames a tick, each frame within '
+                  "three quarters of a tick's change", len(sent) >= 6 and moving > 2 * len(sent) and max(steps or [0]) < 0.75 * biggest,
+                  f'{moving} of {len(steps)} frames move, the largest {max(steps or [0]):.1f} px, a tick up to {biggest:.1f} px; '
+                  f'{[round(d, 1) for d in steps[:28]]}')
+    # at rest: the same pixels as the level set from elsewhere (the side buttons) and left to settle
+    loud = pathlib.Path(work)/'loud-now'
+    loud.write_text(NOW.replace('seq=3', 'seq=4').replace('volume=40', f'volume={sent[-1]}'))
+    _, pics_b, _ = script(binary, work, 5, ['rest', f'plays {loud}', 'run 1000', 'shot @still.ppm'], '--page', 'now', now=NOW)
+    row = lambda p: [p.at(x, y) for y in range(229, 233) for x in range(VOL_X0, VOL_X0 + VOL_W)]  # noqa: E731
+    good &= check('at rest after the turn the bar is the exact picture of its level', row(pics[-1]) == row(pics_b['still']),
+                  f'{fills[-1]:.1f} px against {vol_fill(pics_b["still"]):.1f} px at volume {sent[-1]}')
     return good
 
 
@@ -2011,7 +2436,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew = r.quiet_second()
+    woke, drew, _ = r.quiet_second()
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2089,6 +2514,8 @@ def told(binary, work):
         png(icons/f'oled_{name}.png', w, 14, rgb)
     for f in range(30):  # the sync arrows' frames, a colour each
         png(icons/f'oled_status_sync_{f}_d.png', 14, 14, (10 + f * 8, 50, 50))
+    for f in range(30):  # a download's arrow's frames, a colour each, 10 rows tall to leave its tray (rows 11, 12) clear
+        png(icons/f'oled_status_drop_{f}_d.png', 14, 10, (50, 10 + f * 8, 50))
 
     def row(said, wifi=False):
         d = pathlib.Path(tempfile.mkdtemp(dir=work))
@@ -2114,16 +2541,18 @@ def told(binary, work):
     good &= check('the Bluetooth rune stands by the battery with no output, the slots closing up, and dim while a device connects',
                   rune.at(274, 22) == colour('status_bt_d') and dim.at(274, 22) == colour('status_btdim_d') and
                   rune.at(258, 22) == (0, 0, 0), f'{rune.at(274, 22)} {dim.at(274, 22)} {rune.at(258, 22)}')
-    headset = row({'out': 'other', 'bt': 'headset', 'btbatt': 19})
-    good &= check("a headset that says its level: headphones, then its own battery, red under a fifth",
-                  headset.at(253, 22) == colour('status_headphones_d') and headset.at(265, 23) == (0xff, 0x45, 0x3a),
-                  f'{headset.at(253, 22)} {headset.at(265, 23)}')
+    headset = row({'out': 'other', 'bt': 'rune', 'btbatt': 19})
+    good &= check("a headset is the rune alone (option A): a level in the word draws no battery beside it",
+                  headset.at(274, 22) == colour('status_bt_d') and all(headset.at(x, 22) == (0, 0, 0) for x in range(240, 268)),
+                  f'{headset.at(274, 22)} {[x for x in range(240, 268) if headset.at(x, 22) != (0, 0, 0)]}')
     many = row({'out': 'other', 'sync': 2, 'syncpm': 500, 'lock': 1, 'offline': 1})
-    good &= check("a download's ring half filled clockwise from 12 o'clock, then the padlock, then the cloud",
-                  # the ring's 1.6 px line is mostly edge: its hue, not its whole colour
-                  many.at(278, 23)[2] > 120 > many.at(278, 23)[0] and len(set(many.at(264, 23))) == 1 and many.at(264, 23)[0] > 20 and
-                  many.at(250, 22) == colour('keylock_d') and many.at(231, 22) == colour('status_offline_d'),
-                  f'{many.at(278, 23)} {many.at(264, 23)} {many.at(250, 22)} {many.at(231, 22)}')
+    arrow = many.at(272, 20)
+    good &= check("a download (option A): its arrow over a 12 x 2 tray half filled in Status Blue from the left, the rest the "
+                  'ink at 30%; then the padlock, then the cloud',
+                  many.at(268, 27) == many.at(268, 28) == (0x21, 0x60, 0xd8) and many.at(276, 27) == many.at(276, 28) and many.at(276, 27) in ((76, 76, 76), (77, 77, 77)) and
+                  many.at(272, 29) == (0, 0, 0) and arrow[0] == arrow[2] == 50 and many.at(264, 27) == (0, 0, 0) and
+                  many.at(252, 22) == colour('keylock_d') and many.at(233, 22) == colour('status_offline_d'),
+                  f'{many.at(268, 27)} {many.at(276, 27)} {many.at(272, 29)} {arrow} {many.at(264, 27)} {many.at(252, 22)} {many.at(233, 22)}')
     crossed = row({'out': 'other', 'net': 0}, wifi=True)
     good &= check('Wi-Fi linked with no internet is the fan crossed out', crossed.at(271, 22) == colour('status_wifi_x_d'), str(crossed.at(271, 22)))
     # the arrows turn while a card app checks its server: a frame of theirs every 33 ms
@@ -2133,6 +2562,11 @@ def told(binary, work):
     _, pics, _ = script(binary, work, 5, lines, '--told', d/'told', '--icons', icons)
     frames = {pics[f's{k}'].at(306, 23) for k in range(6)}  # no battery here: the arrows end at the row's right, 313
     good &= check('the sync arrows turn, a frame of theirs every 33 ms', len(frames) >= 5, str(frames))
+    (d/'told').write_text('out=other\nsync=2\nsyncpm=500\n')
+    _, pics, _ = script(binary, work, 5, lines, '--told', d/'told', '--icons', icons)
+    frames = {pics[f's{k}'].at(306, 20) for k in range(6)}  # the arrow's box ends at the row's right too, 313
+    good &= check("a download's arrow falls, a frame of its every 33 ms", len(frames) >= 5, str(frames))
+    (d/'told').write_text('out=other\nsync=1\n')
     # and live, where only the loop's own wake-up moves them: both panel pages read, as a page is never at rest
     run = Run(binary, work, 5, '--told', d/'told', '--icons', icons, '--clock', '12:00')
     try:
@@ -2185,6 +2619,24 @@ def panel(binary, work):
         _, _, changed = run(words, *options)
         good &= check(f'with {what} nothing is written', not changed, str(sorted(changed)))
     return good
+
+
+def early_hup(binary, work):
+    """A SIGHUP that comes while q2ui is still starting (q2libd's `sv hup` after its first library write, in Vamp OS) is
+    held until the loop runs and then starts it again in place: it neither ends the program nor is lost."""
+    d = folder(work, 20)
+    proc = subprocess.Popen(base_args(binary, d) + ['--page', 'home'])
+    time.sleep(0.005)  # long before the loop: fonts, the library, the panel and input are still opening
+    proc.send_signal(signal.SIGHUP)
+    try:
+        code = proc.wait(timeout=2.5)
+    except subprocess.TimeoutExpired:
+        code = None
+    alive = code is None and (d/'stats.json').exists()
+    if code is None:
+        proc.kill()
+        proc.wait(timeout=5)
+    return check('a SIGHUP in the first milliseconds is held until q2ui runs, and does not end it', alive, f'exit {code}')
 
 
 def reload(binary, work):
@@ -2262,6 +2714,79 @@ def swap(binary, work):
     return good
 
 
+CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSET, CLOCK_Y, CLOCK_W and its 18 px line)
+
+
+def at_rest(r, moved):
+    """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
+    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
+    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
+    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second()
+    good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
+                 f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
+    if minute:
+        x0, y0, w, h = CLOCK_BOX
+        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
+                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      f'{len(outside)} outside the box {outside[:6]}')
+    return good, woke
+
+
+def live_minute(binary, work):
+    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
+    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
+    failed every time ("52 then 53"), as live() did once in a while."""
+    r = Run(binary, work, 300)
+    try:
+        r.rest()
+        time.sleep((56.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        return at_rest(r, moved)[0]
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+
+
+def fallback_readahead(binary, work):
+    """The fallback face (default.ttf) read into the page cache on a thread of its own after the first frame
+    (ui/text.c text_readahead): the first glyph a list takes from it no longer waits on the flash (the cold drag after a
+    boot, docs/ui-rewrite.md). Its faces are on a disk here, not tmpfs, where every page is in memory always, and
+    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment,
+    none of it with no read-ahead. The first frame's time is printed for the before and after."""
+    disk = pathlib.Path.home()/'.cache/q2-pytest'
+    disk.mkdir(parents=True, exist_ok=True)
+    fonts = pathlib.Path(tempfile.mkdtemp(dir=disk))
+    try:
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'default.ttf')  # a stand-in: its size is what counts
+        fd = os.open(fonts/'default.ttf', os.O_RDONLY)
+        os.fsync(fd)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+        r = Run(binary, work, 30, '--fonts', fonts)
+        try:
+            first = r.rest()
+            time.sleep(1.0)
+            r.ticks(1)  # a move so the stats are written again, at the next rest
+            s = r.rest()
+        finally:
+            r.proc.kill()
+            r.proc.wait(timeout=5)
+            os.close(r.queue)
+        print(f"     first frame {first['first_frame_ms']} ms; fallback face resident {first.get('fallback_resident')} % at the "
+              f"first rest, {s.get('fallback_resident')} % a few seconds in")
+        return check('the fallback face is read into memory after the first frame, all of it, off the UI thread',
+                     s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+    finally:
+        shutil.rmtree(fonts)
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -2274,9 +2799,8 @@ def live(binary, work):
     good &= check('three ticks are three rows', moved['ticks'] == 3 and bar_rows(r.picture()) == [4],
                   f"{moved['ticks']} ticks, platter on {bar_rows(r.picture())}")
     # asleep in poll until input or the clock's next minute, which this second is clear of
-    woke, drew = r.quiet_second()
-    good &= check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'],
-                  f"{moved['frames']} then {r.stats()['frames']}")
+    rested, woke = at_rest(r, moved)
+    good &= rested
     good &= check('a list at rest does not wake', woke == 0, f'{woke} wakes in 1 s')
     r.ticks(-2)
     back = r.rest()
@@ -2405,7 +2929,8 @@ class Client:
 
 def transcripts(text):
     """A page's conformance blocks (```conformance, or the protocol page's unnamed block under its Conformance
-    heading), each a list of (kind, text): '>' sent, '<' the next answer exactly, '<~' the next answer matching."""
+    heading), each a list of (kind, text): '>' sent, '<' the next answer exactly, '<~' the next answer matching, '<*~'
+    any number of lines matching (the Vamp API 1 pages' event lines)."""
     out, cur, under = [], None, False
     for line in text.splitlines():
         if line.startswith('## '):
@@ -2417,9 +2942,9 @@ def transcripts(text):
             cur = None
         elif cur is not None and line:
             kind, _, rest = line.partition(' ')
-            if kind == '<' and rest.startswith('~ '):
-                kind, rest = '<~', rest[2:]
-            assert kind in ('>', '<', '<~'), line
+            if kind in ('<', '<*') and rest.startswith('~ '):
+                kind, rest = kind + '~', rest[2:]
+            assert kind in ('>', '<', '<~', '<*', '<*~'), line
             cur.append((kind, rest))
     return out
 
@@ -2439,6 +2964,662 @@ def replay(path, block):
     finally:
         c.close()
 
+
+
+def vamp_page(name):
+    """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
+    got = subprocess.run(['git', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
+                         text=True)
+    return got.stdout if got.returncode == 0 else None
+
+
+class Service:
+    """A stand-in for one of Vamp OS's services on its socket (docs/platform/README.md's common shape): the hello, an
+    answer a line from answers (a command's first word, or the whole command, to its lines; 'ok' otherwise), and a
+    command's id lines taken after it when its last word is their count (play, queue). Every line kept in order."""
+
+    def __init__(self, path, proto, answers):
+        self.proto, self.answers, self.lines = proto, answers, []
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.bind(str(path))
+        self.s.listen(4)
+        import threading
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            f = c.makefile('rb')
+            for raw in f:
+                line = raw.decode().rstrip('\n')
+                self.lines.append(line)
+                if len(self.lines) == 1 or line.startswith('Q2'):
+                    c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
+                    continue
+                word = line.split(' ')[0]
+                if word in ('play', 'queue'):
+                    for _ in range(int(line.split()[-1])):
+                        self.lines.append(f.readline().decode().rstrip('\n'))
+                out = self.answers.get(line, self.answers.get(word, ['ok']))
+                if out and isinstance(out[0], list):  # answers in turn, the last kept
+                    out = out.pop(0) if len(out) > 1 else out[0]
+                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+
+    def close(self):
+        self.s.close()
+
+
+PLAY_CAPS = 'caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click'
+PLAY_NOW = 'now title=Alpha%20One%25 artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2'
+# the same song in the now file q2playd and demo write (ui/now.c), under another title: Q2PLAY/1's word is taken over it
+PLAY_FILE = 'title=File Title\nartist=Ann\nalbum=First\nstate=1\npos=12000\nlen=200\nvolume=40\nid=2\nshuffle=0\nrepeat=0\nhearts=3\nliked=1\n'
+
+
+def api_play(binary, work):
+    """Q2PLAY/1 spoken to directly (ui/api.c) when Vamp OS's services are there: the hello and caps, what plays read
+    from its now lines (percent-decoded) and its rating, the verbs a list's song, Now Playing's wheel and heart send
+    on the socket as the same verbs demo's queue took, a word caps does not name (mode) still down the FIFO, a long
+    list windowed to Q2PLAY/1's 1000, and with --api demo, or no services, nothing on the socket."""
+    good = True
+    page = vamp_page('playback')
+    if page:  # the stand-in speaks as the protocol page says
+        blocks = transcripts(page)
+        sent = {text.split(' ')[0] for b in blocks for kind, text in b if kind == '>'}
+        caps = [text for b in blocks for kind, text in b if kind == '<' and text.startswith('caps ')]
+        nows = [text for b in blocks for kind, text in b if kind == '<~' and text.startswith('now ')]
+        play_caps = caps[0] if caps else PLAY_CAPS  # the page's own: the service gains words (queue, mode)
+        keys = [[part.split('=')[0] for part in r.split(' ')[1:]] for r in nows]
+        play_now = PLAY_NOW + ''.join(f' {k}=0' for k in (keys[0] if keys else [])[8:])  # shuffle=, repeat= where it has them
+        good &= check("The stand-in's now line has playback.md's now fields, in their order",
+                      keys and all(k == [part.split('=')[0] for part in play_now.split(' ')[1:]] for k in keys), keys)
+    else:
+        print('  (no feat/vamp-os-base here: the stand-in is not checked against playback.md)')
+        sent, play_caps, play_now = None, PLAY_CAPS, PLAY_NOW
+    answers = {'caps': [play_caps], 'now': [play_now], 'rating 0': ['rating id=2 stars=3 liked=1']}
+    lines = ['api', 'rest', 'tick 2', 'rest', 'key centre', 'api', 'rest', 'run 600',
+             'tick 1', 'api', 'run 600',  # the wheel's volume
+             'key centre', 'run 600', 'key centre', 'run 600',  # a scrub begun and ended: shuffle's stop
+             'key centre', 'run 600',  # shuffle flipped (mode: the FIFO's)
+             'tick 1', 'tick 1', 'run 100', 'key centre', 'api', 'run 600']  # the heart
+    runs = {}
+    for name, opts, vamp in (('vamp', ('--api', 'auto'), True), ('demo', ('--api', 'demo'), True), ('none', ('--api', 'auto'), False)):
+        held = {}
+
+        def start(d, vamp=vamp, held=held):
+            (d/'vamp').mkdir()
+            if vamp:
+                held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', answers)
+            else:
+                os.rmdir(d/'vamp')
+        _, _, stats, (fifo, ids, d) = script(binary, work, 60, lines, '--api-dir', '@vamp', *opts, queue=True, now=PLAY_FILE,
+                                              before=lambda d, s=start: s(d))
+        svc = held.get('svc')
+        runs[name] = (stats, [f.split(' ', 1)[1] for f in fifo], ids, svc.lines if svc else [])
+        if svc:
+            svc.close()
+    return good & api_checks(runs, sent, ' mode ' in play_caps + ' ') & api_window(binary, work, play_caps)
+
+
+def save_png(picture, path):
+    """A script's picture as a PNG (no Pillow here)."""
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\0' + picture.rgb[y * W * 3:(y + 1) * W * 3] for y in range(H))
+    pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) +
+                                   chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+GB18030 = b'\xc4\xe3\xba\xc3'  # two Han characters in GB18030: ill-formed as UTF-8, as q2libd sends a file it could not convert
+LYRICS = {
+    'word': ['lyrics id=2 kind=word source=file lines=3', 'line at=500 text=Hello%20world words=500:0,1500:6',
+             'line at=2000 text=' + GB18030.decode('utf-8', 'surrogateescape') + ' words=', 'line at=4000 text=Again words=', 'ok'],
+    'line': ['lyrics id=2 kind=line source=file lines=3', 'line at=0 text=First%20line words=',
+             'line at=1000 text=Second%20line%2C%20long%20enough%20to%20wrap%20onto%20another%20row words=',
+             'line at=3000 text=Third%20line words=', 'ok'],
+    'plain': ['lyrics id=2 kind=plain source=tag lines=2', 'line at=-1 text=Line%20one words=', 'line at=-1 text=Line%20two words=', 'ok'],
+    'none': ['err none'],
+}
+
+
+def lyrics_page(binary, work):
+    """The lyrics page (ui/page_lyrics.c) over Q2LIB/1's `lyrics ID` (ui/lyrics.c), the song paused one second in: the
+    playing line is the last started, a word-timed one lit part way between its word marks, line-timed whole; untimed
+    lyrics have no playing line; a song with none says so; text that is not UTF-8 is drawn as one U+FFFD each ill-formed
+    sequence. A swipe to the left on Now Playing opens it. Q2UI_PAGES=DIR saves the pictures there as lyrics-KIND.png."""
+    good = True
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    want_fffd = GB18030.decode('utf-8', 'replace').count('\ufffd')
+    rows = {}
+    for kind, answer in LYRICS.items():
+        held = {}
+
+        def start(d, held=held, answer=answer):
+            (d/'vamp').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': answer})
+        trace, pictures, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest', 'shot @lyrics.ppm'], '--api-dir', '@vamp',
+                                       '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+        rows[kind] = trace[-1] if trace else {}
+        asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+        good &= check(f'the lyrics page asks Q2LIB/1 for the playing song\'s lyrics once ({kind})', asked == ['lyrics 2'], asked)
+        for svc in held.values():
+            svc.close()
+        if os.environ.get('Q2UI_PAGES') and 'lyrics' in pictures:
+            save_png(pictures['lyrics'], pathlib.Path(os.environ['Q2UI_PAGES'])/f'lyrics-{kind}.png')
+    w, ln, pl, no = (rows[k] for k in ('word', 'line', 'plain', 'none'))
+    good &= check('word-timed lyrics: three lines, the first playing one second in, lit part way between its word marks',
+                  w.get('kind') == 4 and w.get('lines') == 3 and w.get('sel') == 0 and 0 < w.get('lit', 0), str(w))
+    good &= check(f'a line that is not UTF-8 is drawn with one U+FFFD each ill-formed sequence ({want_fffd})',
+                  w.get('fffd') == want_fffd, str(w.get('fffd')))
+    good &= check('line-timed lyrics: the second line playing one second in, lit whole',
+                  ln.get('kind') == 3 and ln.get('sel') == 1 and ln.get('lit', 0) > 100, str(ln))
+    good &= check('untimed lyrics have no playing line and stand from the top', pl.get('kind') == 2 and pl.get('sel') == -1
+                  and pl.get('scroll') == 0 and pl.get('lines') == 2, str(pl))
+    good &= check("a song with no lyrics: none held, the page says so", no.get('kind') == 0 and no.get('lines') == 0, str(no))
+    held = {}
+
+    def start(d, held=held):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': LYRICS['line']})
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'swipe 300 160 100 160 200', 'rest', 'run 300', 'api', 'run 300', 'rest'],
+                            '--api-dir', '@vamp', '--api', 'auto', '--page', 'now', queue=True, before=start)
+    for svc in held.values():
+        svc.close()
+    good &= check('a swipe to the left on Now Playing opens the lyrics', bool(trace) and trace[-1].get('lines') == 3, str(trace[-1:]))
+    return good
+
+
+def api_checks(runs, sent, mode):
+    good = True
+    stats, fifo, ids, sock = runs['vamp']
+    demo_stats, demo_fifo, demo_ids, demo_sock = runs['demo']
+    good &= check("With Vamp OS there, q2ui opens with the hello, caps and now, the song's rating, then watch",
+                  sock[:5] == ['Q2PLAY/1', 'caps', 'now', 'rating 0', 'watch'], sock[:6])
+    good &= check("What plays is Q2PLAY/1's now line, percent-decoded, with its rating's stars and like",
+                  stats.get('api_vamp') == 1 and stats.get('api_play') == 1 and stats.get('title') == 'Alpha One%'
+                  and stats.get('hearts') == 3 and stats.get('liked') == 1, {k: stats.get(k) for k in ('api_play', 'title', 'hearts', 'liked')})
+    plays = [i for i, line in enumerate(sock) if line.startswith('play ')]
+    demo_play = [f for f in demo_fifo if f.startswith('play ')]
+    good &= check("A song chosen is Q2PLAY/1's play with the ids demo's list file got, and nothing down the FIFO",
+                  len(plays) == 1 and demo_play and sock[plays[0]] == demo_play[0]
+                  and sock[plays[0] + 1:plays[0] + 1 + len(demo_ids)] == demo_ids and not [f for f in fifo if f.startswith('play')],
+                  (sock[plays[0]] if plays else None, demo_play, fifo))
+    vols, demo_vols = [x for x in sock if x.startswith('volume ')], [f for f in demo_fifo if f.startswith('volume ')]
+    good &= check("The wheel's volume on Now Playing is Q2PLAY/1's volume, as demo's queue had it",
+                  vols and vols == demo_vols, (vols, demo_vols))
+    on_fifo, on_sock = [f for f in fifo if f.startswith('mode ')], [x for x in sock if x.startswith('mode')]
+    if mode:
+        good &= check("Shuffle's flip is Q2PLAY/1's mode, its caps naming it", on_sock == ['mode 1 -1'] and not on_fifo, (on_sock, fifo))
+    else:
+        good &= check("Shuffle's flip, a word Q2PLAY/1's caps lack, still goes down q2playd's FIFO", on_fifo == ['mode 1 -1'] and not on_sock,
+                      fifo)
+    likes = [x for x in sock if x.startswith('like ')]
+    good &= check("The heart's flip of a liked song is Q2PLAY/1's like 0 for it, then its rating asked again",
+                  likes == ['like 0 2'] and sock[sock.index('like 0 2') + 1] == 'rating 0'
+                  and [f for f in demo_fifo if f.startswith('like ')] == ['like 2'], (likes, demo_fifo))
+    if sent is not None:
+        words = {x.split(' ')[0] for x in sock if not x.lstrip('-').isdigit()}
+        good &= check("Every command q2ui sent is one playback.md's transcripts send", words <= sent, words - sent)
+    good &= check('With --api demo, or no /run/vamp, nothing is said on the socket and the FIFO has the verbs',
+                  demo_sock == [] and runs['none'][3] == [] and demo_stats.get('api_vamp') == 0
+                  and runs['none'][0].get('api_vamp') == 0 and runs['none'][1] == demo_fifo, (demo_sock, runs['none'][1], demo_fifo))
+    return good
+
+
+def api_window(binary, work, caps):
+    """A list of 1500 songs: Q2PLAY/1's play of every one from the song chosen, as demo's queue takes them."""
+    held = {}
+    lines = ['api', 'rest', 'tick 1300', 'rest', 'key centre', 'api', 'rest']
+    out = {}
+    for name in ('vamp', 'demo'):
+        def start(d, name=name):
+            (d/'vamp').mkdir()
+            held[name] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_NOW]})
+        _, _, _, (fifo, ids, _) = script(binary, work, 1500, lines, '--api-dir', '@vamp', '--api', 'auto' if name == 'vamp' else 'demo',
+                                         queue=True, before=start)
+        out[name] = (fifo, ids, held[name].lines)
+        held[name].close()
+    demo_play = [f.split(' ', 1)[1] for f in out['demo'][0] if ' play ' in f]
+    sock = out['vamp'][2]
+    i = next((k for k, x in enumerate(sock) if x.startswith('play ')), None)
+    return check("A list of 1500 is Q2PLAY/1's play of all 1500 from the song chosen, as demo's queue had it",
+                 demo_play and i is not None and sock[i] == demo_play[0] and demo_play[0].endswith(' 1500')
+                 and sock[i + 1:i + 1501] == out['demo'][1], (demo_play, sock[i] if i is not None else None))
+
+
+SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/platform/system.md's stand-in
+BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 '
+           'output=bluetooth')  # docs/platform/bt.md's stand-in
+BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
+NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
+BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec watch'
+NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+
+
+def told_text(out, bt, btbatt, wifi, bton, cable, vol):
+    """/tmp/q2ui.status as q2gate writes it (docs/gate.md, The files) for a config.ini with none of its keys"""
+    return (f'out={out}\nbt={bt}\nbtbatt={btbatt}\nrelay=none\nlock=0\nsync=0\nsyncpm=0\noffline=0\nnet=1\nclock24=1\n'
+            f'wifi={wifi}\nbton={bton}\nbtbusy=0\nairplay=0\ncar=0\nsmart=0\neq=0\nusb=Automatic\ncable={cable}\nbright=50\n'
+            f'vol={vol}\nvolmax=100\n')
+
+
+def api_status(binary, work):
+    """The status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 (ui/api.c api_told) on Vamp OS: q2gate's file, byte for
+    byte, for a headset playing with a jack plugged, Bluetooth off, on and idle, connecting, a car, and a headset linked
+    while the wire takes the sound; a plug told by Q2SYS/1's watch asked again;
+    and the status row drawn from them as from demo's file of the same text."""
+    good = True
+    pages = {name: vamp_page(name) for name in ('system', 'bt', 'network')}
+    if all(pages.values()):
+        lines = {name: [text for b in transcripts(page) for kind, text in b if kind == '<'] for name, page in pages.items()}
+        good &= check("The stand-ins' battery and headset lines are system.md's and bt.md's",
+                      SYS_BATTERY in lines['system'] and BT_BUDS in lines['bt'], '')
+        good &= check("The stand-ins answer caps as system.md, bt.md and network.md do",
+                      SYS_CAPS in lines['system'] and BT_CAPS in lines['bt'] and NET_CAPS in lines['network'], '')
+        good &= check("The stand-in network's status has network.md's fields",
+                      all(re.fullmatch(r, NET_HOME) for b in transcripts(pages['network']) for k, r in b
+                          if k == '<~' and r.startswith('status ')), '')
+    # the Bluetooth word by demo's rule (patch/status_row.c bt_slot) and q2gate's: none while off, on and idle, or the
+    # sound goes to the wire; connecting; a car; any other connected device the rune; btbatt always -1
+    idle = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac'
+    out = ['jack po=0 bal=0']  # the jack's first answer, and its second (after the watch) when none is plugged
+    cases = (('buds', BT_BUDS, told_text('other', 'rune', -1, 1, 1, 0, 40), ['jack po=1 bal=0']),
+             ('off', BT_OFF, told_text('wire', 'none', -1, 1, 0, 0, 40), ['jack po=1 bal=0']),
+             ('idle', idle, told_text('other', 'none', -1, 1, 1, 0, 40), out),
+             ('connecting', idle.replace('state=on', 'state=connecting'), told_text('other', 'connecting', -1, 1, 1, 0, 40), out),
+             ('car', BT_BUDS.replace('kind=headphones', 'kind=car'), told_text('other', 'car', -1, 1, 1, 0, 40), out),
+             ('wire', BT_BUDS.replace('output=bluetooth', 'output=dac'), told_text('wire', 'none', -1, 1, 1, 0, 40), ['jack po=1 bal=0']))
+    for name, bt_line, want, after in cases:
+        held = {}
+
+        def start(d, bt_line=bt_line, after=after):
+            (d/'vamp').mkdir()
+            held['sys'] = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': [out, after],
+                                                                 'watch': ['ok', 'jack po 1']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [bt_line]})
+            held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': [NET_HOME]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+        _, pics, _ = script(binary, work, 20, ['api', 'api', 'rest', 'told @told', 'shot @row.ppm'], '--page', 'home',
+                            '--api-dir', '@vamp', before=start)[:3]
+        d = pathlib.Path(held['sys'].s.getsockname()).parent.parent
+        got = (d/'told').read_text()
+        for s in held.values():
+            s.close()
+        good &= check(f"On Vamp OS ({name}) the status states are q2gate's file for the services' lines, byte for byte",
+                      got == want, got)
+        good &= check(f'A plug Q2SYS/1 told ({name}) was asked again: jack after the watch', held['sys'].lines[-1:] == ['jack'],
+                      held['sys'].lines)
+        _, demo_pics, _ = script(binary, work, 20, ['rest', 'shot @row.ppm'], '--page', 'home', '--api', 'demo',
+                                 before=lambda d, w=want: ((d/'told').write_text(w), (d/'now').write_text(PLAY_FILE.replace('File Title', 'Alpha One%'))))[:3]
+        a, b = pics['row'], demo_pics['row']
+        diff = [(x, y) for y in range(BAR_H) for x in range(W) if a.at(x, y) != b.at(x, y)]
+        same = not diff
+        if diff and os.environ.get('Q2UI_KEEP'):
+            for pic, side in ((a, 'vamp'), (b, 'demo')):
+                pathlib.Path(f"{os.environ['Q2UI_KEEP']}/{name}-{side}.ppm").write_bytes(b'P6\n%d %d\n255\n' % (W, H) + pic.rgb)
+        good &= check(f"The status row ({name}) is drawn from them as from demo's file of the same text", same,
+                      diff and (min(diff), max(diff), len(diff)))
+    return good
+
+
+def screen_dark(binary, work):
+    """The Q2 has no backlight device (its light is stock's PWM), so the screen's state is its owner's word: Q2SYS/1's
+    screen on Vamp OS, demo's dark= in its status file otherwise. Dark, a press only wakes: no tick moves, Centre plays
+    nothing, and on Vamp OS a key other than Centre (116, the power key: q2sysd lights at its release dark) asks Q2SYS/1
+    for `screen on`; lit again, the same press acts. Lit on Vamp OS, Now Playing's Centre hold asks `screen off`, a Centre
+    held toward q2sysd's 3 s power off selects nothing at its release, and 116 from the other two devices that send it
+    (event0 the PMIC's key, event2 the touch panel's dark double tap) does nothing: Centre is read from event1 alone."""
+    good = True
+
+    def start(before):
+        d = folder(work, 40)
+        (d/'input').mkdir()
+        for k in (0, 1, 2, 3):
+            os.mkfifo(d/'input'/f'event{k}')
+        os.mkfifo(d/'cmdq')
+        return before(d), d
+
+    # Vamp OS: q2sysd says the screen is off; its answer to `screen on` is its watchers' event
+    def vamp(d):
+        (d/'vamp').mkdir()
+        return Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                       'screen': ['screen off'], 'screen on': [['ok'], ['ok', 'screen on']]})
+    sys_svc, d = start(vamp)
+    r = Run(binary, work, 40, '--api-dir', d/'vamp', '--api', 'auto', at=d)
+    try:
+        r.rest()
+        r.ticks(2)
+        r.key(KEY_CENTRE)
+        time.sleep(0.6)
+        quiet, played, asked = r.rest()['ticks'], r.sent(), [x for x in sys_svc.lines if x == 'screen on']
+        # a question asked dark lights the screen through Q2SYS/1 (q2sysd answers ok and, this once, stays dark)
+        c = Client(d/'ui.sock')
+        c.ask('ask q-1 Title Body Yes')
+        time.sleep(0.5)
+        question = [x for x in sys_svc.lines if x == 'screen on']
+        c.ask('withdraw q-1'), c.line()
+        c.close()
+        r.key(KEY_RETURN)
+        time.sleep(0.8)
+        woke = [x for x in sys_svc.lines if x == 'screen on']
+        r.ticks(2)
+        r.key(KEY_CENTRE)
+        time.sleep(0.6)
+        lit, played_lit = r.rest()['ticks'], r.sent()
+        good &= check('On Vamp OS with Q2SYS/1 saying the screen is off, the wheel and Centre do nothing and Centre asks '
+                      'nothing (the power key is q2sysd\'s)', quiet == 0 and played == [] and asked == [], f'{quiet} ticks, {played}, {asked}')
+        good &= check('A question asked dark asks Q2SYS/1 for screen on', question == ['screen on'], sys_svc.lines)
+        good &= check('Return pressed dark asks Q2SYS/1 for screen on, once', woke == ['screen on'] * 2, sys_svc.lines)
+        good &= check('Lit again by its event, the wheel moves and Centre plays', lit == 2 and len(played_lit) == 1, f'{lit} ticks, {played_lit}')
+        # Now Playing (the play opened it). Centre held toward the power off (q2sysd's, at 3 s): nothing at its release,
+        # where a release taken would be Now Playing's hold, the screen off. Then held 450 ms: Q2SYS/1's screen off
+        r.hold(KEY_CENTRE, 3.2)
+        time.sleep(0.4)
+        held = r.sent() + [x for x in sys_svc.lines if x == 'screen off']
+        r.hold(KEY_CENTRE, 0.45)
+        time.sleep(0.4)
+        good &= check("Now Playing's Centre hold asks Q2SYS/1 for screen off", 'screen off' in sys_svc.lines, sys_svc.lines[-3:])
+        r.key(KEY_RETURN)
+        time.sleep(0.8)
+        r.sent()
+        # 116 from the PMIC's key (event0, axp2101-pek) and the touch panel's dark double tap (event2, hyn_ts): q2ui reads
+        # Centre from md-gpio-keys (event1) alone, so neither selects, and one press seen on both counts once
+        other = [os.open(d/'input/event0', os.O_RDWR), os.open(d/'input/event2', os.O_RDWR)]
+        for fd in other:
+            os.write(fd, event(EV_KEY, KEY_CENTRE, 1) + event(EV_SYN, 0, 0) + event(EV_KEY, KEY_CENTRE, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.6)
+        others = r.sent()
+        for fd in other:
+            os.close(fd)
+        good &= check('Lit, Centre held 3.2 s on Now Playing does nothing at its release (no screen off, no seek), and 116 on '
+                      'event0 (axp2101-pek) or event2 (hyn_ts) plays nothing on Songs', held == [] and
+                      not any(' play ' in f' {x} ' for x in others), f'{held} {others}')
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue), sys_svc.close()
+
+    # demo: dark= in its status file (patch/q2ui_gate.c tell)
+    _, d = start(lambda d: (d/'told').write_text('dark=1\n'))
+    r = Run(binary, work, 40, at=d)
+    try:
+        r.rest()
+        r.ticks(2)
+        r.key(KEY_CENTRE)
+        time.sleep(0.6)
+        quiet, played = r.rest()['ticks'], r.sent()
+        (d/'told').write_text('dark=0\n')
+        time.sleep(0.6)
+        r.ticks(2)
+        r.key(KEY_CENTRE)
+        time.sleep(0.6)
+        lit, played_lit = r.rest()['ticks'], r.sent()
+        good &= check("With demo's dark=1 the wheel and Centre do nothing; at dark=0 they act",
+                      quiet == 0 and played == [] and lit == 2 and len(played_lit) == 1, f'{quiet}/{played} then {lit}/{played_lit}')
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue)
+    return good
+
+
+def stats_rests(binary, work):
+    """dropped counts refreshes a motion missed, not the rests between motions (a device read, 2026-11-28: 294 dropped
+    against 180 frames, every motion frame one refresh after the last): ticks a rest apart, each glide played out,
+    report no drop and no gap over a refresh. Home's ticks, and a page opened with Centre and closed with Return after a
+    rest, are the same: the motion that ends in a step that draws nothing, or in a wait at rest, has ended, and the next
+    one's first frame is no late frame (the device's 290 dropped were one such gap, 'more' of 4.9 s, its pre-drag rest).
+    A host run can be late now and then under load, so those two read the longest gap counted, under any rest's 0.8 s."""
+    run = Run(binary, work, 400)
+    try:
+        run.rest()
+        base = run.stats()
+        for _ in range(4):
+            run.ticks(1)
+            time.sleep(0.8)
+        s = run.rest()
+        gaps = s.get('gap_hist_refreshes', {})
+        moved = s['frames'] - base['frames']
+        good = check('four ticks a rest apart: frames drawn, none dropped, no gap past one refresh, the rests not counted',
+                     moved > 8 and s['dropped'] == base['dropped'] and gaps.get('more', 0) == base.get('gap_hist_refreshes', {}).get('more', 0),
+                     f"{moved} frames, dropped {base['dropped']} -> {s['dropped']}, gaps {gaps}")
+        run.key(KEY_CENTRE)
+        run.rest()
+        run.key(KEY_RETURN)
+        s = run.rest()
+        good &= check('a page opened, a rest, the page closed: the rest is no gap of a motion',
+                      s['gap_max_us'] < 400000 and s['dropped'] - base['dropped'] < 30,
+                      f"longest gap {s['gap_max_us']} us (flags {s['gap_max_flags']}), dropped {base['dropped']} -> {s['dropped']}")
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    run = Run(binary, work, 400, '--page', 'home')
+    try:
+        run.rest()
+        for _ in range(4):
+            run.ticks(1)
+            time.sleep(0.8)
+        s = run.rest()
+        good &= check("Home's ticks a rest apart: no rest counted as a gap",
+                      s['frames'] > 8 and s['gap_max_us'] < 400000 and s['dropped'] < 30,
+                      f"{s['frames']} frames, longest gap {s['gap_max_us']} us (flags {s['gap_max_flags']}), dropped {s['dropped']}")
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    run = Run(binary, work, 400, '--pan-blocks')  # the pan waits for the refresh, as the Q2's FBIOPAN_DISPLAY
+    try:
+        run.rest()
+        run.ticks(30, 0.05)
+        s = run.rest()
+        good &= check('a pan that waits for the refresh is not work over budget',
+                      s['frames'] > 30 and s['pan_us_per_frame'] > 4000 and s['over_budget'] == 0,
+                      f"{s['frames']} frames, over_budget {s['over_budget']}, pan {s['pan_us_per_frame']} us a frame")
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    return good
+
+
+def lcd_site(binary, work):
+    """--lcd-site reads the display controller's DC_LAY0_SITE (the DDR address it reads layer 0's pixels from) around
+    each turn, and counts the turns that wrote into the page it was reading: tearing from the turn, told apart from
+    the panel's own (docs/ui-rewrite.md#the-frame). A file stands in for /dev/mem here, its word at 0x100 the site,
+    and a file panel's pages stand at LCD_FILE_PHYS (ui/fb.c)."""
+    good, page = True, 320 * 375 * 4
+    for name, site, expect in (('page 1', 0x10000000 + page + 4096, 'some'), ('none', 0, 'outside')):
+        path = pathlib.Path(tempfile.mkdtemp(dir=work))/'site'
+        path.write_bytes(bytes(0x100) + struct.pack('<I', site) + bytes(4096 - 0x104))
+        run = Run(binary, work, 400, '--lcd-site', path)
+        try:
+            run.rest()
+            run.ticks(8, 0.05)
+            s = run.rest()
+            reads, into, out = (s.get('lcd_site_' + k) for k in ('reads', 'into', 'outside'))
+            if expect == 'some':
+                ok = isinstance(reads, int) and reads > 4 and 0 < into < reads // 2 and out == 0  # two readings a turn, half the turns onto page 1
+                what = ('a site inside page 1 counts the turns onto page 1 as into the page being read, and only those'
+                        f' ({name})')
+            else:
+                ok = isinstance(reads, int) and reads > 4 and into == 0 and out == reads
+                what = f'a site outside both pages is counted apart, never as into ({name})'
+            good &= check(what, ok, f'reads {reads}, into {into}, outside {out}')
+        finally:
+            run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    return good
+
+
+def frame_log(binary, work):
+    """--frame-log keeps the last frames shown for a device read of judder (the scroll a frame drew, against the one
+    before) and the latency from the wheel's input to the first frame shown after it (docs/ui-rewrite.md#the-frame)."""
+    run = Run(binary, work, 400, '--frame-log', '256')
+    try:
+        run.rest()
+        run.ticks(12, 0.05)
+        s = run.rest()
+        dt, sc, fl = (s.get('frame_log_' + k, []) for k in ('dt_us', 'scroll16', 'flags'))
+        good = check('the frame log has a time, a scroll and flags for each frame shown, up to its length',
+                     0 < len(dt) == len(sc) == len(fl) <= 256 and len(dt) == min(s['frames'], 256), f'{len(dt)} {len(sc)} {len(fl)} of {s["frames"]}')
+        moved = [b - a for a, b in zip(sc, sc[1:]) if a is not None and b is not None and b != a]
+        good &= check("twelve ticks down 400 songs scroll the list on, frame by frame", len(moved) > 5 and all(m > 0 for m in moved), str(moved[:12]))
+        work_us, made, slowest, faults = (s.get('frame_log_' + k, []) for k in ('work_us', 'glyphs', 'glyph_max_us', 'faults'))
+        good &= check("each frame logged has its work time, the glyphs it made, its slowest glyph's time and its major faults; text scrolled "
+                      'in makes glyphs, and a frame that made none has no slowest',
+                      len(work_us) == len(made) == len(slowest) == len(faults) == len(dt) and all(w > 0 for w in work_us) and
+                      any(m > 0 and g > 0 for m, g in zip(made, slowest)) and all(g == 0 for m, g in zip(made, slowest) if not m),
+                      f'{len(work_us)} {len(made)} {len(slowest)} of {len(dt)}; made {sum(made)}, slowest {max(slowest or [0])} us')
+        pan = s.get('frame_log_pan_us', [])
+        good &= check("each frame logged has its pan's time (the refresh wait in it), inside its work time, so a late frame's own "
+                      'cost is its work less its pan',
+                      len(pan) == len(work_us) and any(p > 0 for p in pan) and all(p <= w for p, w in zip(pan, work_us)),
+                      f'{len(pan)} of {len(work_us)}; pan max {max(pan or [0])} us')
+        run.ticks(30, 0.05)  # a second and a half of motion: the once-a-second stats write lands between two frames
+        s = run.rest()
+        loop, fl = s.get('frame_log_loop_us', []), s.get('frame_log_flags', [])
+        second = [u for u, f in zip(loop, fl) if f & 64]  # FRAME_SECOND
+        good &= check("each frame logged has the loop's own work before it, and a frame after the once-a-second stats write is "
+                      'flagged so, with that write in its loop time',
+                      len(loop) == len(fl) > 0 and bool(second) and all(u > 0 for u in second),
+                      f'{len(loop)} of {len(fl)}; after the stats write {second[:6]} us')
+        good &= check("a gap in the first turns after the start is counted apart (start_late), not as a motion's late frame",
+                      isinstance(s.get('start_late'), int), str(s.get('start_late')))
+        good &= check('each tick is timed to the first frame shown after it, inside a refresh or two on the host',
+                      s['latency_n'] >= 10 and 0 < s['latency_us_mean'] < 40000 and sum(s['latency_hist_ms'].values()) == s['latency_n'],
+                      f"{s['latency_n']} inputs, mean {s['latency_us_mean']} us, max {s['latency_us_max']}, {s['latency_hist_ms']}")
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    return good
+
+
+def wheel_scroll(binary, work):
+    """A steady turn of the wheel scrolls the list evenly, frame by frame, at the finger's speed between ticks
+    (--wheel-scroll follow, the default), where tick has it surge at each tick and ease out before the next (the
+    device read of 2026-11-28: steps of 10 to 40 px a frame, a tick's period apart). Either way the selection moves
+    by ticks, the rows come to rest on whole rows, and a single tick from rest moves the list exactly one row
+    (docs/ui-rewrite.md#motion)."""
+    def steps(trace):
+        sc = [t['scroll'] for t in trace]
+        return [b - a for a, b in zip(sc, sc[1:])]
+
+    def steady(d):
+        """The middle half of a turn's moving frames, the steps' mean, their cv (sd over mean), and the cv of each step
+        against the mean of the seven round it, one tick's frames at this pace: the pulse a tick makes, with the
+        speed's own climb as the wheel's acceleration takes more rows a tick left out."""
+        moving = [i for i, x in enumerate(d) if abs(x) > 1e-6]
+        run = d[moving[0]:moving[-1] + 1] if moving else []
+        q = len(run) // 4
+        mid = run[q:3 * q]
+        mean = sum(mid) / len(mid) if mid else 0
+        sd = (sum((x - mean) ** 2 for x in mid) / len(mid)) ** 0.5 if mid else 0
+        local = [run[i] - sum(run[i - 3:i + 4]) / 7 for i in range(max(q, 3), min(3 * q, len(run) - 3))]
+        lsd = (sum(x * x for x in local) / len(local)) ** 0.5 if local else 0
+        return mid, mean, sd / mean if mean else 9, lsd / mean if mean else 9
+
+    def whole(trace, rh):
+        s = trace[-1]['scroll']
+        return abs(s - round(s / rh) * rh) < 0.01
+
+    good = True
+    paced = ['rest', 'wheel 150 4', 'wheel lift', 'rest']  # 4 units a frame: a tick every 7 frames, as the device read
+    cvs, mids = {}, {}
+    for mode in ('follow', 'tick'):
+        trace, _, _ = script(binary, work, 400, paced, '--wheel-scroll', mode)
+        mid, mean, cv, lcv = steady(steps(trace))
+        cvs[mode], mids[mode] = (cv, lcv), [round(x, 1) for x in mid]
+        rh = 32
+        good &= check(f'--wheel-scroll {mode}: a paced turn comes to rest on whole rows', whole(trace, rh), str(trace[-1]['scroll']))
+    good &= check("a paced turn of the wheel scrolls the list evenly: each frame's step within 0.15 of its tick's mean (cv)",
+                  cvs['follow'][1] < 0.15, f"cv {cvs['follow'][1]:.3f} (over the middle half {cvs['follow'][0]:.3f}, the climb in it the "
+                  f"acceleration's), steps {mids['follow'][:24]}")
+    good &= check('--wheel-scroll tick keeps the surge at each tick, for an A/B', cvs['tick'][1] > 0.3,
+                  f"cv {cvs['tick'][1]:.3f} (over the middle half {cvs['tick'][0]:.3f}), steps {mids['tick'][:14]}")
+
+    # one tick from rest, the selection on the list's foot so the tick scrolls: exactly one row, no further on the way
+    for lift in (True, False):
+        lines = ['rest', 'tick 20', 'rest', 'wheel 4 11'] + (['wheel lift'] if lift else []) + ['run 1500']
+        trace, _, _ = script(binary, work, 400, lines)
+        at = next(i for i in range(len(trace) - 1, 0, -1) if trace[i - 1]['sel'] != trace[i]['sel'])
+        before = trace[at - 1]['scroll']
+        after = [t['scroll'] for t in trace[at:]]
+        good &= check(f"a single tick from rest ({'lifted' if lift else 'the finger left on the wheel'}) moves the list "
+                      'exactly one row and no further on the way',
+                      trace[-1]['sel'] - trace[at - 1]['sel'] == 1 and abs(after[-1] - before - 32) < 0.01 and max(after) <= after[-1] + 0.01,
+                      f"sel {trace[at - 1]['sel']}->{trace[-1]['sel']}, scroll {before}->{after[-1]}, most {max(after)}")
+
+    # the finger stopped mid-tick, still down: the rows ease to a whole row, not held between two
+    trace, _, _ = script(binary, work, 400, ['rest', 'wheel 60 4', 'run 1500'])
+    good &= check('a turn stopped between ticks, the finger still down, eases to a whole row', whole(trace, 32), str(trace[-1]['scroll']))
+    # turned back mid-tick
+    trace, _, _ = script(binary, work, 400, ['rest', 'wheel 60 4', 'wheel 24 -4', 'wheel lift', 'rest'])
+    good &= check('a turn reversed between ticks comes to rest on whole rows', whole(trace, 32), str(trace[-1]['scroll']))
+    # a short list: the rows never pass the end on the way
+    trace, _, _ = script(binary, work, 30, ['rest', 'wheel 200 4', 'wheel lift', 'rest'])
+    most = max(t['scroll'] for t in trace)
+    good &= check("a turn past a list's end never takes the rows past their last place", most <= trace[-1]['scroll'] + 0.01 and whole(trace, 32),
+                  f"most {most}, rest {trace[-1]['scroll']}")
+    # fast: the rows keep going one way, frame by frame
+    trace, _, _ = script(binary, work, 400, ['rest', 'wheel 60 16', 'wheel lift', 'rest'])
+    d = steps(trace)
+    good &= check('a fast turn moves the rows one way only, and to whole rows', min(d) >= -0.01 and whole(trace, 32),
+                  f'least step {min(d):.2f}, rest {trace[-1]["scroll"]}')
+    return good
+
+
+def stats_default(binary, work):
+    """With no --stats the stats file is on tmpfs (/tmp/q2ui-stats.json), never the internal flash: /mnt/data is UBIFS
+    mounted sync on a Q2, where a write each second wore it. A stats file a q2ui before left on /mnt/data, and its
+    half-written .new, are removed at the start: checked where /mnt/data can be written (a Q2, an emulator), not on a
+    host that has none."""
+    data, tmp = pathlib.Path('/mnt/data'), pathlib.Path('/tmp/q2ui-stats.json')
+    old = [data/'q2ui-stats.json', data/'q2ui-stats.json.new']
+    can = os.access(data, os.W_OK)
+    for f in old if can else ():
+        f.write_text('{}')
+    tmp.unlink(missing_ok=True)
+    run = Run(binary, work, 50, stats=False)
+    try:
+        run.ticks(30, 0.05)  # over a second of motion: the once-a-second write too, not only the start's and the rest's
+        time.sleep(1.5)
+        good = check('with no --stats, q2ui writes its stats to /tmp/q2ui-stats.json (tmpfs), live while the list moves',
+                     tmp.exists() and json.loads(tmp.read_text()).get('frames', 0) > 0, f'/tmp/q2ui-stats.json {tmp.exists()}')
+        if can:
+            left = sorted(p.name for p in data.iterdir() if p.name.startswith('q2ui-stats'))
+            good &= check('nothing of the stats under /mnt/data: the file and .new an earlier q2ui left there are removed at the start',
+                          not left, str(left))
+        else:
+            print('skip the stale /mnt/data stats file removal: no writable /mnt/data here')
+    finally:
+        run.end()
+        tmp.unlink(missing_ok=True)
+        for f in old if can else ():
+            f.unlink(missing_ok=True)
+    return good
+
+
+def live_stats(binary, work):
+    """The stats file while the list moves, not only at rest (the coordinator's, 2026-11-28: a device read during a scroll
+    saw no update): written at most once a second as the loop runs, whole each time."""
+    run = Run(binary, work, 400)
+    try:
+        run.rest()
+        seen = []
+        threading = __import__('threading')
+        spin = threading.Thread(target=run.ticks, args=(40, 0.07))
+        spin.start()
+        for _ in range(3):
+            time.sleep(1.1)
+            seen.append(run.stats()['frames'])
+        spin.join()
+        good = check('scrolling for 3 s, the stats file moves each second before the list rests', seen[0] < seen[1] < seen[2], seen)
+        s = run.rest()
+        gaps = s.get('gap_hist_refreshes', {})
+        # a host run is paced to the refresh by the clock (fb.c): its wait is most of a frame, its pan a file's ioctl
+        good &= check("the frame's pan and its wait for the refresh are timed apart, and a motion's frames counted by "
+                      'the refreshes since the one before', 0 <= s.get('pan_us_per_frame', -1) < 1000
+                      and s.get('vsync_wait_us_per_frame', 0) > 1000 and gaps.get('r1', 0) > 50
+                      and sum(gaps.values()) <= s['frames'], f"pan {s.get('pan_us_per_frame')} wait {s.get('vsync_wait_us_per_frame')} {gaps}")
+        return good
+    finally:
+        run.end()
 
 def lit_folder(work, n):
     """A live run's folder made ahead (Run at=), so the backlight it reads is there from its start, lit."""
@@ -2721,6 +3902,22 @@ def living(binary, work):
     good &= check("Blue's platter has no cells and draws nothing at rest", rows[k].count(BLUE) > len(rows[k]) // 2 and not darker
                   and pics['a'].rgb == pics['b'].rgb and not any(t['shown'] for t in trace[-55:]),
                   f"{darker[:3]} {pics['a'].rgb == pics['b'].rgb} {sum(t['shown'] for t in trace[-55:])}")
+    # live, on the clock: the cells keep q2ui drawing while the screen is lit, and it draws nothing once it is dark
+    run = Run(binary, work, 400, *on, at=lit_folder(work, 400))
+    try:
+        time.sleep(1.5)
+        f0 = run.stats()['frames']
+        time.sleep(1.0)
+        f1 = run.stats()['frames']
+        (run.dir/'backlight/panel/bl_power').write_text('1\n')
+        time.sleep(1.5)
+        f2 = run.stats()['frames']
+        time.sleep(1.0)
+        f3 = run.stats()['frames']
+        good &= check('the living row draws about 60 frames a second lit, and none in the dark', f1 - f0 >= 40 and f3 == f2,
+                      f'{f1 - f0} frames in a lit second, {f3 - f2} in a dark one')
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
     return good
 
 
@@ -2730,10 +3927,13 @@ def main():
         if not ui.HOST_SQLITE.exists():
             raise SystemExit(f'no {ui.HOST_SQLITE}')
     except (SystemExit, OSError) as e:
-        print(f'skipped: q2ui cannot be built here ({e})')
-        return 0
+        if '--allow-skip' in sys.argv[1:]:
+            print(f'skipped: q2ui cannot be built here ({e})')
+            return 0
+        print(f'test/ui.py: q2ui cannot be built here, missing {e} (--allow-skip to pass without it)')
+        return 2
     binary, engine = ui.build('host'), ui.build('host', 'q2ui-test')
-    only = sys.argv[1:]
+    only = [a for a in sys.argv[1:] if a != '--allow-skip']
     good = True
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
@@ -2743,10 +3943,19 @@ def main():
             good &= scripts(binary, work)
         if not only or 'pages' in only:
             good &= pages(binary, work)
+        if not only or 'lyrics' in only:
+            good &= lyrics_page(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
+            good &= live_stats(binary, work)
+            good &= stats_default(binary, work)
+            good &= stats_rests(binary, work)
+            good &= frame_log(binary, work)
+            good &= fallback_readahead(binary, work)
+            good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
+            good &= early_hup(binary, work)
             good &= swap(binary, work)
         if not only or 'panel' in only:
             good &= panel(binary, work)
@@ -2768,6 +3977,9 @@ def main():
             good &= night_shift(binary, work, ('--page', 'home'))
         if not only or 'playing' in only:
             good &= playing_row(binary, work)
+        if not only or 'listtouch' in only:
+            good &= list_touch(binary, work, ('--page', 'home'))
+            good &= list_touch_device(binary, work, ('--page', 'home'))
         if not only or 'touchdev' in only:
             good &= touch_device(binary, work, ('--page', 'home'))
         if not only or 'edithome' in only:
@@ -2778,8 +3990,30 @@ def main():
             good &= song_rows(binary, work, ('--page', 'home'))
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
+            good &= volume_bar_motion(binary, work)
+            good &= volume_bar_touch(binary, work)
+            good &= cc_slider_motion(binary, work)
+            good &= volume_bar_cap(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
+        if not only or 'api' in only:
+            good &= api_play(binary, work) & api_status(binary, work)
+        if 'rests' in only:  # the stats across rests alone ('live' runs it too)
+            good &= stats_rests(binary, work)
+        if not only or 'wheelscroll' in only:
+            good &= wheel_scroll(binary, work)
+        if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
+            good &= live_minute(binary, work)
+        if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
+            good &= lcd_site(binary, work)
+        if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
+            good &= fallback_readahead(binary, work)
+        if 'framelog' in only:  # --frame-log alone ('live' runs it too)
+            good &= frame_log(binary, work)
+        if 'danger' in only:  # the danger card alone ('pages' runs it too)
+            good &= danger_card(binary, work, ('--page', 'home'))
+        if not only or 'dark' in only:
+            good &= screen_dark(binary, work)
         if not only or 'notices' in only:
             good &= notices(binary, work)
         if not only or 'genres' in only:

@@ -18,9 +18,16 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/input.h>
+/* An event's time by the kernel header's own names, which a libc with a 64-bit time_t on a 32-bit Q2 needs (Vamp OS's:
+ * the struct has no timeval there); headers before Linux 4.16 (today's Vamp's toolchain) have only the timeval. */
+#ifndef input_event_sec
+#define input_event_sec time.tv_sec
+#define input_event_usec time.tv_usec
+#endif
 
 #include "q2ui.h"
 
@@ -79,6 +86,18 @@ int wheel_steps(int speed) {
 }
 
 static unsigned now_ms(void) { return (unsigned)(mono_us() / 1000u); }
+/* When the first event of a read happened, on mono_us's clock (the stats' latency, ui.c): evdev stamps events on the
+ * wall clock, so its age there is taken from now. An event with no stamp, or one stamped in the future or more than a
+ * second back (the clock set meanwhile), is taken as happening now. */
+uint64_t input_at_us;
+static void stamp(const struct input_event *e) {
+    if (input_at_us) return;
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    int64_t ev = (int64_t)e->input_event_sec * 1000000 + (int64_t)e->input_event_usec,
+            age = (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000 - ev;
+    input_at_us = mono_us() - (ev && age > 0 && age < 1000000 ? (uint64_t)age : 0);
+}
 
 int input_open(const char *dir) {
     for (int i = 0; i < 8; ++i) {
@@ -113,7 +132,9 @@ int input_fds(int *fds, int max) {
 
 static int wheel_event(const struct input_event *e, input_t *out, int max) {
     int n = 0;
-    unsigned at = e->time.tv_sec || e->time.tv_usec ? (unsigned)(e->time.tv_sec * 1000 + e->time.tv_usec / 1000) : now_ms();
+    unsigned at = e->input_event_sec || e->input_event_usec
+                      ? (unsigned)(e->input_event_sec * 1000 + e->input_event_usec / 1000)
+                      : now_ms();
     if (e->type == EV_ABS && e->code == ABS_X) x = e->value;
     if ((e->type == EV_KEY && e->code == BTN_TOUCH) ||
         (e->type == EV_ABS && e->code == ABS_PRESSURE)) {
@@ -146,6 +167,21 @@ static int wheel_event(const struct input_event *e, input_t *out, int max) {
     return n;
 }
 
+/* A script's wheel (main.c's "wheel" line): the finger at x round the ring, or lifted, at ms, through the same reading
+ * as the device's events, so its ticks, tugs and speed are the ones a real turn would give. */
+int input_wheel_feed(int x, int touching, unsigned ms, input_t *out, int max) {
+    struct input_event e[3] = { { .type = EV_ABS, .code = ABS_X, .value = x },
+                                { .type = EV_ABS, .code = ABS_PRESSURE, .value = touching },
+                                { .type = EV_SYN } };
+    int n = 0;
+    for (int k = 0; k < 3; ++k) {
+        e[k].input_event_sec = ms / 1000, e[k].input_event_usec = ms % 1000 * 1000;
+        n += wheel_event(&e[k], out + n, max - n);
+    }
+    for (int k = 0; k < n; ++k) out[k].ms = ms; /* on the script's clock, not this machine's */
+    return n;
+}
+
 static int touch_event(const struct input_event *e, input_t *out, int max) {
     if (e->type == EV_ABS && e->code == ABS_X) ts.raw_x = e->value;
     if (e->type == EV_ABS && e->code == ABS_Y) ts.raw_y = e->value;
@@ -168,14 +204,17 @@ static int touch_event(const struct input_event *e, input_t *out, int max) {
 int input_read(input_t *out, int max) {
     struct input_event e[32];
     int n = 0;
+    input_at_us = 0;
     for (;;) {
         long got = wheel_fd >= 0 ? read(wheel_fd, e, sizeof e) : 0;
         if (got < (long)sizeof *e) break;
+        stamp(e);
         for (unsigned i = 0; i < got / sizeof *e; ++i) n += wheel_event(&e[i], out + n, max - n);
     }
     for (;;) {
         long got = keys_fd >= 0 ? read(keys_fd, e, sizeof e) : 0;
         if (got < (long)sizeof *e) break;
+        stamp(e);
         for (unsigned i = 0; i < got / sizeof *e && n < max; ++i) {
             if (e[i].type != EV_KEY || e[i].value == 2) continue;
             if (e[i].value) {
@@ -191,6 +230,7 @@ int input_read(input_t *out, int max) {
     for (;;) {
         long got = touch_fd >= 0 ? read(touch_fd, e, sizeof e) : 0;
         if (got < (long)sizeof *e) break;
+        stamp(e);
         for (unsigned i = 0; i < got / sizeof *e; ++i) n += touch_event(&e[i], out + n, max - n);
     }
     if (down.code && !down.held && now_ms() - down.at >= KEY_HOLD_MS && n < max) {

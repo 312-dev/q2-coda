@@ -1,9 +1,11 @@
 /* Control Center (docs/oled-design.md#control-center), q2ui's own while it has the screen: opened
  * on any page by a finger pulled down from the top edge (ui.c ui_on_pull) or by holding Return
- * (main.c), closed by Return or a swipe up. It comes down from the top and goes back up: pulled, its
+ * (main.c), closed by Return or a finger lifting it. It comes down from the top and goes back up: pulled, its
  * foot follows the finger (an interactive transition: control_pull), and let go it settles open, or
  * back up when let go short of a third of the way down unless flung down (FLING_PX_S); Return held
- * drops it from the top and Return or a swipe up sends it back up, each over DROP_US, cubic out. While
+ * drops it from the top and Return sends it back up, each over DROP_US, cubic out. Open, a finger dragged up or down on
+ * it holds its foot that far above the screen's (lifting), and let go it goes up or settles open by the pull's rule from
+ * the other side (release): past a third of the way up or flung up, else open. While
  * it moves it is two pictures, the sheet whole with its status row and the screen under it, placed by
  * rows each frame; under Reduce Motion it stands or goes at once (a finger still pulls it). Drawn as demo's sheet is
  * (patch/control_center.c cc_paint, the numbers its CC_* are): under the status row, a block of
@@ -36,7 +38,7 @@
  * demo's for AirPlay (Network services), Car Remote and the EQ.
  * A finger, as on demo's sheet (touch): a tap acts as Centre does, the transport's glyphs press
  * Previous, Play/Pause and Next down the queue, a toggle held QUICK_HOLD_MS opens its settings, a
- * finger on a slider sets the level where it is, and a swipe up closes the sheet; touch never
+ * finger on a slider sets the level where it is or dragged across moves it, and one dragged up or down lifts the sheet; touch never
  * brings the ring.
  * ponytail: names are drawn at Inter's advances without demo's caption tracking (text.c has none),
  * and none scrolls as a marquee (the six fit). */
@@ -79,6 +81,9 @@
 #define USB_CHEV 13
 #define USB_CHEV_X 18
 #define USB_RING 5
+/* the USB row's ends drawn in from the blocks' edges: low on the screen, its pill, its ring and the landing's 8 px
+ * overshoot stay inside the glass's bottom corners (GLASS_R, CORNER_SLACK more; docs/oled-design.md#corners) */
+#define USB_INSET 8
 #define RING 3 /* the ring's outer edge past the stop, 2 px wide */
 #define GRAB_W 36
 #define GRAB_H 5
@@ -95,8 +100,8 @@
 #define LEVEL_HOLD_US 1500000u
 #define LEVEL_EASE 0.06f /* the fills' spring, as Now Playing's bar eases (VOL_EASE_MS) */
 /* a finger's, as demo's sheet takes it: a toggle held QUICK_HOLD_MS opens its settings; a touch that
- * goes SLIDE_PX sideways on a slider drags it (rows_settings.c), one that goes SWIPE_PX up closes the
- * sheet; a slider's level goes to demo at most every WRITE_MS while dragged (CC_VOL_WRITE_MS) */
+ * goes SLIDE_PX sideways on a slider drags it (rows_settings.c), one that goes as far up or down lifts the sheet
+ * (or, with no memory for its pictures, closes it once SWIPE_PX up at the lift); a slider's level goes to demo at most every WRITE_MS while dragged (CC_VOL_WRITE_MS) */
 #define QUICK_HOLD_MS 550
 #define SLIDE_PX 10
 #define SWIPE_PX 20
@@ -126,7 +131,8 @@ struct cc_st {
     int dy;           /* the blocks' offset, as last drawn */
     int want[STOPS];  /* a switch flipped or a level set here: shown until demo says so too; -1 none */
     uint64_t set_at[STOPS];
-    spring_t fill[2]; /* Brightness's and Volume's fills, 0 to 1 */
+    spring_t fill[2]; /* Brightness's and Volume's fills, 0 to 100: in levels, not shares, as spring_step's rest test is
+                       * in whole units and a wheel tick is 0.01 of a share */
     int wifi, cable, loaded; /* as last drawn: the Wi-Fi glyph, a cable in, something loaded */
     unsigned now_seen, cover_seen;
     uint64_t t;
@@ -134,14 +140,15 @@ struct cc_st {
     char usb_s[24];
     struct {
         int on, stop, x0, y0, moved, dragging, held, want; /* want: a dragged level not yet sent, -1 none */
+        int nolift; /* the sheet could not be lifted (no memory for its pictures): this touch does not try again */
         uint64_t at, sent_at;
         float finger; /* a dragged slider's place under the finger, 0 to 1 */
     } touch;
     /* coming down or going up: the sheet's foot on the screen (SCREEN_H open), a finger holding it, or a settle from
      * `from` to `to` begun at t0 over dur; the pull's last move (y, when) and its speed down in px/s; the sheet whole and
      * the screen under it while it moves */
-    float reveal, from, to, vy, last_y;
-    int pulling, moving;
+    float reveal, from, to, vy;
+    int pulling, moving, lifting; /* lifting: the open sheet's foot under a finger (pulling too) */
     uint64_t t0, dur, last_t;
     uint32_t *sheet, *behind;
 };
@@ -163,7 +170,7 @@ static rect_t box(int i) {
     }
     if (i == NOW) return (rect_t){ RIGHT_X, Y0, RIGHT_W, NOW_H };
     if (i == BRIGHT || i == VOLUME) return (rect_t){ RIGHT_X, SLIDER_Y + (i - BRIGHT) * (SLIDER_H + GAP), RIGHT_W, SLIDER_H };
-    if (i == USB) return (rect_t){ X0, USB_Y, X1 - X0, SLIDER_H };
+    if (i == USB) return (rect_t){ X0 + USB_INSET, USB_Y, X1 - X0 - 2 * USB_INSET, SLIDER_H };
     int cx = RIGHT_X + RIGHT_W / 2 + (i - PLAY) * TRANSPORT_DX, cy = Y0 + TRANSPORT_Y, px = i == PLAY ? 30 : ICON;
     return (rect_t){ cx - px / 2, cy - px / 2, px, px };
 }
@@ -191,7 +198,7 @@ static void *cc_open(void *arg) {
     struct cc_st *s = calloc(1, sizeof *s);
     for (int i = 0; i < STOPS; ++i) s->want[i] = -1;
     s->grab = -1, s->t = ui_time(), s->wifi = wifi_glyph(), s->cable = cable(), s->loaded = loaded();
-    spring_set(&s->fill[0], level(s, BRIGHT) / 100.0), spring_set(&s->fill[1], level(s, VOLUME) / 100.0);
+    spring_set(&s->fill[0], level(s, BRIGHT)), spring_set(&s->fill[1], level(s, VOLUME));
     s->now_seen = now_seq(), s->cover_seen = now_cover_seq();
     s->reveal = SCREEN_H;
     live = s;
@@ -216,7 +223,26 @@ static void arrive(struct cc_st *s) {
     ui_status_hidden = 0;
     ui_mark_all();
 }
-/* Return or a swipe up: back up the way it came, uncovering the page under it */
+/* A finger let go of the moving sheet: settled open or gone by where its foot is and how fast it was moving, the same rule
+ * for a pull from the top and a lift of the open sheet: past a third of the way from where the finger found it, or flung
+ * (FLING_PX_S) that way wherever it is, it goes on; else it goes back. */
+static void release(struct cc_st *s, int was_open) {
+    uint64_t now = ui_time();
+    if (now - s->last_t > FLING_STALE_US) s->vy = 0; /* held still before the lift: no fling */
+    s->pulling = 0;
+    int open = was_open ? s->vy > -FLING_PX_S && (s->vy > FLING_PX_S || s->reveal > SCREEN_H * 2 / 3.0f)
+                        : s->vy > FLING_PX_S || (s->vy > -FLING_PX_S && s->reveal >= SCREEN_H / 3.0f);
+    settle(s, open ? SCREEN_H : 0);
+}
+/* the foot under a finger at y: its speed from the move before (px/s, down positive) */
+static void follow(struct cc_st *s, float reveal) {
+    uint64_t now = ui_time();
+    reveal = clampf(reveal, 0, SCREEN_H);
+    if (s->last_t && now > s->last_t) s->vy = (reveal - s->reveal) * 1e6f / (float)(now - s->last_t);
+    s->last_t = now, s->reveal = reveal;
+    ui_mark_all();
+}
+/* Return: back up the way it came, uncovering the page under it */
 static void leave(struct cc_st *s) {
     if (s->moving || s->pulling) return;
     s->behind = ui_snapshot_under();
@@ -287,20 +313,34 @@ static int touch(struct cc_st *s, const input_t *e) {
     int dx = e->x - s->touch.x0, dy = e->y - s->touch.y0, slider = s->touch.stop == BRIGHT || s->touch.stop == VOLUME;
     if (e->type == IN_TOUCH_DOWN) {
         s->touch.on = 1, s->touch.stop = hit(e->x, e->y), s->touch.x0 = e->x, s->touch.y0 = e->y, s->touch.at = ui_time();
-        s->touch.moved = s->touch.dragging = s->touch.held = 0, s->touch.want = -1;
+        s->touch.moved = s->touch.dragging = s->touch.held = s->touch.nolift = 0, s->touch.want = -1;
         if (s->touch.stop >= 0 && s->touch.stop <= EQ) ui_wake_ms(QUICK_HOLD_MS);
         return 0;
     }
     if (!s->touch.on) return 0;
+    if (e->type == IN_TOUCH_UP && e->value) return s->touch.on = 0; /* the pull took the touch (ui.c pulled): no tap */
     if (!s->touch.moved && (abs(dx) >= SLIDE_PX || abs(dy) >= SLIDE_PX))
         s->touch.moved = 1, s->touch.dragging = slider && abs(dx) > abs(dy);
+    /* SLIDE_PX up or down, whatever it did first (a thumb from the screen's foot goes sideways before it goes up),
+     * and not a slider's: the sheet lifts with the finger (lifting) */
+    if (s->touch.moved && !s->touch.dragging && !s->touch.nolift && abs(dy) >= SLIDE_PX) {
+        s->behind = ui_snapshot_under();
+        sheet_make(s);
+        if (!s->sheet || !s->behind) { /* no memory for the motion: a swipe up still closes it on the lift */
+            free(s->sheet), free(s->behind), s->sheet = s->behind = 0, ui_status_hidden = 0, s->touch.nolift = 1;
+        } else {
+            s->pulling = s->lifting = 1, s->vy = 0, s->last_t = 0, s->reveal = SCREEN_H;
+            follow(s, SCREEN_H + (float)dy);
+            return 0;
+        }
+    }
     if (s->touch.dragging) {
         /* the fill under the finger in this frame (direct manipulation: no ease while it is down), the level sent at
          * WRITE_MS's pace */
         rect_t r = box(s->touch.stop);
         float top = (s->touch.stop == VOLUME ? told_int("volmax", 100) : 100) / 100.0f;
         s->touch.finger = clampf((float)(e->x - r.x) / (float)r.w, 0, 1);
-        spring_set(&s->fill[s->touch.stop - BRIGHT], s->touch.finger < top ? s->touch.finger : top);
+        spring_set(&s->fill[s->touch.stop - BRIGHT], (s->touch.finger < top ? s->touch.finger : top) * 100);
         ui_mark((rect_t){ r.x - RING, r.y - RING + s->dy, r.w + 2 * RING, r.h + 2 * RING });
         s->touch.want = level_at(s->touch.stop, e->x);
         drag_send(s, e->type == IN_TOUCH_UP);
@@ -310,7 +350,7 @@ static int touch(struct cc_st *s, const input_t *e) {
     s->touch.on = 0;
     if (s->touch.held || s->touch.dragging) return 0;
     if (s->touch.moved) {
-        if (dy <= -SWIPE_PX && -dy > abs(dx)) return leave(s), 1; /* a swipe up closes the sheet, as demo's */
+        if (dy <= -SWIPE_PX && -dy > abs(dx)) return leave(s), 1; /* no pictures to lift: a swipe up closes it, as demo's */
         return 0;
     }
     int i = s->touch.stop;
@@ -338,6 +378,12 @@ static int wake(struct cc_st *s) {
 
 static void cc_event(void *st, const input_t *e) {
     struct cc_st *s = st;
+    if (s->lifting && (e->type == IN_TOUCH_MOVE || e->type == IN_TOUCH_UP)) { /* the open sheet held by a finger */
+        if (e->type == IN_TOUCH_MOVE) follow(s, SCREEN_H + (float)(e->y - s->touch.y0));
+        else
+            s->lifting = s->touch.on = 0, release(s, 1);
+        return;
+    }
     if (s->moving || s->pulling) return; /* coming or going: no input */
     if (e->type >= IN_TOUCH_DOWN) {
         touch(s, e); /* touch never brings the ring */
@@ -425,10 +471,12 @@ static void cc_step(void *st) {
     }
     for (int k = 0; k < 2; ++k) {
         if (s->touch.on && s->touch.dragging && s->touch.stop == BRIGHT + k) continue; /* under the finger (touch) */
-        s->fill[k].to = level(s, BRIGHT + k) / 100.0;
+        int was = spring_moving(&s->fill[k]);
+        s->fill[k].to = level(s, BRIGHT + k);
         if (spring_moving(&s->fill[k])) {
             rect_t r = box(BRIGHT + k);
-            spring_step(&s->fill[k], dt, LEVEL_EASE, 1);
+            /* a level set from rest eases from this frame on: dt at rest is up to the second the sheet sleeps */
+            spring_step(&s->fill[k], was ? dt : (float)fb_refresh_us() / 1e6f, LEVEL_EASE, 1);
             ui_mark((rect_t){ r.x - RING, r.y - RING + s->dy, r.w + 2 * RING, r.h + 2 * RING }), ui_again();
         }
         if (s->want[BRIGHT + k] >= 0) /* let go then, if demo never says the same */
@@ -446,7 +494,7 @@ static void cc_step(void *st) {
         if (!l && s->focus == NOW) s->focus = BRIGHT;
     }
     if (now_seq() != s->now_seen) s->now_seen = now_seq(), s->title.n = s->artist.n = 0, ui_mark(box(NOW));
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(box(NOW));
     if (ring_on(s) != s->ring_drawn) s->ring_drawn = ring_on(s), ui_mark_all(); /* the ring's time is up: drawn without it */
 }
@@ -509,7 +557,7 @@ static void paint(struct cc_st *s, rect_t r) {
         }
         if (i == BRIGHT || i == VOLUME) {
             shape(q, (float)q.h / 2, off, ring, canvas_rgb);
-            float fw = (float)q.w * clampf((float)s->fill[i - BRIGHT].x, 0, 1);
+            float fw = (float)q.w * clampf((float)s->fill[i - BRIGHT].x / 100, 0, 1);
             fill_round((rectf_t){ (float)q.x, (float)q.y, fw > q.h ? fw : (float)q.h, (float)q.h }, (float)q.h / 2, 0,
                        light ? FILL_RGB_L : FILL_RGB, 1, 0);
             glyph(stops[i].glyph, light, q.x + q.h / 2 + 2, q.y + q.h / 2, 18);
@@ -596,8 +644,8 @@ static int cc_trace(void *st, char *out, size_t room) {
     struct cc_st *s = st;
     int finger = s->touch.on && s->touch.dragging ? (int)(s->touch.finger * 1000 + 0.5f) : -1;
     return snprintf(out, room, "sel=%d ring=%d grab=%d land=%d reveal=%d finger=%d fill0=%d fill1=%d", s->focus, ring_on(s),
-                    s->grab >= 0, s->dy, (int)(s->reveal + 0.5f), finger, (int)(s->fill[0].x * 1000 + 0.5),
-                    (int)(s->fill[1].x * 1000 + 0.5));
+                    s->grab >= 0, s->dy, (int)(s->reveal + 0.5f), finger, (int)(s->fill[0].x * 10 + 0.5),
+                    (int)(s->fill[1].x * 10 + 0.5));
 }
 const ui_page page_control = { "control", cc_open, cc_event, cc_step, cc_draw, cc_close, cc_shown, cc_where, cc_select, cc_trace };
 
@@ -634,18 +682,8 @@ void control_pull(const input_t *e) {
             arrive(s);
             return;
         }
-    } else if (!s->pulling)
+    } else if (!s->pulling || s->lifting)
         return;
-    float y = clampf((float)e->y, 0, SCREEN_H);
-    uint64_t now = ui_time();
-    if (e->type == IN_TOUCH_MOVE) {
-        if (s->last_t && now > s->last_t) s->vy = (y - s->last_y) * 1e6f / (float)(now - s->last_t);
-        s->last_y = y, s->last_t = now, s->reveal = y;
-        ui_mark_all();
-        return;
-    }
-    if (e->type != IN_TOUCH_UP) return;
-    if (now - s->last_t > FLING_STALE_US) s->vy = 0; /* held still before the lift: no fling */
-    s->pulling = 0;
-    settle(s, s->vy > FLING_PX_S || (s->vy > -FLING_PX_S && s->reveal >= SCREEN_H / 3.0f) ? SCREEN_H : 0);
+    if (e->type == IN_TOUCH_MOVE) follow(s, (float)e->y);
+    else if (e->type == IN_TOUCH_UP && !s->lifting) release(s, 0);
 }

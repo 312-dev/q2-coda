@@ -475,7 +475,7 @@ def accent_set(top):
 
 
 # The default accent (theme.xml's OLED_ACCENT default, oled-arterial: the ACCENTS row Arterial's top) and the
-# status row's glyphs that keep the blue whatever the accent (the sync download's ring, Guest Play's phone)
+# status row's glyphs that keep the blue whatever the accent (a download's tray, Guest Play's phone)
 DEFAULT_ACCENT = ACCENT_TONES[ACCENT_NAMES.index('arterial')][0]
 STATUS_BLUE = 0x2160d8
 
@@ -483,14 +483,16 @@ TOKENS = {'canvas': (0x000000, 0xffffff), 'primary': (0xffffff, 0x000000), 'seco
           'tertiary': (0x858585, 0x6e6e6e), 'chevron': (0x999999, 0x8a8a8a), 'track': (0x333333, 0xd9d9d9),
           'on_accent': (0xffffff, 0xffffff), 'caption_on_accent': (accent_set(DEFAULT_ACCENT)[3],) * 2,
           'raised': (0x1c1c1e, None), 'raised_2': (0x2c2c2e, None), 'off': (0x3a3a3c, None),
-          'positive': (0x34c759, 0x34c759), 'warning': (0xff9f0a, 0xff9f0a), 'negative': (0xff453a, 0xff453a),
+          'positive': (0x34c759, 0x34c759), 'warning': (0xff9f0a, 0xff9f0a), 'negative': (0xff453a, 0xd70015),
+          # Negative's light half is iOS's high-contrast light red, 5.38:1 on white: #FF453A was 3.6:1 there (the owner's
+          # danger-card ruling, 2026-11-28)
           # a song liked: Now Playing's heart filled (tools/art.py np_heart), iOS's dark systemPink, not Negative's red,
           # which means a failure; Light Mode keeps the hue (the user's, 2026-11-19)
           'favorite': (0xff375f, 0xff375f),
           # text in the accent (an action row's words, a link under a button), the default accent's (accent_set); q2ui
           # takes the chosen accent's (UI_ACCENTS) for this and caption_on_accent
           'accent_text': accent_set(DEFAULT_ACCENT)[1:3],
-          # the sync download's ring and Guest Play's phone in the status row: the blue they had before the accent
+          # a download's tray and Guest Play's phone in the status row: the blue they had before the accent
           # turned Arterial, kept whatever the accent (the owner's, 2026-11-27)
           'status_blue': (STATUS_BLUE, STATUS_BLUE)}
 

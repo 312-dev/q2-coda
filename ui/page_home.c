@@ -175,7 +175,7 @@ static void h_step(void *st) {
         h_list(s);
         ui_mark_all();
     }
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(rect_of(PANE, 0));
 }
 static void h_draw(void *st, rect_t r) {

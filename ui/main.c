@@ -1,15 +1,16 @@
 /* q2ui's start: options, the library, the panel, the first page, then the loop (ui.c).
  *
  *     q2ui [--db FILE] [--catalogue FILE] [--fb FILE] [--input DIR] [--fonts DIR] [--icons DIR]
- *          [--limit N] [--motion 0|1] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
+ *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
  *          [--panel-bits 8|6|5|565]
  *          [--panel-mode 24|keep] [--panel-mem FILE]
- *          [--text awtk] [--page home|songs|now|depth|gallery|card] [--stats FILE] [--bench] [--script FILE]
+ *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card] [--stats FILE] [--bench] [--pan-blocks]
+ *          [--frame-log N] [--fb-flush 0|1|2] [--script FILE]
  *          [--trace FILE] [--clock HH:MM] [--state FILE] [--cmdq FIFO] [--ctl FD] [--playlist FILE]
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
  *          [--bt-devices FILE] [--art DIR] [--config FILE] [--card DIR]
- *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now]
+ *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
  * songs are listed with the card's, as the Library lists them. --panel-bits is the depth of the
@@ -28,7 +29,9 @@
  * ends it, by a signal, when a window of its own must be seen, and starts it again after: so the
  * pages it had open and each one's row are kept in --state (a file in /tmp: gone at a restart)
  * each time it comes to rest, and a start within STATE_FRESH_S of that opens them again. --cmdq and --playlist are
- * the player's queue and list file (ui/player.c), --ctl the open fd of the pipe demo takes settings
+ * the player's queue and list file (ui/player.c), --api which side the player is spoken to on: auto (the default)
+ * Vamp OS's services when --api-dir (/run/vamp) is there, else demo's queue and files, demo always them, vamp
+ * the services (ui/api.c), --ctl the open fd of the pipe demo takes settings
  * from (demo passes it; patch/q2ui_gate.c), --now what plays and --cover the cover's file while
  * demo names none (ui/now.c), --ask the file a page of demo's is asked for in (ui_demo_page), --backlight the
  * folder whose state says the screen is dark, --power, --wifi and --wireless where the status
@@ -43,11 +46,18 @@
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
  * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c).
  *
+ * --frame-log N keeps the last N frames shown in the stats (frame_log_*: each one's time since the one before, its
+ * list's scroll, q2ui.h's FRAME_* flags, its work time, the glyphs it made, the slowest one's time, the major page faults since the frame before, its pan's time, the refresh wait
+ * included, and the loop's own work before it: its watches' readers and the once-a-second stats write) and reads the panel's shown page back before each turn (fb_overlaps);
+ * --fb-flush 1 msyncs the page turned onto before its pan, 2 writes the CPU's data cache back over it (MIPS).
+ * --pan-blocks makes a panel file's pan wait for the refresh, as the Q2's FBIOPAN_DISPLAY does (a host
+ * test of the stats; a real panel's pan is its own).
  * --bench draws and turns frames without the panel's wait and writes their CPU time to the stats
  * file. --script runs a file of input on a clock of its own, a frame every 1/60 s whatever the
  * machine's speed, for tests and recordings (docs/ui-rewrite.md#scripts); --trace writes a line
  * a frame of the list's motion (or the top page's own, ui_page.trace) while it runs, and --clock fixes the status row's clock so two
  * runs give the same picture. */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,7 +76,7 @@ static struct {
           "/dev/fb0",
           "/dev/input",
           "/release/assets/default/raw/fonts",
-          "/mnt/data/q2ui-stats.json",
+          "/tmp/q2ui-stats.json", /* tmpfs: /mnt/data is the internal flash, UBIFS mounted sync */
           0,
           0,
           "home",
@@ -110,6 +120,10 @@ static void parse(int argc, char **argv) {
             now_file = v, ++i;
         else if (!strcmp(a, "--cover"))
             now_cover_file = v, ++i;
+        else if (!strcmp(a, "--api"))
+            api_choice = v, ++i;
+        else if (!strcmp(a, "--api-dir"))
+            api_dir = v, ++i;
         else if (!strcmp(a, "--cmdq"))
             player_queue = v, ++i;
         else if (!strcmp(a, "--ctl"))
@@ -154,6 +168,8 @@ static void parse(int argc, char **argv) {
             opt.limit = atoi(v), ++i;
         else if (!strcmp(a, "--motion"))
             list_motion = atoi(v) != 0, ++i;
+        else if (!strcmp(a, "--wheel-scroll"))
+            list_wheel_follow = strcmp(v, "tick") != 0, ++i;
         else if (!strcmp(a, "--living"))
             list_living = atoi(v) != 0, ++i;
         else if (!strcmp(a, "--living-fps"))
@@ -176,6 +192,16 @@ static void parse(int argc, char **argv) {
             ui_light = config_light_forced = 1;
         else if (!strcmp(a, "--bench"))
             opt.bench = 1;
+        else if (!strcmp(a, "--pan-blocks"))
+            fb_pan_blocks = 1;
+        else if (!strcmp(a, "--frame-log")) {
+            unsigned n = (unsigned)atoi(v);
+            ++i;
+            if (n && n <= 4096 && (ui_frame_log = calloc(n, sizeof *ui_frame_log))) ui_frame_log_n = n, fb_check_page = 1;
+        } else if (!strcmp(a, "--lcd-site"))
+            fb_lcd_site = v, ++i;
+        else if (!strcmp(a, "--fb-flush"))
+            fb_flush = atoi(v), ++i;
     }
 }
 /* /mnt/data/q2ui.args: the same options, kept for the process's life */
@@ -193,32 +219,66 @@ static void parse_file(const char *path) {
 }
 
 static void write_stats(void) {
-    FILE *f = fopen(opt.stats, "w");
+    char tmp[300];
+    snprintf(tmp, sizeof tmp, "%s.new", opt.stats); /* whole or not at all: a reader mid-run sees the last one */
+    FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[200];
+    char notices[200], title[256];
     notice_stats(notices, sizeof notices);
+    size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
+    for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
+        if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) title[tn++] = *c;
+    title[tn] = 0;
     double frames = s->frames ? (double)s->frames : 1;
     fprintf(f,
             "{\"rows\": %d, \"open_ms\": %u, \"first_frame_ms\": %u, \"frames\": %u, \"ticks\": %u,\n"
             " \"draw_us_per_frame\": %.1f, \"show_us_per_frame\": %.1f, \"draw_us_max\": %.1f, "
-            "\"px_turned_per_frame\": %u,\n"
+            "\"px_turned_per_frame\": %u, \"px_drawn_total\": %u,\n"
             " \"work_us_per_frame\": %.1f, \"work_us_max\": %llu, \"over_budget\": %u, \"cpu_over_budget\": %u, \"dropped\": %u, "
             "\"late\": %u, \"streak_max\": %u, \"refresh_us\": %u, \"glyphs_deferred\": %u,\n"
             " \"work_hist_ms\": {\"lt1\": %u, \"lt2\": %u, \"lt4\": %u, \"lt8\": %u, \"lt12\": %u, "
             "\"lt16_7\": %u, \"lt33\": %u, \"more\": %u},\n"
-            " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, "
+            " \"pan_us_per_frame\": %.1f, \"pan_us_max\": %llu, \"vsync_wait_us_per_frame\": %.1f, "
+            "\"gap_hist_refreshes\": {\"r1\": %u, \"r2\": %u, \"r3\": %u, \"r4_6\": %u, \"more\": %u}, \"gaps_paused\": %u, \"gap_max_us\": %llu, \"gap_max_flags\": %u, \"start_late\": %u,\n"
+            " \"latency_hist_ms\": {\"lt17\": %u, \"lt33\": %u, \"lt50\": %u, \"lt67\": %u, \"lt100\": %u, \"more\": %u}, "
+            "\"latency_n\": %u, \"latency_us_mean\": %.0f, \"latency_us_max\": %llu, \"fb_checks\": %u, \"fb_overlaps\": %u,\n"
+            " \"lcd_site_reads\": %u, \"lcd_site_outside\": %u, \"lcd_site_into\": %u,\n"
+            " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
-            " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\",\n %s%s%s}\n",
+            " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\",\n"
+            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\",\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
-            (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames),
+            (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
             (double)s->work_us / frames, (unsigned long long)s->work_max_us, s->over_budget, s->cpu_over, s->dropped,
             s->late, s->streak_max, fb_refresh_us(), s->deferred, s->hist[0], s->hist[1], s->hist[2], s->hist[3],
-            s->hist[4], s->hist[5], s->hist[6], s->hist[7], text_stats.glyphs, text_stats.bytes,
-            text_stats.made, text_stats.evictions, list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
-            now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), notices,
+            s->hist[4], s->hist[5], s->hist[6], s->hist[7], (double)s->pan_us / frames, (unsigned long long)s->pan_max_us,
+            (double)s->wait_us / frames, s->gap_hist[0], s->gap_hist[1], s->gap_hist[2], s->gap_hist[3], s->gap_hist[4], s->gaps_paused,
+            (unsigned long long)s->gap_max_us, s->gap_max_flags, s->start_late,
+            s->lat_hist[0], s->lat_hist[1], s->lat_hist[2], s->lat_hist[3], s->lat_hist[4], s->lat_hist[5], s->lat_n,
+            s->lat_n ? (double)s->lat_us / s->lat_n : 0.0, (unsigned long long)s->lat_max_us, s->fb_checks, s->fb_overlaps,
+            s->lcd_site_reads, s->lcd_site_outside, s->lcd_site_into,
+            text_stats.glyphs, text_stats.bytes,
+            text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
+            now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), api_vamp, api_play_live(),
+            now_get()->hearts, now_get()->liked, title, notices,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
-    fclose(f);
+    /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
+    static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };
+    for (int k = 0; k < 9 && ui_frame_log_n; ++k) {
+        fprintf(f, ",\n \"frame_log_%s\": [", logs[k]);
+        for (unsigned i = 0, o = 0; i < ui_frame_log_n; ++i) {
+            const struct ui_frame_rec *r = &ui_frame_log[(ui_frame_log_at + i) % ui_frame_log_n];
+            if (!r->dt_us && !r->flags && !r->scroll16) continue; /* a slot not yet filled */
+            if (k == 0) fprintf(f, "%s%u", o++ ? "," : "", r->dt_us);
+            else if (k == 1) fprintf(f, r->scroll16 == INT32_MIN ? "%snull" : "%s%d", o++ ? "," : "", r->scroll16);
+            else
+                fprintf(f, "%s%u", o++ ? "," : "", k == 2 ? r->flags : k == 3 ? r->work_us : k == 4 ? r->glyphs : k == 5 ? r->glyph_max_us : k == 6 ? r->faults : k == 7 ? r->pan_us : r->loop_us);
+        }
+        fputc(']', f);
+    }
+    fputs("}\n", f);
+    if (fclose(f) || rename(tmp, opt.stats)) remove(tmp);
 }
 
 /* Where a q2ui before this one rested, when that was a moment ago: its pages and each one's row
@@ -251,6 +311,8 @@ static void state_restore(void) {
             if (strcmp(seg, opt.page)) break;
         } else if (!strcmp(seg, "now"))
             ui_push(&page_now, 0);
+        else if (!strcmp(seg, "lyrics"))
+            ui_push_still(&page_lyrics, 0);
         else if (!settings_route(seg) && !library_route(seg))
             break;
         ui_select_top(atoi(colon + 1));
@@ -279,8 +341,11 @@ static void at_rest(void) {
     state_save();
 }
 
-/* a question asked with the screen dark lights it, as a wake would: demo's, down its pipe (patch/q2ui_gate.c) */
-static void wake_screen(void) { player_line("wake", 0); }
+/* a question asked with the screen dark lights it, as a wake would: q2sysd's on Vamp OS, else demo's, down its pipe
+ * (patch/q2ui_gate.c) */
+static void wake_screen(void) {
+    if (api_screen(1)) player_line("wake", 0);
+}
 
 /* Return held on any page: Control Center, unless it is on top already (a finger pulled down from the top edge is
  * page_control.c's control_pull) */
@@ -296,6 +361,8 @@ static void first_page(void) {
         ui_push(&page_home, 0);
     else if (!strcmp(opt.page, "now"))
         ui_push(&page_now, 0);
+    else if (!strcmp(opt.page, "lyrics"))
+        ui_push(&page_now, 0), ui_push_still(&page_lyrics, 0); /* no slide: Now Playing has not stepped yet */
     else if (!strcmp(opt.page, "depth"))
         ui_push(&page_depth, 0);
     else if (!strcmp(opt.page, "gallery"))
@@ -340,6 +407,24 @@ static void bench_case(const char *name, int ticks, int dir, unsigned gap_us, in
         bench_note(name, ui_stats.frames - before.frames, cpu_ns() - t0, ui_stats.draw_ns - before.draw_ns,
                    ui_stats.show_ns - before.show_ns, worst, ui_stats.px - before.px);
 }
+/* A finger dragging the list a frame at a time: down at y 280, up 4 px a frame for 50 frames, held still, lifted, and
+ * the same back down, four times; every frame the rows follow it (ui/list.c list_touch). */
+static void bench_drag(const char *name) {
+    struct ui_stats before = ui_stats;
+    uint64_t t0 = cpu_ns(), worst = 0;
+    for (int round = 0; round < 4; ++round)
+        for (int k = 0; k <= 52; ++k) {
+            int y = round & 1 ? 80 + 4 * (k > 50 ? 50 : k) : 280 - 4 * (k > 50 ? 50 : k);
+            input_t in = { !k ? IN_TOUCH_DOWN : k == 52 ? IN_TOUCH_UP : IN_TOUCH_MOVE, 0, 0, (unsigned)(fake_us / 1000u), 150, y };
+            uint64_t f0 = cpu_ns();
+            ui_clock_fake(fake_us);
+            ui_frame(&in, 1);
+            if (cpu_ns() - f0 > worst) worst = cpu_ns() - f0;
+            fake_us += FRAME_US;
+        }
+    bench_note(name, ui_stats.frames - before.frames, cpu_ns() - t0, ui_stats.draw_ns - before.draw_ns,
+               ui_stats.show_ns - before.show_ns, worst, ui_stats.px - before.px);
+}
 static void bench(void) {
     int rows = lib_songs(), steps = rows > 420 ? 200 : rows / 3, motion = list_motion;
     fb_vsync = 0;
@@ -360,6 +445,7 @@ static void bench(void) {
     bench_case("glide_slow", 20, 1, 400000, 1);
     bench_case("glide_fast", 100, 1, 27000, 1);
     bench_case("glide_back", 100, -1, 27000, 1);
+    bench_drag("drag");
     strcat(bench_json, "}");
     list_motion = motion;
 }
@@ -406,9 +492,12 @@ static int key_code(const char *name) {
  * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
+ * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
- * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0).
+ * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0) |
+ * wheel N UNITS (a finger on the wheel, then UNITS of travel a frame for N frames, clockwise when positive, read as
+ * the device's events are: ticks, tugs and speed; it stays down) | wheel lift.
  * Each input goes in with the next frame. */
 static void script_said(const char *line) {
     if (trace) fprintf(trace, "t=%llu said %s\n", (unsigned long long)fake_us, line);
@@ -442,6 +531,16 @@ static int script(const char *path) {
                 input_t in = { IN_TICK, tx > 0 ? 1 : -1, 0, (unsigned)(fake_us / 1000u), 0, 0, ty };
                 script_frame(&in, 1);
             }
+        } else if (sscanf(line, "wheel %d %d", &tx, &ty) == 2) {
+            static int wx = 100;
+            for (int i = 0; i <= tx; ++i) { /* down at wx, then ty units a frame for tx frames */
+                if (i) wx = ((wx - ty - 1) % 200 + 200) % 200 + 1;
+                input_t in[8];
+                script_frame(in, input_wheel_feed(wx, 1, (unsigned)(fake_us / 1000u), in, 8));
+            }
+        } else if (!strncmp(line, "wheel lift", 10)) {
+            input_t in[8];
+            script_frame(in, input_wheel_feed(100, 0, (unsigned)(fake_us / 1000u), in, 8));
         } else if (sscanf(line, "tug %319s", arg) == 1) {
             input_t in = { IN_TUG, 0, (float)atof(arg), ms };
             script_frame(&in, 1);
@@ -473,6 +572,12 @@ static int script(const char *path) {
         } else if (sscanf(line, "plays %319s", arg) == 1) {
             now_file = strdup(arg); /* what plays is now this file's: as demo writing a new one */
             now_read();
+        } else if (!strncmp(line, "api", 3) && (line[3] == '\n' || !line[3])) {
+            api_wait(2000); /* every answer from Vamp OS's services in, a script's clock stopped meanwhile */
+            lyrics_wait(2000);
+        } else if (sscanf(line, "told %319s", arg) == 1) {
+            FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
+            if (o) fputs(status_told_text(), o), fclose(o);
         } else if (sscanf(line, "networks %319s", arg) == 1) {
             wifi_networks_file = strdup(arg); /* demo's networks are now this file's: as demo writing them anew */
             wifi_networks_changed();
@@ -522,10 +627,20 @@ static void restart(void) {
 
 int main(int argc, char **argv) {
     char regular[256], medium[256], fallback[256];
+    /* SIGHUP held from the first instruction: one that comes while the fonts, the library, the panel and input open
+     * (Vamp OS's q2libd sends `sv hup` after its first library write) waits, and the loop's wait lets it in once its
+     * handler is set (ui.c ui_run), where it starts q2ui again in place. Let in now, its default action ends q2ui. */
+    sigset_t hup;
+    sigemptyset(&hup), sigaddset(&hup, SIGHUP);
+    sigprocmask(SIG_BLOCK, &hup, 0);
     started_with = argv, ui_restart = restart;
     uint64_t t0 = mono_us();
     parse_file("/mnt/data/q2ui.args");
     parse(argc - 1, argv + 1);
+    /* the stats file a q2ui once kept on the internal flash, and its half-written .new, not left there for good
+     * (unless --stats chose that place) */
+    if (strcmp(opt.stats, "/mnt/data/q2ui-stats.json"))
+        unlink("/mnt/data/q2ui-stats.json"), unlink("/mnt/data/q2ui-stats.json.new");
     snprintf(regular, sizeof regular, "%s/inter.ttf", opt.fonts);
     snprintf(medium, sizeof medium, "%s/inter-medium.ttf", opt.fonts);
     snprintf(fallback, sizeof fallback, "%s/default.ttf", opt.fonts);
@@ -536,6 +651,7 @@ int main(int argc, char **argv) {
     if (fb_open(opt.fb, opt.bits)) return fprintf(stderr, "q2ui: cannot use %s\n", opt.fb), 2;
     panel_24bit();
     open_ms = (unsigned)((mono_us() - t0) / 1000u);
+    api_open(); /* before what plays is read: on Vamp OS it is Q2PLAY/1's */
     now_open();
     config_open();
     art_sync = opt.script || opt.bench; /* covers read in place: a script's pictures and a bench's times repeat */
@@ -558,15 +674,18 @@ int main(int argc, char **argv) {
     }
     input_open(opt.input);
     input_flush(); /* nothing pressed before it had the screen is its to act on (a FIFO standing in for a device keeps such) */
+    ui_clock_read(); /* the pages open at the time it is (a list's living row runs from its opening, ui/list.c live) */
     first_page();
     state_restore();
     then_open();
     ui_frame(0, 0);
     first_ms = (unsigned)((mono_us() - t0) / 1000u);
+    text_readahead(); /* the fallback face into the page cache, off this thread, now the first frame is up */
     notice_open();
     notice_wake = wake_screen;
     notice_changed = write_stats; /* the card's state is seen in the stats file while the loop is not at rest */
     ui_on_rest(at_rest);
+    ui_on_second(write_stats); /* and while it moves: the stats file is live, not only at rest */
     ui_on_stack(state_save); /* a page that never rests (Now Playing while a song plays) is still come back to */
     int code = ui_run();
     notice_close();

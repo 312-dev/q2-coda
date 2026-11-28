@@ -1,6 +1,24 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on Now Playing the volume bar stops at your Maximum Volume, whether you turn the wheel, drag it or tap it; the sound already stopped there, but the bar ran on past it and turning back down took extra clicks.
+  - New UI (preview): Control Center's Brightness and Volume sliders glide to each level when you turn the wheel on them, as they already did under your finger, instead of jumping a step at each click.
+  - New UI (preview): on Now Playing, while the volume bar shows after you turn the wheel, you can drag it with your finger or tap it to set the level, as on Control Center's volume slider; it stays up while your finger is on it.
+  - New UI (preview): on Now Playing the volume bar glides to each new level as you turn the wheel, as the classic volume bar and Control Center's sliders do, instead of jumping a step at each click.
+  - New UI (preview): on VampOS, swipe left on Now Playing for the song's lyrics, large, the line being sung centred and lit word by word (or line by line); turn the wheel to read ahead. Lyrics saved in a Chinese encoding show a replacement mark instead of garbled letters until VampOS converts them.
+  - New UI (preview): it no longer writes its timing statistics to the player's internal storage once a second while a list moves or a song plays on Now Playing; they are kept in memory, sparing the flash, and the old file is removed.
+  - Look: a connected Bluetooth headset shows the Bluetooth symbol alone in the status row, instead of headphones and a small battery; its battery level is on Settings > Bluetooth.
+  - Look: while an app downloads, the status row shows an arrow dropping onto a small tray that fills in blue as it goes, instead of a ring with an arrow in it.
+  - New UI (preview): turning the wheel scrolls a list smoothly at the speed of your finger, instead of in a small surge at each click; it still moves one row a click and stops on a row.
+  - Look: Wi-Fi with no internet shows the Wi-Fi fan faint with a small x at its lower right, instead of a fan with an x across it.
+  - New UI (preview): after it starts or reloads, the red cells in the selected row drift at once, as they do in any list you open, instead of standing still until the first press.
+  - Look: on a question that deletes or forgets something, the red answer has a small red trash can before it, and when you move onto it the bar is gray with the words in white, instead of a solid red bar. In Light Mode reds are a deeper red that reads on white.
+  - New UI (preview): it no longer quits when asked to reload while it is still starting (as VampOS asks after its first library update); it reloads once it is up.
+  - New UI (preview): lists take your finger: tap a row to open it, hold a row for its menu, and drag to scroll; flick and the list coasts on and settles on a row. Pulled past the top or the end, it gives a little and springs back.
+  - New UI (preview): open Control Center follows your finger up and down: drag it up and let go past a third of the way, or flick it up, and it closes; let go short of that and it springs back open. The USB row sits inside the screen's rounded corners.
+  - New UI (preview): the centre button wakes a dark screen again, as the other buttons do; the waking press only wakes.
+  - New UI (preview): Forget This Device asks first, on the card that starts on Cancel, its Forget Device in red after a small trash can, as on the classic menus.
+  - New UI (preview): the press that wakes a dark screen no longer also opens, plays or scrolls something, on today's firmware and on VampOS: the new UI could not tell the screen was off. On VampOS the side buttons now light a dark screen too.
   - New UI (preview): the selected row is alive: faint red cells drift through its red bar to a resting heartbeat. They settle after 20 seconds without a press and move again when you turn the wheel; with Reduce Motion they stay still, and with the Blue accent there are none.
   - Look: the accent is now **Arterial**, a deep red, in place of the blue: the selection bar, progress bars, switches and the rest that took the blue. **Blue** is still there under Settings > Display > Appearance > Accent, and the new UI follows that choice too. The status row's download ring and Guest Play's phone stay blue whichever you pick.
   - New UI (preview): Control Center comes down from the top of the screen under your finger as you pull it, and settles open or back up when you let go, instead of sliding in from the side; Return held drops it from the top. Its Brightness and Volume sliders now stay right under your finger while you drag them.

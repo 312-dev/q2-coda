@@ -4,7 +4,9 @@
  * What moves, each by the frame's clock on a spring that keeps its speed across a new target:
  *  - the scroll: a tick still moves the selection a whole row, and when that takes the list a row
  *    on, the rows glide there (GLIDE_S), sub-pixel, the incoming row sliding into view; a tick
- *    mid-glide retargets from where the list is, so a fast spin keeps gliding;
+ *    mid-glide retargets from where the list is, so a fast spin keeps gliding; while the wheel turns,
+ *    the glide's target goes on between ticks by the tug's share of the next tick's rows (follow), so a
+ *    steady turn scrolls evenly;
  *  - the platter (the selection's bar), which slides from row to row and never jumps;
  *  - the lean: while the finger turns the wheel short of its next tick the platter leans toward
  *    the row it is heading for, tilts as a tvOS card does, grows and gleams, and a tick kicks it
@@ -134,6 +136,7 @@
 #define AZ_POINTER 7     /* its pointer this long towards it */
 
 int list_motion = 1;
+int list_wheel_follow = 1;
 
 struct rowc {
     int index; /* -1: empty */
@@ -154,6 +157,11 @@ struct ui_list {
     spring_t scroll, bar, lean, press, knob;
     unsigned everything_seen; /* list_rows_changed's count when this list last read its rows again */
     float tug;
+    /* the wheel's run of ticks (follow): when the last tick came and the rows it took, how many came each within
+     * FOLLOW_MS of the last, when the last tug came, and the scroll follow added to scroll.to for it */
+    unsigned tick_ms, tug_ms;
+    int ticks_run, tick_step;
+    double follow_px;
     int pressed, moving;
     int grab; /* the ROW_SLIDER row the wheel sets, -1 none */
     uint64_t t, press_at, sb_at, mq_at;
@@ -182,6 +190,17 @@ struct ui_list {
         float from;
         uint64_t at;
     } slides[SLIDES];
+    /* a finger on the list (list_touch): the row it landed on (-1 none), where, when; dragging once it has gone
+     * TOUCH_SLOP px up or down, the scroll then following it from ref_scroll at ref_y; held once a still finger's
+     * hold went out; its last two samples, for a fling's speed */
+    struct {
+        int down, dragging, held, row, y0, ref_y, n;
+        double ref_scroll;
+        uint64_t at;
+        int ys[2];
+        unsigned ms[2];
+    } touch;
+    float glide_s; /* the scroll's spring now: a fling's longer one, else 0 for GLIDE_S */
 };
 
 #define SONG_COL_GAP 12   /* a song row's columns apart (patch/navigation.h) */
@@ -303,23 +322,52 @@ static void kick(ui_list *l) {
     ui_again();
 }
 
-static void retarget(ui_list *l) {
+/* The first row under the pinned ones that keeps sel in sight, from top */
+static int top_for(const ui_list *l, int sel, int top) {
     int p = l->src.pinned;
     /* on a pinned row the rows under it are at their top: the wheel reaches a pinned row from the
      * first of them, whether it stopped there on the way or a fast turn passed over it */
-    if (l->top < p || l->sel < p) l->top = p;
+    if (top < p || sel < p) top = p;
     /* a caption the selected row grows to takes the whole rows it needs under it, so its foot stays on or above the
      * list's end (patch/settings_pages.c cap_step, nav/lists.c list_grown_foot) */
-    int under = l->sel == l->cap_open ? ((int)cap_full(l) + l->row_h - 1) / l->row_h : 0;
-    if (l->sel >= p) {
-        if (l->sel < l->top) l->top = l->sel;
-        if (l->sel + under >= l->top + l->rows) l->top = l->sel + under - l->rows + 1;
+    int under = sel == l->cap_open ? ((int)cap_full(l) + l->row_h - 1) / l->row_h : 0;
+    if (sel >= p) {
+        if (sel < top) top = sel;
+        if (sel + under >= top + l->rows) top = sel + under - l->rows + 1;
     }
     int last = l->n - l->rows;
-    if (l->sel + under - l->rows + 1 > last) last = l->sel + under - l->rows + 1;
-    if (l->top > last) l->top = last > p ? last : p;
-    l->scroll.to = (double)((l->top - p) * l->row_h);
+    if (sel + under - l->rows + 1 > last) last = sel + under - l->rows + 1;
+    if (top > last) top = last > p ? last : p;
+    return top;
+}
+
+static void retarget(ui_list *l) {
+    l->top = top_for(l, l->sel, l->top);
+    l->scroll.to = (double)((l->top - l->src.pinned) * l->row_h);
+    l->follow_px = 0;
     l->bar.to = bar_to(l);
+}
+
+/* --wheel-scroll follow: while the wheel turns (a second tick FOLLOW_MS or less after the one before), the rows are
+ * taken the tug's share of the way to where the next tick would put them, so between ticks they go on at the
+ * finger's speed and a steady turn scrolls them evenly, not in a surge at each tick. Only the scroll's target moves:
+ * the selection, the click and the rows' rest on whole rows stay the ticks'. A single tick from rest takes the list
+ * its row and no further; a tug FOLLOW_MS old (the finger still on the ring) and the finger's leaving (a tug of 0)
+ * give the share back, so the rows ease to a whole row. */
+#define FOLLOW_MS 300u
+static void follow(ui_list *l, unsigned ms) {
+    double px = 0;
+    if (list_wheel_follow && list_motion && !ui_reduce_motion && l->tug != 0 && l->ticks_run >= 2 && l->tick_step > 0 &&
+        ms - l->tick_ms <= FOLLOW_MS && ms - l->tug_ms < FOLLOW_MS && l->grab < 0 && !l->glide_s) {
+        int dir = l->tug > 0 ? 1 : -1, next = l->sel + dir * l->tick_step;
+        next = next < 0 ? 0 : next >= l->n ? l->n - 1 : next;
+        px = (double)fabsf(l->tug) * (double)((top_for(l, next, l->top) - l->top) * l->row_h);
+    }
+    if (px) ui_wake_ms(FOLLOW_MS); /* to give it back if no tug comes, the rows perhaps at rest meanwhile */
+    if (px == l->follow_px) return;
+    l->scroll.to += px - l->follow_px;
+    l->follow_px = px;
+    kick(l);
 }
 
 static unsigned row_text_flags(ui_list *l, int i) {
@@ -890,7 +938,10 @@ static void az_draw(const ui_list *l) {
     run_draw(&big, bx + AZ_BUBBLE_W / 2.0f - big.w / 2, ly - TYPE(22) / 2.0f, 0xffffff, alpha);
 }
 
+double list_drawn_scroll; /* the frame log's scroll (ui.c account) */
+int list_drawn;
 void list_draw(ui_list *l, rect_t r) {
+    list_drawn_scroll = l->scroll.x, list_drawn = 1;
     list_draw_rows(l, r);
     if (l->az_at && rect_meet(r, az_rect(), 0)) {
         clip_set(r);
@@ -946,6 +997,171 @@ void list_select(ui_list *l, int i, int animate) {
     }
 }
 
+/* Centre let go on the selected row, or a tap on it: a slider grabbed or set down, the playing song's Now Playing,
+ * else the source's choice. */
+static void choose(ui_list *l) {
+    if (row_text_flags(l, l->sel) & ROW_SLIDER) { /* Centre grabs a slider and sets it down */
+        l->grab = l->grab == l->sel ? -1 : l->sel;
+        ui_mark(l->focus_was);
+    } else if (row_text_flags(l, l->sel) & ROW_PLAYING) /* the song plays on: never sent again */
+        ui_push(&page_now, 0);
+    else if (l->src.chosen)
+        l->src.chosen(l->src.ctx, l->sel);
+}
+
+/* ---- touch (docs/ui-rewrite.md#the-toolkit) ----
+ * A finger on the list, as the wheel's list behaves wherever it can: a tap on a row selects it and chooses it as
+ * Centre would; a still finger held KEY_HOLD_MS holds the row as Centre held does; a finger that goes TOUCH_SLOP px up
+ * or down drags the rows with it (no tap, no hold), the selection kept on a row in sight, and let go it flings: the
+ * rows go on at its speed and settle on whole rows (FLING_S), as a tick's glide does. Past either end the rows follow
+ * at EDGE_GIVE of the finger and spring back. The same TOUCH_SLOP is Control Center's (page_control.c): a finger that
+ * pulls Control Center down from the status row is taken from the list with an IN_TOUCH_UP of value 1 (ui.c pulled),
+ * which ends the touch with no tap. */
+#define TOUCH_SLOP 10     /* px up or down before a finger drags */
+#define FLING_S 0.45f     /* a fling's spring: the rows coast this long */
+#define FLING_LEAD 0.30f  /* and go on as far as its speed takes them in this many seconds */
+#define FLING_MIN 150.0f  /* px/s: a slower let-go only settles */
+#define EDGE_GIVE 0.35f
+static double scroll_max(const ui_list *l) {
+    int over = l->n - l->src.pinned - l->rows;
+    return over > 0 ? (double)over * l->row_h : 0;
+}
+/* The row at screen (x, y), -1 none: a pinned row in its place, else the scrolling row there now. */
+static int row_at(ui_list *l, int x, int y) {
+    int p = l->src.pinned;
+    if (x < l->box.x || x >= l->box.x + l->box.w || y < l->box.y || y >= l->box.y + l->box.h) return -1;
+    if (y < l->y0) {
+        int i = (y - l->box.y) / l->row_h;
+        return i < p ? i : -1;
+    }
+    int guess = p + (int)floor(((double)(y - l->y0) + l->scroll.x) / (double)l->row_h);
+    for (int i = guess - 2; i <= guess + 2; ++i) {
+        if (i < p || i >= l->n) continue;
+        float top = row_y(l, i);
+        if ((float)y >= top && (float)y < top + (float)l->row_h + row_extra(l, i)) return i;
+    }
+    return -1;
+}
+/* The rows at scroll s, wherever the finger has them: the platter on the selected row, the selection moved onto
+ * a row in sight when it would leave (no click: the wheel's clicks are a row's each, a drag's are not). */
+static void drag_to(ui_list *l, double s) {
+    int p = l->src.pinned, old = l->sel;
+    spring_set(&l->scroll, s), l->follow_px = 0;
+    double top = s < 0 ? 0 : s > scroll_max(l) ? scroll_max(l) : s;
+    int first = p + (int)ceil(top / l->row_h - 0.25), last = first + l->rows - 1;
+    last = last >= l->n ? l->n - 1 : last;
+    if (l->sel >= p && (l->sel < first || l->sel > last)) {
+        int sel = l->sel < first ? first : last, dir = l->sel < first ? 1 : -1;
+        while (sel >= first && sel <= last && !selectable(l, sel)) sel += dir;
+        if (sel >= first && sel <= last) l->sel = sel;
+    }
+    l->top = first;
+    if (l->sel != old) {
+        cap_to(l, 0);
+        l->mq_row = -1, l->mq_at = 0, l->mq_x = 0;
+        struct rowc *c = row_text(l, l->sel);
+        spring_set(&l->knob, c->row.flags & ROW_ON ? 1.0f : 0.0f);
+        if (l->src.focus) l->src.focus(l->src.ctx, l->sel);
+    }
+    spring_set(&l->bar, l->sel < p ? (double)bar_to(l) : (double)row_y(l, l->sel));
+    l->sb_at = ui_time();
+    if (l->sb_alpha != 255) l->sb_alpha = 255, ui_mark(sb_rect());
+    ui_wake_ms((SB_SHOW_US - SB_FADE_US) / 1000u);
+    ui_mark(frame_rect(l));
+    rect_t f = focus_rect(l);
+    ui_mark(rect_union(f, l->focus_was));
+    l->focus_was = f;
+}
+/* Let go after a drag: on at the finger's speed v (px/s of scroll), to whole rows. */
+static void fling(ui_list *l, double v) {
+    int p = l->src.pinned, rows_over = (int)(scroll_max(l) / l->row_h);
+    double to = l->scroll.x + (fabs(v) >= FLING_MIN ? v * FLING_LEAD : 0);
+    int top = p + (int)floor(to / l->row_h + 0.5);
+    top = top < p ? p : top > p + rows_over ? p + rows_over : top;
+    l->top = top;
+    if (l->sel >= p) {
+        int sel = l->sel < top ? top : l->sel > top + l->rows - 1 ? top + l->rows - 1 : l->sel, old = l->sel;
+        sel = sel >= l->n ? l->n - 1 : sel;
+        while (sel < top + l->rows - 1 && sel < l->n - 1 && !selectable(l, sel)) ++sel;
+        if (selectable(l, sel)) l->sel = sel;
+        if (l->sel != old) moved(l, old);
+    }
+    retarget(l);
+    l->scroll.v = fabs(v) >= FLING_MIN ? v : 0;
+    l->glide_s = FLING_S;
+    if (!list_motion || ui_reduce_motion) {
+        settle(l);
+        ui_mark(frame_rect(l));
+        return;
+    }
+    kick(l);
+}
+static void list_touch(ui_list *l, const input_t *e) {
+    if (e->type == IN_TOUCH_DOWN) {
+        l->touch.down = 1, l->touch.dragging = l->touch.held = 0, l->touch.n = 0;
+        l->touch.row = l->grab >= 0 ? -1 : row_at(l, e->x, e->y); /* a grabbed slider keeps the wheel's */
+        l->touch.y0 = e->y, l->touch.at = ui_time();
+        if (l->touch.row >= 0 && l->src.held) ui_wake_ms(KEY_HOLD_MS);
+        if (l->moving && l->glide_s) { /* a finger on coasting rows stops them where they are */
+            spring_set(&l->scroll, l->scroll.x), l->follow_px = 0;
+            l->touch.dragging = 1, l->touch.ref_y = e->y, l->touch.ref_scroll = l->scroll.x, l->touch.row = -1;
+        }
+        l->glide_s = 0;
+    }
+    if (!l->touch.down) return;
+    if (e->type == IN_TOUCH_UP && e->value) { /* taken by Control Center's pull: no tap, and the rows settle */
+        int dragged = l->touch.dragging;
+        l->touch.down = 0;
+        if (dragged) fling(l, 0);
+        return;
+    }
+    if (e->type != IN_TOUCH_UP) { /* a lift comes where the finger last was: only a move says how fast it went */
+        if (l->touch.n == 2) l->touch.ys[0] = l->touch.ys[1], l->touch.ms[0] = l->touch.ms[1], l->touch.n = 1;
+        l->touch.ys[l->touch.n] = e->y, l->touch.ms[l->touch.n++] = e->ms;
+    }
+    if (!l->touch.dragging && !l->touch.held && abs(e->y - l->touch.y0) >= TOUCH_SLOP && l->grab < 0) {
+        /* from here the rows follow the finger, taking up where it is now (no jump of the slop) */
+        l->touch.dragging = 1, l->touch.ref_y = e->y, l->touch.ref_scroll = l->scroll.x;
+    }
+    if (l->touch.dragging) {
+        double s = l->touch.ref_scroll - (double)(e->y - l->touch.ref_y), max = scroll_max(l);
+        if (s < 0) s *= EDGE_GIVE;
+        if (s > max) s = max + (s - max) * EDGE_GIVE;
+        if (e->type == IN_TOUCH_MOVE) drag_to(l, s);
+    }
+    if (e->type != IN_TOUCH_UP) return;
+    l->touch.down = 0;
+    if (l->touch.dragging) {
+        double v = 0;
+        if (l->touch.n == 2 && l->touch.ms[1] > l->touch.ms[0] && l->touch.ms[1] - l->touch.ms[0] < 100 &&
+            e->ms - l->touch.ms[1] < 100) /* still moving as it lifted */
+            v = -(double)(l->touch.ys[1] - l->touch.ys[0]) * 1000.0 / (double)(l->touch.ms[1] - l->touch.ms[0]);
+        fling(l, v);
+        return;
+    }
+    if (l->touch.held || l->touch.row < 0 || row_at(l, e->x, e->y) != l->touch.row || !selectable(l, l->touch.row)) return;
+    int old = l->sel; /* a tap: the row selected, a press's sink and spring back, and chosen */
+    l->sel = l->touch.row;
+    if (l->sel != old) moved(l, old), ui_click(0);
+    if (list_motion && !ui_reduce_motion) l->press.x = -PRESS_SINK, l->press.to = 0, kick(l);
+    choose(l);
+}
+/* A still finger's hold, from list_step: due KEY_HOLD_MS after it landed on a row. */
+static void touch_hold(ui_list *l) {
+    if (!l->touch.down || l->touch.dragging || l->touch.held || l->touch.row < 0 || !l->src.held) return;
+    uint64_t due = l->touch.at + (uint64_t)KEY_HOLD_MS * 1000u;
+    if (ui_time() < due) {
+        ui_wake_ms((unsigned)((due - ui_time()) / 1000u) + 1);
+        return;
+    }
+    l->touch.held = 1;
+    if (!selectable(l, l->touch.row)) return;
+    int old = l->sel;
+    l->sel = l->touch.row;
+    if (l->sel != old) moved(l, old);
+    l->src.held(l->src.ctx, l->sel);
+}
+
 void list_event(ui_list *l, const input_t *e) {
     if (!l->n) return;
     if (ui_time() - live.input >= LIVE_IDLE_US) ui_again(); /* the cells at rest start again */
@@ -959,6 +1175,7 @@ void list_event(ui_list *l, const input_t *e) {
         if (after.level != before.level) ui_click(0); /* as demo's slider: only a change clicks */
         ui_mark(l->focus_was);
     } else if (e->type == IN_TICK) {
+        l->glide_s = 0;
         int dir = e->value, step = wheel_accel(&l->accel, l, dir, e->ms, l->n), old = l->sel;
         int sel = step == WA_LETTER && l->src.letters ? letter_step(l, l->sel, dir)
                                                       : l->sel + dir * (step == WA_LETTER ? WA_MAX_ROWS : step);
@@ -982,11 +1199,15 @@ void list_event(ui_list *l, const input_t *e) {
             l->az_letter = az_of(c->row.title);
             ui_mark(az_rect());
         }
+        l->ticks_run = l->ticks_run && e->ms - l->tick_ms <= FOLLOW_MS ? l->ticks_run + 1 : 1;
+        l->tick_ms = e->ms, l->tick_step = step == WA_LETTER ? 0 : step;
+        l->tug = 0, follow(l, e->ms); /* the tick took the share; the tug after it gives the next one */
     } else if (e->type == IN_TUG) {
         if (!list_motion || ui_reduce_motion) return;
         float a = clampf(fabsf(e->share), 0, 1);
-        l->tug = e->share;
+        l->tug = e->share, l->tug_ms = e->ms;
         l->lean.to = (e->share < 0 ? -1.0f : 1.0f) * (1 - (1 - a) * (1 - a)) * LEAN_PX;
+        follow(l, e->ms);
         kick(l);
     } else if (e->type == IN_KEY_DOWN && e->value == KEY_UI_CENTRE) {
         l->pressed = 1, l->press.to = -PRESS_SINK, l->lean.to = 0;
@@ -999,14 +1220,10 @@ void list_event(ui_list *l, const input_t *e) {
         else kick(l);
         if (e->type == IN_KEY_HOLD) {
             if (l->src.held) l->src.held(l->src.ctx, l->sel);
-        } else if (was && row_text_flags(l, l->sel) & ROW_SLIDER) { /* Centre grabs a slider and sets it down */
-            l->grab = l->grab == l->sel ? -1 : l->sel;
-            ui_mark(l->focus_was);
-        } else if (was && row_text_flags(l, l->sel) & ROW_PLAYING) { /* the song plays on: never sent again */
-            ui_push(&page_now, 0);
-        } else if (was && l->src.chosen)
-            l->src.chosen(l->src.ctx, l->sel);
-    }
+        } else if (was)
+            choose(l);
+    } else if (e->type >= IN_TOUCH_DOWN)
+        list_touch(l, e);
 }
 
 static float slides_now(const ui_list *l) {
@@ -1059,6 +1276,7 @@ int list_trace(char *out, size_t room) {
 void list_step(ui_list *l) {
     uint64_t now = ui_time();
     traced = l;
+    touch_hold(l);
     if (l->src.song && playing_id() != l->playing_seen) /* another song plays: its row marked, the last's not */
         l->playing_seen = playing_id(), list_rows_changed();
     /* rows changed from outside (list_rows_changed): read again, the selected switch sliding over,
@@ -1072,13 +1290,15 @@ void list_step(ui_list *l) {
     l->t = now;
     double scroll = l->scroll.x;
     int moving = 0;
+    if (l->follow_px != 0) follow(l, (unsigned)(now / 1000u)); /* a tug grown old gives its share back */
     if (l->moving) {
-        moving |= spring_step(&l->scroll, dt, GLIDE_S, 1);
+        moving |= spring_step(&l->scroll, dt, l->glide_s ? l->glide_s : GLIDE_S, 1);
         moving |= spring_step(&l->bar, dt, BAR_S, 1);
         moving |= spring_step(&l->lean, dt, LEAN_S, LEAN_DAMP);
         moving |= spring_step(&l->press, dt, l->pressed ? 0.09f : PRESS_S, l->pressed ? 1.0f : 0.55f);
         moving |= spring_step(&l->knob, dt, 0.2f, 1);
         l->moving = moving;
+        if (!moving) l->glide_s = 0; /* a fling's spring ends with it */
         if (moving) ui_again();
         if (l->scroll.x != scroll) ui_mark(frame_rect(l));
         rect_t f = focus_rect(l);

@@ -49,6 +49,12 @@ void dmg_all(void); /* both pages are stale (the screen came back from another p
 unsigned fb_present(void);
 int fb_page(void);      /* the page on screen, 0 or 1 */
 extern int fb_vsync;    /* 0: fb_present does not wait (the bench, a script's clock) */
+extern int fb_pan_blocks; /* a file's pan waits for the refresh, as the Q2's does (--pan-blocks, a host test) */
+extern int fb_check_page; /* read the panel's shown page back before each turn (the stats' fb_overlaps) */
+extern int fb_flush;      /* between the turn and the pan: 0 nothing, 1 msync, 2 the data cache written back (MIPS) */
+extern int fb_overlap;    /* the last turn's page was the one the panel said it showed */
+extern const char *fb_lcd_site; /* --lcd-site: where the display controller's registers are read (/dev/mem), or 0 */
+extern int fb_scanned;   /* the last turn wrote into the page the display controller was reading (--lcd-site) */
 extern int fb_bits;     /* the panel's bits a channel, as given */
 unsigned fb_refresh_us(void); /* the panel's refresh period, from its timings (16667 unknown) */
 /* A second canvas a page is drawn into for a slide: canvas_swap makes it the one draw.c draws
@@ -170,6 +176,8 @@ rect_t card_bounds(rectf_t r); /* everything a card in r can touch at any push a
 /* ---- text.c ---- */
 enum { FACE_REGULAR, FACE_MEDIUM, FACE_FALLBACK, FACES };
 int text_open(const char *regular, const char *medium, const char *fallback);
+void text_readahead(void);        /* the fallback face read into the page cache on a thread of its own */
+int text_fallback_resident(void); /* its pages in memory, percent; -1 with none */
 extern int text_whole; /* 1: advances rounded to whole pixels, as AWTK lays text out (a comparison) */
 typedef struct {
     uint16_t n;    /* glyphs */
@@ -193,6 +201,7 @@ float text_width(int face, int px, const char *s);
 void text_frame(void); /* a frame is over: the cache's clock moves on */
 extern int text_budget_us; /* what a frame may spend making new glyphs, wall time; 0: all it needs */
 extern int text_deferred;  /* glyphs this frame left for the next */
+extern unsigned text_made_frame, text_glyph_max_us; /* glyphs this frame made, and the slowest one's time */
 int text_warm(unsigned budget_us); /* make common glyphs ahead of need; 1 while more are left */
 struct text_stats {
     unsigned glyphs, bytes, made, evictions;
@@ -221,6 +230,8 @@ typedef struct {
 int input_open(const char *dir);
 int input_fds(int *fds, int max);
 int input_read(input_t *out, int max); /* what has arrived, without waiting */
+int input_wheel_feed(int x, int touching, unsigned ms, input_t *out, int max); /* a script's wheel, read as the device's */
+extern uint64_t input_at_us;            /* when the first event the last input_read took happened (mono_us) */
 int wheel_steps(int speed); /* a level's steps for a tick at speed: demo's volume curve (patch/volume.c vol_accel) */
 int input_wait_ms(void);               /* until a held key's hold is due; -1: no key is down */
 void input_flush(void);                /* what arrived while another program had the keys is dropped */
@@ -272,6 +283,7 @@ extern int ui_reduce_motion;
 extern int ui_painting; /* 1 while a frame is drawn: marks and state changes are refused */
 int ui_run(void);       /* the loop, until ui_quit; the exit code */
 void ui_on_rest(void (*fn)(void));       /* called once each time the loop comes to rest */
+void ui_on_second(void (*fn)(void));     /* called at most once a second while the loop runs (frames or input) */
 void ui_on_stack(void (*fn)(void));      /* called when a page has opened or closed */
 void ui_on_hold(int key, void (*fn)(void)); /* a key held, on any page, is fn's and not the page's (Return: Control Center) */
 void ui_on_pull(void (*fn)(const input_t *e)); /* a finger pulled down from the screen's top edge, on any page: the
@@ -284,20 +296,64 @@ extern void (*ui_clicker)(int button);
 void ui_watch(int fd, void (*fn)(void)); /* fn when fd is readable (a daemon's message); sixteen at most */
 void ui_unwatch(int fd);                 /* fd is no longer waited on (a connection that ended) */
 extern const char *ui_backlight;         /* the folder of backlights whose state says the screen is dark */
-int ui_dark(void);                       /* the screen is dark (demo's backlight is off) */
+int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, demo's dark=, else the backlight's */
 /* One pass by hand, for the bench and a script: events, the step at the frame's time, the draw,
  * the frame. Returns whether a frame went out. */
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
     unsigned frames, ticks, px, dropped, late;
+    unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
     uint64_t work_us, work_max_us;          /* wall time from a frame's start to its pan */
-    unsigned over_budget;                   /* frames whose work took longer than a refresh, */
+    unsigned over_budget;                   /* frames whose work, its pan left out, took longer than a refresh, */
     unsigned cpu_over;                      /* and those whose CPU time did: the machine's other work left out */
     unsigned hist[8];                       /* work time: under 1, 2, 4, 8, 12, 16.7, 33 ms, more */
     unsigned streak, streak_max;            /* frames shown back to back, each a refresh after the last */
     unsigned deferred;                      /* glyphs a frame left for the next to make */
+    uint64_t pan_us, pan_max_us, wait_us;   /* the pan ioctl's time, inside work_us, and the wait for the refresh after it */
+    unsigned gap_hist[5]; /* a motion's frames by the time since the one before: 1, 2, 3, 4 to 6 refreshes, more */
+    unsigned gaps_paused; /* frames after a motion that had ended by its own steps (ui.c account): no gap counted */
+    uint64_t gap_max_us;  /* the longest gap counted as refreshes missed, and the UI_SINCE_* flags of its wait */
+    unsigned gap_max_flags;
+    unsigned start_late; /* gaps of a refresh and a half or more in the first turns after the start: not a motion's */
+    /* from a wheel's or a finger's input to the end of the pan of the first frame shown after it (its first refresh
+     * on the panel): under 17, 33, 50, 67, 100 ms, more; how many, their sum and the longest */
+    unsigned lat_hist[6], lat_n;
+    uint64_t lat_us, lat_max_us;
+    unsigned fb_checks, fb_overlaps; /* frames whose page was read back before the turn, and those it said is shown */
+    /* --lcd-site: DC_LAY0_SITE readings (two a turn), those outside both pages, and the turns that wrote into the page
+     * it was read from */
+    unsigned lcd_site_reads, lcd_site_outside, lcd_site_into;
 };
+/* The frame log (--frame-log N): the last N frames shown, each its time since the one before, the scroll of the list
+ * it drew (in 16ths of a pixel; INT32_MIN, none) and FRAME_* flags, for a device read of judder and tearing */
+struct ui_frame_rec {
+    uint32_t dt_us;
+    int32_t scroll16;
+    uint32_t flags;
+    uint32_t work_us;      /* from the frame's start to the end of its pan (ui.c account) */
+    uint32_t glyphs;       /* glyphs made for it (text.c) */
+    uint32_t glyph_max_us; /* the slowest of them */
+    uint32_t faults;       /* major page faults since the frame before (a mapped font's pages read from flash) */
+    uint32_t pan_us;       /* its pan ioctl's time, the refresh wait included: work_us less this is the frame's own */
+    uint32_t loop_us;      /* the loop's own work since the frame before: the watches' readers and the second's hook */
+};
+#define FRAME_MOVING 1  /* the frame asked for the next */
+#define FRAME_OVERLAP 2 /* the panel said the page this frame was turned onto was the one shown */
+#define FRAME_DEFER 4   /* glyphs were left for the next frame */
+#define FRAME_PAGE1 8   /* turned onto page 1 (else 0) */
+#define FRAME_INPUT 16  /* input came in for it */
+#define FRAME_SCANNED 32 /* its turn wrote into the page the display controller was reading (--lcd-site) */
+#define FRAME_SECOND 64  /* the once-a-second hook (ui_on_second: the stats file) ran since the frame before */
+extern struct ui_frame_rec *ui_frame_log;
+extern unsigned ui_frame_log_n, ui_frame_log_at; /* the log's length and the next slot, oldest first from there */
+extern double list_drawn_scroll;                 /* list.c: the scroll of the list drawn last (list_drawn: one was) */
+extern int list_drawn;
+#define UI_SINCE_REST 1   /* the loop waited at rest (nothing due, no motion asked for) */
+#define UI_SINCE_EMPTY 2  /* a step drew nothing */
+#define UI_SINCE_DEFER 4  /* the frame before left glyphs to be made */
+#define UI_SINCE_SLIDE 8  /* the frame before was a slide's */
+#define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
 void ui_stats_reset(void);
 
@@ -328,6 +384,8 @@ int notice_event(const input_t *e); /* 1: the card took it */
 void notice_step(void);
 void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
+int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                     void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none; -1 full */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
 void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting" */
@@ -345,6 +403,7 @@ long status_time(void);           /* the time the clock reads */
 /* where the battery, Wi-Fi's state and its signal are read (a test's are its own files) */
 extern const char *status_power, *status_wifi, *status_wireless, *status_told;
 void status_told_changed(void); /* demo's file of the states only it knows changed (now.c's watch) */
+const char *status_told_text(void); /* those states' text, the file's or on Vamp OS the services' */
 int status_told_value(const char *key, char *out, size_t room); /* demo's word on key; 0 when it said nothing */
 int status_wifi_bars(void); /* the link as the row draws it: 0 not joined, 1 to 3 its fan's lit parts, 4 joined with no internet */
 
@@ -462,6 +521,9 @@ int list_lifted(const ui_list *l);
 void list_moved_row(ui_list *l, int from, int to);
 float list_scroll(const ui_list *l); /* px scrolled, for a test */
 extern int list_motion; /* 0: every move is at its end at once (a bench, Reduce Motion) */
+/* 1 (--wheel-scroll follow, the default): while the wheel turns, the rows go on between ticks at the finger's speed;
+ * 0 (tick): they glide a tick's rows on at each tick (list.c follow) */
+extern int list_wheel_follow;
 extern int list_living, list_living_fps; /* the living row: drawn; its frames a second at rest (list.c) */
 /* A page that is one list and nothing else. */
 extern const ui_page list_page;
@@ -513,8 +575,10 @@ void now_open(void);              /* watch for changes; a change wakes the loop 
 void now_read(void);
 const ui_now *now_get(void);
 unsigned now_seq(void);           /* moves when anything of it changed */
+int now_pos_ms(void);              /* the playing position, ms, gone on by the clock since it was read */
 int now_watched(void);            /* whether changes are being watched for (the stats file says) */
-const image_t *now_cover(void);   /* the playing song's cover, 0 with none */
+const image_t *now_cover(void);   /* the playing song's cover as last looked for, 0 with none: a draw's */
+const image_t *now_cover_update(void); /* the same, looked for again (an open's or a step's: it may mark) */
 /* ---- art.c: album covers for rows, Cover Flow's thumbnails on the card ---- */
 #define ART_TRIES 4 /* the artists a row's album is looked for under */
 unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c tags_key */
@@ -525,6 +589,47 @@ extern const char *art_dir;
 extern int art_sync; /* read in place, not by the worker: a script's, so its pictures repeat */
 unsigned now_cover_seq(void);
 extern const char *now_file, *now_cover_file;
+
+/* ---- api.c: Vamp API 1's services, on Vamp OS (--api auto|demo) ---- */
+extern const char *api_dir, *api_choice; /* the services' folder (/run/vamp); auto, demo or vamp */
+extern int api_vamp;                     /* 1: the services are spoken to, 0: demo's pipe and files */
+void api_open(void);
+int api_field(const char *line, const char *key, char *out, size_t room); /* key=VALUE, percent-decoded; 0 absent */
+int api_play_has(const char *word);                   /* Q2PLAY/1's caps name the word */
+int api_play_send(const char *verb);                  /* a verb to Q2PLAY/1; 0 sent */
+int api_play_list(const char *head, const int *ids, int n); /* play or queue and its N id lines; 0 sent */
+int api_now_overlay(ui_now *n);                       /* Q2PLAY/1's now over the file's; 1 when it said one */
+int api_play_live(void);                              /* connected to Q2PLAY/1 */
+void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
+int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
+int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
+int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
+int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
+
+/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID` ---- */
+enum { LYR_NONE, LYR_ASKING, LYR_PLAIN, LYR_LINE, LYR_WORD };
+#define LYRICS_ANSWER_MAX (512u * 1024u) /* q2libd reads 64 KB of text at most; percent-encoded, three times that */
+typedef struct {
+    int ms;      /* the word's start */
+    unsigned at; /* its first byte in the line's text */
+} lyr_mark;
+typedef struct {
+    int at;              /* the line's start, ms; -1 untimed */
+    unsigned text, len;  /* its text in lyrics_t.text, well-formed UTF-8 */
+    unsigned mark, marks; /* its word marks in lyrics_t.mark */
+} lyr_line;
+typedef struct {
+    int kind, id, n, marks;
+    lyr_line *line;
+    lyr_mark *mark;
+    char *text;
+    size_t text_len;
+} lyrics_t;
+const lyrics_t *lyrics_for(int id); /* song id's lyrics, asked when another song's are held; LYR_ASKING until they come */
+unsigned lyrics_seq(void);          /* moves when what lyrics_for holds changes */
+const lyrics_t *lyrics_held(void);  /* what lyrics_for holds, asking for nothing */
+void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for, up to ms */
+int lyrics_line_at(const lyrics_t *l, int ms);
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
 int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
@@ -571,7 +676,7 @@ typedef struct {
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);
 int library_route(const char *name); /* open the Library's page of that route name; 1 when it was one */
-extern const ui_page page_home, page_now;
+extern const ui_page page_home, page_now, page_lyrics;
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
