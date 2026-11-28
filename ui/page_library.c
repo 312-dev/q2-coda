@@ -139,8 +139,10 @@ static void g_chosen(void *ctx, int i) { group_songs_push((int)(long)ctx, i); }
  * saved beside the song or each card song of the album (ui/lyrics.c, Q2LIB/1 `lyrics fetch`), today's Get Cover &
  * Lyrics and Get Album Lyrics on Now Playing's More (patch/onlinematch.c) with their symbols. The song's row says
  * Lyrics alone: q2libd fetches no cover. The album is asked for by its name alone, the songs q2ui's own Albums
- * group under it. A server song has neither, as on today's More, nor has any song off Vamp
- * OS, where demo's More has them. */
+ * group under it. A server song has neither: `lyrics fetch` saves only beside a card song (`err none` for a server
+ * song), and today's More saves a server song's Get Cover & Lyrics into stock's .downpic in its place
+ * (patch/onlinematch.c ringnav_lyric_save), which q2libd never reads, and has Get Album Lyrics for a card song
+ * alone. Nor has any song off Vamp OS, where demo's More has them. */
 enum { SM_NEXT, SM_LAST, SM_ALBUM, SM_ARTIST, SM_LYRICS, SM_ALBUM_LYRICS };
 static const menu_row song_rows[] = { { "Play Next", "menu_arrow-bend-down-right" },
                                       { "Play Last", "menu_queue" },

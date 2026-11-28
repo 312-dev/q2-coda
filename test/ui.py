@@ -4588,22 +4588,32 @@ def lyrics_tap(binary, work):
 
 
 def lyrics_server(binary, work):
-    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
-    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are asked of Q2LIB/1 as a card song's
+    are: its answer (source=server) is the page's lines; err offline, its server never answering, is No Lyrics."""
     now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
-    held = {}
+    server = ['lyrics id=1073741824 kind=line source=server lines=2', 'line at=0 text=First%20line words=',
+              'line at=5000 text=Second%20line words=', 'ok']
+    good = True
+    for name, answer in (('server', server), ('offline', ['err offline'])):
+        held = {}
 
-    def start(d):
-        (d/'vamp').mkdir()
-        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
-        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
-    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
-                            '--page', 'lyrics', queue=True, before=start)
-    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
-    for svc in held.values():
-        svc.close()
-    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
-                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
+        def start(d):
+            (d/'vamp').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics': answer})
+        trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp',
+                                '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+        asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+        for svc in held.values():
+            svc.close()
+        last = trace[-1] if trace else {}
+        if name == 'server':
+            good &= check("a server song's lyrics are asked with lyrics ID; its source=server answer is the page's lines",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 3 and last.get('lines') == 2, f'{asked} {last}')
+        else:
+            good &= check("a server song's err offline: the page says it has none",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 0 and last.get('lines') == 0, f'{asked} {last}')
+    return good
 
 
 def api_checks(runs, sent, mode):
