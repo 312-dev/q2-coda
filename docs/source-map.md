@@ -277,6 +277,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_menu.c`       | The menu sheet over a page (a song's hold menu's): its recession, material, header and rows | [Parity](ui-rewrite.md#parity)                |
 | `page_edit.c`       | A list's own order and choice of rows (demo's order files) and Edit Library, its editor | [Parity](ui-rewrite.md#parity)                |
 | `page_gallery.c`, `page_depth.c` | The toolkit's examples (every row kind, a card); the panel's colour depth card | [The toolkit](ui-rewrite.md#the-toolkit), [Gradients](ui-rewrite.md#gradients) |
+| `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |
 | `test_engine.c`     | The toolkit's own checks, built by `tools/ui.py test host`                              |                                                 |
 | `bluenoise.inc`, `tools/bluenoise.py` | The dither's noise table and the script that makes it                  | [Gradients](ui-rewrite.md#gradients)            |
 | `Makefile`          | Compile and link for `host` or `mips`; run through `tools/ui.py`                        |                                                 |

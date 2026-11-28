@@ -125,8 +125,19 @@ struct now_st {
     uint64_t vol_sent_at;
 };
 
+/* Every glyph a draw may use, in either mode and either theme, loaded now: a draw reads no file (icon() loads a glyph
+ * once, at its first use) */
+static void n_glyphs(void) {
+    static const char *const names[] = { "mode_shuffle_xd.", "mode_shuffle_on.", "mode_shuffle_d.", "mode_radio_d.",
+                                         "mode_repeat_xd.",  "mode_repeat1_on.", "mode_repeat_on.", "mode_repeat_d.",
+                                         "mode_queue_d.",    "mode_radio",       "np_fav_d.",       "np_unfav_d.",
+                                         "np_more_d.",       "vol_lo_l.",        "vol_lo_d.",       "vol_hi_l.",
+                                         "vol_hi_d." };
+    for (unsigned i = 0; i < sizeof names / sizeof *names; ++i) icon(names[i]);
+}
 static void *n_open(void *arg) {
     (void)arg;
+    n_glyphs();
     struct now_st *s = calloc(1, sizeof *s);
     s->seen = ~0u, s->t = ui_time() - fb_refresh_us(), s->volume = s->vol_want = -1, s->radio = now_get()->radio;
     s->lift.to = now_get()->paused ? 0 : 1;

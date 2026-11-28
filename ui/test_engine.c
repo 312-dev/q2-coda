@@ -241,52 +241,66 @@ int connect(int fd, const struct sockaddr *a, socklen_t n) {
     return real(fd, a, n);
 }
 
-static void home_push_test(void) { ui_push(&page_home, 0); }
-/* Every page of q2ui's own, drawn into a snapshot (a page pushed over it) in the pass its states changed (demo's told
- * file, or the services' lines, newer than the page's last step), draws without marking: a draw shows the states as
- * last read and leaves the reading, and the marks it makes, to the next step. Nor does any of its draws, the first
- * included, open a file or a connection (draw_io). */
+/* pages.c's page of that name opened: 1 */
+static int open_named(const char *name) {
+    for (unsigned i = 0; i < ui_pages_n; ++i)
+        if (!strcmp(ui_pages[i].name, name)) return ui_pages[i].open(name);
+    return 0;
+}
+/* Every page in pages.c's list (and so every page q2ui has: test/ui.py holds the list to the names in ui/*.c), drawn
+ * into a snapshot (a page pushed over it) in the pass its states changed (demo's told file, or the services' lines,
+ * newer than the page's last step), draws without marking: a draw shows the states as last read and leaves the
+ * reading, and the marks it makes, to the next step. Nor does any of its draws, the first included, open a file or a
+ * connection (draw_io). A page a route reopens is named in the route as the list names it. */
 static void pure_snapshots(void) {
-    static const struct {
-        const char *name;
-        void (*push)(void);
-    } pages[] = { { "Home", home_push_test },        { "Settings", settings_push }, { "Wi-Fi", wifi_push },
-                  { "Bluetooth", bluetooth_push },   { "Display", display_push },   { "General", general_push },
-                  { "Playback", playback_push },     { "Control Center", control_push },
-                  { "Guest Play's Now Playing", guest_np_push } };
-    char told[64];
+    char told[64], bt[64];
     snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
-    for (unsigned k = 0; k < sizeof pages / sizeof *pages; ++k) {
-        FILE *f = fopen(told, "w");
+    snprintf(bt, sizeof bt, "/tmp/q2ui-test-bt-%d", (int)getpid());
+    FILE *f = fopen(bt, "w");
+    if (!f) return check("pages snapshotted as their states change", 0, "no %s", bt);
+    fputs("1 1 00:11:22:33:44:55 Headphones\n0 0 66:77:88:99:AA:BB Speaker\n", f), fclose(f);
+    for (unsigned k = 0; k < ui_pages_n; ++k) {
+        const ui_named *pg = &ui_pages[k];
+        f = fopen(told, "w");
         if (!f) return check("pages snapshotted as their states change", 0, "no %s", told);
         fputs("wifi=0\nbton=0\ncable=1\nusb=Automatic\nbright=20\nvolmax=100\n", f), fclose(f);
         fflush(stdout);
         pid_t pid = fork();
         if (!pid) {
             static const ui_page over = { .name = "over", .draw = draw_none };
+            char route[400];
             setrlimit(RLIMIT_CORE, &(struct rlimit){ 0, 0 });
             fclose(stderr);
             status_told = told;
+            bt_devices_file = bt;
             list_motion = 1;
             ui_clock_fake(1000000);
             draw_io_watch = 1;
-            pages[k].push();
+            if (pg->under && !open_named(pg->under)) printf("  %s: %s did not open\n", pg->name, pg->under), _exit(4);
+            if (!pg->open(pg->name)) printf("  %s did not open\n", pg->name), fflush(stdout), _exit(4);
+            ui_route(route, sizeof route);
+            const char *last = strrchr(route, '/') ? strrchr(route, '/') + 1 : route;
+            size_t n = strcspn(pg->name, ".");
+            if (pg->route && (strncmp(last, pg->name, n) || (last[n] != ':' && last[n] != '.')))
+                printf("  %s: the route reads %s\n", pg->name, route), fflush(stdout), _exit(5);
             ui_clock_fake(1016667);
             ui_frame(0, 0); /* opened, stepped and drawn: the states read */
             f = fopen(told, "w");
             if (f) fputs("wifi=1\nbton=1\ncable=0\nusb=USB Audio\nbright=80\nvolmax=60\n", f), fclose(f);
             status_told_changed(); /* told in the same pass as the push below */
+            bt_devices_changed();
             list_rows_changed();
             ui_push(&over, 0); /* a slide: the page drawn into its snapshot */
-            if (*draw_io) printf("  %s: its draw did %s\n", pages[k].name, draw_io), fflush(stdout);
+            if (*draw_io) printf("  %s: its draw did %s\n", pg->name, draw_io), fflush(stdout);
             _exit(*draw_io ? 3 : 0);
         }
         int status = 0;
         waitpid(pid, &status, 0);
         check("a page snapshotted in the pass its states changed draws without marking, opening nothing", WIFEXITED(status) && !WEXITSTATUS(status),
-              "%s: status %x", pages[k].name, status);
+              "%s: status %x", pg->name, status);
     }
     unlink(told);
+    unlink(bt);
 }
 /* a page whose draw marks is stopped, not shown */
 static void paint_guard(void) {
@@ -504,7 +518,12 @@ static void flats(const char *fb) {
 
 int main(int argc, char **argv) {
     char regular[300], medium[300];
-    if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR\n"), 2;
+    if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
+        for (unsigned i = 0; i < ui_pages_n; ++i) puts(ui_pages[i].name);
+        return 0;
+    }
+    if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
+    if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
     if (fb_open(argv[1], 6)) return fprintf(stderr, "cannot use %s\n", argv[1]), 2;
     snprintf(regular, sizeof regular, "%s/inter.ttf", argv[2]);
     snprintf(medium, sizeof medium, "%s/inter-medium.ttf", argv[2]);
