@@ -3511,7 +3511,8 @@ def guest_settings(binary, engine, work):
         'tick 1', 'rest', 'key centre', 'api', 'rest', 'shot @connect.ppm'], {'open': ['ok', guest_line(name='', state='open')]}, bt=GS_BT_ALIAS)
     strip = [f for f in seen['frames'] if f.get('strip') == '1']
     good &= check("With Guest Play's name empty, Name shows the Q2's Bluetooth name (alias=), its strip starts with it (10 bytes) "
-                  'and Let a Guest Connect names it; set, Guest Play\'s own name shows (the other runs, alias=Fixture%20Adapter)',
+                  "and Let a Guest Connect names it, the alias read past a connected device's 248-byte name; "
+                  "set, Guest Play's own name shows (the other runs, alias=Fixture%20Adapter)",
                   'Name\tFixture Q2' in rows.get('on', []) and bool(strip) and strip[-1].get('len') == '10'
                   and last(frames, 4).get('gname') == '10', f"{rows.get('on')} {strip[-1:] } {last(frames, 4)}")
 
@@ -3554,7 +3555,10 @@ def guest_settings(binary, engine, work):
 
 STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
 GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
-GS_BT_ALIAS = GS_BT.replace('Fixture%20Adapter', 'Fixture%20Q2')
+# the alias last on the longest line Q2BT/1 can send: a connected device's 248-byte name (BlueZ's most), every byte
+# percent-encoded, so the alias is read only when the whole line is kept
+GS_BT_ALIAS = ('status power=1 state=connecting device=AA:BB:CC:DD:EE:01 name=' + '%C3%A9' * 124 + ' kind=headphones '
+               'codec=aptX-HD battery=100 output=bluetooth alias=Fixture%20Q2')
 TO_NAME = GS_TO_BT + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'run 100']  # Guest Play > Name, on the strip
 TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'run 100']  # Sam's Rename
 TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']

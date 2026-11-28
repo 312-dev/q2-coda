@@ -60,8 +60,10 @@ static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .lin
 static service *const services[] = { &play, &sys, &bt, &net, &guest };
 #define SERVICES (int)(sizeof services / sizeof *services)
 
-/* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`) */
-static char sys_battery[240], sys_jack[64], bt_status[600], net_status[400];
+/* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
+ * Q2BT/1's is kept whole, as long as a line read can be: a connected device's name and the adapter's alias=, last on
+ * the line, are each up to BlueZ's 248 bytes, three times that percent-encoded, about 1,620 bytes in all. */
+static char sys_battery[240], sys_jack[64], bt_status[sizeof bt.buf], net_status[400];
 static char guest_status[1600]; /* Q2GUEST/1's last status line: its 36 fields, a name or a QR text percent-encoded */
 /* Q2GUEST/1's commands whose answers have not come, oldest first: 't' trusted (its guest lines, then ok), 's' status
  * (a status line), anything else one line (ok, err, caps); so an ok is known for trusted's end, and a status line
