@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: About can show the Q2's serial number, read where stock reads it, once the new About page uses it.
   - VampOS: a message the system shows while the Q2 is still starting (In-Vehicle Mode's Shutdown, a missing temperature sensor, Low Battery) now appears once the screen is up instead of being lost.
   - VampOS: General > USB's choice can be saved and takes effect as on today's Vamp, at once for a cable already in, once the new Settings page uses it; Most Played can grey a server song that cannot play now, as the Library does.
   - VampOS: Settings' Reset Settings, About's version and storage, Date & Time, Screen Off Time, DLNA, Wi-Fi Transfer, Folder Root and the rest of Display can now be saved and take effect as on today's Vamp, once the new Settings pages use them; Reset removes the same files today's does, and never your music.

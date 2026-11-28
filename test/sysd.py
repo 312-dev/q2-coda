@@ -1994,6 +1994,49 @@ def test_about_answers_the_release_and_the_room_on_the_card_and_data(run):
     assert int(got['data_total']) > 0, '/mnt/data is always read'
 
 
+SERIAL = 'SN00TEST123456'  # made up: never a real Q2's
+
+
+def userid(root, n, data):
+    """the userid partition as /proc/mtd names it and its MTD device, read-only: 64 bytes read from 0"""
+    dev = root/f'dev/mtd{n}'
+    dev.parent.mkdir(parents=True, exist_ok=True)
+    if dev.exists():
+        dev.chmod(0o644)
+    dev.write_bytes(data.ljust(128 * 1024, b'\xff'))
+    dev.chmod(0o444)
+    return dev
+
+
+@pytest.mark.parametrize('n', [5, 7])
+def test_about_s_serial_is_the_userid_partition_s_14_bytes_at_24(run, n):
+    """the first 64 bytes of the MTD partition named userid: under 25 bytes before a NUL is no serial, else the serial is
+    the 14 bytes at offset 24. Found by name in /proc/mtd, not as mtd5 (a decoy there
+    when it is not), opened read-only (the device 0444) and never written"""
+    root, _ = run
+    rows = ['dev:    size   erasesize  name', 'mtd0: 00040000 00010000 "uboot"']
+    rows += [f'mtd{n}: 00020000 00010000 "userid"'] + ([] if n == 5 else ['mtd5: 00020000 00010000 "other"'])
+    put(root, '/proc/mtd', '\n'.join(rows) + '\n')
+    if n != 5:
+        userid(root, 5, b'D' * 24 + b'DECOYDECOYDECO\0')
+    dev = userid(root, n, b'A' * 24 + SERIAL.encode() + b'\0')
+    before = (dev.read_bytes(), dev.stat().st_mtime_ns)
+    assert about_fields(ask_sys(root, 'about'))['serial'] == SERIAL
+    assert (dev.read_bytes(), dev.stat().st_mtime_ns) == before, 'never written'
+
+
+@pytest.mark.parametrize('case', ['short', 'unprintable', 'no-partition', 'no-device'])
+def test_about_s_serial_is_none_when_it_cannot_be_read(run, case):
+    root, _ = run
+    put(root, '/proc/mtd', 'dev:    size   erasesize  name\n' + ('' if case == 'no-partition' else 'mtd5: 00020000 00010000 "userid"\n'))
+    data = {'short': b'A' * 20 + b'\0' + b'B' * 40, 'unprintable': b'A' * 24 + b'SN00\x01EST123456\0'}.get(case, b'A' * 24 + SERIAL.encode())
+    if case != 'no-device':
+        userid(root, 5, data)
+    got = about_fields(ask_sys(root, 'about'))
+    assert got['serial'] == 'none', (case, got)
+    assert got['product'] == 'Vamp', 'the other fields as before'
+
+
 INSTALLED = '20 1 31:2 / / ro,relatime - squashfs /dev/mtdblock2 ro\n21 20 0:5 / /run rw - tmpfs tmpfs rw\n'
 CARD_LOOP = '20 1 7:0 / / ro,relatime - squashfs /dev/loop0 ro\n21 20 0:5 / /run rw - tmpfs tmpfs rw\n'
 CARD_FUSE = '20 1 0:40 / / ro,nosuid - fuse.squashfuse_ll squashfuse_ll ro,user_id=0\n'

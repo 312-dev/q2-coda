@@ -1208,14 +1208,41 @@ static void room_of(const char *rel, int mounted, unsigned long long *total, uns
     if (mounted && !statvfs(path(rel), &fs))
         *total = (unsigned long long)fs.f_blocks * fs.f_frsize, *free_ = (unsigned long long)fs.f_bavail * fs.f_frsize;
 }
+/* General > About's Serial Number: the first 64 bytes of the MTD partition /proc/mtd names "userid", read-only, never
+ * written and through no file. Fewer than 25 bytes before a NUL is no serial; else the serial is the 14 bytes at offset
+ * 24 when they are printable ASCII, "none" otherwise. ponytail: stock also checks the block's genuineness and VampOS
+ * does not, so a block stock would refuse still shows its serial here. */
+static void serial_of(char *out, size_t room) {
+    char line[160], dev[64] = "", b[65] = "";
+    snprintf(out, room, "none");
+    FILE *f = fopen(path("/proc/mtd"), "r");
+    int n = -1;
+    while (f && fgets(line, sizeof line, f))
+        if (strstr(line, "\"userid\"") && sscanf(line, "mtd%d:", &n) == 1) break;
+        else n = -1;
+    if (f) fclose(f);
+    if (n < 0) return;
+    snprintf(dev, sizeof dev, "/dev/mtd%d", n);
+    int fd = open(path(dev), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t got = pread(fd, b, 64, 0);
+    close(fd);
+    if (got != 64 || strlen(b) < 25) return;
+    char sn[15];
+    for (int i = 0; i < 14; ++i)
+        if ((unsigned char)b[0x18 + i] < 0x20 || (unsigned char)b[0x18 + i] > 0x7e) return;
+    memcpy(sn, b + 0x18, 14), sn[14] = 0;
+    pct(out, room, sn);
+}
 static void about_say(struct client *c) {
-    char version[96], firmware[48], commit[96];
+    char version[96], firmware[48], commit[96], serial[48];
     unsigned long long ct, cf, dt, df;
     release_value("VERSION", version, sizeof version), release_value("FIRMWARE", firmware, sizeof firmware);
     release_value("VAMP_COMMIT", commit, sizeof commit);
     room_of("/mnt/mmc", card_up(), &ct, &cf), room_of("/mnt/data", 1, &dt, &df);
-    client_say(c, "about product=Vamp version=%s firmware=%s commit=%s card_total=%llu card_free=%llu data_total=%llu data_free=%llu",
-               version, firmware, commit, ct, cf, dt, df);
+    serial_of(serial, sizeof serial);
+    client_say(c, "about product=Vamp version=%s firmware=%s commit=%s card_total=%llu card_free=%llu data_total=%llu data_free=%llu serial=%s",
+               version, firmware, commit, ct, cf, dt, df, serial);
 }
 
 /* ---- Reset (docs/sysd.md#reset) ----
