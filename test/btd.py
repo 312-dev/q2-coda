@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """q2btd (btd/q2btd.c, docs/btd.md) built for this machine against test/btd_standin.c, a stand-in for BlueZ and
 bluez-alsa on a dbus-daemon of the test's own, and a stand-in q2playd on the Q2PLAY/1 socket: the radio's power and
-its keeping, the auto-reconnect at the start and after a drop (and none after a disconnect asked for), scanning,
+its keeping, the auto-reconnect at the start (waiting for a last device BlueZ shows late, none to one unpaired) and
+after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
 told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
@@ -149,7 +150,7 @@ class Ui:
 
 
 class Q2:
-    def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False):
+    def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=()):
         self.tmp, self.binary = tmp, binary
         for d in ('mnt/data', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
@@ -161,7 +162,8 @@ class Q2:
         while not (tmp/'bus').exists() and time.monotonic() < end:
             time.sleep(0.02)
         self.env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={tmp/"bus"}')
-        self.args = [a for d in devs for a in ('--dev', d)] + [a for f in found for a in ('--found', f)]
+        self.args = ([a for d in devs for a in ('--dev', d)] + [a for f in found for a in ('--found', f)]
+                     + [a for d in late for a in ('--late', d)])
         self.play = Play(tmp/'run/vamp/play.sock')
         self.ui = Ui(tmp/'run/vamp/ui.sock') if ui else None
         self.standin()
@@ -302,6 +304,27 @@ def test_auto_reconnect_at_start(q2):
     q.out.wait(lambda l: l == f'Connect {BUDS}')
     connected(q)
     q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+
+
+def test_auto_reconnect_waits_for_a_last_device_shown_late(q2):
+    """bluetoothd can show its adapter, already powered, before the paired devices it loads from its store (each
+    object's InterfacesAdded is a signal of its own): a round that starts before the last device is known waits for
+    it, and pages it once it comes"""
+    q = q2(devs=(), late=(BUDS_DEV,))
+    q.log.wait(lambda l: l == f'q2btd: auto-reconnect to {BUDS} (start)')
+    time.sleep(1)
+    assert not q.out.has(f'Connect {BUDS}'), 'paged a device BlueZ had not shown'
+    n = len(q.out.lines)
+    q.tell(f'appear {BUDS}')
+    q.out.wait(lambda l: l == f'Connect {BUDS}', start=n, timeout=4)
+    connected(q)
+
+
+def test_no_reconnect_to_a_last_device_not_paired(q2):
+    q = q2(devs=(BUDS_DEV.replace(',1,1,80', ',0,1,80'),))
+    q.log.wait(lambda l: l == f'q2btd: auto-reconnect to {BUDS} (start)')
+    time.sleep(3.5)
+    assert not q.out.has(f'Connect {BUDS}'), 'paged a last device BlueZ holds unpaired'
 
 
 def test_last_device_from_stock_config_when_no_state(q2):

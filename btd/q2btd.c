@@ -680,16 +680,19 @@ static void connect_dev(struct dev *d, struct client *c) {
     d->asked_off = 0;
     call(method("org.bluez", d->path, "org.bluez.Device1", "Connect"), CALL_MS, connected_cb, w);
 }
+/* A last device BlueZ has not shown yet is waited for within the round: at its start bluetoothd can send the adapter's
+ * InterfacesAdded, already powered, before those of the devices it loads from its store, each object's a signal of
+ * its own. One BlueZ holds unpaired ends the round. */
 static void reconnect_poll(void) {
     if (!rc.on) return;
     struct dev *d = last[0] ? dev_by_addr(last) : 0;
     unsigned long long t = now_ms();
-    if (the_dev() || !power_wanted || !d || !d->paired || t > rc.from + RECONNECT_FOR_MS ||
+    if (the_dev() || !power_wanted || !last[0] || (d && !d->paired) || t > rc.from + RECONNECT_FOR_MS ||
         rc.step >= (int)(sizeof RECONNECT_AT / sizeof *RECONNECT_AT)) {
         rc.on = 0;
         return;
     }
-    if (!adapter.powered || connecting[0] || t < rc.from + RECONNECT_AT[rc.step]) return;
+    if (!d || !adapter.powered || connecting[0] || t < rc.from + RECONNECT_AT[rc.step]) return;
     ++rc.step;
     say("auto-reconnect: paging %s, try %d", d->addr, rc.step);
     connect_dev(d, 0);

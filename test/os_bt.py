@@ -94,7 +94,11 @@ def talk(vamp, out, kernel, result):
             if ' power=1 ' in result['status']:
                 break
             time.sleep(1)
-        time.sleep(8)  # the auto-reconnect's first pages
+        # the auto-reconnect's first page in q2btd's log, waited for up to 20 s (main checks the log itself)
+        log, paged = vamp/'services.log', time.monotonic() + 20
+        while time.monotonic() < paged and not (
+                log.exists() and f'auto-reconnect: paging {bluez_own.DEVICE}' in log.read_text(errors='replace')):
+            time.sleep(0.5)
         result['devices'] = ask('devices', True)
         result['scan'] = ask('scan')[0]
         time.sleep(2)

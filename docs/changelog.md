@@ -3,6 +3,7 @@
 - **Unreleased (q2-coda)**:
   - VampOS: a folder's Play Speed (1.25, 1.5 or 2 times, for audiobooks and podcasts) is now played by the new player, with the voice at its own pitch; it was saved but songs played at normal speed.
   - VampOS: lyrics saved in the Chinese GB18030 encoding show as text instead of garbled characters.
+  - VampOS: the last Bluetooth headset is reconnected at start-up even when the Bluetooth service lists it a moment after the radio comes on; it was sometimes not tried at all.
   - New UI (preview): it no longer writes its timing statistics to the player's internal storage once a second while a list moves or a song plays on Now Playing; they are kept in memory, sparing the flash, and the old file is removed.
   - Look: a connected Bluetooth headset shows the Bluetooth symbol alone in the status row, instead of headphones and a small battery; its battery level is on Settings > Bluetooth.
   - Look: while an app downloads, the status row shows an arrow dropping onto a small tray that fills in blue as it goes, instead of a ring with an arrow in it.
