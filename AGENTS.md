@@ -44,6 +44,7 @@ Read [docs/architecture.md](docs/architecture.md) first (20 minutes: the payload
 | VampOS library service | `libd/q2libd.c`, `test/libd.py` | [libd](docs/libd.md) |
 | VampOS network service (Wi-Fi) | `netd/q2netd.c`, `test/netd.py` | [netd](docs/netd.md) |
 | VampOS scrobbling and the remaining services' design | `scrobd/q2scrobd.c`, `test/scrobd.py` | [vamp-os-services](docs/vamp-os-services.md) |
+| VampOS's radio, `q2tuner` | `tuner/q2tuner.c`, `test/q2tuner.py` | [tuner](docs/tuner.md), [Q2RADIO/1](docs/platform/radio.md) |
 | VampOS DLNA renderer | `dlnad/q2dlnad.c`, `test/dlnad.py` | [dlnad](docs/dlnad.md) |
 | VampOS Car Audio | `os/package/q2-iap`, `os/board/q2/overlay/usr/bin/q2car`, `sysd/q2sysd.c` (`usb_set_car`) | [car-audio-os](docs/car-audio-os.md) |
 | VampOS USB DAC mode | `dacloop/q2dacloop.c`, `sysd/q2sysd.c` (`dac_gadget`), `test/dacloop.py` | [dacloop](docs/dacloop.md) |

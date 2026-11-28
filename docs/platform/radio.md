@@ -1,10 +1,10 @@
 # Q2RADIO/1: the radio tuner
 
-**Status: a design, not served.** Radio is Home's row under the Library in today's Vamp ([internals: Radio (Home)](../internals.md#radio-home)): the FM stations that reach the Q2's place, laid out at their real frequencies on a dial, each played from its internet stream through a simulated FM receiver ([internals: Radio static](../internals.md#radio-static)). This page is what `q2tuner`, VampOS's radio ([roadmap: Scope](../vamp-os.md#scope)), would serve and what `q2ui`'s Radio page asks. Stock's Internet Radio and today's Vamp's directory browser on the Streaming row (`patch/radio.c`, radio-browser.info) are not carried ([roadmap: What is dropped](../vamp-os.md#scope)); a `favourites.m3u` the owner keeps in `/mnt/mmc/Radio/` stays on the card untouched.
+**Status: served** by `q2tuner` ([q2tuner](../tuner.md)); `q2ui`'s page is not built yet. Radio is Home's row under the Library in today's Vamp ([internals: Radio (Home)](../internals.md#radio-home)): the FM stations that reach the Q2's place, laid out at their real frequencies on a dial, each played from its internet stream through a simulated FM receiver ([internals: Radio static](../internals.md#radio-static)). This page is what `q2tuner`, VampOS's radio ([roadmap: Scope](../vamp-os.md#scope)), serves and what `q2ui`'s Radio page asks. Stock's Internet Radio and today's Vamp's directory browser on the Streaming row (`patch/radio.c`, radio-browser.info) are not carried ([roadmap: What is dropped](../vamp-os.md#scope)); a `favourites.m3u` the owner keeps in `/mnt/mmc/Radio/` stays on the card untouched.
 
 ## The socket
 
-`/run/vamp/radio.sock`, in [the common shape](README.md#the-common-shape): the client's first line `Q2RADIO/1`, answered `Q2RADIO/1 ok`. Permission (planned): `playback` ([Packages: Permissions](packages.md#permissions)), as the tuner is a playback source.
+`/run/vamp/radio.sock`, in [the common shape](README.md#the-common-shape): the client's first line `Q2RADIO/1`, answered `Q2RADIO/1 ok`. Permission: `playback` ([Packages: Permissions](packages.md#permissions)), as the tuner is a playback source.
 
 **What `q2tuner` owns.** The station list: it runs `q2radiofetch` (`patch/radiofetch.c`, a program already, [internals: Local radio fetch](../internals.md#local-radio-fetch)) with `--out` and, when the owner chose one, `--zip`, and keeps its FM rows (64 at most, 87.9 to 107.9 MHz; AM stays in the data and off the dial, as today). The dial's place, saved where today's Vamp saves it (`/mnt/mmc/Radio/.local/freq` and `.local/zip`), so the owner finds the station they left in either system. The receiver (`patch/fmrx.c`, `patch/tuner_core.c`): the hiss between stations, a station swelling out of the noise, a dead stream started again after 1, 2, 4 and 8 s and then every 15 s. It takes the player as a [Q2PLAY/1 audio focus](playback.md#audio-focus) holder, so the Library's Play takes it back and `focus lost` ends it.
 
@@ -26,7 +26,7 @@ Frequencies are in 10 kHz, as today's `rt->freq` (9990 is 99.9 MHz), so a fine s
 | `seek up`, `seek down` | `tuned freq=F`, the next station up or down with a stream, round the band's ends; `err none` with no such station |
 | `pause`, `resume` | `ok`: the receiver silent, its stream kept; or sounding again |
 | `stop` | `ok`: the receiver ended and the player given back (Q2PLAY/1's `focus release`) |
-| `watch` | `ok`; then `status ...` whenever a field changes, and `list state=loading\|ready\|failed stations=N why=W` as a fetch starts and ends |
+| `watch` | `ok`; then `status ...` whenever `state`, `freq`, the station or `title` changes (`zip` and `near` ride along, their changes told by the `list` lines), and `list state=loading\|ready\|failed stations=N why=W` as a fetch starts and ends |
 
 **`state`**: `idle` (no receiver), `loading` (no list yet), `hiss` (the needle on no station, or on one with no stream), `connecting`, `playing` (the station's sound), `stalled` (its stream ran dry: the carrier drops, as a lost signal), `paused`, or `error` (a stream that will not open: it is tried again as above while the needle stays). `call`, `name` and `city` are the station the needle is on, empty on none; `title` is the song as the stream names it (iHeart's `title=..,artist=..` made "Artist - Song" as `tuner_title` does), empty until it comes. `zip` is the saved ZIP, empty for `place here`; `near` the nearest station's city of licence (the status row's "Near ..."). The UI holds the words back until `playing` and a title, or 4 s of `playing` with none, as today.
 
@@ -71,8 +71,9 @@ The stand-ins a suite would use: a list of two stations, 99.9 `WXYZ` (Example 99
 
 (`seek up` from 99.92 wraps past 101.1, which has no stream, round the top of the band to 99.9.)
 
-## What it takes
+## How it is served
 
-- **The receiver's sound.** Today `q2video -t` plays `fmrx.c`'s output on ALSA itself. In VampOS `q2player` holds the DAC, so either `q2player` takes a PCM input from `q2tuner` (a FIFO source beside its URL sources) or `q2tuner` opens the device while it holds Q2PLAY/1's focus and `q2player` has let it go. The contract above is the same either way.
-- **The song title.** `q2player` does not read a stream's ICY metadata (the `StreamTitle` today's `q2video` parses from ffmpeg); until it does, `title` stays empty and the words appear after 4 s of sound, as today for a station with no title.
-- **The package.** `q2radiofetch` and `fmrx.c` build for the image as they are (plain C, libcurl and the CA file already in it); the FCC and Census tables (`assets/radio/`) go with it.
+- **The receiver's sound** is played by `q2player`: `q2tuner` holds Q2PLAY/1's focus with `source pcm` and writes the receiver's output into `q2playd`'s PCM FIFO as an endless WAV, so Radio goes wherever the music goes and the Library's Play takes the player back by the focus rules ([q2tuner: The sound](../tuner.md#the-sound), with why `q2tuner` does not open the DAC itself).
+- **The song title** is read: `q2player --decode URL`, the receiver's decoder, reports each ICY `StreamTitle` ([q2tuner: The stream](../tuner.md#the-stream)).
+- **The package** is `os/package/q2tuner`: `q2tuner`, `q2radiofetch` (on libcurl over the image's OpenSSL) and `assets/radio/`'s tables in `/usr/share/q2radio`.
+- **On a station** is within 0.04 MHz of the needle, as above; today's receiver hears a station off centre, distorted, up to 0.1 MHz away (`patch/radio_tuner.c` `HEAR`). The UI lands the needle on a station (its detents), so the two meet there.

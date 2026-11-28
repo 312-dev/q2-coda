@@ -132,6 +132,10 @@ The client is the source's holder until it gives it back (`focus release`), its 
 
 Decisions: the queue comes back paused rather than playing, so a phone that stops casting does not start the Library's music on its own (Android resumes after a short loss; a cast is no short loss); and a `play` drops the queue put aside, because the user chose new music.
 
+### A PCM source
+
+`source pcm` is a source whose song is `q2playd`'s own FIFO, `/run/vamp/play.pcm`, made at its start, mode 0660 and the `playback` group's: the holder writes a WAV into it (a header whose RIFF and data lengths are `0xffffffff`, which FFmpeg's WAV reader takes as "to the end", then the frames), and the player is sent the FIFO's path as the song, as any other (`send_song`). It is `q2tuner`'s receiver ([q2tuner: The sound](tuner.md#the-sound)). The holder opens it read and write, so its open never waits for the player and the player's read ends only at its close, which ends the song (`focus lost why=end`); the rest is as for a URL. Only the word `pcm` names it: a local path is still refused.
+
 ## AirPlay
 
 The AirPlay sender is the q2-airplay app ([internals: AirPlay sender](internals.md#airplay-sender)): it makes `/tmp/q2cast` (`cast_tap`, `patch/peq.h`) and beats it, and `q2player`'s DSP chain (`player/dsp.c`, the same code today's Vamp ships) writes what plays into its ring and keeps the Q2's own output silent while the tap's `volume` is 0 or more. On today's Vamp `demo` writes the host's half (`patch/airplay.c`); in VampOS `q2playd` does, with the same layout (mirrored in `q2playd.c` as the app mirrors it):

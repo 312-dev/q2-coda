@@ -16,6 +16,7 @@
 | `now` | a `now` line |
 | `watch` | `ok`; then a `now` line at each change, at most twice a second |
 | `source URL [title=T] [artist=A] [album=B]` | `ok`, or `err source` for a URL that is not `http://` or `https://` or holds a byte below `0x21`, `\|` or `0x7f` once decoded. Plays the URL with [audio focus](#audio-focus), the queue put aside; the URL and the fields are free text, percent-encoded (a URL's `=` and `%` too), a field this service does not know passed over |
+| `source pcm [title=T] [artist=A] [album=B]` | `ok`: a source as above whose sound the holder writes into `/run/vamp/play.pcm`, a FIFO, as a WAV of no stated length ([q2playd: A PCM source](../playd.md#a-pcm-source)); `q2tuner`'s receiver |
 | `focus` | `focus source=S held=H`: S 1 while a source plays, H 1 when it is this connection's |
 | `focus release` | `ok`, the source stopped and the queue given back; `err focus release` from a connection that holds none |
 | `output` | `output dac`, `output bluetooth` or `output bluetooth soft`: where the music goes |
