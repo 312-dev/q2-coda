@@ -1430,6 +1430,22 @@ def display_keys(binary, work):
             good &= check(f'On Vamp OS OLED_ACCENT {stored} selects in {want}', bars.count(want) == 1, str(bars))
         except (RuntimeError, KeyError) as e:
             good &= check(f'On Vamp OS OLED_ACCENT {stored} selects in {want}', False, str(e))
+    # Track Time (patch/np_bar.c np_time_total): Now Playing's right-hand time the time left, "-3:08", unless NPTIME is
+    # 1, then the song's length without a minus, "3:20" (PLAY_NOW's len=200)
+    for stored, total in ((None, False), ('0', False), ('1', True), ('2', False)):
+        try:
+            held.clear()
+            trace, _, _, _ = script(binary, work, 5, ['api', 'rest', 'run 300'], '--page', 'now', '--api-dir', '@vamp', queue=True,
+                                    before=svc('[IPOD]\n' + (f'NPTIME={stored}\n' if stored else '')))
+            right = next((t['right'] for t in reversed(trace) if 'right' in t), None)
+            ok = right == '3:20' if total else isinstance(right, str) and right.startswith('-')
+            good &= check(f"On Vamp OS NPTIME {stored} shows Now Playing's {'length, 3:20' if total else 'time left, -m:ss'} at the right",
+                          ok, str(right))
+        except RuntimeError as e:
+            good &= check(f'On Vamp OS NPTIME {stored} sets the right-hand time', False, str(e))
+        finally:
+            for s in held:
+                s.close()
     return good
 
 
