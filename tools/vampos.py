@@ -205,6 +205,53 @@ def clean_target(work):
         (d/'.files-list.before').unlink(missing_ok=True)
 
 
+RECIPE_STAMP = '.vamp_recipe'
+
+
+def recipe_hashes(packages):
+    """Each os/package folder's name and a hash of its files: what Buildroot builds that package from in this tree"""
+    out = {}
+    for d in sorted(p for p in packages.iterdir() if p.is_dir()) if packages.is_dir() else ():
+        h = hashlib.sha256()
+        for f in sorted(p for p in d.rglob('*') if p.is_file()):
+            h.update(str(f.relative_to(d)).encode() + b'\0' + f.read_bytes() + b'\0')
+        out[d.name] = h.hexdigest()
+    return out
+
+
+def recipe_builds(work, hashes):
+    """work's build folders of the tree's own packages: (folder, its package's hash), by the longest package name that
+    is the folder's name or the start of it before a version (q2ui-stb-V is q2ui-stb's, not q2ui's)"""
+    found = []
+    for d in sorted((work/'build').glob('*/')) if (work/'build').is_dir() else ():
+        name = d.name.removeprefix('host-')
+        owners = [p for p in hashes if name == p or name.startswith(p + '-')]
+        if owners:
+            found.append((d, hashes[max(owners, key=len)]))
+    return found
+
+
+def stale_recipes(work, hashes):
+    """Remove each build folder of a package whose recipe changed since it was built (no stamp, or another hash), so
+    make extracts, builds and installs it again: Buildroot reads a package's .mk afresh but redoes no step it has a
+    stamp for, so a recipe changed under the same version (a header added to q2ui-stb's install, f91825ca) would
+    otherwise never reach staging. ponytail: a package built against the old one is not rebuilt with it; q2ui, the
+    one that matters, is a new build folder at each commit, and `build --clean` rebuilds everything."""
+    gone = []
+    for d, digest in recipe_builds(work, hashes):
+        stamp = d/RECIPE_STAMP
+        if not stamp.is_file() or stamp.read_text().strip() != digest:
+            shutil.rmtree(d)
+            gone.append(d.name)
+    return gone
+
+
+def stamp_recipes(work, hashes):
+    """After a make that succeeded: each of the tree's build folders records the recipe it was built from"""
+    for d, digest in recipe_builds(work, hashes):
+        (d/RECIPE_STAMP).write_text(digest + '\n')
+
+
 def contents(work, overlay, since):
     """{path: what put it there} of everything the tree accounts for in work's image: the file list of each package
     installed since `since` (a time.time(): the packages clean_target made install again, and any built anew), the
@@ -285,7 +332,12 @@ def build(out, worktree=False, jobs=JOBS, aac=False, clean=False):
     (out/'manifest.json').unlink(missing_ok=True)
     since = time.time() - 1  # file times a second coarse at worst
     clean_target(work)
+    recipes = recipe_hashes(src/'vamp/os/package')
+    redone = stale_recipes(work, recipes)
+    if redone:
+        print(f'os: built again, their recipes changed: {", ".join(redone)}', flush=True)
     run('nice', 'make', '-C', tree, *common, f'BR2_JLEVEL={jobs}', env=env)
+    stamp_recipes(work, recipes)
     image = work/'images/rootfs.squashfs'
     shutil.copy(image, out/'vampos.squashfs')
     write_contents(out/CONTENTS, contents(work, src/'vamp'/OVERLAY, since))
