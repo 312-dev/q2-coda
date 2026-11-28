@@ -3379,6 +3379,160 @@ def guest_play(binary, work):
     return good
 
 
+SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
+GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
+GS_TO_BT = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest']  # Settings > Bluetooth, on Guest Play
+GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'Ask Every Time', 'Trusted Guests Only',
+              'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
+              'Guests play through the Q2 to what it plays to.']
+GC_QR_X, GC_QR_Y, HS_QR_X, HS_QR_Y = 24, 160, 24, 186  # ui/guest_set.c's codes' corners (QR_PX 86 a side)
+
+
+def qr_sampled(engine, picture, text, x0, y0, side_px=86):
+    """Whether the QR code in picture at (x0, y0) is ui/qr.c's code of text, module for module: a dark module black, a light
+    one white, at each module's middle (the plate's 2-module quiet zone and whole-pixel modules, patch/ui_kit.c ui_qr's)."""
+    rows = subprocess.run([str(engine), '--qr', text], capture_output=True, text=True, timeout=10).stdout.split()
+    if not rows:
+        return False, 'no code'
+    cells = len(rows) + 4
+    m = side_px // cells
+    off = (side_px - m * cells) // 2
+    wrong = [(c, r) for r, row in enumerate(rows) for c, bit in enumerate(row)
+             if picture.at(x0 + off + (c + 2) * m + m // 2, y0 + off + (r + 2) * m + m // 2) != ((0, 0, 0) if bit == '1' else (255, 255, 255))]
+    return not wrong, f'{len(wrong)} of {len(rows) ** 2} modules wrong, first {wrong[:3]}'
+
+
+def guest_settings(binary, engine, work):
+    """Guest Play's settings (ui/guest_set.c, patch/guest_ui.c's settings pages, docs/platform/guest.md's verbs): the
+    Bluetooth page's Guest Play row and its value; the settings' rows on and off, the choices checked as the status line
+    says and each row's verb (on|off, allow ask|trusted, leave resume|stay); the rows drawn again when the line changes;
+    Let a Guest Connect's open, its ring and code, and close on Done by Centre, Return or a tap; a Trusted Guest's page with
+    Ask Before Playing (ask MAC 0|1) and Forget asked on the danger card (forget MAC only at Forget); Hotspot's switch
+    (hotspot on|off) and its code while it runs; and Name, Password and Rename sending nothing (no keyboard yet).
+    Pictures of each page to $Q2UI_PAGES when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, status, lines, answers=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
+            got.update(answers or {})
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
+                                                                                          'kind= codec= battery=-1 output=dac']})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                            code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            pathlib.Path(keep).mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/f'{name}-{pic}.png')
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+        return rows, pics, verbs, [f for f in frames if 'gpage' in f]
+
+    def last(frames, page, **want):
+        """The last frame of that page's (1 settings, 2 a Trusted Guest's, 3 Hotspot, 4 Let a Guest Connect) holding want."""
+        got = [f for f in frames if f['gpage'] == str(page) and all(f.get(k) == v for k, v in want.items())]
+        return got[-1] if got else {}
+
+    def first(frames, page):
+        got = [f for f in frames if f['gpage'] == str(page)]
+        return got[0] if got else {}
+
+    def bits(*rows):
+        return str(sum(1 << r for r in rows))
+
+    # the settings, on: each choice's verb, and the rows following the service's answers; then off
+    trusted = guest_line(allow='trusted')
+    stay = guest_line(allow='trusted', leave='stay')
+    off = guest_line(state='off', enabled='0', allow='trusted', leave='stay')
+    rows, pics, verbs, frames = run('guestset', GUEST_IDLE, GS_TO_BT + [
+        'rows @bt.txt', 'key centre', 'rest', 'rows @on.txt', 'shot @on.ppm',
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest',
+        'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @after.txt',
+        'tick -5', 'rest', 'key centre', 'rest',  # Name: nothing
+        'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
+        {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
+    good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
+                  'Guest Play\tAsk' in rows.get('bt', []) and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Quality') - 1
+                  and 'Guest Play\tOff' in rows.get('bt2', []), f"{rows.get('bt')} {rows.get('bt2')}")
+    good &= check("Guest Play's settings on: the switch, Name, Let a Guest Connect, Allow, When a Guest Leaves, the Trusted Guests, "
+                  'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
+    good &= check('Ask Every Time and Resume My Music are checked as the line says (allow=ask leave=resume), the switch on',
+                  first(frames, 1).get('gchk') == bits(4, 7) and first(frames, 1).get('gon') == bits(0), first(frames, 1))
+    good &= check('Each choice sends its verb, and Name sends nothing (no keyboard yet)',
+                  verbs == ['allow ask', 'allow trusted', 'leave resume', 'leave stay', 'off'], verbs)
+    good &= check("The checks move as the service's lines say allow=trusted and leave=stay",
+                  [f.get('gchk') for f in frames if f['gpage'] == '1' and f.get('gon') == bits(0)][-1:] == [bits(5, 8)],
+                  sorted({f.get('gchk') for f in frames if f['gpage'] == '1'}))
+    good &= check('Off, the page is the switch and the note saying what turning it on does',
+                  rows.get('off') == ['Guest Play', "Turn on to let a friend's phone play through the Q2."]
+                  and last(frames, 1).get('gon') == '0', rows.get('off'))
+
+    # Let a Guest Connect: open as it opens; Done by Centre, Return and a tap each closing it
+    window = guest_line(state='open', window='95', hotspot='1', hotspot_up='1')
+    to_gc = ['tick 2', 'rest', 'key centre', 'api', 'rest']
+    rows, pics, verbs, frames = run('guestconnect', GUEST_HOT, GS_TO_BT + ['key centre', 'rest'] + to_gc + [
+        'shot @window.ppm', 'key centre', 'api', 'rest', 'rows @back.txt', 'key centre', 'api', 'rest', 'key return', 'api', 'rest',
+        'key centre', 'api', 'rest', 'touch 150 200', 'lift', 'api', 'rest', 'touch 187 284', 'lift', 'api', 'rest', 'rows @end.txt'],
+        {'open': ['ok', window], 'close': ['ok', GUEST_HOT]})
+    good &= check('Let a Guest Connect sends open as it opens and close at Done (Centre, Return, a tap on Done, not elsewhere), '
+                  'leaving to the settings', verbs == ['open', 'close', 'open', 'close', 'open', 'close']
+                  and rows.get('back', [''])[0] == 'Guest Play' and rows.get('end', [''])[0] == 'Guest Play', f"{verbs} {rows.get('end')}")
+    w = pics.get('window')
+    if w:
+        top = w.at(316, 106 - 26)
+        ok, why = qr_sampled(engine, w, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', GC_QR_X, GC_QR_Y)
+        good &= check("Let a Guest Connect's ring starts at its top in the accent (window=95), the hotspot's code under it",
+                      top[0] > 140 and top[0] - top[1] > 60 and ok, f'ring {top}, {why}')
+    else:
+        good &= check("Let a Guest Connect's picture was taken", False, sorted(pics))
+
+    # a Trusted Guest's page: Rename (nothing yet), Ask Before Playing, Forget on the danger card
+    asked = SAM.replace('ask=0', 'ask=1')
+    rows, pics, verbs, frames = run('guesttrust', GUEST_IDLE, GS_TO_BT + [
+        'key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'rows @trust.txt', 'shot @trust.ppm',
+        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
+        'tick 1', 'rest', 'key centre', 'rest', 'shot @forget.ppm', 'key centre', 'rest', 'rows @kept.txt',
+        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
+        {'ask AA:BB:CC:DD:EE:03 1': ['ok', 'trusted changed'], 'trusted': [[SAM, 'ok'], [asked, 'ok']]})
+    good &= check("A Trusted Guest's page: Rename with the short name, Ask Before Playing, Forget and the note",
+                  rows.get('trust') == ['Rename\tSam', 'Ask Before Playing', 'Forget', 'Trusted guests play without a prompt.'],
+                  rows.get('trust'))
+    good &= check('Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename sends nothing; '
+                  'Cancel forgets nothing; Forget sends forget MAC and leaves', verbs == ['ask AA:BB:CC:DD:EE:03 1', 'forget AA:BB:CC:DD:EE:03']
+                  and last(frames, 2).get('gon') == bits(1) and rows.get('kept', [''])[0] == 'Rename\tSam'
+                  and rows.get('gone', [''])[0] == 'Guest Play', f"{verbs} {last(frames, 2).get('gon')} {rows.get('kept')} {rows.get('gone')}")
+
+    # Hotspot: its switch, its code while it runs; Name and Password send nothing
+    rows, pics, verbs, frames = run('hotspot', GUEST_IDLE, GS_TO_BT + [
+        'key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'rows @hot.txt', 'shot @off.ppm',
+        'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick -2', 'rest',
+        'key centre', 'api', 'rest', 'shot @up.ppm', 'key centre', 'api', 'rest'],
+        {'hotspot on': ['ok', GUEST_HOT], 'hotspot off': ['ok', GUEST_IDLE]})
+    good &= check("Hotspot's rows: the switch, its name and password as the line says",
+                  rows.get('hot') == ['Hotspot', 'Name\tTest Q2', 'Password\ttulip-river-42'], rows.get('hot'))
+    good &= check('Its switch sends hotspot on, then hotspot off once the line says it is on; Name and Password send nothing',
+                  verbs == ['hotspot on', 'hotspot off'], verbs)
+    up, down = pics.get('up'), pics.get('off')
+    if up and down:
+        ok, why = qr_sampled(engine, up, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', HS_QR_X, HS_QR_Y)
+        good &= check('While the hotspot runs its code is drawn under the rows, and not before', ok and down.at(HS_QR_X + 4, HS_QR_Y + 4) != (255, 255, 255),
+                      why)
+    else:
+        good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
 def save_png(picture, path):
     """A script's picture as a PNG (no Pillow here)."""
     import zlib
@@ -4396,6 +4550,8 @@ def main():
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
             good &= guest_play(binary, work)
+        if not only or 'guestset' in only:
+            good &= guest_settings(binary, engine, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:

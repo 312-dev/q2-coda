@@ -442,6 +442,7 @@ enum {
     ROW_LOCK = 1 << 11,   /* ... a locked one, a padlock in it: always shown */
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
+    ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
 };
 typedef struct {
     const char *title;
@@ -705,6 +706,21 @@ void guest_event(const char *line);      /* an "event what=W name=NAME" line */
 void guest_trusted_line(const char *line); /* a line of `trusted`'s answer, its ok the end */
 int guest_active(void);                  /* a guest plays or is paused */
 void guest_np_push(void);                /* the guest's Now Playing in front */
+const char *guest_field(const char *key, char *out, size_t room); /* the last status line's field, decoded; "" absent */
+void guest_short(const char *name, char *out, size_t room); /* "Alex" for "Alex's Pixel": the owner's word for a guest */
+#define GUEST_TRUSTED_MAX 16 /* the service keeps 16 at most (guest.md's `trusted`) */
+typedef struct {
+    char mac[40], name[64];
+    int ask; /* Ask Before Playing */
+} guest_trust_t;
+int guest_trusted(const guest_trust_t **list); /* the Trusted Guests as `trusted` last listed them: how many */
+/* ---- guest_set.c: Guest Play's settings, Let a Guest Connect, a Trusted Guest's page, Hotspot ---- */
+void guest_set_changed(void);      /* a status line or the Trusted Guests came: the rows asked again, shown ones drawn */
+const char *guest_set_value(void); /* the Bluetooth page's Guest Play row's value: Off, Ask or Trusted */
+void guest_set_push(void);
+void guest_connect_push(void);     /* Let a Guest Connect: sends open */
+void guest_hotspot_push(void);
+int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);

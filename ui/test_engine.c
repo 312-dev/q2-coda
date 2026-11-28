@@ -259,6 +259,11 @@ static void pure_snapshots(void) {
     FILE *f = fopen(bt, "w");
     if (!f) return check("pages snapshotted as their states change", 0, "no %s", bt);
     fputs("1 1 00:11:22:33:44:55 Headphones\n0 0 66:77:88:99:AA:BB Speaker\n", f), fclose(f);
+    /* Guest Play's line with its hotspot running (its code drawn) and a Trusted Guest, whose page opens */
+    guest_changed("status state=open enabled=1 name=Test%20Q2 allow=ask leave=resume window=95 hotspot=1 hotspot_up=1 "
+                  "hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;;");
+    guest_trusted_line("guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone");
+    guest_trusted_line("ok");
     for (unsigned k = 0; k < ui_pages_n; ++k) {
         const ui_named *pg = &ui_pages[k];
         f = fopen(told, "w");

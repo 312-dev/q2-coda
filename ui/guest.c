@@ -22,6 +22,9 @@
  * - The owner's music. At a phone's guest's start the Library is paused through Q2PLAY/1 (`pause`)
  * when it played, and when the guest goes it is resumed (`resume`) unless leave=stay.
  *
+ * - Its settings. Guest Play's settings pages are ui/guest_set.c's, reading the line and the Trusted
+ * Guests through guest_field and guest_trusted, and drawn again at each line and each list's end.
+ *
  * Every field a page draws is the copy taken here when the line came: a draw reads no socket. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,10 +95,11 @@ static int gv_is(const char *key, const char *want) {
     char v[40];
     return !strcmp(gv(key, v, sizeof v), want);
 }
+const char *guest_field(const char *key, char *out, size_t room) { return gv(key, out, room); }
 
 /* The owner's short word for a guest, as the toasts name them: "Alex" for "Alex's Pixel", else up
  * to the first space. */
-static void guest_short(const char *name, char *out, size_t room) {
+void guest_short(const char *name, char *out, size_t room) {
     const char *s = strstr(name, "'s ");
     int len = s ? (int)(s - name) : (int)strcspn(name, " ");
     snprintf(out, room, "%.*s", len, name);
@@ -418,24 +422,27 @@ void guest_changed(const char *line) {
         home_guest_changed();
     }
     if (gu.np_open) ui_mark_all();
+    guest_set_changed();
 }
 
 /* `trusted`'s lines ("guest mac=... ask=... last=... name=...", then ok): kept for the Trusted
- * Guests page */
-static struct trusted {
-    char mac[40], name[64];
-    int ask;
-} trusted[16], filling[16];
+ * Guests' rows and pages (ui/guest_set.c), which are drawn again at the ok */
+static guest_trust_t trusted[GUEST_TRUSTED_MAX], filling[GUEST_TRUSTED_MAX];
 static int n_trusted, n_filling;
+int guest_trusted(const guest_trust_t **list) {
+    *list = trusted;
+    return n_trusted;
+}
 void guest_trusted_line(const char *line) {
     char v[16];
     if (!strcmp(line, "ok")) {
         memcpy(trusted, filling, sizeof trusted);
         n_trusted = n_filling, n_filling = 0;
+        guest_set_changed();
         return;
     }
-    if (n_filling == 16) return;
-    struct trusted *t = &filling[n_filling];
+    if (n_filling == GUEST_TRUSTED_MAX) return;
+    guest_trust_t *t = &filling[n_filling];
     if (!api_field(line, "mac", t->mac, sizeof t->mac)) return;
     if (!api_field(line, "name", t->name, sizeof t->name)) *t->name = 0;
     t->ask = api_field(line, "ask", v, sizeof v) && atoi(v) == 1;
