@@ -7,10 +7,13 @@
  * (patch/tokens.h UI_SHELF, tools/theme.py ui_shelf). What came with stock (the slide_menu, AWTK's bitmaps and
  * animators) does not.
  *
- * The wheel moves the shelf an album a tick, the covers following the goal critically damped with a time constant of
- * FOLLOW_TAU_MS (docs/internals.md#coverflow-step's follow): a tick only moves the goal, so the speed carries on
- * through it and nothing overshoots. Centre opens the centre album's songs, as the Library's Albums row does; Return
- * goes back. The albums wrap round, as today's covers do.
+ * The wheel's thumb holds the covers (docs/internals.md#coverflow-thumb, the thumb below): its own travel, 36 ticks a
+ * turn, moves a goal as many albums a tick as the lists' momentum answers, the covers following it critically damped
+ * by arch_tau and, at speed, bending into the arch (arch_pose); a lift or a stop sends them to the album the caption
+ * names. Ticks that come with no thumb (a script's, a remote's) move the goal the same steps, the covers following by
+ * FOLLOW_TAU_MS (docs/internals.md#coverflow-step's follow). Either way a tick only moves the goal, so the speed
+ * carries on through it and nothing overshoots. Centre lands on the album named and opens its songs, as the Library's
+ * Albums row does; Return goes back. The albums wrap round, as today's covers do.
  *
  * A frame renders the shelf into the page's own frame only when the position, a texture or Light Mode changed, and
  * marks only the rows its covers drew in then and the frame before (the changed band; a reflection at reflect_top 0 is
@@ -25,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../patch/wheel_accel.h"
 #include "q2ui.h"
 
 #define ART_SIZE TEX_SIDE
@@ -37,12 +41,14 @@
 #define CF_WIDE_REACH 7 /* ... under a thumb theme (OLED's), the ring of ART_RING */
 #define FRAME_Y 58    /* the frame's top: the 262 px window under the status row (theme.xml's coverflow view) */
 #define FOLLOW_TAU_MS 81
-#define FOLLOW_REST (1.0 / 220) /* within half a px of a stride (110 px) of the goal, and slow: at rest */
+#define FOLLOW_REST (1.0 / 220) /* within half a px of a stride (110 px) of the goal, and slow: at rest (ticks') */
 
 /* coverflow.shelf (patch/theme.h cf_style_t's fields of the shelf) */
 static const struct shelf_style {
     short top, x1, xs, z1, zs, eye, bright1, bright2, reflect, reflect_top, radius, tilt, horizon, third, swing, lift,
-        view_h, eye_turn, art_persp, thumb, name_px, artist_px, text_y, artist_y;
+        view_h, eye_turn, art_persp, thumb, name_px, artist_px, text_y, artist_y, ticks_turn, fast_at, fast_full, detent,
+        hold_ms, stop_ms, stop_left, rate_up, rate_down, back, dead, contact_ms, aim_snap, arch_at, arch_full, arch_span,
+        arch_in, arch_out, arch_tau;
 } cfs = UI_SHELF;
 #define CF_EYE16 (16 * cfs.eye)
 #define CF_HALF16 (16 * ART_SIZE / 2)
@@ -118,6 +124,30 @@ static void pose(int t, pose_t *p) {
         else
             p->bright = e < 2 * CF_ONE ? cfs.bright2 * (2 * CF_ONE - e) >> 16 : 0;
     }
+}
+
+static float cf_smooth(float x) { return x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x); }
+
+/* A cover at xc, depth zc, seen from eye (1/16 px), at brightness bright, turned deg16 degrees (16.16, up to 90) as a
+ * right-hand cover (patch/coverflow_letters.c pose_at) */
+static void pose_at(int xc, int zc, int deg16, int eye, int bright, pose_t *p) {
+    int a = deg16 < 0 ? -deg16 : deg16, other = a != CF_ANGLE << 16;
+    turn(other ? a / 90 : CF_ONE, other, p);
+    p->xc = xc, p->zc = zc, p->eye = eye, p->bright = bright;
+    if (deg16 < 0) p->s = -p->s;
+}
+
+/* The shelf's cover t (16.16) albums out in the arch formed `arch` (0 to 1; patch/coverflow_letters.c arch_pose): every
+ * cover within arch_span of the middle back at the side covers' depth, the facing one too, and turned by smoothstep of
+ * its share of the span, so the row bends in to the middle. Its place across and its brightness stay the shelf's;
+ * unformed, or arch_span out, it is pose()'s to the byte. */
+static void arch_pose(int t, float arch, pose_t *p) {
+    float a = (float)t / CF_ONE, span = cfs.arch_span / 100.f;
+    pose(t, p);
+    if (arch <= 0 || a >= span) return;
+    float u = a < 1 ? a : 1, deg = cfs.tilt * (u + (cf_smooth(a / span) - u) * arch);
+    int side = 16 * cfs.z1 + (a > 1 ? (int)(16 * cfs.zs * (a - 1)) : 0);
+    pose_at(p->xc, p->zc + (int)((float)(side - p->zc) * arch), (int)(deg * CF_ONE), p->eye, p->bright, p);
 }
 
 /* Screen x (1/16 px right of the centre line) of the cover point u (1/16 px from its middle) */
@@ -380,11 +410,11 @@ static int fx_reach(void) { return cfs.thumb ? CF_WIDE_REACH : CF_REACH; }
 /* the ring slot of the k-th nearest pair's nearer (i 0) or farther (i 1) cover at frac */
 static int slot(int frac, int k, int i) { return (i == 0) == (frac < 0) ? CF_WIDE_REACH - k : CF_WIDE_REACH + k; }
 
-/* The shelf at frac (16.16, -CF_ONE/2 to under CF_ONE/2) past its centre cover into f's frame, whose rows outside
+/* The shelf at frac (16.16, -CF_ONE/2 to under CF_ONE/2) past its centre cover, in the arch formed arch, into f's frame, whose rows outside
  * [f->y0, f->y1) of the render before are clear: ring[j] the texture of the cover j - CF_WIDE_REACH from the centre.
  * Nearest first; then each row drawn made opaque, over Light Mode's ground in its half. f->y0, f->y1 the rows drawn,
  * f->m0, f->m1 those that can differ from the ground. */
-static void shelf_render(shelf_t *f, int frac, const uint32_t *const *ring) {
+static void shelf_render(shelf_t *f, int frac, float arch, const uint32_t *const *ring) {
     for (int y = f->y0; y < f->y1; ++y) memset(f->d + y * f->pitch, 0, CF_VIEW_W * 4);
     for (int x = 0; x < CF_VIEW_W; ++x) f->solid_top[x] = f->solid_bottom[x] = 0;
     f->y0 = f->m0 = cfs.view_h, f->y1 = f->m1 = 0;
@@ -392,7 +422,7 @@ static void shelf_render(shelf_t *f, int frac, const uint32_t *const *ring) {
         for (int i = 0; i < (k ? 2 : 1); ++i) {
             int j = slot(frac, k, i), t = (j - CF_WIDE_REACH) * CF_ONE - frac, side = t < 0 ? -1 : 1;
             pose_t p;
-            pose(t * side, &p);
+            arch_pose(t * side, arch, &p);
             draw_posed(f, &p, side, ring[j]);
         }
     if (f->y1 < f->y0) f->y0 = f->y1 = 0;
@@ -481,7 +511,9 @@ static void cap_draw(void) {
 static struct cf {
     int open, n;    /* albums */
     double pos, vel; /* the visual position and its speed, albums and albums a second */
-    long goal;       /* the album the wheel has the covers go to, round the ring unwrapped */
+    double goal;     /* where the wheel has the covers go, round the ring unwrapped: a whole album but for the thumb's */
+    int ticks;       /* ticks with no tug after them yet: a script's or a remote's, not a thumb's (thumb_tug) */
+    wheel_accel_t wa;
     uint64_t at;     /* the step's time */
     shelf_t f;
     uint32_t *frame; /* CF_VIEW_W x cfs.view_h */
@@ -490,12 +522,14 @@ static struct cf {
     unsigned ring_seq;
     int covers;       /* the ring's albums with their own cover in */
     int drawn_frac, drawn_light, drawn_valid; /* what the frame holds; valid 0: nothing yet */
+    float drawn_arch;
     int stale;                                /* a texture of the ring changed: render again */
     long drawn_c;
     int band0, band1; /* the frame rows the last render drew that can differ from the ground */
 } cf;
 
 static int wrap(long a) { return cf.n ? (int)(((a % cf.n) + cf.n) % cf.n) : 0; }
+static long whole(double a) { return (long)floor(a + 0.5); }
 static long centre(void) { return (long)floor(cf.pos + 0.5); }
 
 /* album g's texture, asked under each artist its songs name until one is there, as the rows' album_cover asks */
@@ -532,9 +566,135 @@ static void ring_ask(long c) {
     cf.ring_c = c, cf.ring_seq = art_seq();
 }
 
+/* ---- the thumb (patch/coverflow_thumb.c, docs/internals.md#coverflow-thumb) ----
+ * The wheel's own travel holds the covers, as OLED's coverflow.shelf.thumb has today's: input.c gives it as ticks of
+ * TICK_UNITS and, after each move, a tug, the share of the next tick turned, so a thumb's travel is the ticks and the
+ * tug's change between two tugs (thumb_tug). Ticks with no tug after them are a script's or a remote's: an album, or
+ * the lists' momentum's step, each, on the step's own follow (step). */
+#define TICK_UNITS 28 /* input.c WHEEL_TICK_UNITS */
+#define WHEEL_PCT 50  /* Wheel Sensitivity: q2ui has no setting of its own yet, and 50% is the payload's default */
+static struct thumb {
+    int on;          /* the thumb holds the covers, until they land */
+    int finger;      /* on the wheel, contact_ms or longer */
+    int touching;    /* travel seen and no lift since */
+    double touch_at; /* that contact's start, and the lift's, ms */
+    double lift_at;
+    int early;       /* a contact's travel before contact_ms, counted once it lasts */
+    int dead;        /* the shake band's travel */
+    float share;     /* the last tug's */
+    int dir, tick_acc; /* the turn's way (1 down the albums) and its travel past the last whole tick */
+    float ticks, rate; /* ticks since the last pass, and their rate a second, smoothed (rate_up, rate_down) */
+    float arch;
+    double tick_at, at; /* the last travel and the last pass, ms */
+    long clicked;
+} th;
+static double th_now(void) { return (double)ui_time() / 1000; }
+/* over 4 albums a second: the album named has run ahead of the covers */
+static int th_moving(void) { return fabs(cf.vel) >= 4; }
+/* where the wheel has got to, the album the caption names and a stop lands on: ahead of the covers at speed */
+static long th_aim(void) {
+    double s = cfs.aim_snap / 100.0;
+    if (!th_moving()) return whole(cf.goal);
+    return th.dir > 0 ? -(long)floor(s - cf.goal) : (long)floor(cf.goal + s);
+}
+
+/* travel units down the albums (negative: back), Wheel Sensitivity scaling it into ticks (ticks_turn a turn at 50%),
+ * each whole tick moving the goal as many albums as the lists' momentum answers (wheel_accel, told a length of 0: never
+ * a letter). Turning back drops what was queued past `back` of the covers. */
+static void th_turn(int travel, double now) {
+    int dir = travel > 0 ? 1 : -1;
+    if (dir != th.dir) {
+        double l = cf.goal - cf.pos, m = cfs.back / 100.0;
+        cf.goal = cf.pos + (l > m ? m : l < -m ? -m : l);
+        th.rate = 0, th.tick_acc = 0;
+    }
+    th.dir = dir;
+    int scaled = abs(travel) * cfs.ticks_turn * WHEEL_PCT; /* a tick is 10000 of these */
+    th.ticks += (float)scaled / 10000, th.tick_at = now;
+    for (th.tick_acc += scaled; th.tick_acc >= 10000; th.tick_acc -= 10000)
+        cf.goal += dir * wheel_accel(&cf.wa, &th, dir, (unsigned)now, 0);
+}
+
+/* a tug: the thumb's travel since the last, or its lift (a tug of 0 with no tick before it: a move always leaves a
+ * share, input.c dropping the carry only on a turn back) */
+static void thumb_tug(float share) {
+    double now = th_now();
+    if (!cf.ticks && share == 0) {
+        if (th.touching) th.touching = 0, th.lift_at = now;
+        if (!th.finger) th.early = 0; /* a contact under contact_ms: nothing */
+        th.share = 0;
+        return;
+    }
+    int reversed = !cf.ticks && th.share * share < 0; /* input.c dropped the carry the other way */
+    int travel = (int)lroundf(TICK_UNITS * (reversed ? share : (float)cf.ticks + share - th.share));
+    cf.ticks = 0, th.share = share;
+    if (!th.touching) {
+        th.touching = 1, th.dead = 0;
+        if (!th.finger) th.touch_at = now;
+    }
+    if (!th.finger) { /* a contact's first contact_ms only counts once it lasts */
+        th.early += travel, travel = 0;
+        if (now - th.touch_at < cfs.contact_ms) return;
+        th.finger = 1, travel = th.early, th.early = 0;
+    }
+    /* its shake, a unit or so, moves nothing: travel runs loose in a band of dead units each way */
+    th.dead += travel;
+    travel = th.dead > cfs.dead ? th.dead - cfs.dead : th.dead < -cfs.dead ? th.dead + cfs.dead : 0;
+    th.dead -= travel;
+    if (!travel) return;
+    if (!th.on) { /* from rest, or from the ticks' follow, whose goal it takes over */
+        th.on = 1, th.rate = th.ticks = th.arch = 0, th.at = now;
+        th.clicked = whole(cf.goal);
+    }
+    th_turn(travel, now);
+    ui_again();
+}
+
+/* The pass of ms, since ms after the last travel: a slow cover may stay part-way while the thumb holds; a lift, the
+ * hold's timeout or a stop from speed sends the goal to the album named. The covers follow it by arch_tau (the arch's
+ * spring: q2ui has no Fast Navigation, whose row would follow by track, snap and spin), the target drawn towards the
+ * albums by a soft detent while the thumb is down and slow; the arch forms with their speed (th_arch). */
+static void follow(double dt, double tau_ms, double to);
+static void th_albums(double since, double ms) {
+    int idle = since > cfs.hold_ms;
+    double left = fabs(cf.goal - cf.pos);
+    if (cf.goal != (double)whole(cf.goal) && (!th.finger || idle || (since > cfs.stop_ms && left * 100 > cfs.stop_left)))
+        cf.goal = (double)th_aim();
+    float f = cf_smooth((th.rate - cfs.fast_at) / (float)(cfs.fast_full - cfs.fast_at));
+    double g0 = floor(cf.goal), r0 = cf.goal - g0, k = th.finger ? (1 - f) * cfs.detent / 100.0 : 0;
+    follow(ms / 1000, cfs.arch_tau, g0 + (1 - k) * r0 + k * r0 * r0 * (3 - 2 * r0));
+    if (fabs(cf.pos - cf.goal) < 1e-4 && fabs(cf.vel) < 1e-2) cf.pos = cf.goal, cf.vel = 0;
+    /* the arch: fully formed with the covers at arch_full albums a second, not at all under arch_at, and only with more
+     * than an album left to go, so a step of one never forms it; forming over arch_in ms, relaxing over arch_out */
+    float v = (float)fabs(cf.vel), want = (v - cfs.arch_at) / (float)(cfs.arch_full - cfs.arch_at);
+    float rest = (float)fabs(cf.goal - cf.pos) - 1;
+    want = (want < 0 ? 0 : want > 1 ? 1 : want) * (rest < 0 ? 0 : rest > 1 ? 1 : rest);
+    th.arch += (want - th.arch) * (1 - expf(-(float)ms / (want > th.arch ? cfs.arch_in : cfs.arch_out)));
+    if (!want && th.arch < .001f) th.arch = 0;
+}
+
+/* a pass while the thumb holds the covers */
+static void th_step(void) {
+    double now = th_now(), ms = now - th.at;
+    ms = ms < 1 ? 1 : ms > 250 ? 250 : ms;
+    th.at = now;
+    if (!th.touching && th.finger && now - th.lift_at >= cfs.contact_ms) th.finger = 0; /* a lift that lasts */
+    /* the thumb's rate, ticks a second: quick to fall, so slowing gives control back at once */
+    float inst = th.ticks * 1000 / (float)ms, tc = inst > th.rate ? cfs.rate_up : cfs.rate_down;
+    th.rate += (inst - th.rate) * (1 - expf(-(float)ms / tc));
+    th.ticks = 0;
+    th_albums(now - th.tick_at, ms);
+    if (whole(cf.goal) != th.clicked) th.clicked = whole(cf.goal), ui_click(0); /* once an album of the goal */
+    if (!th.arch && cf.pos == cf.goal && cf.goal == (double)whole(cf.goal))
+        th.on = 0; /* landed */
+    else
+        ui_again();
+}
+
 static void *open(void *arg) {
     (void)arg;
     memset(&cf, 0, sizeof cf);
+    memset(&th, 0, sizeof th);
     cf_restyle();
     cf_corners();
     cf.n = lib_groups(LIB_ALBUM);
@@ -554,53 +714,74 @@ static void close(void *st) {
 static void event(void *st, const input_t *e) {
     (void)st;
     if (e->type == IN_TICK && cf.n) {
-        /* from rest the run starts a refresh before this frame's time, so the frame that takes the tick moves */
-        if (cf.pos == (double)cf.goal && cf.vel == 0) cf.at = ui_time() - fb_refresh_us();
-        cf.goal += e->value;
-        if (!list_motion) cf.pos = (double)cf.goal, cf.vel = 0;
-        ui_click(0);
+        cf.ticks += e->value; /* a thumb's travel if a tug follows it (thumb_tug), else the step's ticks */
         ui_again();
-    } else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE && cf.n)
+    } else if (e->type == IN_TUG && cf.n)
+        thumb_tug(e->share);
+    else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE && cf.n) {
+        if (th.on) /* lands at once on the album named, then opens it (coverflow_wheel_land) */
+            cf.goal = cf.pos = (double)th_aim(), cf.vel = 0, th.on = 0, th.arch = 0, cf.stale = 1;
         group_songs_push(LIB_ALBUM, wrap(centre()));
-    else if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN)
+    } else if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN)
         ui_pop();
 }
 
-/* the follow (docs/internals.md#coverflow-step): x to the goal critically damped by tau, exact for any step */
-static void follow(double dt) {
-    double w = 1000.0 / FOLLOW_TAU_MS, y = cf.pos - (double)cf.goal, b = cf.vel + w * y, q = y + b * dt, e = exp(-w * dt);
-    cf.pos = (double)cf.goal + q * e;
+/* the follow (docs/internals.md#coverflow-step): the position to `to` critically damped by tau_ms, exact for any step */
+static void follow(double dt, double tau_ms, double to) {
+    double w = 1000.0 / tau_ms, y = cf.pos - to, b = cf.vel + w * y, q = y + b * dt, e = exp(-w * dt);
+    cf.pos = to + q * e;
     cf.vel = (b - w * q) * e;
-    if (fabs(cf.pos - (double)cf.goal) < FOLLOW_REST && fabs(cf.vel) < 0.05) cf.pos = (double)cf.goal, cf.vel = 0;
+}
+
+/* ticks with no tug after them (a script's, a remote's): each moves the goal the lists' momentum's step, the covers
+ * following by FOLLOW_TAU_MS; a thumb's covers landing first */
+static void ticks_take(void) {
+    int n = cf.ticks, dir = n > 0 ? 1 : -1;
+    cf.ticks = 0;
+    if (th.on) cf.goal = (double)th_aim(), th.on = 0, th.arch = 0;
+    /* from rest the run starts a refresh before this frame's time, so the frame that takes the tick moves */
+    if (cf.pos == cf.goal && cf.vel == 0) cf.at = ui_time() - fb_refresh_us();
+    for (int i = 0; i < abs(n); ++i) cf.goal += dir * wheel_accel(&cf.wa, &cf, dir, (unsigned)(ui_time() / 1000), 0);
+    if (!list_motion) cf.pos = cf.goal, cf.vel = 0;
+    ui_click(0);
 }
 
 static void step(void *st) {
     (void)st;
+    if (cf.ticks) ticks_take();
     uint64_t now = ui_time();
     double dt = (double)(now - cf.at) / 1e6;
     cf.at = now;
-    if (cf.pos != (double)cf.goal || cf.vel != 0) {
-        follow(dt > 0.1 ? 0.1 : dt);
-        if (cf.pos != (double)cf.goal) ui_again();
+    if (th.on)
+        th_step();
+    else if (cf.pos != cf.goal || cf.vel != 0) {
+        follow(dt > 0.1 ? 0.1 : dt, FOLLOW_TAU_MS, cf.goal);
+        if (fabs(cf.pos - cf.goal) < FOLLOW_REST && fabs(cf.vel) < 0.05) cf.pos = cf.goal, cf.vel = 0;
+        if (cf.pos != cf.goal) ui_again();
     }
     if (!cf.frame || !cf.n) return;
     long c = centre();
-    cap_name(wrap(c)); /* the album nearest the middle, as the frame drawn has it (patch/coverflow.c retitle) */
+    /* the album nearest the middle, as the frame drawn has it (patch/coverflow.c retitle); the thumb's aim while it
+     * holds the covers (th_named) */
+    cap_name(wrap(th.on ? th_aim() : c));
     cap_run();
     if (c != cf.ring_c || art_seq() != cf.ring_seq) ring_ask(c), cf.stale = 1;
     int frac = (int)floor((cf.pos - (double)c) * CF_ONE);
     if (frac >= CF_ONE / 2) frac = CF_ONE / 2 - 1;
-    if (cf.drawn_valid && !cf.stale && cf.drawn_c == c && cf.drawn_frac == frac && cf.drawn_light == ui_light) return;
+    if (cf.drawn_valid && !cf.stale && cf.drawn_c == c && cf.drawn_frac == frac && cf.drawn_light == ui_light &&
+        cf.drawn_arch == th.arch)
+        return;
     cf_paper = ui_light ? tok(TOK_CANVAS) : 0;
     rect_t was = { 0, FRAME_Y + cf.band0, CF_VIEW_W, cf.band1 - cf.band0 };
-    shelf_render(&cf.f, frac, cf.ring);
+    shelf_render(&cf.f, frac, th.arch, cf.ring);
     cf.band0 = cf.f.m0, cf.band1 = cf.f.m1;
     rect_t band = { 0, FRAME_Y + cf.band0, CF_VIEW_W, cf.band1 - cf.band0 };
     if (!cf.drawn_valid || cf.drawn_light != ui_light) /* the whole frame: what was drawn before it is not known */
         ui_mark((rect_t){ 0, FRAME_Y, CF_VIEW_W, cfs.view_h });
     else /* the rows drawn then and now: the changed band */
         if (was.h || band.h) ui_mark(!was.h ? band : !band.h ? was : rect_union(was, band));
-    cf.drawn_c = c, cf.drawn_frac = frac, cf.drawn_light = ui_light, cf.drawn_valid = 1, cf.stale = 0;
+    cf.drawn_c = c, cf.drawn_frac = frac, cf.drawn_light = ui_light, cf.drawn_arch = th.arch, cf.drawn_valid = 1;
+    cf.stale = 0;
 }
 
 static void draw(void *st, rect_t r) {
@@ -618,17 +799,18 @@ static void draw(void *st, rect_t r) {
 static int where(void *st, char *name, size_t room) {
     (void)st;
     snprintf(name, room, "coverflow");
-    return cf.n ? wrap(cf.goal) : -1;
+    return cf.n ? wrap(whole(cf.goal)) : -1;
 }
 static void select_album(void *st, int sel) {
     (void)st;
     if (sel < 0 || sel >= cf.n) return;
-    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1;
+    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1, th.on = 0, th.arch = 0;
 }
 static int trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=%d pos=%.4f goal=%ld albums=%d covers=%d band0=%d band1=%d named=%d",
-                    cf.n ? wrap(centre()) : -1, cf.pos, cf.goal, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1, cap.g);
+    return snprintf(out, room, "sel=%d pos=%.4f goal=%.4f vel=%.3f albums=%d covers=%d band0=%d band1=%d named=%d thumb=%d dir=%d arch=%.3f",
+                    cf.n ? wrap(centre()) : -1, cf.pos, cf.goal, cf.vel, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1,
+                    cap.g, th.on, th.dir, th.arch);
 }
 
 const ui_page page_coverflow = { .name = "coverflow", .open = open, .event = event, .step = step, .draw = draw,

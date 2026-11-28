@@ -6586,7 +6586,9 @@ def cover_flow(binary, work):
     """Cover Flow, q2ui's own (ui/page_coverflow.c, docs/ui-rewrite.md#cover-flow-plan), step 1: on Vamp OS Home's Cover
     Flow row opening it (off Vamp OS still asking demo for coverflow_page); the shelf, the centre cover its texture
     pixel for pixel at rest between its neighbours mirrored; a tick moving the covers by the follow (an 81 ms time
-    constant, exactly its curve) and a tick mid-run carrying the speed on; Centre opening the album's songs as the
+    constant, exactly its curve) and a tick mid-run carrying the speed on; the caption naming the centre album over its
+    artist, a long name the house marquee; the thumb (step 2): the wheel's own travel, 36 ticks a turn, the lists'
+    momentum, the arch at speed, a turn back and a lift landing on a whole album; Centre opening the album's songs as the
     Library's Albums row does, Return going back; covers made on Vamp OS from Q2LIB/1's `art` written into the shared
     cache as today's payload reads them, never over a file there; and a held spin turning only the shelf's band, with
     no frame dropped or late by q2ui's own stats. Pictures to $Q2UI_PAGES/coverflow when set."""
@@ -6669,9 +6671,9 @@ def cover_flow(binary, work):
                   and whitest[0] >= 240 and 90 <= whitest[1] < 220 and fr[0].get('named') == 0,
                   (len(name0), len(artist0), whitest, fr[0].get('named') if fr else None))
     good &= check("... named again as the covers move: each frame names the album nearest the middle, the next album's "
-                  "name another", bool(fr) and all(f.get('named') == round(f['pos']) % len(albums) for f in fr)
+                  "name another", bool(fr) and all(f.get('named') == round(f['pos']) % f['albums'] for f in fr)
                   and set(name2) != set(name0) and bool(name2),
-                  [(f['pos'], f.get('named')) for f in fr if f.get('named') != round(f['pos']) % len(albums)][:3])
+                  [(f['pos'], f.get('named')) for f in fr if f.get('named') != round(f['pos']) % f['albums']][:3])
     _, pics, _, _, _, _, _ = run('marquee', TO_COVERFLOW + ['tick 1', 'run 300', 'shot @held.ppm', 'run 500', 'shot @still.ppm',
                                                             'run 1500', 'shot @ran.ppm'], art,
                                  longer=' and a name that goes on well past the width of the box')
@@ -6698,6 +6700,38 @@ def cover_flow(binary, work):
     good &= check('A tick mid-run carries the speed on: the covers never slow at it, never pass the goal and rest on it',
                   bool(steps) and min(steps) >= 0 and steps[at - 1] >= steps[at - 2] and pos[-1] == 2 and max(pos) <= 2,
                   [round(s, 3) for s in steps[max(0, at - 3):at + 2]])
+
+    # the thumb (patch/coverflow_thumb.c, docs/internals.md#coverflow-thumb): the wheel's own travel, 36 ticks a turn at
+    # Wheel Sensitivity's 50%, an album a tick while slow, the lists' momentum as a spin goes on, the arch at speed
+    crawl = ['wheel 6 1', 'run 150'] * 10  # 60 units, each 6 a pause past WA_RUN_MS: no run, an album a tick
+    fr, _, _, _, _, _, _ = run('crawl', TO_COVERFLOW + crawl + ['wheel lift', 'rest'], art)
+    good &= check("A slow thumb moves the covers an album each tick of its travel, 36 ticks a turn: 60 units less the one "
+                  "of shake is 10 albums, landed on and named", bool(fr) and fr[-1].get('goal') == 10 and fr[-1]['pos'] == 10
+                  and fr[-1].get('named') == 10 and fr[-1].get('thumb') == 0,
+                  (fr[-1].get('goal'), fr[-1]['pos'], fr[-1].get('named'), fr[-1].get('thumb')) if fr else None)
+    fr, pics, _, _, _, _, _ = run('spin', TO_COVERFLOW + ['wheel 45 8', 'shot @arch.ppm', 'wheel lift', 'rest', 'shot @landed.ppm'], art)
+    spun = [f for f in fr if f.get('thumb')]
+    ticks = (45 * 8 - 1) * 36 * 50 // 10000
+    good &= check("A fast thumb gains the lists' momentum: more than an album a tick once the spin has gone on, at most "
+                  "eight, and the covers land on a whole album", bool(spun) and ticks * 1.3 < fr[-1].get('goal', 0) <= 8 * ticks
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']), (ticks, fr[-1].get('goal') if fr else None))
+    good &= check("... the caption naming the album the wheel has got to, ahead of the covers, never behind them",
+                  bool(spun) and all(f['named'] == round(f['goal']) % f['albums'] for f in spun if abs(f['vel']) < 4)
+                  and all((f['named'] - round(f['pos'])) % f['albums'] <= f['albums'] // 2 for f in spun)
+                  and any((f['named'] - round(f['pos'])) % f['albums'] >= 2 for f in spun),
+                  [(f['pos'], f['goal'], f['named']) for f in spun[-3:]])
+    a = pics.get('arch')
+    good &= check("... and at speed the covers arch: formed fully, the middle cover pushed back to the side covers' depth, "
+                  "then gone as they land, the landing the shelf at rest to the byte",
+                  bool(spun) and max(f['arch'] for f in spun) > .9 and fr[-1]['arch'] == 0 and a
+                  and a.at(187, CF_TOP_Y + 2) == (0, 0, 0) and pics.get('landed') and max(pics['landed'].at(187, CF_TOP_Y + 2)) > 0,
+                  (max((f['arch'] for f in spun), default=None), a.at(187, CF_TOP_Y + 2) if a else None))
+    fr, _, _, _, _, _, _ = run('back', TO_COVERFLOW + ['wheel 30 8', 'wheel 1 -3', 'wheel lift', 'rest'], art)
+    turn = next((i for i, f in enumerate(fr) if f.get('dir') == -1), None)
+    good &= check("Turning back drops what the wheel had queued past half an album of the covers, and they come to rest "
+                  "on a whole album", turn is not None and fr[turn]['goal'] <= fr[turn]['pos'] + .5
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']),
+                  (fr[turn]['pos'], fr[turn]['goal'], fr[-1]['goal']) if turn is not None else None)
 
     # Centre: the album's songs, as the Library's Albums row opens them; Return goes back
     _, _, stats, rows, _, _, _ = run('centre', TO_COVERFLOW + ['tick 2', 'rest', 'key centre', 'rest', 'rows @songs.txt', 'key return',

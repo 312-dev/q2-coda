@@ -537,7 +537,9 @@ def ui_accents():
 # coverflow.shelf and coverflow.caption as patch/coverflow.c reads them (theme.h cf_style_t), the defaults and
 # offsets.inc's CF_* filled in
 UI_SHELF = ('top', 'x1', 'xs', 'z1', 'zs', 'eye', 'bright1', 'bright2', 'reflect', 'reflect_top', 'radius', 'tilt', 'horizon',
-            'third', 'swing', 'lift', 'view_h', 'eye_turn', 'art_persp', 'thumb', 'name_px', 'artist_px', 'text_y', 'artist_y')
+            'third', 'swing', 'lift', 'view_h', 'eye_turn', 'art_persp', 'thumb', 'name_px', 'artist_px', 'text_y', 'artist_y',
+            'ticks_turn', 'fast_at', 'fast_full', 'detent', 'hold_ms', 'stop_ms', 'stop_left', 'rate_up', 'rate_down', 'back',
+            'dead', 'contact_ms', 'aim_snap', 'arch_at', 'arch_full', 'arch_span', 'arch_in', 'arch_out', 'arch_tau')
 
 
 def ui_shelf():
