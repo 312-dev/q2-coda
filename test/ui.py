@@ -6548,7 +6548,7 @@ def np_more(binary, work):
 # Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
-           'like album click eq queue mode speed retry ab plays rated')
+           'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear')
 
 
 def np_now(**over):
