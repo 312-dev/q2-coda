@@ -367,6 +367,7 @@ int ui_frame(const input_t *in, int n) {
     }
     if (!depth || quit) return 0;
     side_step();
+    lock_step();
     status_step();
     notice_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
@@ -398,6 +399,7 @@ int ui_frame(const input_t *in, int n) {
         slide_draw();
         if (!ui_status_hidden) status_draw(all);
         notice_draw(all);
+        lock_draw(all);
     } else
         for (int i = 0; i < marks.n; ++i) {
             clip_set(marks.r[i]);
@@ -405,6 +407,7 @@ int ui_frame(const input_t *in, int n) {
             clip_set(marks.r[i]);
             if (!ui_status_hidden) status_draw(marks.r[i]);
             notice_draw(marks.r[i]); /* a toast and the card over the page and its status row */
+            lock_draw(marks.r[i]);   /* Buttons Lock's card over all of it */
         }
     ui_painting = 0;
     for (int i = 0; i < marks.n; ++i) dmg_add(marks.r[i]);
@@ -539,19 +542,21 @@ int ui_run(void) {
             }
         input_t in[64];
         int got = input_read(in, 64);
+        /* Buttons Lock first, on Vamp OS: a dark press it holds is its card's, and while the card is up every
+         * press, touch and tick is the card's (lockcard.c) */
+        got = lock_input(in, got, dark || ui_dark() == 1);
         /* the press that wakes the screen is only that, its release included. demo lights it at a
          * key itself (patch/nav/input.c); q2sysd only at the power key, so on Vamp OS q2ui asks for
          * it at any other key's press (not the wheel's tick nor a touch, as demo's wake_key), but only
          * under Wake: Any Button: under Double Press a dark Return is dropped and lights nothing, as
          * the payload's wake_gate drops it. There Play/Pause, Previous and Next are q2ui's and act
          * dark as the payload's do (sidekeys.c): kept through the quiet, lighting the screen only
-         * under Wake: Any Button with no Buttons Lock */
+         * under Wake: Any Button */
         static uint64_t quiet_until, last_input;
         if (got && (dark || ui_dark())) {
             quiet_until = mono_us() + 400000;
             for (int i = 0; i < got && api_vamp; ++i)
-                if (in[i].type == IN_KEY_DOWN && in[i].value != 116 && /* KEY_POWER: q2sysd's */
-                    (side_takes(in[i].value) ? side_wakes() : wake_any())) {
+                if (in[i].type == IN_KEY_DOWN && in[i].value != 116 && /* KEY_POWER: q2sysd's */ wake_any()) {
                     api_sys_send("screen on");
                     break;
                 }
@@ -567,6 +572,7 @@ int ui_run(void) {
             ui_quit(UI_EXIT_RELOAD);
         }
         showed = ui_frame(in, got);
+        lock_lit(); /* the card drawn, the screen lit for it */
         if (showed) rested = 0;
         static uint64_t second_at; /* while it runs, once a second (the stats file, read live on a Q2) */
         if (second_hook && mono_us() - second_at >= 1000000u) {

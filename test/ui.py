@@ -5562,7 +5562,8 @@ SIDE_HOLD_FROM = 500  # ui/sidekeys.c SIDE_HOLD_MS, patch/seek.c SEEK_HOLD_MS
 def side_keys_dark(binary, work):
     """The side keys with Q2SYS/1 saying the screen is off (docs/internals.md#wake, the payload's wake_key and
     keylock_holds): under Wake: Any Button a press lights the screen (one `screen on`) and acts, a hold scanning; under
-    Double Press it acts and asks nothing, and Return does nothing; Buttons Lock on drops it whole and asks nothing."""
+    Double Press it acts and asks nothing, and Return does nothing; Buttons Lock on drops it whole and shows its card
+    (lock_card_dark)."""
     good = True
     d = folder(work, 40)
     (d/'input').mkdir()
@@ -5617,15 +5618,128 @@ def side_keys_dark(binary, work):
         good &= check('Dark, Wake: Double Press: Return does nothing and asks for no screen on',
                       verbs == [] and ons == [], f'{verbs} {ons}')
         (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
-        at = counts()
-        r.key(KEY_NEXT)
-        r.key(KEY_PLAY)
-        r.hold(KEY_PREV, 0.9)
-        verbs, ons = heard(at, wait=0.5)
-        good &= check('Dark, Buttons Lock on: Next, Play/Pause and Previous held do nothing and ask for no screen on',
-                      verbs == [] and ons == [], f'{verbs} {ons}')
+        good &= lock_card_dark(r, d, play, sys_svc)
     finally:
         r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue), sys_svc.close(), play.close()
+    return good
+
+
+LOCK_CARD = (95, 92, 185, 140)  # patch/keylock.c CARD_X, CARD_Y, CARD_W, CARD_H; ui/lockcard.c
+LOCK_GLYPH = (0x12, 0x34, 0x56)  # the card's padlock, made up here as one colour (tools/art.py keylock_card_d)
+LOCK_MS = 1500  # patch/keylock.c KEYLOCK_CARD_MS
+LOCK_KEEP = 115  # what KEYLOCK_DIM (0x8c black over it) leaves of the page, of 255
+
+
+def lock_card_dark(r, d, play, sys_svc):
+    """Buttons Lock's card on Vamp OS (ui/lockcard.c, the payload's patch/keylock.c), in side_keys_dark's run with the
+    lock on and the screen dark, Q2SYS/1's stand-in now telling `screen on` and `screen off` as q2sysd's set_screen
+    does: a dark Return does nothing; a dark Next asks `screen on` and shows the card over the page dimmed, acting
+    not; the card's 1.5 s (q2ui's own clock, its stats) ends in `screen off`; a locked key on it starts the 1.5 s
+    again; a touch and the wheel on it go nowhere; Centre on it is the wake, the card gone and the screen left lit."""
+    good = True
+    png(d/'oled_keylock_card_d.png', 56, 56, LOCK_GLYPH)
+    sys_svc.answers['screen on'] = ['screen on', 'ok']  # q2sysd's set_screen tells its watchers, then answers
+    sys_svc.answers['screen off'] = ['screen off', 'ok']
+    acts = ('play',) + SIDE_VERBS
+
+    def said():
+        return ([x for x in play.lines if x.split(' ')[0] in acts], [x for x in sys_svc.lines if x in ('screen on', 'screen off')])
+
+    def since(at):
+        v, s = said()
+        return v[len(at[0]):], s[len(at[1]):]
+
+    def lock(n_shows=None, n_ends=None, n_wakes=None):
+        return r.settle(lambda s: (n_shows is None or s.get('lock_shows', 0) >= n_shows) and
+                        (n_ends is None or s.get('lock_ends', 0) >= n_ends) and (n_wakes is None or s.get('lock_wakes', 0) >= n_wakes),
+                        deadline=6.0)
+
+    def timed(st):
+        return st.get('lock_ended_ms', 0) - st.get('lock_armed_ms', 0)
+
+    at = said()
+    r.key(KEY_RETURN)
+    time.sleep(0.6)
+    verbs, screen = since(at)
+    st = r.stats()
+    # the payload's wake_gate drops a dark Return before keylock_gate, which never shows the card for it
+    good &= check('Dark, Buttons Lock on: Return does nothing: no screen on, no card', verbs == [] and screen == [] and
+                  st.get('lock_shows', 0) == 0, f'{verbs} {screen} shows {st.get("lock_shows")}')
+
+    before = r.picture()
+    at = said()
+    r.key(KEY_NEXT)
+    st = lock(n_shows=1)
+    pic = r.picture()
+    verbs, screen = since(at)
+    good &= check('Dark, Buttons Lock on: Next asks Q2SYS/1 for screen on once and shows the card, skipping nothing',
+                  st.get('lock_card') == 1 and st.get('lock_shows') == 1 and verbs == [] and screen == ['screen on'],
+                  f'card {st.get("lock_card")} shows {st.get("lock_shows")} {verbs} {screen}')
+    x0, y0, w, h = LOCK_CARD
+
+    def near(got, want, tol):
+        return all(abs(a - b) <= tol for a, b in zip(got, want))
+    fill, glyph = shot.pixel(pic, x0 + 5, y0 + 70), shot.pixel(pic, x0 + w // 2, 140)
+    title = sum(1 for x in range(x0, x0 + w) for y in range(183, 202) if min(shot.pixel(pic, x, y)) > 0xe0)
+    hint = [shot.pixel(pic, x, y) for x in range(x0, x0 + w) for y in range(204, 221)]
+    grey = sum(1 for c in hint if min(c) >= 0x80 and max(c) - min(c) <= 4)  # Text Secondary's #ABABAB, a 13 px stem's core
+    bright = max(max(c) for c in hint)
+    outside = [(x, y) for y in range(60, H, 3) for x in range(0, W, 3)
+               if not (x0 - 2 <= x < x0 + w + 2 and y0 - 2 <= y < y0 + h + 2) and max(shot.pixel(before, x, y)) > 180]
+    dimmed = [(shot.pixel(before, x, y), shot.pixel(pic, x, y)) for x, y in outside[:40]]
+    dim_ok = bool(dimmed) and all(near(a, tuple(v * LOCK_KEEP // 255 for v in b), 6) for b, a in dimmed)
+    good &= check('The card: #1C1C1E 185 x 140 at (95, 92), its padlock centred on y 140, "Buttons Locked" in white on '
+                  'y 192, the hint in Text Secondary on y 212, the page round it at 45% of its light',
+                  near(fill, (0x1c, 0x1c, 0x1e), 2) and near(glyph, LOCK_GLYPH, 2) and title > 20 and grey > 10 and
+                  bright < 0xb8 and dim_ok,
+                  f'fill {fill} glyph {glyph} title px {title} hint grey {grey} brightest {bright} dim {dimmed[:3]}')
+
+    st = lock(n_ends=1)
+    verbs, screen = since(at)
+    good &= check(f'The card ends {LOCK_MS}-{LOCK_MS + 100} ms after the press (q2ui\'s clock) in one screen off',
+                  st.get('lock_ends') == 1 and st.get('lock_card') == 0 and LOCK_MS <= timed(st) < LOCK_MS + 100 and
+                  verbs == [] and screen == ['screen on', 'screen off'],
+                  f'ends {st.get("lock_ends")} card {st.get("lock_card")} {timed(st)} ms {verbs} {screen}')
+
+    at = said()
+    r.key(KEY_NEXT)
+    first = lock(n_shows=2)
+    time.sleep(0.8)
+    r.key(KEY_PLAY)
+    st = lock(n_ends=2)
+    verbs, screen = since(at)
+    good &= check(f'Play/Pause on the card starts its {LOCK_MS} ms again from its press, toggling nothing',
+                  st.get('lock_shows') == 2 and st.get('lock_armed_ms', 0) - first.get('lock_shown_ms', 0) >= 600 and
+                  LOCK_MS <= timed(st) < LOCK_MS + 100 and verbs == [] and screen == ['screen on', 'screen off'],
+                  f'armed {st.get("lock_armed_ms", 0) - first.get("lock_shown_ms", 0)} ms after the show, '
+                  f'{timed(st)} ms {verbs} {screen}')
+
+    was = r.stats()
+    sel, top = was.get('trace'), was.get('top')
+    at = said()
+    r.key(KEY_PREV)
+    lock(n_shows=3)
+    r.swipe([(180, 150)])
+    r.ticks(3)
+    st = lock(n_ends=3)
+    verbs, screen = since(at)
+    good &= check('A tap and the wheel on the card go nowhere: nothing plays, the list stays where it was',
+                  verbs == [] and st.get('trace') == sel and st.get('top') == top and screen == ['screen on', 'screen off'],
+                  f'{verbs} {screen} {sel} -> {st.get("trace")} {top} -> {st.get("top")}')
+
+    at = said()
+    r.key(KEY_NEXT)
+    lock(n_shows=4)
+    r.key(KEY_CENTRE)
+    st = lock(n_wakes=1)
+    time.sleep(LOCK_MS / 1000 + 0.5)  # past the card's end, had Centre left it
+    st = r.stats()
+    verbs, screen = since(at)
+    good &= check('Centre on the card is the wake: the card goes, no screen off follows, and its press selects nothing',
+                  st.get('lock_wakes') == 1 and st.get('lock_card') == 0 and st.get('lock_ends') == 3 and verbs == [] and
+                  screen == ['screen on'] and st.get('top') == top,
+                  f'wakes {st.get("lock_wakes")} card {st.get("lock_card")} ends {st.get("lock_ends")} {verbs} {screen} '
+                  f'{st.get("top")}')
     return good
 
 

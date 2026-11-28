@@ -698,10 +698,17 @@ extern int player_ctl;                       /* that pipe's write end (--ctl FD)
 int side_takes(int key);              /* key is a side key q2ui acts on now (not demo's, nor the top page's own) */
 int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
 void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
-int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
-int wake_any(void);                   /* Wake: Any Button ([Q2POD] WAKEDOUBLE 0): a dark Return lights the screen */
+int wake_any(void);                   /* Wake: Any Button ([Q2POD] WAKEDOUBLE 0): a dark press lights the screen */
 int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
 extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
+
+/* ---- lockcard.c: Buttons Lock's card on Vamp OS (api_vamp), the payload's keylock.c; demo's own otherwise ---- */
+int lock_input(input_t *in, int n, int dark); /* in less what the lock takes (dark is the screen's); their count */
+void lock_lit(void);                  /* after the loop's frame: the card's `screen on`, once it is drawn */
+void lock_step(void);                 /* the card's end at its time, `screen off` */
+void lock_draw(rect_t r);             /* the dim and the card, over the page, its status row and a notice */
+void lock_stats(char *out, size_t room); /* the stats file's "lock_card", "lock_shows", "lock_ends", "lock_wakes", times */
+extern void (*lock_changed)(void);    /* the card came, went or was armed again (the stats file written again) */
 
 /* ---- page_edit.c: a list's own order and choice of rows (demo's Edit Library file), and its editor ---- */
 #define ORDER_MAX 64 /* the file's bytes, its letters and marks and a NUL: patch/library_edit.c LR_MAX */

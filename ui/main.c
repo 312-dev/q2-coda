@@ -230,8 +230,9 @@ static void write_stats(void) {
     FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[1400], title[256];
+    char notices[1400], lock[300], title[256];
     notice_stats(notices, sizeof notices);
+    lock_stats(lock, sizeof lock);
     size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
         if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) title[tn++] = *c;
@@ -259,7 +260,7 @@ static void write_stats(void) {
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
             " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
-            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s%s%s",
+            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s,\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
             (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
             (double)s->work_us / frames, (unsigned long long)s->work_max_us, s->over_budget, s->cpu_over, s->dropped,
@@ -273,7 +274,7 @@ static void write_stats(void) {
             text_stats.glyphs, text_stats.bytes,
             text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
-            now_get()->hearts, now_get()->liked, title, trace, notices,
+            now_get()->hearts, now_get()->liked, title, trace, notices, lock,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
     /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
     static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };
@@ -715,6 +716,7 @@ int main(int argc, char **argv) {
     notice_open();
     notice_wake = wake_screen;
     notice_changed = write_stats; /* the card's state is seen in the stats file while the loop is not at rest */
+    lock_changed = write_stats;   /* and Buttons Lock's card's */
     ui_on_rest(at_rest);
     ui_on_second(write_stats); /* and while it moves: the stats file is live, not only at rest */
     ui_on_stack(state_save); /* a page that never rests (Now Playing while a song plays) is still come back to */

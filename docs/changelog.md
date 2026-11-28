@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS with Buttons Lock on, a locked button pressed with the screen off shows the Buttons Locked card for a moment, as on today's Vamp; press Center while it shows to unlock.
   - New UI (preview): on VampOS, holding Play/Pause on a song opens its menu, as on today's Vamp.
   - New UI (preview): the Library has Podcasts and Audiobooks while the card has those folders, each opening its folder, as the old menus do.
   - New UI (preview): on VampOS under Wake: Double Press, Return pressed with the screen off no longer lights it, as on today's Vamp.
