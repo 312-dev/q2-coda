@@ -191,7 +191,7 @@ def check_image(build, fs, manifest, perturb=None):
     # q2ui's glyphs (tools/vampos.py ui_art), named as ui/image.c icon() opens them: a row's, Now Playing's, the status
     # row's, Control Center's
     glyphs = [f'usr/share/vamp/icons/oled_{n}.png' for n in ('shuffle_w', 'mode_radio_w', 'np_fav_d', 'np_unfav_d', 'np_more_d',
-                                                             'vol_lo_d', 'status_down_d', 'cc_wifi_3', 'cc_usb')]
+                                                             'vol_lo_d', 'status_bt_d', 'cc_wifi_3', 'cc_usb')]
     missing = [g for g in glyphs if not (fs/g).read_bytes()[:8] == bytes.fromhex('89504e470d0a1a0a')] if all((fs/g).exists() for g in glyphs) else glyphs
     check(not missing and len(list((fs/'usr/share/vamp/icons').glob('oled_*.png'))) > 500,
           f"q2ui's glyphs in /usr/share/vamp/icons{': missing ' + ', '.join(missing) if missing else ''}")
