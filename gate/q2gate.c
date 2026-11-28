@@ -319,6 +319,12 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "gapless")) return ini_set("PLAYSET", "GAPLESS", !!v); /* q2playd reads it again */
     if (!strcmp(name, "eq")) return ask_ok(PLAY, v ? "eq on" : "eq off", 3); /* q2playd's switch, EQFLAG too */
     if (!strcmp(name, "xfade")) return ini_set("Q2POD", "XFADE", !!v);
+    /* Settings > Battery (today's Power page): q2sysd reads these again at a change of config.ini (docs/sysd.md),
+     * q2playd CARMODE for its kept queue (docs/playd.md) */
+    if (!strcmp(name, "chargelimit") && v >= 0 && v <= 1) return ini_set("Q2POD", "CHARGELIMIT", v);
+    if (!strcmp(name, "standby") && v >= 0 && v <= 1) return ini_set("SYSSET", "STANDBYMODE", v);
+    if (!strcmp(name, "autooff") && v >= 0 && v <= 4) return ini_set("SYSSET", "SAVEPOWERMODE", v);
+    if (!strcmp(name, "carmode") && v >= 0 && v <= 1) return ini_set("SYSSET", "CARMODE", v);
     if (!strcmp(name, "bright") && v >= 0 && v <= 100) {
         snprintf(cmd, sizeof cmd, "brightness %d", v);
         return ask_ok(SYS, cmd, 3) | ini_set("SYSSET", "LIGHTNESS", v);

@@ -221,6 +221,7 @@ static void fb_blank(int blank) {
 
 static void tell(const char *fmt, ...);
 static void charge_poll(void);
+static void history_tick(void);
 
 static int set_screen(int on) {
     char p[340];
@@ -304,6 +305,7 @@ static void read_battery(void) {
         tell("battery %s", text);
     }
     charge_poll();
+    history_tick();
 }
 
 /* ---- a line to another service's socket (Q2PLAY/1, Q2NET/1): sent, its answer read; -1 when it is not there ---- */
@@ -440,6 +442,10 @@ static void light_poll(void) {
     standby_s = config_int("SYSSET", "STANDBYMODE", 0) == 1 ? 300 : 0;
     v = config_int("SYSSET", "SAVEPOWERMODE", 0);
     savepower_s = v >= 1 && v <= 4 ? SAVEPOWER_S[v - 1] : 0;
+    /* Charge Limit too: the Power page's switch (q2gate's set chargelimit) takes at once, as the payload's charge_poll
+     * takes a new value at its next pass */
+    int limit = config_int("Q2POD", "CHARGELIMIT", 0) == 1;
+    if (limit != charge_limit) charge_limit = limit, say("charge limit %s", limit ? "on" : "off"), charge_poll();
     use_now();
     say("screen off time %d s, auto standby %d s, auto power off %d s (0: never)", light_s, standby_s, savepower_s);
     zone_apply();
@@ -469,6 +475,85 @@ static void charge_poll(void) {
     if (bat.level < 0) return;
     if (!charge_held && bat.level >= CHARGE_STOP && !charger(0)) charge_held = 1, tell("charge held level=%d", bat.level);
     else if (charge_held && bat.level <= CHARGE_RESUME && !charger(1)) charge_held = 0, tell("charge allowed level=%d", bat.level);
+}
+
+/* ---- Battery History (docs/sysd.md#battery-history) ----
+ * Today's Vamp's (patch/battery.c battery_tick, docs/internals.md#battery-history), in its record and its place, so a
+ * history carries across the two systems. At each battery read with the cable out, the first reading starts a history
+ * and a level under the last row's is a row (the time, the level); a level more than BH_REBOUND over the last row's
+ * starts again (charged while powered off), and the first read after the cable comes out does too. The record is
+ * battery.c's: magic, count, then (seconds since 1970, level) a row, 32-bit words, written as far as its rows go to the
+ * card's .q2pod/q2-battery (temp, sync, rename). With no card copy the flash's /mnt/data/q2-battery of a release
+ * before is read and copied to the card once, never written; with the card away the rows are kept here and written
+ * at the first read once it is back (card_store.c's blob). A record that is short, of another magic, holding more
+ * rows than it can or whose levels do not fall row by row is dropped. Within a history the level only falls, from
+ * 100 at most to 1, so BH_ROWS rows always hold it. Rows are stamped at q2sysd's reads (every BATTERY_S, each second
+ * under LOW_FLOOR), so a row's time is up to BATTERY_S late where the payload's charge_poll reads every 5 s. */
+#define BH_CARD "/mnt/mmc/.q2pod/q2-battery"
+#define BH_FLASH "/mnt/data/q2-battery" /* before today's Vamp kept it on the card */
+#define BH_MAGIC 0x31484251u            /* "QBH1" */
+#define BH_ROWS 100
+#define BH_REBOUND 3
+static struct {
+    unsigned magic, n;
+    struct { unsigned at, pct; } row[BH_ROWS];
+} bh;
+#define BH_LEN(n) ((size_t)((char *)&bh.row[n] - (char *)&bh))
+static int bh_read, bh_cable, bh_held; /* held: rows newer than the card's file */
+
+static int card_up(void) { /* the card's mount line in /proc/mounts, as q2playd and q2libd read it */
+    char line[600];
+    int on = 0;
+    FILE *f = fopen(path("/proc/mounts"), "r");
+    while (f && !on && fgets(line, sizeof line, f)) on = strstr(line, " /mnt/mmc ") != 0;
+    if (f) fclose(f);
+    return on;
+}
+static int bh_file(const char *rel, void *buf, size_t room) { /* the file's bytes into buf: its length, -1 for none */
+    FILE *f = fopen(path(rel), "rb");
+    if (!f) return -1;
+    int n = (int)fread(buf, 1, room, f);
+    fclose(f);
+    return n;
+}
+static int bh_save(const void *buf, size_t n) { /* to the card whole: 1 when it took it */
+    char tmp[420];
+    mkdir(path("/mnt/mmc/.q2pod"), 0755);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path(BH_CARD));
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    int ok = fwrite(buf, 1, n, f) == n;
+    if (fflush(f) || fsync(fileno(f))) ok = 0;
+    if (fclose(f) || !ok || rename(tmp, path(BH_CARD))) return unlink(tmp), 0;
+    return 1;
+}
+static void bh_load(void) {
+    if (bh_read) return;
+    bh_read = 1;
+    int card = card_up(), len = card ? bh_file(BH_CARD, &bh, sizeof bh) : -1;
+    if (len < 0 && (len = bh_file(BH_FLASH, &bh, sizeof bh)) >= 0 && card) bh_save(&bh, (size_t)len); /* copied once */
+    int ok = len >= (int)BH_LEN(0) && bh.magic == BH_MAGIC && bh.n <= BH_ROWS && len >= (int)BH_LEN(bh.n);
+    for (unsigned i = 0; ok && i < bh.n; ++i) ok = bh.row[i].pct && (i ? bh.row[i].pct < bh.row[i - 1].pct : bh.row[i].pct <= 100);
+    if (!ok) memset(&bh, 0, sizeof bh);
+}
+static void history_tick(void) {
+    int level = bat.level, cable = bat.cable == 1;
+    if (level <= 0 || level > 100) return; /* not read */
+    bh_load();
+    if (bh_held && card_up() && bh_save(&bh, BH_LEN(bh.n))) bh_held = 0; /* rows kept while the card was away */
+    unsigned n = bh.n;
+    int unplugged = bh_cable && !cable;
+    bh_cable = cable;
+    if (cable) return;
+    if (unplugged || !n || level > (int)bh.row[n - 1].pct + BH_REBOUND) n = 0;
+    else if (level >= (int)bh.row[n - 1].pct) return;
+    time_t t = time(0);
+    bh.magic = BH_MAGIC;
+    bh.row[n].at = t == (time_t)-1 ? 0 : (unsigned)t, bh.row[n].pct = (unsigned)level;
+    bh.n = n + 1;
+    if (!card_up()) bh_held = 1; /* written once the card is back; a card that refuses it takes the next row's */
+    else if (bh_save(&bh, BH_LEN(bh.n))) bh_held = 0;
+    tell("history at=%u level=%u rows=%u", bh.row[n].at, bh.row[n].pct, bh.n);
 }
 
 /* ---- USB modes ---- */
@@ -1039,12 +1124,16 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
         battery_text(text, sizeof text, " ", 1);
         client_say(c, "battery %s", text);
+    } else if (!strcmp(line, "battery history")) { /* Battery History's rows, the oldest first (docs/sysd.md#battery-history) */
+        bh_load();
+        for (unsigned i = 0; i < bh.n && c->fd >= 0; ++i) client_say(c, "row at=%u level=%u", bh.row[i].at, bh.row[i].pct);
+        if (c->fd >= 0) client_say(c, "ok");
     } else if (!strcmp(line, "screen")) {
         client_say(c, "screen %s", screen_on ? "on" : "off");
     } else if (!strcmp(line, "screen on") || !strcmp(line, "screen off") || !strcmp(line, "screen toggle")) {
@@ -1474,7 +1563,6 @@ int main(int argc, char **argv) {
     api_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (api_fd < 0 || bind(api_fd, (struct sockaddr *)&a, sizeof a) || listen(api_fd, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
     q2perm_socket(a.sun_path, path("/etc/group"), "settings"); /* 0660, the settings group's */
-    charge_limit = config_int("Q2POD", "CHARGELIMIT", 0);
     find_backlight();
     /* A boot from flash has no demo before it, which lit the panel at the saved LIGHTNESS as it started
      * (config_lightness): the light is set here, the PWM's way. A card boot keeps the light today's Vamp left, and a

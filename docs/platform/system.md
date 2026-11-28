@@ -10,6 +10,7 @@
 | `brightness P` | `ok` for 0 to 100 percent, else `err brightness` |
 | `hold drop` | `ok`, or `err hold` with no power key press down: the Centre press down now is the UI's (Buttons Lock's card took it as its wake), so holding it powers nothing off and restarts nothing in the charge wait, as today's Vamp's `keylock_gate` drops that press's long press ([internals: Buttons lock](../internals.md#buttons-lock)). That press only: its release ends it, and the next press is timed afresh whoever sent the word, so a UI that dies leaves the hold working. Sent as the UI reads the press: `q2sysd` reads its own input first, so a press the UI has seen is there; one already released is `err hold`, and no drop is kept for a press to come ([q2sysd: What it does](../sysd.md#what-it-does)); capability word `hold` |
 | `battery` | `battery level=PERCENT mv=MILLIVOLTS status=TEXT cable=0\|1`; `status` is the kernel's text, percent-encoded (`Not%20charging`) |
+| `battery history` | `row at=SECONDS level=PERCENT` a line, the oldest first, then `ok`: Battery History, the level's falls since the cable was last out, today's Vamp's record on the card ([q2sysd: Battery History](../sysd.md#battery-history)). `at` is seconds since 1970 (UTC); one under 1600000000 (2020-09-13) was stamped by a clock never set, so the page shows the time since the first row instead, as today's does. No rows yet (a cable in since the boot, or nothing read): `ok` alone; capability word `battery-history` |
 | `usb` | `usb adb`, `usb storage`, `usb dac` or `usb car` |
 | `usb adb`, `usb storage` | `ok`, or `err usb` (a card that is busy is not shared) |
 | `usb dac` | `ok`, or `err usb`: the Q2 a USB DAC for the computer, the player stopped ([dacloop](../dacloop.md)); capability word `usb-dac` |
@@ -25,14 +26,14 @@
 | `click` | `ok`: one click of the internal buzzer, Key Tone's ([q2sysd: Key Tone](../sysd.md#key-tone)); `err click` while one sounds, while Find My Vamp's jingle plays, or with no buzzer driver |
 | `find state` | `find 1` while it plays, else `find 0` |
 | `heat cancel` | `ok`: the load warning's Cancel, for a UI that does not serve Q2UI/1's `ask` |
-| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `power off` and `reboot` lines as they happen |
-| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch` |
+| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `history at=SECONDS level=PERCENT rows=N` (a row of Battery History, `rows=1` a new history begun), `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `power off` and `reboot` lines as they happen |
+| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch` |
 
 ```conformance
 > Q2SYS/1
 < Q2SYS/1 ok
 > caps
-< caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch
+< caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch
 > screen
 < screen on
 > find state
@@ -59,6 +60,9 @@
 < err brightness
 > battery
 < battery level=73 mv=3912 status=Discharging cable=0
+> battery history
+< ~ row at=[0-9]+ level=73
+< ok
 > usb
 < usb adb
 > usb adb

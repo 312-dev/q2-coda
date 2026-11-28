@@ -385,6 +385,163 @@ def test_no_charge_limit_never_touches_the_charger(run):
     assert not (root/'sys/class/gpio').exists()
 
 
+def test_charge_limit_follows_a_change_of_its_setting(run):
+    """the Power page's switch writes [Q2POD] CHARGELIMIT (q2gate's set chargelimit): turned on with the battery past
+    80% it holds charging off within a second or two, as the payload's charge_poll takes it at its next pass; off
+    again, charging is handed back"""
+    root, _ = run
+    put(root, '/sys/class/gpio/export', '')
+    put(root, '/sys/class/gpio/gpio150/direction', 'in')
+    put(root, '/sys/class/gpio/gpio150/value', '0')
+    put(root, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '81\n')
+    assert ask_sys(root, 'battery').startswith('battery level=81')
+    assert read(root, '/sys/class/gpio/gpio150/value') == '0', 'off: left alone'
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nCHARGELIMIT=1\n')
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '1', 4), 'on: held at the limit'
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nCHARGELIMIT=0\n')
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 4), 'off again: handed back'
+
+
+# ---- Battery History (patch/battery.c, docs/sysd.md#battery-history): today's record on the card ----
+BH_MAGIC = 0x31484251  # "QBH1"
+
+
+def bh_record(rows):
+    """battery.c's record: magic, n, then (seconds, level) a row, 32-bit words in the Q2's order (little-endian)"""
+    return struct.pack('<II', BH_MAGIC, len(rows)) + b''.join(struct.pack('<II', at, pct) for at, pct in rows)
+
+
+def bh_rows(data):
+    magic, n = struct.unpack_from('<II', data)
+    assert magic == BH_MAGIC and len(data) >= 8 + 8 * n, data
+    return [struct.unpack_from('<II', data, 8 + 8 * i) for i in range(n)]
+
+
+def card_in(root, on=True):
+    put(root, '/proc/mounts', '/dev/mmcblk4p1 /mnt/mmc vfat rw 0 0\n' if on else 'rootfs / rootfs rw 0 0\n')
+    (root/'mnt/mmc').mkdir(parents=True, exist_ok=True)
+
+
+def history(root):
+    """Q2SYS/1 battery history: its rows as (at, level), up to its ok"""
+    a = Api(root)
+    a.line()
+    a.say('battery history')
+    rows = []
+    while (line := a.line()) != 'ok':
+        f = dict(w.split('=', 1) for w in line.split()[1:])
+        assert line.startswith('row ') and set(f) == {'at', 'level'}, line
+        rows.append((int(f['at']), int(f['level'])))
+    return rows
+
+
+def level(root, pct, cable=0):
+    put(root, '/sys/devices/i2c-0/0-0062/cw2015_capacity', f'{pct}\n')
+    put(root, '/sys/class/power_supply/ac/online', f'{cable}\n')
+    assert ask_sys(root, 'battery').startswith(f'battery level={pct} ')
+
+
+@pytest.fixture
+def card_run(binary, tree, tools):
+    """q2sysd with the card mounted from its start (the run fixture's stand-in tree)"""
+    card_in(tree)
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.PIPE)
+    end = time.monotonic() + 5
+    while not (tree/'run/vamp/sys.sock').exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    yield tree
+    p.terminate()
+    assert p.wait(5) == 0
+
+
+def test_battery_history_rows_are_the_level_s_falls_in_today_s_record(card_run):
+    """battery_tick: unplugged, the first reading starts a history, a lower level is a row, the same or a rise of up to
+    BH_REBOUND (3) is none, and a rise past it starts again (charged while off); each row written whole to the card's
+    .q2pod/q2-battery, magic, count and the rows so far; watchers told each row"""
+    root = card_run
+    w = Watch(root)
+    t0 = int(time.time())
+    level(root, 73)
+    rows = history(root)
+    assert [p for _, p in rows] == [73] and t0 <= rows[0][0] <= time.time() + 1, rows
+    level(root, 72), level(root, 72), level(root, 75)
+    assert [p for _, p in history(root)] == [73, 72], 'the same level, or a rise of 3, is no row'
+    data = (root/'mnt/mmc/.q2pod/q2-battery').read_bytes()
+    assert len(data) == 8 + 2 * 8 and [p for _, p in bh_rows(data)] == [73, 72], 'written as far as its rows go'
+    level(root, 76)
+    assert [p for _, p in history(root)] == [76], 'a rise past 3 starts again'
+    assert until(lambda: any(l.startswith('history ') and 'level=76' in l and 'rows=1' in l for l in w.lines)), w.lines
+    assert any(l.startswith('history ') and 'level=72' in l and 'rows=2' in l for l in w.lines), w.lines
+
+
+def test_a_cable_ends_the_history_and_its_unplug_starts_the_next(card_run):
+    root = card_run
+    level(root, 60), level(root, 59)  # the start's 73, then its falls
+    level(root, 58, cable=1)
+    assert [p for _, p in history(root)] == [73, 60, 59], 'no rows on the cable'
+    level(root, 58, cable=0)
+    assert [p for _, p in history(root)] == [58], 'the unplug starts a history'
+
+
+def test_today_s_record_carries_on_and_a_broken_one_starts_again(binary, tree, tools):
+    """a record today's Vamp wrote (808 bytes whole, as releases before wrote it) is read and carried on; one whose
+    levels do not fall row by row is dropped"""
+    card_in(tree)
+    whole = bh_record([(1700000000, 90), (1700000600, 89)]).ljust(808, b'\0')
+    put(tree, '/mnt/mmc/.q2pod/q2-battery', '')
+    (tree/'mnt/mmc/.q2pod/q2-battery').write_bytes(whole)
+    put(tree, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '88\n')
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.PIPE)
+    try:
+        time.sleep(0.5)
+        assert history(tree)[:2] == [(1700000000, 90), (1700000600, 89)] and [p for _, p in history(tree)] == [90, 89, 88]
+    finally:
+        p.terminate(), p.wait(5)
+    (tree/'mnt/mmc/.q2pod/q2-battery').write_bytes(bh_record([(1700000000, 50), (1700000600, 90)]))  # 88 a fall if kept
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.PIPE)
+    try:
+        time.sleep(0.5)
+        assert [p for _, p in history(tree)] == [88], 'a broken record dropped, the next reading a start'
+    finally:
+        p.terminate(), p.wait(5)
+
+
+def test_the_flash_record_is_read_and_copied_to_the_card_once(binary, tree, tools):
+    """card_store.c's blob: no card copy yet, the flash's /mnt/data/q2-battery of a release before is read and copied to
+    the card, never written"""
+    card_in(tree)
+    flash = bh_record([(1700000000, 90)])
+    put(tree, '/mnt/data/q2-battery', '')
+    (tree/'mnt/data/q2-battery').write_bytes(flash)
+    put(tree, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '90\n')
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.PIPE)
+    try:
+        time.sleep(0.5)
+        assert history(tree) == [(1700000000, 90)]
+        assert (tree/'mnt/mmc/.q2pod/q2-battery').read_bytes() == flash, 'copied to the card'
+        level(tree, 89)
+        assert [p for _, p in bh_rows((tree/'mnt/mmc/.q2pod/q2-battery').read_bytes())] == [90, 89]
+        assert (tree/'mnt/data/q2-battery').read_bytes() == flash, 'the flash file never written'
+    finally:
+        p.terminate(), p.wait(5)
+
+
+def test_with_the_card_away_rows_are_kept_and_written_when_it_is_back(binary, tree, tools):
+    card_in(tree, on=False)
+    put(tree, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '70\n')
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.PIPE)
+    try:
+        time.sleep(0.5)
+        level(tree, 69)
+        assert [p for _, p in history(tree)] == [70, 69], 'kept while the card is away'
+        assert not (tree/'mnt/mmc/.q2pod/q2-battery').exists(), 'nothing written to the bare mount point'
+        card_in(tree)
+        level(tree, 69)
+        assert [p for _, p in bh_rows((tree/'mnt/mmc/.q2pod/q2-battery').read_bytes())] == [70, 69], 'written once back'
+    finally:
+        p.terminate(), p.wait(5)
+
+
 def usb_tree(root):
     put(root, '/proc/mounts', '/dev/mmcblk4p1 /mnt/mmc vfat rw 0 0\n')
     (root/'sys/kernel/config/usb_gadget').mkdir(parents=True)
