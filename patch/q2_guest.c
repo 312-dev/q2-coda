@@ -1758,16 +1758,19 @@ static void sock_line(qg_client_t *c, char *l) {
     sock_flush();
 }
 
+/* The socket is made under a second name, made 0600 and listened on, then renamed into place: a client that sees
+ * PATH can connect at once, never finding a socket bound but not yet listening */
 static void sock_open(const char *path) {
     struct sockaddr_un a;
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
-    copy(a.sun_path, path, sizeof a.sun_path);
+    if ((size_t)snprintf(a.sun_path, sizeof a.sun_path, "%s.new", path) >= sizeof a.sun_path) return;
     for (int i = 0; i < QG_CLIENTS; ++i) qg_cl[i].fd = -1;
-    unlink(path);
+    unlink(a.sun_path);
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return;
-    if (bind(s, (const void *)&a, sizeof a) || chmod(path, 0600) || listen(s, QG_CLIENTS)) {
+    if (bind(s, (const void *)&a, sizeof a) || chmod(a.sun_path, 0600) || listen(s, QG_CLIENTS) ||
+        rename(a.sun_path, path)) {
         close(s);
         return;
     }
