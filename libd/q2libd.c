@@ -2714,8 +2714,25 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
+    if (!strcmp(line, "media")) { /* Library's Podcasts and Audiobooks rows: today's media_find (docs/libd.md#podcasts-and-audiobooks) */
+        static const char *const kinds[] = {"podcasts", "Podcasts", "audiobooks", "Audiobooks"};
+        if (*rest) return lsay(c, "err argument");
+        char card[300], enc[1200], at[600];
+        snprintf(card, sizeof card, "%s/mnt/mmc", root);
+        for (int k = 0; k < 4; k += 2) {
+            DIR *dir = opendir(card);
+            int found = 0;
+            for (struct dirent *e; dir && !found && (e = readdir(dir));)
+                if ((e->d_type == DT_DIR || e->d_type == DT_UNKNOWN) && !strcasecmp(e->d_name, kinds[k + 1])) {
+                    snprintf(at, sizeof at, "/mnt/mmc/%s", e->d_name), lenc(enc, sizeof enc, at), found = 1;
+                    lsay(c, "media kind=%s path=%s", kinds[k], enc);
+                }
+            if (dir) closedir(dir);
+        }
+        return lsay(c, "ok");
+    }
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
                              *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||

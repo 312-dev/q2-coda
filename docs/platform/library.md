@@ -69,6 +69,7 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
 | `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
 | `delete ID [file] [q2=N]` | `ok`: Now Playing More's Delete Song of the song playing, as today's ([q2libd: Delete Song](../libd.md#delete-song)): card song ID out of the library, and with `file` (the confirm's "Also delete source file") its file off the card first. With `q2=N`, when the queue was played from the Q2's playlist N, the song's row leaves that playlist instead, and the library and the card change only with `file`. `err none` for no such card song (a server song too) or with `q2=N` no such row in playlist N, `err argument` for another word or a `q2=` past 99, `err cue` for `file` on a CUE track (its file holds the other tracks), `err permission` without `library-write`, or without `music-files` for `file`, `err unwritable` when the file or `library.db` cannot be changed. The queue's side is [Q2PLAY/1](playback.md)'s `queue drop ID` |
+| `media` | Library's Podcasts and Audiobooks rows, as today's: `media kind=podcasts\|audiobooks path=P` for each of the card's top-level folders of that name, case aside, the folder's own spelling, then `ok` ([q2libd: Podcasts and Audiobooks](../libd.md#podcasts-and-audiobooks)); none without the folder |
 | `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
@@ -107,7 +108,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -251,6 +252,17 @@ Delete Song while today's Gym plays: the song leaves Gym and stays in the librar
 > delete 1 q2=0
 < err none
 > delete 1 q2=100
+< err argument
+```
+
+Podcasts and Audiobooks, on a card with neither folder:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> media
+< ok
+> media all
 < err argument
 ```
 

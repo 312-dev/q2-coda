@@ -580,6 +580,21 @@ def test_q2lib_delete_from_a_q2_playlist_with_no_stock_database_is_none(binary, 
         s.stop()
 
 
+def test_q2lib_media_names_the_card_s_podcasts_and_audiobooks_folders(served, card):
+    """Library's Podcasts and Audiobooks rows (patch/nav/chapters_streams_folders.c media_find): a top-level folder of
+    the card of that name, case aside, the first readdir gives (a directory, or a type the filesystem does not say);
+    a file of the name is none"""
+    m = card/'mnt/mmc'
+    assert lines(served.sock, 'Q2LIB/1', 'media', want=2)[1:] == ['ok']
+    (m/'podcasts').mkdir()
+    (m/'Audiobooks').write_text('not a folder')
+    assert lines(served.sock, 'Q2LIB/1', 'media', want=3)[1:] == ['media kind=podcasts path=/mnt/mmc/podcasts', 'ok']
+    (m/'Audiobooks').unlink()
+    (m/'AudioBooks').mkdir()
+    assert lines(served.sock, 'Q2LIB/1', 'media', 'media x', want=5)[1:] == [
+        'media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AudioBooks', 'ok', 'err argument']
+
+
 # A card scan held at a chosen point, so a delete lands inside it every run: preloaded into q2libd, it stops the scan
 # when it reads the card's folder named Hold (walk's scandir, the old library attached and its new one half written) or
 # when it renames the new library over the old (the old one written by then, closed), while ROOT/hold-<point> exists:
