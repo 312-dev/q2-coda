@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Now Playing's More has Add to Playlist: pick New Playlist or one of your playlists, and a toast says it was added or was already there. Library > Playlists now lists the playlists you made on the Q2 too, and opens them.
   - New UI (preview): on VampOS, Now Playing's More has the old More's rows in its order: AirPlay with the speaker's name while one plays, Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB Repeat and Speed. AB Repeat shows its points; press Center on it to set A, again to set B, and once more to turn it off. Queue is not there yet.
   - New UI (preview): on VampOS, Now Playing's loading line shows how much of a server song has come ("7.0 of 20 MB") and, when its server can't be reached, why, as the old menus do ("Server error 502", "Server not answering", "Server not found"), with Retry and Skip 10 seconds later.
   - New UI (preview): on VampOS, Cover Flow on Home is the new UI's own: turn the wheel to glide through your albums and press Center to open one. Covers it has to make are saved where today's Vamp keeps them, so both share them.

@@ -6152,7 +6152,8 @@ def np_more(binary, work):
     good &= check('... and More opens again with Speed at the new answer\'s value', after[-1:] == ['Speed\t1.5x'], str(after))
     _, _, _, lib, _ = ns_run(binary, work, song, held + ['key centre', 'rest', 'api'], speed,
                              {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
-    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2',
+                  [x for x in lib if x not in ('caps', 'Q2LIB/1')] == ['watch', 'lyrics fetch 2'], str(lib))  # caps: More's rows ask
     _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
     asked = (d/'ask').read_text() if (d/'ask').exists() else ''
     good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
@@ -6224,6 +6225,86 @@ def np_more_rows(binary, work):
                                                                   'rows @album.txt'], {'caps': [NS_CAPS]})
     good &= check('Look up Album opens a page of the song\'s album (its rows the album\'s songs)', bool(rows(d, 'album.txt'))
                   and rows(d, 'album.txt') != rows(d, 'more.txt'), str(rows(d, 'album.txt')[:3]))
+    return good
+
+
+# Q2LIB/1's playlists answer as library.md's conformance gives it: a card playlist, today's Gym, a server's Mix
+LIB_PLAYLISTS = ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=1',
+                 'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok']
+
+
+def lib_doc_said():
+    """library.md's lines at the pin, as a client is answered them ('<' lines), [] without the pinned docs"""
+    page = vamp_page('library')
+    return [line[2:] for line in page.splitlines() if line.startswith('< ')] if page else []  # its schema blocks are no transcript
+
+
+def lib_home(binary, work, path, lib):
+    """Vamp OS's Home, then its rows named by path (Library, Playlists, ...) opened in turn, each found by its label;
+    the last page's rows, Q2LIB/1's lines and the toast the stats last held"""
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: list(v) for k, v in lib.items()})
+    lines, rows = ['api', 'rest'], []
+    for name in path + [None]:
+        held = {}
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest', 'rows @rows.txt'], '--page', 'home',
+                                    '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+        said, stats = held['lib'].lines[1:], json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in rows]
+        if name is None or name not in titles:
+            return rows, said, stats
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return rows, said, stats
+
+
+def np_playlists(binary, work):
+    """Add to Playlist on Vamp OS (ui/page_now.c, ui/q2lists.c over Q2LIB/1's playlists and playlist add, patch/
+    playlists.c's words): More's row, first with no speaker, while caps name playlist-add; its picker New Playlist and
+    the Q2's own playlists by name (not the card's or a server's); a pick sends playlist add q2=N ID or new ID once and
+    toasts "Added to Gym", "Already in Gym", "Could not save playlist" for err unwritable, never asking again. The
+    Library's Playlists shows the Q2's own after the card's, and Gym opens its songs (playlist q2=0)."""
+    said = lib_doc_said()
+    good = check("The Q2LIB/1 stand-in's caps and playlists lines are library.md's", not said or
+                 (LIB_CAPS in said and all(x in said for x in LIB_PLAYLISTS[:3])), str(LIB_CAPS in said))
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS], 'playlists': LIB_PLAYLISTS}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('More has Add to Playlist first (no speaker) while Q2LIB/1 caps name playlist-add',
+                  names[:2] == ['Add to Playlist', 'Get Lyrics'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, {'caps': ['caps songs']})
+    good &= check('... and none without it', 'Add to Playlist' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    for answer, toast in ((['added q2=0 name=Gym'], 'Added to Gym'), (['err had'], 'Already in Gym'),
+                          (['err unwritable'], 'Could not save playlist')):
+        lines = held + ['key centre', 'rest', 'api', 'rest', 'rows @pick.txt', 'tick 1', 'rest', 'run 1000', 'key centre',
+                        'rest', 'api', 'rest']
+        _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]}, dict(lib, **{'playlist add q2=0 2': answer}))
+        stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        pick = [r.split('\t')[0] for r in rows(d, 'pick.txt')]
+        adds = [x for x in said if x.startswith('playlist add')]
+        good &= check(f'{answer[0]}: the picker is New Playlist and the Q2\'s Gym, Gym sends playlist add q2=0 2 once, '
+                      f'toast "{toast}"', pick == ['New Playlist', 'Gym'] and adds == ['playlist add q2=0 2'] and
+                      stats.get('toast_text') == toast, f'{pick} {adds} {stats.get("toast_text")}')
+    lines = held + ['key centre', 'rest', 'api', 'rest', 'key centre', 'rest', 'api', 'rest']
+    _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]},
+                              dict(lib, **{'playlist add new 2': ['added q2=1 name=New%20Playlist%202']}))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('New Playlist sends playlist add new 2 and toasts the name the service gave',
+                  [x for x in said if x.startswith('playlist add')] == ['playlist add new 2'] and
+                  stats.get('toast_text') == 'Added to New Playlist 2', f'{said} {stats.get("toast_text")}')
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists'], lib)
+    good &= check("The Library's Playlists shows the Q2's own Gym (after the card's)", 'Gym' in [r.split('\t')[0] for r in got],
+                  str(got))
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists', 'Gym'], dict(lib, **{'playlist q2=0': [
+        'song id=3 title=x artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card', 'ok']}))
+    good &= check('... and Gym opens its songs, asked with playlist q2=0', 'playlist q2=0' in said and len(got) == 1, f'{said} {got}')
     return good
 
 
@@ -6921,7 +7002,7 @@ def main():
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
-            good &= np_loading(binary, work) & np_more_rows(binary, work)
+            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

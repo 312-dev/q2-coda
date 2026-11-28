@@ -84,10 +84,63 @@ static void playlist_push(int list) {
     ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
+/* On Vamp OS the Q2's own playlists (today's firmware's, ui/q2lists.c) follow the card's, as Q2LIB/1's `playlists`
+ * lists them, when its answer comes: each held as -1 - N for q2=N, its songs asked with `playlist q2=N` as it is
+ * opened and the page pushed once they have come (a song the Library has not got is left out) */
 static struct {
-    int n, ids[PLAYLISTS_MAX];
-    char names[PLAYLISTS_MAX][64];
+    int n, ids[PLAYLISTS_MAX + Q2LISTS_MAX];
+    char names[PLAYLISTS_MAX + Q2LISTS_MAX][64];
+    int card; /* of n, the card's (lib_playlists) */
 } pls;
+static struct {
+    int on, list, n, *songs;
+    char name[64];
+} q2open;
+static int q2_songs(void *ctx, const char *l) {
+    (void)ctx;
+    char v[16];
+    if (l && !strncmp(l, "song ", 5) && api_field(l, "id", v, sizeof v) && q2open.n < PLAYLIST_SONGS) {
+        int song = lib_song_of(atoi(v));
+        if (song >= 0) q2open.songs[q2open.n++] = song;
+        return 0;
+    }
+    q2open.on = 0;
+    if (!l || strcmp(l, "ok")) {
+        free(q2open.songs), q2open.songs = 0;
+        notice_toast("Can't open the playlist");
+        return 1;
+    }
+    struct songs_st *s = calloc(1, sizeof *s);
+    s->kind = PLAYLIST, s->group = q2open.list, s->n = q2open.n, s->songs = q2open.songs, q2open.songs = 0;
+    s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
+    for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
+    snprintf(s->name, sizeof s->name, "q2list.%d", -1 - q2open.list);
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_push(&list_page, &src);
+    return 1;
+}
+static void q2_playlist_push(int list) {
+    char cmd[32];
+    if (q2open.on) return;
+    snprintf(cmd, sizeof cmd, "playlist q2=%d", -1 - list);
+    q2open.songs = malloc(PLAYLIST_SONGS * sizeof *q2open.songs);
+    q2open.n = 0, q2open.list = list;
+    if (!q2open.songs || lib_ask(cmd, q2_songs, 0)) {
+        free(q2open.songs), q2open.songs = 0;
+        notice_toast("Can't open the playlist");
+        return;
+    }
+    q2open.on = 1;
+}
+static void q2_listed(int ok) {
+    if (!ok) return;
+    pls.n = pls.card;
+    for (int i = 0; i < q2lists_count() && pls.n < PLAYLISTS_MAX + Q2LISTS_MAX; ++i, ++pls.n) {
+        pls.ids[pls.n] = -1 - q2lists_num(i);
+        snprintf(pls.names[pls.n], sizeof pls.names[pls.n], "%s", q2lists_name(i));
+    }
+    list_rows_changed();
+}
 /* with none, one greyed row says so (demo's empty state, docs/oled-design.md#empty-and-offline, is a
  * glyph and words over the page: ponytail) */
 static int p_count(void *ctx) {
@@ -101,10 +154,12 @@ static void p_row(void *ctx, int i, ui_row *out) {
 }
 static void p_chosen(void *ctx, int i) {
     (void)ctx;
-    if (pls.n) playlist_push(pls.ids[i]);
+    if (pls.n && pls.ids[i] < 0) q2_playlist_push(pls.ids[i]);
+    else if (pls.n) playlist_push(pls.ids[i]);
 }
 static void playlists_push(void) {
-    pls.n = lib_playlists(pls.ids, pls.names, PLAYLISTS_MAX); /* read again each time: demo edits them */
+    pls.n = pls.card = lib_playlists(pls.ids, pls.names, PLAYLISTS_MAX); /* read again each time: demo edits them */
+    if (api_vamp) q2lists_ask(q2_listed);
     ui_source src = { .count = p_count, .row = p_row, .chosen = p_chosen, .name = "playlists" };
     ui_push(&list_page, &src);
 }

@@ -714,6 +714,13 @@ int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0
 int lib_asking(void);                                     /* asks whose answers have not ended */
 void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
+/* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
+#define Q2LISTS_MAX 100 /* q2=0 to 99 */
+int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
+int q2lists_count(void);               /* the Q2's playlists the last answer listed, by name */
+int q2lists_num(int i);                /* the i-th's number, q2=N */
+const char *q2lists_name(int i);
+int q2lists_add(int i, int id); /* song id added to the i-th, or a new one (i -1); the outcome a toast; 0 asked */
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
 int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */

@@ -279,6 +279,11 @@ static void centre(struct now_st *s) {
  * - AirPlay while an AirPlay speaker plays (Q2PLAY/1 now's speaker=), the speaker its value as today's "AirPlay: NAME"
  *   reads under a set_text theme (patch/airplay.c airplay_more); Centre on it does nothing more, as Vamp OS has no
  *   AirPlay app page to open;
+ * - Add to Playlist while Q2LIB/1's caps name `playlist-add`: Centre on it asks for the Q2's own playlists (ui/q2lists.c)
+ *   and opens a picker of New Playlist and them by name in the sheet; a pick sends `playlist add new ID` or `playlist
+ *   add q2=N ID` and a toast says how it went in today's words ("Added to Gym", "Already in Gym"). Today's row opens
+ *   a name entry for a new playlist; Vamp OS names it "New Playlist K" itself, so the row reads New Playlist, with no
+ *   ellipsis;
  * - a card song's Get Lyrics and, with an album, Get Album Lyrics: Q2LIB/1's `lyrics fetch` (ui/lyrics.c), as a card
  *   song's hold menu has them (page_library.c);
  * - Look up Album and Look up Artist, the song's album or artist page as the Library opens them (group_songs_push);
@@ -292,11 +297,11 @@ static void centre(struct now_st *s) {
  *   once more, its value following the answer.
  * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
  * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
-enum { MORE_AIRPLAY, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_KINDS };
+enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_KINDS };
 static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
-    menu_t m, pick;
-    menu_row rows[MORE_KINDS], picks[4];
+    menu_t m, pick, lists;
+    menu_row rows[MORE_KINDS], picks[4], to[1 + Q2LISTS_MAX];
     int kind[MORE_KINDS], id, song, sel;
     char title[160], album[160], line[330], ab[32];
 } nm;
@@ -331,11 +336,28 @@ static void speed_picked(void *ctx, int i) {
     nm.sel = MORE_SPEED;
     more_open(); /* which asks `speed` again: the row's value is the answer's */
 }
+static void list_picked(void *ctx, int i) {
+    (void)ctx;
+    q2lists_add(i - 1, nm.id); /* New Playlist first */
+}
+static void lists_ready(int ok) {
+    if (!ok) {
+        notice_toast("Could not save playlist");
+        return;
+    }
+    int k = 0;
+    nm.to[k++] = (menu_row){ "New Playlist", "menu_plus" };
+    for (int i = 0; i < q2lists_count(); ++i) nm.to[k++] = (menu_row){ q2lists_name(i), 0 };
+    nm.lists = (menu_t){ nm.title, nm.line, now_cover(), nm.to, k, list_picked, 0, 0, 0 };
+    menu_push(&nm.lists);
+}
 static void more_picked(void *ctx, int i) {
     (void)ctx;
     const ui_now *n = now_get();
     int kind = nm.kind[i];
-    if (kind == MORE_LYRICS) lyrics_fetch(nm.id);
+    if (kind == MORE_PLAYLIST) {
+        if (q2lists_ask(lists_ready)) notice_toast("Could not save playlist");
+    } else if (kind == MORE_LYRICS) lyrics_fetch(nm.id);
     else if (kind == MORE_ALBUM_LYRICS) lyrics_fetch_album(nm.album);
     else if (kind == MORE_ALBUM || kind == MORE_ARTIST) {
         int g = nm.song >= 0 ? lib_group_of(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, nm.song) : -1;
@@ -361,6 +383,7 @@ static void more_open(void) {
     snprintf(nm.line, sizeof nm.line, "%s \xc2\xb7 %s", n->artist, n->album);
 #define MORE_ROW(K, TITLE, ICON) (sel = (K) == want ? k : sel, nm.kind[k] = (K), nm.rows[k++] = (menu_row){ TITLE, ICON })
     if (*n->speaker) MORE_ROW(MORE_AIRPLAY, "AirPlay", "menu_airplay");
+    if (n->id > 0 && lib_has("playlist-add")) MORE_ROW(MORE_PLAYLIST, "Add to Playlist", "menu_list-plus");
     if (n->id > 0 && n->id < LIB_SERVER_ID) {
         MORE_ROW(MORE_LYRICS, "Get Lyrics", "menu_download-simple");
         if (*n->album) MORE_ROW(MORE_ALBUM_LYRICS, "Get Album Lyrics", "menu_cloud-arrow-down");
