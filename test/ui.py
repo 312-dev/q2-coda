@@ -216,13 +216,21 @@ class Run:
     def quiet_second(self):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
         wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58."""
+        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
+        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
+        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
+        count apart; None when it did not sleep."""
         at = time.time() % 60
+        minute = None
         if at > 57 or at < 1.5:
+            before, was = self.stats(), self.picture()
             time.sleep((61.5 - at) % 60)
+            after, now = self.stats(), self.picture()
+            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
-        return self.wakes() - woke, self.stats()['frames'] - frames
+        return self.wakes() - woke, self.stats()['frames'] - frames, minute
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -2425,7 +2433,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew = r.quiet_second()
+    woke, drew, _ = r.quiet_second()
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2703,6 +2711,44 @@ def swap(binary, work):
     return good
 
 
+CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSET, CLOCK_Y, CLOCK_W and its 18 px line)
+
+
+def at_rest(r, moved):
+    """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
+    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
+    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
+    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second()
+    good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
+                 f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
+    if minute:
+        x0, y0, w, h = CLOCK_BOX
+        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
+                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      f'{len(outside)} outside the box {outside[:6]}')
+    return good, woke
+
+
+def live_minute(binary, work):
+    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
+    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
+    failed every time ("52 then 53"), as live() did once in a while."""
+    r = Run(binary, work, 300)
+    try:
+        r.rest()
+        time.sleep((56.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        return at_rest(r, moved)[0]
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -2715,9 +2761,8 @@ def live(binary, work):
     good &= check('three ticks are three rows', moved['ticks'] == 3 and bar_rows(r.picture()) == [4],
                   f"{moved['ticks']} ticks, platter on {bar_rows(r.picture())}")
     # asleep in poll until input or the clock's next minute, which this second is clear of
-    woke, drew = r.quiet_second()
-    good &= check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'],
-                  f"{moved['frames']} then {r.stats()['frames']}")
+    rested, woke = at_rest(r, moved)
+    good &= rested
     good &= check('a list at rest does not wake', woke == 0, f'{woke} wakes in 1 s')
     r.ticks(-2)
     back = r.rest()
@@ -3918,6 +3963,8 @@ def main():
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
             good &= wheel_scroll(binary, work)
+        if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
+            good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)

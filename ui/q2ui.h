@@ -300,6 +300,7 @@ int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, 
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
     unsigned frames, ticks, px, dropped, late;
+    unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
     uint64_t work_us, work_max_us;          /* wall time from a frame's start to its pan */
     unsigned over_budget;                   /* frames whose work, its pan left out, took longer than a refresh, */

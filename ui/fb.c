@@ -234,6 +234,7 @@ unsigned fb_present(void) {
     uint32_t *page = pages + hidden * PAGE_W * PAGE_H;
     unsigned px = 0;
     struct damage both = now;
+    for (int i = 0; i < now.n; ++i) ui_stats.drawn_px += (unsigned)(now.r[i].w * now.r[i].h);
     for (int i = 0; i < last.n; ++i) add(&both, last.r[i]);
     /* the page about to be turned onto must not be the one the panel scans out (a frame drawn into
      * it would tear): the panel's word for which it shows, read back first (--frame-log) */
