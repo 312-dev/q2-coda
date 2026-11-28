@@ -55,6 +55,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "q2ini.h" /* ini/: config.ini's one way of writing */
+
 #define CLIENTS 8
 #define DEVS 32
 #define PCMS 4
@@ -253,35 +255,11 @@ static int ini_get(const char *section, const char *key, char *out, size_t room)
     if (f) fclose(f);
     return found;
 }
-/* KEY=VALUE under [SECTION]: the key's first line there rewritten up to its own line end, else a line after the
- * section's header (ending as the header does, CRLF or LF), else the section at the end; every other byte as it was.
- * Written whole, a .q2btd beside it renamed into place. 0 when written. */
+/* KEY=VALUE under [SECTION], every other byte as it was, under the lock every writer of the file takes (ini/q2ini.h,
+ * docs/vamp-os.md#user-data): q2gate and q2playd write it too. 0 when written or already so. */
 static int ini_set(const char *section, const char *key, const char *value) {
-    char *t = read_all(path(CONFIG)), head[64], tmp[620];
-    if (!t) return -1;
-    size_t k = strlen(key), hl = (size_t)snprintf(head, sizeof head, "[%s]", section);
-    char *at = 0, *at_end = 0, *after = 0; /* the key's line and where its value ends; just past the section's header */
-    const char *eol = "\n";
-    int in = 0;
-    for (char *l = t; *l;) {
-        char *end = l + strcspn(l, "\r\n"), *next = end + (*end == '\r') + (end[*end == '\r'] == '\n');
-        if (*l == '[') {
-            in = (size_t)(end - l) == hl && !strncmp(l, head, hl);
-            if (in && !after) after = next, eol = *end == '\r' ? "\r\n" : "\n";
-        } else if (in && !at && !strncmp(l, key, k) && l[k] == '=') at = l, at_end = end;
-        l = next;
-    }
-    snprintf(tmp, sizeof tmp, "%s.q2btd", path(CONFIG));
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return free(t), say("%s: %s", tmp, strerror(errno)), -1;
-    if (at) fprintf(f, "%.*s%s=%s%s", (int)(at - t), t, key, value, at_end);
-    else if (after) /* a header with no line end, the file's last, is given one */
-        fprintf(f, "%.*s%s%s=%s%s%s", (int)(after - t), t, after > t && (after[-1] == '\n' || after[-1] == '\r') ? "" : eol, key,
-                value, eol, after);
-    else fprintf(f, "%s%s%s\n%s=%s\n", t, *t && t[strlen(t) - 1] != '\n' ? "\n" : "", head, key, value);
-    free(t);
-    if (fclose(f) || rename(tmp, path(CONFIG))) return say("%s not written: %s", CONFIG, strerror(errno)), unlink(tmp), -1;
-    return 0;
+    if (q2ini_set(path(CONFIG), section, key, value) >= 0) return 0;
+    return say("%s not written: %s", CONFIG, strerror(errno)), -1;
 }
 
 /* ---- Relay to Computer (docs/btd.md#relay-to-computer) ----

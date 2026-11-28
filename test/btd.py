@@ -11,6 +11,7 @@ device paged at the start held), forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
+import fcntl
 import os
 import pathlib
 import re
@@ -57,7 +58,7 @@ def compile_q2btd(out):
     flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'dbus-1'], capture_output=True, text=True, check=True).stdout.split()
     src = out/'q2btd.c'
     src.write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2btd'), str(src), *flags], check=True)
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'ini'), '-o', str(out/'q2btd'), str(src), *flags], check=True)
     return out/'q2btd'
 
 
@@ -612,6 +613,28 @@ def test_alias_renames_the_q2_and_config_ini_keeps_it(q2):
     for bad in ('Den%22Q2', '%20Den', 'D%C3%A9n', 'A' * 31, ''):
         assert a.ask(f'alias {bad}'.rstrip()) == 'err name', bad
     assert a.ask('alias') == 'err name'
+
+
+def test_alias_waits_for_the_lock_every_writer_of_config_ini_takes(q2):
+    """config.ini.lock held, as q2gate or q2playd hold it while they write their own key (ini/q2ini.h,
+    docs/vamp-os.md#user-data): BTNAME's write waits for it, then reads the file as the holder left it"""
+    q = q2(devs=(), state='')
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    lock = open(q.tmp/'mnt/data/config.ini.lock', 'a')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    answer = []
+    t = threading.Thread(target=lambda: answer.append(a.ask('alias Den%20Q2')))
+    t.start()
+    time.sleep(0.6)
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.encode(), 'not written while another writer holds the lock'
+    held = INI.replace('VOLUME=30', 'VOLUME=55')
+    (q.tmp/'mnt/data/config.ini').write_bytes(held.encode())  # the holder's write
+    lock.close()
+    t.join(5)
+    assert answer == ['ok']
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == held.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=Den Q2\r\n').encode()
 
 
 def test_btname_is_the_alias_at_each_radio_on(q2):

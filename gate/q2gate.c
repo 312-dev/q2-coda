@@ -25,6 +25,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "q2ini.h" /* ini/: config.ini's one way of writing */
+
 #define LINE 80          /* a pipe line, its '\n' included (q2ui_gate.c Q2UI_CTL_LINE); a longer one is dropped */
 #define TICK_MS 1000     /* the services asked again this often */
 #define JOIN_MS 30000    /* a join not connected by then: "Couldn't connect" */
@@ -147,7 +149,7 @@ static void encode(char *out, size_t room, const char *in) { /* a free-text argu
     out[j] = 0;
 }
 
-/* ---- config.ini: one key read; one key written, the file rewritten with that line changed (or added) ---- */
+/* ---- config.ini: one key read; one key written through ini/q2ini.h ---- */
 static char *read_all(const char *p) {
     FILE *f = fopen(p, "rb");
     if (!f) return 0;
@@ -172,31 +174,10 @@ static int ini_get(const char *section, const char *key, int fallback) {
     free(t);
     return v;
 }
+/* KEY=v under [SECTION], every other byte as it was, under the lock every writer of the file takes (ini/q2ini.h,
+ * docs/vamp-os.md#user-data): q2btd and q2playd write it too. 0 when written or already so. */
 static int ini_set(const char *section, const char *key, int v) {
-    char *t = read_all(path("/mnt/data/config.ini")), head[64], tmp[720];
-    if (!t) t = calloc(1, 1);
-    if (!t) return -1;
-    snprintf(head, sizeof head, "[%s]", section);
-    snprintf(tmp, sizeof tmp, "%s.q2gate", path("/mnt/data/config.ini"));
-    FILE *f = fopen(tmp, "w");
-    if (!f) return free(t), -1;
-    int in = 0, done = 0, had = 0;
-    for (char *l = t; *l;) {
-        char *nl = strchr(l, '\n');
-        size_t len = nl ? (size_t)(nl - l) : strlen(l);
-        if (*l == '[') {
-            if (in && !done) fprintf(f, "%s=%d\n", key, v), done = 1;
-            in = !strncmp(l, head, strlen(head)), had |= in;
-        }
-        if (in && !done && !strncmp(l, key, strlen(key)) && l[strlen(key)] == '=') fprintf(f, "%s=%d\n", key, v), done = 1;
-        else fwrite(l, 1, len, f), fputc('\n', f);
-        l += len + (nl != 0);
-    }
-    if (!done && had) fprintf(f, "%s=%d\n", key, v); /* the section last in the file */
-    else if (!done) fprintf(f, "%s\n%s=%d\n", head, key, v);
-    free(t);
-    if (fclose(f) || rename(tmp, path("/mnt/data/config.ini"))) return unlink(tmp), -1;
-    return 0;
+    return q2ini_set_int(path("/mnt/data/config.ini"), section, key, v) < 0 ? -1 : 0;
 }
 
 /* ---- the files ---- */

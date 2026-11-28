@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "q2perm.h" /* perm/: the permission check */
+#include "q2ini.h"  /* ini/: config.ini's one way of writing */
 #include "peq_types.h" /* patch/: the EQ state */
 
 /* patch/peq.c and patch/peq_level.c, linked as the player links peq.c (playd/Makefile): the EQ state demo's editor
@@ -728,7 +729,8 @@ static void volume_load(void) {
     free(t);
 }
 
-/* KEY=v in [SECTION], the rest of the file as it was */
+/* KEY=v in [SECTION], the rest of the file as it was, under the lock every writer of the file takes (ini/q2ini.h,
+ * docs/vamp-os.md#user-data): q2gate and q2btd write it too */
 static void ini_set(const char *section, const char *key, int v);
 
 /* ---- the EQ switch (docs/playd.md#the-eq-switch): Control Center's EQ circle, as patch/peq_ui.c has it ---- */
@@ -768,24 +770,7 @@ static void eq_boot(void) {
 }
 
 static void ini_set(const char *section, const char *key, int v) {
-    char *t = read_all(path("/mnt/data/config.ini")), tmp[340], line[64], head[64], k[40];
-    if (!t) return;
-    snprintf(line, sizeof line, "%s=%d", key, v), snprintf(head, sizeof head, "[%s]", section), snprintf(k, sizeof k, "%s=", key);
-    char *sec = strstr(t, head), *at = 0, *end = 0;
-    for (char *l = sec ? strchr(sec, '\n') : 0; l && *++l && *l != '['; l = strchr(l, '\n'))
-        if (!strncmp(l, k, strlen(k))) { at = l, end = l + strcspn(l, "\r\n"); break; }
-    snprintf(tmp, sizeof tmp, "%s.q2playd", path("/mnt/data/config.ini"));
-    FILE *f = fopen(tmp, "w");
-    if (f) {
-        if (at) fprintf(f, "%.*s%s%s", (int)(at - t), t, line, end);
-        else if (sec) { /* no KEY line: one after the section's header */
-            char *nl = strchr(sec, '\n');
-            if (nl) fprintf(f, "%.*s%s\n%s", (int)(nl + 1 - t), t, line, nl + 1);
-            else fprintf(f, "%s\n%s\n", t, line);
-        } else fprintf(f, "%s%s%s\n%s\n", t, *t && t[strlen(t) - 1] != '\n' ? "\n" : "", head, line);
-        if (!fclose(f)) rename(tmp, path("/mnt/data/config.ini"));
-    }
-    free(t);
+    if (q2ini_set_int(path("/mnt/data/config.ini"), section, key, v) < 0) logf_("[%s] %s not saved: %s", section, key, strerror(errno));
 }
 
 static struct { int on, local, limit; } air_vol; /* a speaker playing: the earphones' level and Max Volume kept */

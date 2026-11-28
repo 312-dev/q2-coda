@@ -41,7 +41,7 @@ def build(out):
     src = out/'q2playd.c'
     src.write_bytes(SOURCE.read_bytes())
     peq = [str(ROOT/'patch'/f) for f in ('peq.c', 'hash.c', 'peq_level.c')]  # the EQ state, as playd/Makefile links it
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(conformance.PERM), '-I', str(ROOT/'patch'),
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(conformance.PERM), '-I', str(ROOT/'patch'), '-I', str(ROOT/'ini'),
                     *(['-isystem', str(inc[-1])] if inc else []), '-o', str(out/'q2playd'), str(src),
                     '-DPEQ_HOST', '-DPEQ_ROOT=""', *peq, str(lib), '-lm'], check=True)
     return out/'q2playd'
@@ -374,6 +374,22 @@ def test_the_volume_starts_as_saved_reaches_the_dac_is_capped_and_is_saved(run):
     assert now(root)['volume'] == '80' and dac(root)[-1] == (80, 80), "Max Volume's cap"
     time.sleep(2.5)
     assert (root/'mnt/data/config.ini').read_text() == CONFIG.replace('VOLUME=37', 'VOLUME=80'), 'only the one line changed'
+
+
+def test_the_volume_s_save_waits_for_the_lock_every_writer_of_config_ini_takes(run):
+    """config.ini.lock held, as q2gate or q2btd hold it while they write their own key (ini/q2ini.h,
+    docs/vamp-os.md#user-data): the volume's save waits for it, then reads the file as the holder left it"""
+    import fcntl
+    root, pl = run
+    lock = open(root/'mnt/data/config.ini.lock', 'a')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    fifo(root, 'volume 61')
+    time.sleep(2.8)  # past VOLUME_SAVE_MS
+    assert (root/'mnt/data/config.ini').read_text() == CONFIG, 'not written while another writer holds the lock'
+    held = CONFIG.replace('THEME=0\n', 'THEME=0\nBTNAME=Den Q2\n')
+    (root/'mnt/data/config.ini').write_text(held)  # the holder's write
+    lock.close()
+    assert wait_for_value(lambda: (root/'mnt/data/config.ini').read_text(), held.replace('VOLUME=37', 'VOLUME=61'))
 
 
 @pytest.mark.parametrize('config', [CONFIG.replace('MAXVOLUME=80', 'MAXVOLUME=80\nBOOTVOLFLAG=1\nBOOTVOLUME=12')])

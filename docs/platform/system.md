@@ -8,6 +8,7 @@
 | `screen on`, `screen off`, `screen toggle` | `ok` |
 | `awake` | `ok`: a use, as a key press is, so the screen's off time starts again ([q2sysd: The screen off time](../sysd.md#the-screen-off-time)); for an app that shows something with no key pressed (a video, a game); capability word `awake` |
 | `brightness P` | `ok` for 0 to 100 percent, else `err brightness` |
+| `hold drop` | `ok`, or `err hold` with no power key press down: the Centre press down now is the UI's (Buttons Lock's card took it as its wake), so holding it powers nothing off and restarts nothing in the charge wait, as today's Vamp's `keylock_gate` drops that press's long press ([internals: Buttons lock](../internals.md#buttons-lock)). That press only: its release ends it, and the next press is timed afresh whoever sent the word, so a UI that dies leaves the hold working. Sent as the UI reads the press: `q2sysd` reads its own input first, so a press the UI has seen is there; one already released is `err hold`, and no drop is kept for a press to come ([q2sysd: What it does](../sysd.md#what-it-does)); capability word `hold` |
 | `battery` | `battery level=PERCENT mv=MILLIVOLTS status=TEXT cable=0\|1`; `status` is the kernel's text, percent-encoded (`Not%20charging`) |
 | `usb` | `usb adb`, `usb storage`, `usb dac` or `usb car` |
 | `usb adb`, `usb storage` | `ok`, or `err usb` (a card that is busy is not shared) |
@@ -25,13 +26,13 @@
 | `find state` | `find 1` while it plays, else `find 0` |
 | `heat cancel` | `ok`: the load warning's Cancel, for a UI that does not serve Q2UI/1's `ask` |
 | `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `power off` and `reboot` lines as they happen |
-| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch` |
+| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch` |
 
 ```conformance
 > Q2SYS/1
 < Q2SYS/1 ok
 > caps
-< caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch
+< caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch
 > screen
 < screen on
 > find state
@@ -42,6 +43,8 @@
 < ~ ok|err click
 > awake
 < ok
+> hold drop
+< err hold
 > screen off
 < ok
 > screen

@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: two settings saved at the same moment (a volume change while you rename the Q2's Bluetooth name, say) both keep; one of them could be lost.
   - VampOS: the wheel's click is heard in the headphones while the radio plays, as it is while music plays.
   - VampOS: forgetting a Bluetooth device also clears its Volume Limit and Volume Curve, as on today's Vamp.
   - VampOS: now carries the usual list of trusted certificate authorities (200 KB), which the player checks https:// streams against and which lets a music server with a certificate from any public authority give its lyrics; such a server read as offline.

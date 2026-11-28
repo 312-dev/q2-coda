@@ -310,6 +310,12 @@ Where this tree is headed (an `os/` Buildroot tree, services of our own in place
 | --- | --- | --- | --- |
 | `q2perm.h` | The permissions' groups and gids, and the check q2playd, q2sysd and q2netd make of a caller (`SO_PEERCRED`, then `/etc/passwd` and `/etc/group`); q2pkgd's groups | `q2perm_allowed`, `Q2PERM_GROUPS` | [packages](platform/packages.md#users-and-groups) |
 
+## ini/: config.ini's one way of writing
+
+| File | For | Enter at | Doc |
+| --- | --- | --- | --- |
+| `q2ini.h` | One key of stock's `config.ini` written with every other byte kept, under an exclusive `flock` on `config.ini.lock` that q2gate, q2btd and q2playd all take, so two writes at once both land | `q2ini_set` | [vamp-os: User data](vamp-os.md#user-data) |
+
 ## scrobd/: VampOS's scrobble log
 
 | File | For | Enter at | Doc |
@@ -475,6 +481,7 @@ Commands and what each needs are in [building.md](building.md#tests). `BUILD` is
 | VampOS's base image | `os_image.py`: the pins, the image's contents and ABI, the composed `/vendor`, and a boot of it under `qemu-mipsel` (and `--card-boot`); `q2vampos.py`: the card boot's hand-off under the host `sh` | `BUILD`, the ZIP, bwrap, `sh` |
 | The card boot end to end | `card_e2e.py`: the image on a stand-in card, the real q2vampos.sh with a stand-in loop mount and chroot, the image's rcS and services up, a song played, the next boot the usual one | `BUILD`, the ZIP, bwrap, sh |
 | q2playd | `playd.py`: q2playd built for this machine against a stand-in q2player: the FIFO and list file, Q2PLAY/1, the now file, ends, cuts and failures, server songs' catplay (a stand-in q2pkgd starting a stopped app) | `cc`, the host's SQLite |
+| config.ini's writes | `ini.py`: `ini/q2ini.h` built into a one-key setter: two writers at once both landing (held open with `Q2INI_HOOK`), the bytes kept, unknown keys, a dead holder's lock | `cc` |
 | Vamp API 1's permissions | `perm.py`: the three services' checks (a member, a refusal, root) and, in a user namespace per uid, packages' users from `q2pkgd app-add` reaching only their services; `q2pkgd`'s users, groups and `app-run` | `cc`, bwrap |
 | q2pkgd's launcher | `launch.py`: `q2pkgd serve` built for this machine with BusyBox's own `runsv` built from Buildroot's tarball: Q2PKG/1's transcripts, the API 0 caps line, stops, an API 1 app through `app-run`, a service kept up, who may ask, and q2playd starting a stopped app for a server play | `cc`, bwrap, `make`, `~/.cache/q2-os/dl` |
 | q2dlnad | `dlnad.py`: q2dlnad built for this machine against stand-ins for Q2PLAY/1 and Q2NET/1, and once the real q2playd: the switch, SSDP, the descriptions, each action, events, the radio's hold | `cc`, python3 |
