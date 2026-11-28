@@ -575,7 +575,8 @@ const ui_now *now_get(void);
 unsigned now_seq(void);           /* moves when anything of it changed */
 int now_pos_ms(void);              /* the playing position, ms, gone on by the clock since it was read */
 int now_watched(void);            /* whether changes are being watched for (the stats file says) */
-const image_t *now_cover(void);   /* the playing song's cover, 0 with none */
+const image_t *now_cover(void);   /* the playing song's cover as last looked for, 0 with none: a draw's */
+const image_t *now_cover_update(void); /* the same, looked for again (an open's or a step's: it may mark) */
 /* ---- art.c: album covers for rows, Cover Flow's thumbnails on the card ---- */
 #define ART_TRIES 4 /* the artists a row's album is looked for under */
 unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c tags_key */

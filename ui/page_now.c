@@ -130,6 +130,9 @@ static void *n_open(void *arg) {
     struct now_st *s = calloc(1, sizeof *s);
     s->seen = ~0u, s->t = ui_time() - fb_refresh_us(), s->volume = s->vol_want = -1, s->radio = now_get()->radio;
     s->lift.to = now_get()->paused ? 0 : 1;
+    /* its cover found before its first step, as a page pushed over it at once draws it into a snapshot, and a draw
+     * only reads it (now_cover) */
+    now_cover_update();
     ui_again();
     return s;
 }
@@ -427,7 +430,7 @@ static void n_step(void *st) {
             s->mq_at = ui_time(), ui_wake_ms(MQ_REST_US / 1000u);
         if (x != s->mq_x) s->mq_x = x, ui_mark((rect_t){ TEXT_X, TITLE_Y, SCREEN_W - TEXT_X, 30 });
     }
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen)
         s->cover_seen = now_cover_seq(), ui_mark(card_bounds(ART));
     int pos = now_pos_ms() / 1000;

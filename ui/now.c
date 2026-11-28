@@ -77,8 +77,11 @@ void now_read(void) {
 
 /* The cover, decoded again only when its file or the file's bytes changed; 0 with none. The file is
  * the one demo names (cover=, empty for none), as the player writes an embedded picture and a folder
- * image to two files and leaves the last song's behind; now_cover_file while demo names none. */
-const image_t *now_cover(void) {
+ * image to two files and leaves the last song's behind; now_cover_file while demo names none.
+ * now_cover_update looks and loads, reading demo's states (which marks the screen when they changed), so it
+ * belongs in a page's open and step; now_cover only hands back what it found, so a draw may call it. */
+const image_t *now_cover(void) { return cover; }
+const image_t *now_cover_update(void) {
     char named[sizeof cover_path];
     struct stat st;
     const char *file = status_told_value("cover", named, sizeof named) ? named : now_cover_file;
