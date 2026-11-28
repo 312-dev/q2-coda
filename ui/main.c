@@ -651,6 +651,11 @@ int main(int argc, char **argv) {
     if (fb_open(opt.fb, opt.bits)) return fprintf(stderr, "q2ui: cannot use %s\n", opt.fb), 2;
     panel_24bit();
     open_ms = (unsigned)((mono_us() - t0) / 1000u);
+    /* the clock set before the services answer: a question one asks at once (a guest's, ui/guest.c) is timed from now */
+    if (opt.script || opt.bench)
+        ui_clock_fake(fake_us);
+    else
+        ui_clock_read();
     api_open(); /* before what plays is read: on Vamp OS it is Q2PLAY/1's */
     now_open();
     config_open();

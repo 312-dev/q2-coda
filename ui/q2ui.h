@@ -385,7 +385,13 @@ void notice_step(void);
 void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
-                     void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none; -1 full */
+                     void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* one that counts its timeout down (Guest Play's): from as the card names who asks ("" no one), a code shown large
+ * (0 none), secs counted on the row of answer timed (from 0), the asker's for done's 0; opens on the first answer.
+ * Its serial, -1 full */
+int notice_ask_timed(const char *from, const char *title, const char *body, const char *code, int secs, int timed,
+                     const char *const *choices, int n, void (*done)(int n));
+void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
 void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting" */
@@ -604,6 +610,8 @@ void api_wait(unsigned ms);                           /* a script's wait for eve
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
+const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
+int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID` ---- */
@@ -677,6 +685,14 @@ void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet 
 void library_push(void);
 int library_route(const char *name); /* open the Library's page of that route name; 1 when it was one */
 extern const ui_page page_home, page_now, page_lyrics;
+void home_guest_changed(void); /* a guest came or went: Home's first row reads Guest Play while one plays */
+/* ---- guest.c: Guest Play over Q2GUEST/1 (docs/platform/guest.md) ---- */
+extern const ui_page page_guest_np, page_guest_fail;
+void guest_changed(const char *line);    /* the service's status line, "" when it went (ui/api.c) */
+void guest_event(const char *line);      /* an "event what=W name=NAME" line */
+void guest_trusted_line(const char *line); /* a line of `trusted`'s answer, its ok the end */
+int guest_active(void);                  /* a guest plays or is paused */
+void guest_np_push(void);                /* the guest's Now Playing in front */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);

@@ -2965,7 +2965,8 @@ def replay(path, block):
 
 def vamp_page(name):
     """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
-    got = subprocess.run(['git', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
+    # safe.directory: the Mac's container (tools/mac/q2env) runs git as a user that does not own the mounted tree
+    got = subprocess.run(['git', '-c', 'safe.directory=*', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
                          text=True)
     return got.stdout if got.returncode == 0 else None
 
@@ -3058,6 +3059,130 @@ def api_play(binary, work):
         if svc:
             svc.close()
     return good & api_checks(runs, sent, ' mode ' in play_caps + ' ') & api_window(binary, work, play_caps)
+
+
+GUEST_CAPS = 'caps status trusted watch on off open close answer stop key name allow leave hotspot forget ask rename'
+# guest.md's conformance status, every field in its order; guest_line() changes some
+GUEST_IDLE = ('status state=idle enabled=1 name=Test%20Q2 allow=ask leave=resume window=0 guest= mac= trusted=0 code= '
+              'countdown=0 new= newmac= in= out=jack outmac= outcodec= title= artist= album= genre= track=0 tracks=0 duration=0 '
+              'position=0 status= hotspot=0 hotspot_up=0 hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_ip= '
+              'hotspot_clients=0 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;; source= newsource=')
+ALEX = "Alex's%20Pixel"
+
+
+def guest_line(**fields):
+    """GUEST_IDLE with fields changed (their values as they go on the wire)."""
+    parts = GUEST_IDLE.split(' ')
+    for i, part in enumerate(parts[1:], 1):
+        k = part.split('=')[0]
+        if k in fields:
+            parts[i] = f'{k}={fields.pop(k)}'
+    assert not fields, fields
+    return ' '.join(parts)
+
+
+GUEST_ASK = guest_line(state='asking', guest=ALEX, mac='AA:BB:CC:DD:EE:01', code='482913', countdown='30')
+GUEST_PLAYS = guest_line(state='playing', guest=ALEX, mac='AA:BB:CC:DD:EE:01', title='Made-Up%20Tune', artist='Some%20Band',
+                         status='playing', duration='200000', position='12', **{'in': 'AAC%2044100%20256'})
+
+
+def guest_play(binary, work):
+    """Guest Play over Q2GUEST/1 (ui/guest.c, docs/platform/guest.md): the guest's question on the confirmation card with
+    its code and the service's countdown, answered by Centre (Allow Once), Return (Decline) or its own 30 s (Decline);
+    a question the service settled taken off the card; the Replace question's Keep and Replace; the guest's Now Playing
+    opening as a phone's guest starts, the owner's music paused through Q2PLAY/1 and resumed when the guest goes, Home's
+    first row reading Guest Play meanwhile, Centre stopping the guest and its keys going to the guest's phone; a toast
+    for each event, Couldn't Connect for a failed pairing; and the status row's guest slot."""
+    good = True
+    page = vamp_page('guest')
+    if page:
+        said = [text for b in transcripts(page) for kind, text in b if kind == '<']
+        doc_keys = [part.split('=')[0] for part in next(t for t in said if t.startswith('status ')).split(' ')[1:]]
+        good &= check("The stand-in's caps and status fields are guest.md's, in their order",
+                      GUEST_CAPS in said and doc_keys == [p.split('=')[0] for p in GUEST_IDLE.split(' ')[1:]], doc_keys)
+    else:
+        print('  (no feat/vamp-os-base here: the stand-in is not checked against guest.md)')
+    keep = os.environ.get('Q2UI_PAGES')  # the pictures for the owner, under this folder
+    told = []
+
+    def run(name, status, lines, answers=None, watch=('ok',), now=PLAY_FILE):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': list(watch),
+                   'trusted': ["guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone", 'ok']}
+            got.update(answers or {})
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        trace, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=now, before=start)[:3]
+        rows = (held['d']/'rows').read_text() if (held['d']/'rows').exists() else ''
+        held['told'] = (held['d']/'told').read_text() if (held['d']/'told').exists() else ''
+        for k in ('guest', 'play'):
+            held[k].close()
+        if keep:
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/f'guest-{name}-{pic}.png')
+        text = (held['d']/'trace').read_text()
+        told.append(held['told'])
+        return text, pics, held['guest'].lines, held['play'].lines, rows
+
+    # Allow Once by Centre; the guest plays; Return to Home, whose first row is Guest Play; Return opens the guest's
+    # Now Playing again; its keys; Centre stops the guest
+    stopped = guest_line(state='idle')
+    text, pics, glines, plines, rows = run('allow', GUEST_ASK, [
+        'api', 'run 600', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'shot @np.ppm', 'told @told', 'key return', 'rest', 'rows @rows',
+        'key return', 'rest', 'key play', 'key next', 'key prev', 'api', 'key centre', 'api', 'rest', 'shot @toast.ppm'],
+        {'answer once': ['ok', GUEST_PLAYS], 'stop': ['ok', 'event what=stopped name=' + ALEX, stopped]})
+    frames = text.splitlines()
+    asked = [i for i, f in enumerate(frames) if ' notice card=q2ui-' in f]
+    good &= check('A guest asking puts the question on the card at once, the code and the countdown drawn on it',
+                  bool(asked) and asked[0] < 5 and pics['ask'].at(W // 2, 160) != pics['np'].at(W // 2, 160), asked[:3])
+    sent = [g for g in glines if g.split(' ')[0] in ('answer', 'stop', 'key')]
+    good &= check('Centre answers Allow Once; Play/Pause, Next and Previous go to the phone; Centre stops the guest',
+                  sent == ['answer once', 'key toggle', 'key next', 'key prev', 'stop'], sent)
+    np = [f for f in frames if 'guestnp=' in f]
+    good &= check("The guest's Now Playing opens as the guest starts, and closes as it goes", bool(np) and 'guestnp=' not in frames[-1]
+                  and 'guestnp=' not in [f for f in frames if 'sel=' in f][-1], frames[-1])
+    good &= check("While a guest plays to the jack the status row's Bluetooth slot is the guest's phone, no relay",
+                  'bt=guest\n' in told[-1] and 'relay=none\n' in told[-1], told[-1][:80])
+    good &= check("Home's first row reads Guest Play while a guest plays", rows.splitlines()[:1] and 'Guest Play' in rows.splitlines()[0],
+                  rows.splitlines()[:2])
+    owner = [p for p in plines if p in ('pause', 'resume', 'toggle')]
+    good &= check("The owner's music is paused as the guest starts and resumed as it stops (leave=resume)", owner == ['pause', 'resume'],
+                  owner)
+    good &= check('The stop is told as a toast', any('toast=on' in f for f in frames[-60:]), frames[-1])
+    # Return declines
+    text, _, glines, plines, _ = run('return', GUEST_ASK, ['api', 'run 600', 'key return', 'api', 'rest'])
+    sent = [g for g in glines if g.startswith('answer')]
+    good &= check('Return on the question declines it', sent == ['answer decline'], sent)
+    # the card's own 30 s (the service's countdown said 12: the card counts from it) declines
+    twelve = GUEST_ASK.replace('countdown=30', 'countdown=12')
+    _, pics, early, _, _ = run('timeout', twelve, ['api', 'run 11500', 'shot @late.ppm', 'api'])
+    _, _, glines, _, _ = run('timeout2', twelve, ['api', 'run 12500', 'api'])
+    sent = [[g for g in lines if g.startswith('answer')] for lines in (early, glines)]
+    good &= check("Unanswered, the card answers Decline when the service's countdown (12 s) runs out, not before",
+                  sent == [[], ['answer decline']], sent)
+    # settled by the service (its watch says idle and timeout at once): off the card, no answer sent, the toast
+    text, _, glines, _, _ = run('settled', GUEST_IDLE, ['api', 'run 1000', 'api'],
+                                watch=('ok', GUEST_ASK, guest_line(state='idle'), 'event what=timeout name=' + ALEX))
+    up = [f for f in text.splitlines() if 'card=q2ui' in f]
+    good &= check('A question the service settled is taken off the card at once, unanswered, and told as a toast',
+                  not [g for g in glines if g.startswith('answer')] and len(up) < 20
+                  and any('toast=on' in f for f in text.splitlines()), f'{len(up)} frames with the card')
+    # the Replace question: Keep lit, then Replace by the wheel
+    replace = guest_line(state='replace', guest=ALEX, mac='AA:BB:CC:DD:EE:01', new="Sam's%20iPhone", newmac='AA:BB:CC:DD:EE:03',
+                         countdown='30')
+    _, pics, glines, _, _ = run('replace', replace, ['api', 'run 600', 'shot @replace.ppm', 'tick 1', 'key centre', 'api', 'rest'])
+    sent = [g for g in glines if g.startswith('answer')]
+    good &= check('The Replace question opens on Keep; the wheel and Centre answer Replace', sent == ['answer replace'], sent)
+    # a failed pairing: Couldn't Connect, Try Again opening the window
+    text, pics, glines, _, _ = run('failed', GUEST_IDLE, ['api', 'rest', 'shot @failed.ppm', 'key centre', 'api', 'rest'],
+                                   watch=('ok', 'event what=failed name=' + ALEX))
+    good &= check("A failed pairing opens Couldn't Connect, and its Try Again sends open", 'guestfail=' in text and 'open' in glines,
+                  [g for g in glines if not g.startswith(('Q2', 'caps', 'status', 'watch', 'trusted'))])
+    return good
 
 
 def save_png(picture, path):
@@ -3995,6 +4120,8 @@ def main():
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
+        if not only or 'guest' in only:
+            good &= guest_play(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
