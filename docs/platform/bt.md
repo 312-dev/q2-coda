@@ -11,7 +11,7 @@
 | `pair ADDR` | `ok` once paired (trusted, then connected to), `err pair`, `err no such device`, `err busy` (another pairing runs) |
 | `connect ADDR` | `ok` once connected, `err connect`, `err not paired`, `err no such device` |
 | `disconnect`, `disconnect ADDR` | `ok`, `err not connected`, `err disconnect`. A disconnect asked for is not reconnected |
-| `forget ADDR` | `ok`, `err forget`, `err no such device`: the pairing removed |
+| `forget ADDR` | `ok`, `err forget`, `err no such device`: the pairing removed, and with it the device's Volume Limit and Curve |
 | `codec` | `codec name=CODEC rate=HZ available=CODEC,CODEC,... choice=auto\|CODEC` |
 | `codec CODEC`, `codec auto` | `ok`, or `err codec` for one the headset does not offer; kept, and asked for at each connection of a headset that offers it. `auto` is bluealsa's own choice |
 | `alias NAME` | `ok` once BlueZ has it, `err name` for a name today's Vamp would not take (1 to 30 printable ASCII characters, no `"`, `'`, `\` or `` ` ``, no space first or last), `err alias` when BlueZ refuses it. The Q2's Bluetooth name, phones' and cars' name for it: `Adapter1.Alias`, and `[Q2POD] BTNAME` in `config.ini`, today's Vamp's record of it, so both firmwares give the same name ([q2btd: The Bluetooth name](../btd.md#the-bluetooth-name)). `Vamp`, the default, is saved as none. Its `status` line to watchers carries the new `alias=` |

@@ -752,6 +752,7 @@ def test_bluealsa_runs_the_source_role_alone_while_the_relay_is_on(tmp_path, ini
     profiles = [args[i + 1] for i, a in enumerate(args) if a == '-p']
     assert profiles == (['a2dp-source'] if source_alone else ['a2dp-source', 'a2dp-sink', 'hfp-ag', 'hsp-ag']), args
     assert '-c' in args and '--keep-alive=5' in args
+    assert '--sbc-quality=medium' in args and '--ldac-quality=standard' in args, "today's starting qualities (patch/bt_launch.sh BLUEALSA_MAIN)"
 
 
 def test_codec_chosen_is_asked_for_and_kept(q2):
@@ -1165,11 +1166,16 @@ def test_the_guest_service_gone_and_back(q2):
 
 
 def test_forget(q2):
+    """Forget This Device as today's (patch/bt_detail.c, btlim_forget): unpaired, and its Volume Limit and Curve
+    lines gone from /mnt/data/q2-btvollimit, any other device's kept"""
     q = q2()
     connected(q)
+    f = q.tmp/'mnt/data/q2-btvollimit'
+    f.write_text(f'{SPEAKER} 40\n{BUDS} 30\n{BUDS.lower()} gentle\n{SPEAKER} gentle\n')
     a = q.api()
     assert a.ask(f'forget {BUDS}') == 'ok'
     q.out.wait(lambda l: l == f'RemoveDevice {BUDS}')
+    until(lambda: f.read_text() == f'{SPEAKER} 40\n{SPEAKER} gentle\n', what='its limit and curve lines dropped')
     assert f'last=\n' in (q.tmp/'mnt/data/q2btd.state').read_text()
     assert not [l for l in a.lines_until_ok('devices') if BUDS in l]
     q.play.got.wait(lambda l: l == 'output dac')
