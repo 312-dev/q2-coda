@@ -3352,12 +3352,56 @@ def replay(path, block):
 
 
 
-def vamp_page(name):
-    """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
+VAMP_BRANCH = 'feat/vamp-os-base'
+VAMP_PIN_FILE = ROOT/'test/vamp_docs.pin'
+
+
+def git(*args):
     # safe.directory: the Mac's container (tools/mac/q2env) runs git as a user that does not own the mounted tree
-    got = subprocess.run(['git', '-c', 'safe.directory=*', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
-                         text=True)
+    return subprocess.run(['git', '-c', 'safe.directory=*', *args], cwd=ROOT, capture_output=True, text=True)
+
+
+def vamp_pin():
+    """The feat/vamp-os-base commit test/vamp_docs.pin names: the one the stand-ins below are written against"""
+    return next(w for w in (x.split('#')[0].strip() for x in VAMP_PIN_FILE.read_text().splitlines()) if w)
+
+
+_vamp_missing = []
+
+
+def vamp_page(name):
+    """A Vamp API 1 protocol page (docs/platform/NAME.md) at the pinned commit (test/vamp_docs.pin), not the branch's tip,
+    so a push to feat/vamp-os-base changes no result here until the pin is moved with the stand-ins. None, said once,
+    when this repository lacks that commit."""
+    pin = vamp_pin()
+    if git('cat-file', '-e', f'{pin}^{{commit}}').returncode != 0:
+        if not _vamp_missing:
+            _vamp_missing.append(pin)
+            print(f'  (test/vamp_docs.pin names {pin[:12]}, not in this repository: fetch {VAMP_BRANCH} to check the '
+                  'stand-ins against its protocol pages)')
+        return None
+    got = git('show', f'{pin}:docs/platform/{name}.md')
     return got.stdout if got.returncode == 0 else None
+
+
+def vamp_docs_drift(strict):
+    """How far feat/vamp-os-base's tip is past the pin and which of its docs/platform pages differ from the pin's: a
+    notice, failing only with --docs-latest (strict), so another branch's push never turns an unrelated change red"""
+    pin = vamp_pin()
+    have_pin = git('cat-file', '-e', f'{pin}^{{commit}}').returncode == 0
+    tip = git('rev-parse', '--verify', '-q', f'{VAMP_BRANCH}^{{commit}}').stdout.strip()
+    if not have_pin or not tip:
+        print(f'  (vampdocs: {"no " + VAMP_BRANCH if not tip else "the pin " + pin[:12] + " is not"} in this repository: '
+              'drift not measured)')
+        return not strict
+    ahead = int(git('rev-list', '--count', f'{pin}..{tip}').stdout.strip() or 0)
+    behind = int(git('rev-list', '--count', f'{tip}..{pin}').stdout.strip() or 0)
+    pages = git('diff', '--name-only', pin, tip, '--', 'docs/platform').stdout.split()
+    print(f'  vampdocs: pin {pin[:12]}, {VAMP_BRANCH} at {tip[:12]}: {ahead} commits past it'
+          + (f', {behind} of the pin\'s not on it' if behind else '')
+          + (f'; pages that differ: {", ".join(p.removeprefix("docs/platform/") for p in pages)}' if pages
+             else '; no protocol page differs'))
+    return check(f'The pinned Vamp OS docs are {VAMP_BRANCH}\'s latest (test/vamp_docs.pin)', not pages, pages) if strict else True
 
 
 class Service:
@@ -3426,7 +3470,7 @@ def api_play(binary, work):
         good &= check("The stand-in's now line has playback.md's now fields, in their order",
                       keys and all(k == [part.split('=')[0] for part in play_now.split(' ')[1:]] for k in keys), keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against playback.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against playback.md)')
         sent, play_caps, play_now = None, PLAY_CAPS, PLAY_NOW
     answers = {'caps': [play_caps], 'now': [play_now], 'rating 0': ['rating id=2 stars=3 liked=1']}
     lines = ['api', 'rest', 'tick 2', 'rest', 'key centre', 'api', 'rest', 'run 600',
@@ -3493,7 +3537,7 @@ def guest_play(binary, work):
         good &= check("The stand-in's caps and status fields are guest.md's, in their order",
                       GUEST_CAPS in said and doc_keys == [p.split('=')[0] for p in GUEST_IDLE.split(' ')[1:]], doc_keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against guest.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against guest.md)')
     keep = os.environ.get('Q2UI_PAGES')  # the pictures for the owner, under this folder
     told = []
 
@@ -5335,12 +5379,12 @@ def notices(binary, work):
             return []
     r.rest()
     blocks = transcripts((ROOT/'docs/ui-rewrite.md').read_text())
-    spec = subprocess.run(['git', '-C', str(ROOT), 'show', 'feat/vamp-os-base:docs/platform/notices.md'], capture_output=True, text=True)
-    if spec.returncode == 0:
-        blocks += transcripts(spec.stdout)
+    spec = vamp_page('notices')
+    if spec:
+        blocks += transcripts(spec)
     failed = [f'block {k}: {why}' for k, b in enumerate(blocks) if (why := replay(sock, b))]
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
-                  f'{"among them" if spec.returncode == 0 else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
+                  f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
     for _ in range(80):  # the transcripts' toasts gone, one after another
         time.sleep(0.1)
         if not r.stats()['toast'] and not r.stats()['toasts_waiting']:
@@ -6113,7 +6157,7 @@ def radio(binary, work):
                       (keys(doc_station), keys(doc_status)))
         good &= check("The stand-in's stations are radio.md's own", all(st in said for st in RADIO_ST), RADIO_ST[0])
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against radio.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against radio.md)')
     keep = os.environ.get('Q2UI_PAGES')
 
     def run(name, lines, answers=None, net=None, status=None):
@@ -6354,7 +6398,7 @@ def search_page(binary, work):
                       LIB_CAPS in said and keys(doc_song) == keys(Library.line((1, 'a', 'b', 'c', 'd', 'e', 0, 0, 0))),
                       keys(doc_song))
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against library.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against library.md)')
     keep = os.environ.get('Q2UI_PAGES')
 
     def run(name, lines, vamp=True):
@@ -6455,6 +6499,13 @@ def search_page(binary, work):
 
 
 def main():
+    flags = ('--allow-skip', '--docs-latest')
+    only = [a for a in sys.argv[1:] if a not in flags]
+    docs_good = True
+    if not only or 'vampdocs' in only:  # the pinned protocol pages against the branch's tip; needs no q2ui
+        docs_good = vamp_docs_drift('--docs-latest' in sys.argv[1:])
+        if only == ['vampdocs']:
+            return 0 if docs_good else 1
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
         if not ui.HOST_SQLITE.exists():
@@ -6462,12 +6513,11 @@ def main():
     except (SystemExit, OSError) as e:
         if '--allow-skip' in sys.argv[1:]:
             print(f'skipped: q2ui cannot be built here ({e})')
-            return 0
+            return 0 if docs_good else 1
         print(f'test/ui.py: q2ui cannot be built here, missing {e} (--allow-skip to pass without it)')
         return 2
     binary, engine = ui.build('host'), ui.build('host', 'q2ui-test')
-    only = [a for a in sys.argv[1:] if a != '--allow-skip']
-    good = True
+    good = docs_good
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
             d = folder(work, 1)
