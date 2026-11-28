@@ -6,7 +6,7 @@ VampOS's update service ([roadmap: Installer and updates](vamp-os.md#installer-a
 | --- | --- |
 | Source | `pkgd/q2pkgd.c` (with Monocypher, `patch/monocypher`, for Ed25519 and SHA-512), `pkgd/Makefile` |
 | In the image | `/usr/bin/q2pkgd` with the release key's public half compiled in (`os/package/q2pkgd`, from `assets/signing/q2-coda-release.pub`), and Buildroot's `mksquashfs` with LZO |
-| Making a release | `tools/vampos.py release --image vampos.squashfs --zip ZIP --tag TAG --out DIR` |
+| Making a release | `tools/vampos.py build --clean --out BUILD`, then `tools/vampos.py release --image BUILD/vampos.squashfs --zip ZIP --tag TAG --out DIR`, which refuses an image not built from clean ([vamp-os-base: Build](vamp-os-base.md#build)) |
 | Tests | `test/pkgd.py BUILD --zip ZIP` |
 
 **It never writes flash.** The flash is written by Shanling's recovery when the owner starts it with the Q2's keys (hold Previous, power on with Centre: [README](../README.md#restoring-stock-firmware)), a combo that on the owner's Q2 booted normally instead ([Needs a Q2](#needs-a-q2)). Marking `mtd6` and rebooting into the recovery, the roadmap's automatic hand-off, is not built, and is not to be built until the recovery has been tried on a unit ([First boot](vamp-os-base.md#first-boot-on-a-q2)).

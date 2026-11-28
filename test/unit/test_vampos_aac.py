@@ -1,6 +1,6 @@
 """fdk-aac stays out of every VampOS release (docs/vamp-os-base.md#toolchain-decisions): `vampos.py release` refuses an
 image that holds the library, before anything is composed or signed, and an image built without --aac passes."""
-import pathlib, shutil, subprocess
+import json, pathlib, shutil, subprocess
 
 import pytest
 
@@ -29,6 +29,9 @@ def test_release_refuses_an_image_with_fdk_aac(tmp_path, name):
 
 @needs_mksquashfs
 def test_an_image_without_it_goes_on_to_compose(tmp_path):
+    clean = image(tmp_path, 'usr/lib/libsbc.so.1')  # as `build --clean` leaves it (test_vampos_clean.py)
+    (tmp_path/'manifest.json').write_text(json.dumps({'sha256': vampos.sha256(clean), 'from_clean': True}))
+    vampos.write_contents(tmp_path/'contents.tsv', {p: 'pkg' for p in ('usr/lib/libc.so.6', 'usr/lib/libsbc.so.1')})
     with pytest.raises((SystemExit, FileNotFoundError)) as e:
-        vampos.release(image(tmp_path, 'usr/lib/libsbc.so.1'), tmp_path/'no.zip', 'v0.0.1', tmp_path/'rel', key='unused')
-    assert 'fdk-aac' not in str(e.value), 'refused for a library it does not hold'
+        vampos.release(clean, tmp_path/'no.zip', 'v0.0.1', tmp_path/'rel', key='unused')
+    assert 'fdk-aac' not in str(e.value) and 'not built from clean' not in str(e.value), 'refused for a library it does not hold'

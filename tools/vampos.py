@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build VampOS's base image from os/ (docs/vamp-os-base.md), and compose it with the vendor set.
 
-    python3 tools/vampos.py build --out DIR [--worktree] [--jobs N] [--aac]   # DIR/vampos.squashfs, manifest.json, contents.tsv
+    python3 tools/vampos.py build --out DIR [--worktree] [--jobs N] [--aac] [--clean]   # DIR/vampos.squashfs, manifest.json, contents.tsv
     python3 tools/vampos.py compose --image vampos.squashfs (--zip ZIP | --rootfs DIR) --out composed.squashfs
     python3 tools/vampos.py vendor-manifest ZIP                       # (re)write os/vendor/V1.36.tsv
     python3 tools/vampos.py qemu                                      # the static qemu-mipsel test/os_image.py boots with
@@ -17,7 +17,8 @@ Linux and a case-sensitive file system: on a Mac it runs under tools/mac/q2env, 
 CACHE. Downloads go to DL. Before make it empties Buildroot's target directory and has every target package install
 again (clean_target: Buildroot never removes a file from it, so a file no package installs any more would stay), and
 after it writes DIR/contents.tsv, every path the tree accounts for (contents), which test/os_image.py checks the image
-against.
+against. --clean builds from nothing in a work folder of its own (out-clean), toolchain and all, and says so in
+manifest.json (from_clean); a build without it says from_clean false.
 
 `card` lays a composed image out on a card (DIR, its root) for the card boot of a --dev build of today's Vamp
 (patch/q2vampos.sh, docs/vamp-os-base.md#card-boot): .vamp/os/vampos.squashfs, its .sha256, and boot-once (one
@@ -25,7 +26,8 @@ boot, removed before the hand-off), boot-always, or no switch.
 
 `release` makes what a Q2's q2pkgd stages (docs/pkgd.md): DIR/vampos.squashfs, DIR/release.txt (the image's SHA-512,
 the vendor manifest's files and the SHA-256 the image composes to with V1.36's vendor set) and DIR/release.sig, the
-release key's Ed25519 signature of it (the key's PEM from --key, or tools/signing.py's Q2_SIGNING_KEY).
+release key's Ed25519 signature of it (the key's PEM from --key, or tools/signing.py's Q2_SIGNING_KEY). It refuses
+an image that `build --clean` did not make, or with a path its contents.tsv does not name (from_clean).
 
 `vampos.squashfs` holds no file of Shanling's. `compose` appends /vendor to a copy of it: the files
 os/vendor/V1.36.tsv names, each checked against its SHA-256, taken from the user's own stock firmware ZIP or
@@ -172,7 +174,7 @@ AAC_CONFIG = 'BR2_TOOLCHAIN_BUILDROOT_CXX=y\nBR2_PACKAGE_VAMP_BLUEALSA_AAC=y\n'
 
 # What Buildroot's target-finalize step and os/board/q2's two scripts make in the root file system outside any
 # package's install, so in no package's .files-list.txt: with the packages' lists and the overlay, the whole of what the
-# tree puts in the image (contents(), checked by test/os_image.py). A path post-build.sh or
+# tree puts in the image (contents(), checked by test/os_image.py and `release`). A path post-build.sh or
 # post-fakeroot.sh starts making goes here too, or the check flags it. Each etc/sv/NAME/supervise (post-build.sh's) is
 # added beside a listed etc/sv/NAME/run, and usr/lib/gconv's modules from the configuration (BR2_TOOLCHAIN_GLIBC_GCONV_LIBS_LIST).
 MADE_OUTSIDE_PACKAGES = {
@@ -255,7 +257,9 @@ def unaccounted(image, accounted):
     return sorted(p for p, kind in image_paths(image).items() if kind != 'd' and p not in accounted)
 
 
-def build(out, worktree=False, jobs=JOBS, aac=False):
+def build(out, worktree=False, jobs=JOBS, aac=False, clean=False):
+    """With clean, in a work folder of its own (out-clean, out-aac-clean) emptied first: a build from nothing,
+    toolchain and all, the only kind `release` takes. Without, the shared work folder, its target emptied first."""
     if platform.system() != 'Linux':
         sys.exit('os: build runs on Linux; on a Mac, under tools/mac/q2env')
     out.mkdir(parents=True, exist_ok=True)
@@ -265,7 +269,9 @@ def build(out, worktree=False, jobs=JOBS, aac=False):
     vamp = export('HEAD', VAMP_PATHS, src/'vamp', worktree)
     q2ui = export('HEAD', Q2UI_PATHS, src/'q2ui', worktree)  # this tree's own ui/: one source for q2ui
     ui_art(src/'q2ui')
-    work = CACHE/('out-aac' if aac else 'out')
+    work = CACHE/(('out-aac' if aac else 'out') + ('-clean' if clean else ''))
+    if clean and work.exists():
+        shutil.rmtree(work)
     env = dict(os.environ, BR2_DL_DIR=str(DL))
     common = [f'O={work}', f'BR2_EXTERNAL={src}/vamp/os', f'VAMP_SRC={src}']
     run('make', '-C', tree, *common, 'vamp_q2_defconfig', env=env)
@@ -286,7 +292,7 @@ def build(out, worktree=False, jobs=JOBS, aac=False):
     size = image.stat().st_size
     manifest = {'image': 'vampos.squashfs', 'sha256': sha256(image), 'bytes': size, 'room': ROOTFS_ROOM,
                 'buildroot': BUILDROOT[0], 'vamp_commit': vamp, 'q2ui_commit': q2ui, 'aac': aac,
-                'contents': CONTENTS, 'build_seconds': round(time.monotonic() - started)}
+                'from_clean': clean, 'contents': CONTENTS, 'build_seconds': round(time.monotonic() - started)}
     (out/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     if size > ROOTFS_ROOM:
         sys.exit(f'os: vampos.squashfs is {size:,} bytes, over the {ROOTFS_ROOM:,} mtd2 holds')
@@ -436,11 +442,31 @@ def aac_inside(image):
     return [l for l in listing.splitlines() if pathlib.PurePath(l).name.startswith('libfdk-aac.so')]
 
 
+def from_clean(image):
+    """Stop unless image is what `build --clean` made: the manifest.json beside it says from_clean and names its bytes
+    (an incremental build into the same folder writes from_clean false), and every path in it is in the contents.tsv
+    beside it. A release is built from nothing, so that it holds no file an earlier build left (docs/vamp-os-base.md#build)."""
+    image = pathlib.Path(image)
+    where = image.parent/'manifest.json'
+    manifest = json.loads(where.read_text()) if where.is_file() else {}
+    if manifest.get('from_clean') is not True:
+        sys.exit(f'os: {image} was not built from clean ({where}: {"from_clean false" if manifest else "none"}):'
+                 ' a release takes `tools/vampos.py build --clean`\'s image')
+    if manifest.get('sha256') != sha256(image):
+        sys.exit(f'os: {image} is not the image {where} names')
+    listed = image.parent/manifest.get('contents', CONTENTS)
+    if not listed.is_file():
+        sys.exit(f'os: no {listed} beside {image}')
+    if extra := unaccounted(image, read_contents(listed)):
+        sys.exit(f'os: {image} holds {len(extra)} path(s) the tree does not account for: {", ".join(extra[:5])}')
+
+
 def release(image, zip_path, tag, out, key=None):
     import signing
     # fdk-aac's licence lets the owner's own images have it, never a release (docs/vamp-os-base.md#toolchain-decisions)
     if found := aac_inside(image):
         sys.exit(f'os: {image} holds fdk-aac ({found[0]}): an --aac build is for the owner\'s own device, never a release')
+    from_clean(image)
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     files, _ = read_manifest()
@@ -471,6 +497,7 @@ def main():
     b.add_argument('--worktree', action='store_true')
     b.add_argument('--jobs', default=JOBS)
     b.add_argument('--aac', action='store_true', help="AAC over Bluetooth (fdk-aac): the owner's own device only, never a release")
+    b.add_argument('--clean', action='store_true', help='from nothing, in a work folder of its own: what `release` takes')
     c = sub.add_parser('compose')
     c.add_argument('--image', type=pathlib.Path, required=True)
     c.add_argument('--out', type=pathlib.Path, required=True)
@@ -496,7 +523,7 @@ def main():
     s.add_argument('--no-switch', action='store_true')
     a = ap.parse_args()
     if a.cmd == 'build':
-        build(a.out, a.worktree, a.jobs, a.aac)
+        build(a.out, a.worktree, a.jobs, a.aac, a.clean)
     elif a.cmd == 'compose':
         compose(a.image, a.out, a.zip, a.rootfs)
     elif a.cmd == 'release':
