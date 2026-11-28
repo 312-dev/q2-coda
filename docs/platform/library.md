@@ -57,6 +57,8 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `songs [album=A] [artist=A] [genre=G] [source=SRC] [from=N] [count=N]` | the songs that match every filter given, each compared case aside (`artist` is the artist or the album artist), a `song` line each, then `ok` |
 | `song ID` | its `song` line, or `err none` |
 | `albums [artist=A] [from=N] [count=N]` | `album name=AL artist=AA year=Y songs=N first=ID` a line, `first` its first song in the order above (for its cover, `art`), then `ok`; songs with no album are in none |
+| `albums decade=D [artist=A] [from=N] [count=N]` | the albums of the decade D (1990: 1990 to 1999) as today's Years page lists them ([q2libd: Years](../libd.md#years)), the same `album` lines then `ok`: albums told apart as Cover Flow tells them (the name and album artist case aside, and an album with no album artist by its folder too), the music alone (not the card's `podcasts` and `audiobooks` folders, not an `.m4b`), an album's `year` its tracks' latest (a year tag's first four digits), by year, then name, album artist and folder, case aside; `artist` its first song's album artist (else artist), `first` its lowest disc's lowest track (then path). An undated album is in no decade; `err argument` for a D that is not a whole decade |
+| `decades` | today's Years list: `decade year=D albums=N` for each decade with a dated album, N its albums as `albums decade=D` counts them, oldest first, at most 32, then `ok` |
 | `artists [from=N] [count=N]` | `artist name=AA albums=N songs=N` a line, the album artist where a song has one (songs with neither are in none), then `ok` |
 | `genres [from=N] [count=N]` | `genre name=G songs=N` a line (songs with no genre are in none), then `ok` |
 | `playlists` | the card's playlists, `playlist id=N name=T songs=N`, then the Q2's own (today's firmware's, [The Q2's playlists](#the-q2s-playlists)), `playlist q2=N name=T songs=N` by name, then the servers', `playlist app=APP pid=P name=T songs=N`, then `ok` |
@@ -109,7 +111,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -152,6 +154,18 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > albums artist=Bob
 < album name=Second artist=Bob year=0 songs=1 first=2
 < ok
+> decades
+< decade year=1990 albums=1
+< decade year=2000 albums=1
+< ok
+> albums decade=1990
+< album name=Live artist=Sam year=1999 songs=1 first=1073741824
+< ok
+> albums decade=2000
+< album name=First artist=Ann year=2001 songs=1 first=1
+< ok
+> albums decade=1995
+< err argument
 > artists
 < artist name=Ann albums=1 songs=1
 < artist name=Bob albums=1 songs=1

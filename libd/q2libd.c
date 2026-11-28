@@ -2845,11 +2845,27 @@ static void folder_list(struct lclient *c, sqlite3 *d, const char *at, const str
     lsay(c, bad ? "err library" : "ok");
 }
 
+/* ---- Years (docs/libd.md#years) ----
+ * Today's Years page (patch/library_lists.c era_menu, era_open_decade): albums grouped as Cover Flow tells them apart
+ * (patch/offsets.inc ALBUM_GROUP: the name and the album artist case aside, and with no album artist the folder), the
+ * music alone (MUSIC_WHERE: not the card's podcasts or audiobooks folders, not an .m4b), an album's year its tracks'
+ * latest (ALBUM_YEAR of TRACK_YEAR: a year tag's first four digits), undated albums in no decade. ERA_GROUPS is a row
+ * per album with its year, its song count and its first song (ALBUM_TRACK: the lowest disc, then track, then path). */
+#define ERA_DECADES 32 /* library_lists.c's: the oldest 32 decades */
+#define ERA_GROUPS                                                                                                                  \
+    "select album, aa, id, kb, kd, max(ty) over w as y, count(*) over w as n, row_number() over (w order by dk, tk, fileurl, id) as r"  \
+    " from (select s.album, s.aa, s.id, s.fileurl, lower(s.album) as ka, lower(ifnull(s.albumsonger, '')) as kb,"                   \
+    " case ifnull(s.albumsonger, '') when '' then rtrim(s.fileurl, replace(s.fileurl, '/', '')) end as kd,"                          \
+    " case when cast(s.year as text) glob '[1-9][0-9][0-9][0-9]*' then cast(substr(s.year, 1, 4) as integer) else 0 end as ty,"    \
+    " max(min(ifnull(s.cd_num, 0), 9999), 0) as dk, max(min(ifnull(s.track, 0), 9999), 0) as tk from s"                            \
+    " where s.fileurl not like '/mnt/mmc/audiobooks/%' and s.fileurl not like '/mnt/mmc/podcasts/%' and s.fileurl not like '%.m4b'" \
+    " and ifnull(s.album, '') != '') window w as (partition by ka, kb, kd)"
+
 static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "media")) { /* Library's Podcasts and Audiobooks rows: today's media_find (docs/libd.md#podcasts-and-audiobooks) */
         static const char *const kinds[] = {"podcasts", "Podcasts", "audiobooks", "Audiobooks"};
@@ -2869,11 +2885,11 @@ static void lib_command(struct lclient *c, char *line) {
         return lsay(c, "ok");
     }
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
-                             *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
+                             *const ALBUM_KEYS[] = {"artist", "decade", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
-                !strcmp(line, "folder");
+                !strcmp(line, "folder") || !strcmp(line, "decades");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -2960,6 +2976,32 @@ static void lib_command(struct lclient *c, char *line) {
         else lsay(c, "err library");
     } else if (!strcmp(line, "folder")) {
         folder_list(c, d, text, &a);
+    } else if (!strcmp(line, "decades")) {
+        if (*rest) lsay(c, "err argument");
+        else if (sqlite3_prepare_v2(d, "select y / 10 * 10, count(*) from (" ERA_GROUPS ") where r = 1 and y > 0 group by 1 order by 1 limit ?",
+                                    -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int(st, 1, ERA_DECADES);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW)
+                lsay(c, "decade year=%d albums=%d", sqlite3_column_int(st, 0), sqlite3_column_int(st, 1));
+            lsay(c, "ok");
+        } else lsay(c, "err library");
+    } else if (!strcmp(line, "albums") && a.v[1]) {
+        /* a decade's albums, as its Years page lists them: by year, then name, album artist and folder, case aside */
+        long from = strtol(a.v[1], &end, 10);
+        if (*end || !isdigit((unsigned char)*a.v[1]) || from % 10) lsay(c, "err argument");
+        else if (sqlite3_prepare_v2(d, "select album, aa, y, n, id from (" ERA_GROUPS ") where r = 1 and y between ?1 and ?1 + 9"
+                                       " and (?2 is null or aa = ?2 collate nocase) order by y, album collate nocase, kb, kd limit ?3 offset ?4",
+                                    -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, from), sqlite3_bind_int64(st, 3, a.count), sqlite3_bind_int64(st, 4, a.from);
+            if (a.v[0]) sqlite3_bind_text(st, 2, a.v[0], -1, SQLITE_TRANSIENT);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
+                char al[1200], aa[1200];
+                lenc(al, sizeof al, col(st, 0)), lenc(aa, sizeof aa, col(st, 1));
+                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3),
+                     sqlite3_column_int64(st, 4));
+            }
+            lsay(c, "ok");
+        } else lsay(c, "err library");
     } else if (!strcmp(line, "albums")) {
         snprintf(q, sizeof q, "select s.album, s.aa, max(s.year), count(*) from s where coalesce(s.album, '') != ''%s"
                               " group by s.aa collate nocase, s.album collate nocase order by s.aa collate nocase, s.album collate nocase"
