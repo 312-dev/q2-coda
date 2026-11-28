@@ -3,8 +3,9 @@
  * its frame as the selection moves (docs/ui-rewrite.md#cards); Full ([IPOD] HOME 1, demo's
  * setting): the list across the screen from under the status row, as every list. The Playing (or
  * Paused) row, there while something is, opens Now Playing; while a guest plays it reads Guest Play and
- * opens the guest's Now Playing (ui/guest.c). A row with a page of demo's named asks
- * demo for it (ui_demo_page): demo takes the screen for that page and gives it back when the page is
+ * opens the guest's Now Playing (ui/guest.c); while Radio is Now Playing on Vamp OS (ui/page_radio.c radio_owner) it
+ * reads Playing or Paused by the receiver and opens the Radio page, and the pane is Radio's (ui/radio_pane.c). A
+ * row with a page of demo's named asks demo for it (ui_demo_page): demo takes the screen for that page and gives it back when the page is
  * left. The rows stand in the user's order with the user's choice of them, demo's Edit Home file
  * (docs/internals.md#library-order: /mnt/data/ringnav-home-order against lr_home), which Centre held
  * edits (Edit Home, ui/page_edit.c), Settings always shown. The last row, Old Menus, q2ui's own and
@@ -39,7 +40,7 @@ static const struct home_row {
              { 0, "Old Menus", "" } };
 /* Every row but Library and Settings is demo's, as demo's Home has them in this order: opened
  * through the gate by the payload's own openers, or by name for a stock page (patch/q2ui_gate.c
- * openers); on Vamp OS (api_vamp) Radio, Search and Cover Flow are q2ui's own pages (page_radio.c, page_search.c, page_coverflow.c). Settings is q2ui's own list (page_settings.c), whose rows open demo's settings pages:
+ * openers); on Vamp OS (api_vamp) Radio, Folders, Search and Cover Flow are q2ui's own pages (page_radio.c, page_folder.c, page_search.c, page_coverflow.c). Settings is q2ui's own list (page_settings.c), whose rows open demo's settings pages:
  * demo's is Home's own second list in Home's window, which the gate cannot leave on Return. Old
  * Menus, which demo has not, leaves q2ui. */
 #define ROWS ((int)(sizeof rows / sizeof *rows))
@@ -51,16 +52,23 @@ struct home_st {
     ui_list *list;
     spring_t push;
     uint64_t t;
-    unsigned seen, cover_seen;
+    unsigned cover_seen;
     int state; /* 0 nothing queued, 1 playing, 2 paused */
+    unsigned ring_frame; /* the RING_FRAME_MS slot Radio's pane was last marked in */
     int full;  /* the Full layout */
     int shown[ROWS], n; /* rows' indexes in the order shown */
 };
 static struct home_st *home; /* the open Home's, for Edit Home's end */
 
 /* the first row's: 1 Playing, 2 Paused, 3 Guest Play (a guest playing or paused, ui/guest.c, whatever the owner's
- * music does), 0 not there */
-static int state_now(void) { return guest_active() ? 3 : now_get()->playing ? 1 : now_get()->paused ? 2 : 0; }
+ * music does), 0 not there; while Radio is Now Playing, its receiver's play state (patch/home_np.c, now_status) */
+static int state_now(void) {
+    return guest_active() ? 3 : radio_owner() ? radio_owner() : now_get()->playing ? 1 : now_get()->paused ? 2 : 0;
+}
+/* what the pane shows: 1 Radio's (radio_pane.c) while Radio is Now Playing, 0 the cover; kept across Homes, so the
+ * way in plays where the pane changes (patch/coverflow.c art_source, rp_enter) */
+static int pane_radio;
+#define RING_FRAME_MS 33 /* the rings repaint the pane alone this often (docs/oled-design.md) */
 static int full_now(void) { return config_int("IPOD", "HOME", 0) == 1; } /* any other value is Split (docs/ipod.md#home) */
 /* The rows as the file has them, those the user hides left out and Playing only while something is loaded */
 static void h_order(struct home_st *s) {
@@ -95,7 +103,7 @@ static void h_row(void *ctx, int i, ui_row *out) {
 static void h_chosen(void *ctx, int i) {
     struct home_st *s = ctx;
     if (s->shown[i] == PLAYING) {
-        s->state == 3 ? guest_np_push() : ui_push(&page_now, 0);
+        s->state == 3 ? guest_np_push() : now_push(); /* Radio's page while Radio is Now Playing */
         return;
     }
     const struct home_row *r = &rows[s->shown[i]];
@@ -105,6 +113,8 @@ static void h_chosen(void *ctx, int i) {
         library_push();
     else if (r->letter == 't' && api_vamp)
         radio_push(); /* Vamp OS has no demo: Radio is q2ui's own over Q2RADIO/1 (page_radio.c) */
+    else if (r->letter == 'f' && api_vamp)
+        folder_push("/mnt/mmc", FOLDER_CARD); /* ... Folders q2ui's own over Q2LIB/1's folder, at the card's root (page_folder.c) */
     else if (r->letter == 'q' && api_vamp)
         search_push(); /* ... and Search q2ui's own over Q2LIB/1's search (page_search.c) */
     else if (r->letter == 'c' && api_vamp)
@@ -151,7 +161,7 @@ static void h_list(struct home_st *s) {
 static void *h_open(void *arg) {
     (void)arg;
     struct home_st *s = calloc(1, sizeof *s);
-    s->state = state_now(), s->seen = now_seq(), s->t = ui_time(), s->full = full_now();
+    s->state = state_now(), s->t = ui_time(), s->full = full_now();
     h_order(s);
     h_list(s);
     home = s;
@@ -166,7 +176,7 @@ static void h_event(void *st, const input_t *e) {
         if (s->state == 3)
             guest_np_push();
         else if (s->state)
-            ui_push(&page_now, 0);
+            now_push();
         return;
     }
     list_event(s->list, e);
@@ -177,13 +187,11 @@ static void h_step(void *st) {
     s->t = ui_time();
     list_step(s->list);
     if (spring_step(&s->push, dt, 0.5f, 0.75f)) ui_mark(rect_of(PANE, 0)), ui_again();
-    if (now_seq() != s->seen) {
-        s->seen = now_seq();
-        if (state_now() != s->state) {
-            /* the row the selection was on keeps it when the Playing row comes or goes */
-            s->state = state_now();
-            h_reorder(s);
-        }
+    if (state_now() != s->state) {
+        /* what plays changed, or Radio's receiver came, went or paused: the row the selection was on keeps it when the
+         * Playing row comes or goes */
+        s->state = state_now();
+        h_reorder(s);
     }
     if (full_now() != s->full) { /* demo's setting changed (q2ui's Display page, or demo's) */
         s->full = !s->full;
@@ -192,6 +200,19 @@ static void h_step(void *st) {
     }
     now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(rect_of(PANE, 0));
+    if (!s->full && (radio_owner() != 0) != pane_radio) { /* Radio's pane came (sliding in over the cover) or went */
+        pane_radio = !pane_radio;
+        radio_pane_enter(pane_radio ? 1 : -1);
+        ui_mark(rect_of(PANE, 0));
+    }
+    int moving = !s->full && pane_radio ? radio_pane_moving() : 0;
+    if (moving == 2) /* the way in, every frame */
+        ui_mark(rect_of(PANE, 0)), ui_again();
+    else if (moving) { /* the rings: the pane alone, every RING_FRAME_MS */
+        unsigned ms = (unsigned)(ui_time() / 1000u);
+        if (ms / RING_FRAME_MS != s->ring_frame) s->ring_frame = ms / RING_FRAME_MS, ui_mark(rect_of(PANE, 0));
+        ui_wake_ms(RING_FRAME_MS - ms % RING_FRAME_MS);
+    }
 }
 static void h_draw(void *st, rect_t r) {
     struct home_st *s = st;
@@ -201,6 +222,10 @@ static void h_draw(void *st, rect_t r) {
     if (!s->full && rect_meet(r, pane, &part)) {
         const image_t *cover = now_cover();
         clip_set(part);
+        if (pane_radio) {
+            radio_pane_draw(part, PANE, cover); /* Radio is Now Playing: its pane, edge to edge */
+            return;
+        }
         if (cover) {
             /* the cover fills the pane's height, cut to its width, and moves inside it */
             float zoom = 1.10f, ph = (float)cover->h / zoom, pw = ph * PANE.w / PANE.h;

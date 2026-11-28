@@ -279,7 +279,8 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_gallery.c`, `page_depth.c` | The toolkit's examples (every row kind, a card); the panel's colour depth card | [The toolkit](ui-rewrite.md#the-toolkit), [Gradients](ui-rewrite.md#gradients) |
 | `qr.c`              | A QR code of a text (the hotspot's join code): byte mode, level M, versions 1 to 10        |                                                 |
 | `guest_set.c`       | Guest Play's settings over Q2GUEST/1: the settings page, Let a Guest Connect, a Trusted Guest's page, Hotspot and its code | [Guest Play screens](internals.md#guest-play-screens) |
-| `page_radio.c`      | Radio on VampOS over Q2RADIO/1: the tuner, the stations list, the ZIP entry, loading and error | [oled-design: Radio](oled-design.md#radio) |
+| `page_radio.c`      | Radio on VampOS over Q2RADIO/1: the tuner, the stations list, the ZIP entry, loading and error; Radio as Now Playing (`radio_owner`, `now_push`) | [oled-design: Radio](oled-design.md#radio) |
+| `radio_pane.c`      | Home's art pane while Radio is Now Playing: the badge, its rings, the frequency, its way in | [oled-design: Home's art pane while Radio plays](oled-design.md#homes-art-pane-while-radio-plays) |
 | `page_search.c`     | Search on VampOS over Q2LIB/1's `search`: songs, artists and albums under the strip's query, the tabs, No Matches | [ipod: Search](ipod.md#search) |
 | `page_coverflow.c`  | Cover Flow on VampOS: today's shelf renderer ported, the follow easing, Centre opening an album; its textures from `art.c`, made from Q2LIB/1's `art` into the shared cache | [ui-rewrite: Cover Flow plan](ui-rewrite.md#cover-flow-plan) |
 | `page_about.c`      | Now Playing More's About on VampOS: today's OLED info grid (header, quality line, cells) from Q2LIB/1's `song ID` and `about ID` | [oled-design: Track details](oled-design.md#track-details) |
