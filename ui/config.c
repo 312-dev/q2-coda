@@ -31,13 +31,27 @@ static int song_artist_setting, song_length_setting;
 int config_song_artist(void) { return song_artist_setting; }
 int config_song_length(void) { return song_length_setting; }
 
-/* [section] key=value's number; def when the file, the section or the key is not there */
+/* The file's text as last read (CONFIG_MAX at most), and whether it was there */
+#define CONFIG_MAX 65536 /* room for the file; a longer one is read to here */
+static char text[CONFIG_MAX + 1];
+static int text_there;
+/* [section] key=value's number; def when the file, the section or the key is not there. The file is read again at
+ * each call but while a frame is drawn, when its text as last read is used: a page's draw reads no file (config.ini is
+ * on the flash, mounted sync), and a draw shows the settings as the frame's step saw them. */
 int config_int(const char *section, const char *key, int def) {
-    FILE *f = fopen(config_file, "r");
+    if (!ui_painting) {
+        FILE *f = fopen(config_file, "r");
+        size_t n = f ? fread(text, 1, CONFIG_MAX, f) : 0;
+        text[n] = 0, text_there = f != 0;
+        if (f) fclose(f);
+    }
     char line[256];
     int in = 0, v = def;
     size_t k = strlen(key);
-    while (f && fgets(line, sizeof line, f)) {
+    for (const char *at = text; text_there && *at;) {
+        size_t len = strcspn(at, "\n");
+        snprintf(line, sizeof line, "%.*s", (int)(len < sizeof line - 1 ? len : sizeof line - 1), at);
+        at += len + (at[len] == '\n');
         char *s = line + strspn(line, " \t");
         if (*s == '[') {
             char *end = strchr(s, ']');
@@ -47,7 +61,6 @@ int config_int(const char *section, const char *key, int def) {
             if (eq) v = atoi(eq + 1);
         }
     }
-    if (f) fclose(f);
     return v;
 }
 

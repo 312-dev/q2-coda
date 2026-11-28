@@ -19,7 +19,7 @@ $(OUT)/q2ui: $(OBJ)
 
 # the toolkit's own checks (test_engine.c): everything but main.c, with stdarg for its printer
 $(OUT)/q2ui-test: $(filter-out $(OUT)/main.o,$(OBJ)) $(OUT)/test_engine.o
-	$(CC) -o $@ $^ -Wl,--gc-sections $(LIBS)
+	$(CC) -o $@ $^ -Wl,--gc-sections $(LIBS) -ldl
 
 $(OUT)/%.o: %.c q2ui.h px.h bluenoise.inc cells.h ../patch/tokens.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@

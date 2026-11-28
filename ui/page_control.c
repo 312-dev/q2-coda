@@ -193,7 +193,21 @@ static int level(struct cc_st *s, int i) {
     return s->want[i] >= 0 ? s->want[i] : told;
 }
 
+/* Every glyph the sheet may draw loaded now, in both halves, so no draw reads a file (icon() loads a glyph once, at
+ * its first use) */
+static void glyphs_warm(void) {
+    static const char *const more[] = { "usb", "chev", "back", "forward", "pause", "play", "wifi_slash", "wifi_x",
+                                        "wifi_0", "wifi_1", "wifi_2", "wifi_3", "wifi_4" };
+    char name[24];
+    for (int light = 0; light < 2; ++light) {
+        for (int i = 0; i < STOPS; ++i)
+            if (stops[i].glyph) snprintf(name, sizeof name, "cc_%s%s.", stops[i].glyph, light ? "_l" : ""), icon(name);
+        for (unsigned i = 0; i < sizeof more / sizeof *more; ++i)
+            snprintf(name, sizeof name, "cc_%s%s.", more[i], light ? "_l" : ""), icon(name);
+    }
+}
 static void *cc_open(void *arg) {
+    glyphs_warm();
     (void)arg;
     struct cc_st *s = calloc(1, sizeof *s);
     for (int i = 0; i < STOPS; ++i) s->want[i] = -1;
