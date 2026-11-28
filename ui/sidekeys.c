@@ -14,9 +14,10 @@
  *    no click.
  *  - Dark (ui_dark), docs/internals.md#wake: under Wake: Any Button ([Q2POD] WAKEDOUBLE 0, the default) the press
  *    lights the screen and acts, so a hold from dark scans lit; under Double Press (WAKEDOUBLE not 0) it acts and
- *    leaves the screen dark. Buttons Lock ([SYSSET] LOCKFLAG not 0, LOCKMODE not 1: patch/keylock.c locked) drops a
- *    dark press whole, its hold and release with it, and wakes nothing. ui.c's loop asks side_wakes whether a dark
- *    press lights the screen and keeps these keys through the quiet after a wake (side_dark_keep).
+ *    leaves the screen dark. Buttons Lock ([SYSSET] LOCKFLAG not 0, LOCKMODE not 1: patch/keylock.c locked) takes a
+ *    dark press before any of this, its hold and release with it, and shows its card (ui/lockcard.c). ui.c's loop
+ *    asks wake_any whether a dark press lights the screen and keeps these keys through the quiet after a wake
+ *    (side_dark_keep).
  *
  * The pages that keep them: the letter strip (ui/strip.c: Previous and Next move its cursor, Play/Pause submits),
  * the guest's Now Playing (ui/guest.c: the three go to the guest's phone), a list's editor (ui/page_edit.c:
@@ -36,9 +37,8 @@
  * Play/Pause held SIDE_MENU_MS on a song's row (a list's selection with a song and a hold) opens that row's hold menu,
  * as the payload's does (docs/internals.md#queue-menu, patch/nav/hold_menu.c ringnav_keylong), and its release plays
  * nothing; elsewhere it toggles at the release. ponytail: the payload's Play/Pause hold also takes other rows (a saved
- * network's Forget card, a Bluetooth device's, Internet Radio's favourite); here those are Centre held alone. The payload's Buttons Lock
- * lights the screen with its Hold card for a dark press it drops (patch/keylock.c card_on); here it stays dark. A
- * stream or a source holding the player, where the payload's hold skips, sends the scan, which Q2PLAY/1 refuses. */
+ * network's Forget card, a Bluetooth device's, Internet Radio's favourite); here those are Centre held alone. On
+ * a stream or the tuner (now's source= not empty) a hold is no scan and the release skips, as the payload's hold does. */
 #include <stdio.h>
 #include <string.h>
 
@@ -62,18 +62,16 @@ static int side_key(int key) { return key == KEY_UI_PLAY || key == KEY_UI_NEXT |
 /* the page on top keeps key for itself */
 static int keeps(int key) {
     const char *top = ui_top_name();
+    /* Search keeps Previous and Next (its cursor, its results' and tabs'), and Play/Pause while the strip shows */
+    if (!strcmp(top, "search")) return key != KEY_UI_PLAY || strip_typing();
     return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
            (key == KEY_UI_PLAY && !strcmp(top, "edit"));
 }
 
 int side_takes(int key) { return api_vamp && side_key(key) && !keeps(key); }
 
-/* Buttons Lock holds the side buttons dark: patch/keylock.c locked, for a mode keylock_boot has not made 2 yet */
-static int locked(void) { return config_int("SYSSET", "LOCKFLAG", 0) != 0 && config_int("SYSSET", "LOCKMODE", 3) != 1; }
-
 /* Under Double Press the payload's wake_gate (patch/nav/input.c) drops a dark Return whole: it neither wakes nor acts */
 int wake_any(void) { return !config_int("Q2POD", "WAKEDOUBLE", 0); }
-int side_wakes(void) { return wake_any() && !locked(); }
 
 int side_dark_keep(input_t *in, int n) {
     int kept = 0;
@@ -108,14 +106,14 @@ int side_event(const input_t *e) {
     }
     if (e->type != IN_KEY_DOWN || !side_takes(e->value)) return 0;
     int dark = ui_dark() == 1;
-    if (sk.key || (dark && locked())) { /* the other button while one is down, or a press the lock holds */
+    if (sk.key) { /* the other button while one is down */
         sk.eat = e->value;
         return 1;
     }
     if (!dark) ui_click(1);
     said("down", e->value == KEY_UI_PLAY ? "play" : e->value == KEY_UI_NEXT ? "next" : "prev");
     sk.key = e->value, sk.at = ui_time(), sk.scanning = 0;
-    sk.can = now_get()->playing || now_get()->paused;
+    sk.can = (now_get()->playing || now_get()->paused) && !now_get()->stream; /* a stream is not scanned */
     sk.menu = sk.key == KEY_UI_PLAY && !dark && list_song_hold(0);
     if (sk.key != KEY_UI_PLAY && sk.can) ui_wake_ms(SIDE_HOLD_MS);
     if (sk.menu) ui_wake_ms(SIDE_MENU_MS);

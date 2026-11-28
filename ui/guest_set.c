@@ -71,12 +71,12 @@ const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "tru
 
 /* A byte the shell and dbus-send would take as other than itself (patch/bt_name.c bt_name_valid's) */
 static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' || c == '\\' || c == '`'; }
-/* Whether s can be a name: 1 to NAME_CHARS printable ASCII characters, none unsafe, not starting or
- * ending in a space (patch/bt_name.c bt_name_valid, which the payload's Guest Play names are held to) */
-#define NAME_CHARS 30
-static int name_ok(const char *s) {
+/* Whether s can be a name: 1 to BT_NAME_CHARS printable ASCII characters, none unsafe, not starting or
+ * ending in a space (patch/bt_name.c bt_name_valid, which the payload's Guest Play names and its Bluetooth names are
+ * held to; ui/page_bluetooth.c's Name and Rename too) */
+int bt_name_valid(const char *s) {
     size_t n = strlen(s);
-    if (!n || n > NAME_CHARS || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    if (!n || n > BT_NAME_CHARS || s[0] == ' ' || s[n - 1] == ' ') return 0;
     for (size_t i = 0; i < n; ++i)
         if (unsafe(s[i])) return 0;
     return 1;
@@ -88,7 +88,7 @@ static const char *name_done(const char *text) {
     while (text[a] == ' ') ++a;
     while (b > a && text[b - 1] == ' ') --b;
     snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
-    if (*name && !name_ok(name)) return "Can't use that name";
+    if (*name && !bt_name_valid(name)) return "Can't use that name";
     api_pct(name, enc, sizeof enc);
     snprintf(verb, sizeof verb, "name %s", enc);
     api_guest_send(verb);
@@ -115,7 +115,7 @@ static const char *pass_done(const char *text) {
 /* The Trusted Guest whose page is open renamed (patch/guest_ui.c trust_renamed) */
 static const char *renamed(const char *text) {
     char enc[3 * NAME_MAX], verb[3 * NAME_MAX + 64];
-    if (!name_ok(text)) return "Can't use that name";
+    if (!bt_name_valid(text)) return "Can't use that name";
     api_pct(text, enc, sizeof enc);
     snprintf(verb, sizeof verb, "rename %s %s", picked, enc);
     api_guest_send(verb);
@@ -130,11 +130,11 @@ static const guest_trust_t *picked_guest(void);
 static void edit_text(int what) {
     static char text[NAME_MAX];
     const guest_trust_t *g = picked_guest();
-    strip_opts o = { .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
+    strip_opts o = { .ret = STRIP_SAVE, .max = BT_NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
     if (what == EDIT_PASS)
         o = (strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = "Guests type it to join the Q2's Wi-Fi", .done = pass_done };
     else if (what == EDIT_RENAME)
-        o = (strip_opts){ .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Rename", .done = renamed };
+        o = (strip_opts){ .ret = STRIP_SAVE, .max = BT_NAME_CHARS, .label = "Rename", .done = renamed };
     if (what == EDIT_RENAME && !g) return;
     o.text = what == EDIT_RENAME ? g->name : what == EDIT_PASS ? field("hotspot_pass", text, sizeof text) : play_name(text, sizeof text);
     if (what != EDIT_PASS) o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);

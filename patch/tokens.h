@@ -39,3 +39,4 @@ enum { TOK_CANVAS, TOK_PRIMARY, TOK_SECONDARY, TOK_TERTIARY, TOK_CHEVRON, TOK_TR
 #define UI_ACCENT_N 12
 #define UI_ACCENT_DEFAULT 11
 #define UI_ACCENTS {{0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0x2160d8, 0x3c74dc, 0x3870dc, 0x2060d8, 0xdce8f8}, {0xb8141c, 0xc03038, 0xc84c50, 0xb8141c, 0xf4d4d8}}
+#define UI_SHELF {.top = 13, .x1 = 128, .xs = 35, .z1 = 77, .zs = 0, .eye = 256, .bright1 = 192, .bright2 = 128, .reflect = 46, .reflect_top = 0, .radius = 12, .tilt = 90, .horizon = 64, .third = 1, .swing = 2, .lift = 0, .view_h = 220, .eye_turn = 0, .art_persp = 100, .thumb = 1}

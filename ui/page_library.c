@@ -44,7 +44,7 @@ static void s_chosen(void *ctx, int i) {
 }
 static void s_held(void *ctx, int i) { song_menu(((struct songs_st *)ctx)->songs[i]); }
 static int s_song(void *ctx, int i) { return ((struct songs_st *)ctx)->ids[i]; }
-static void group_songs_push(int kind, int group) {
+void group_songs_push(int kind, int group) {
     /* the page keeps its source's context for as long as the program runs: a list is opened a
      * few times a session and each is a few words and its ids */
     struct songs_st *s = calloc(1, sizeof *s);

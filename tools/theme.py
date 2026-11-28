@@ -514,7 +514,7 @@ def token_header():
                       *(f'#define RGB_{n} {token(k):#08x}' for n, k in zip(names, TOKENS)),
                       *(f'#define RGB_{n}_L {token(k, True):#08x}' for n, k in zip(names, TOKENS)),
                       '#define UI_TOKENS {' + ', '.join(f'{{RGB_{n}, RGB_{n}_L}}' for n in names) + '}',
-                      *ui_accents(), ''])
+                      *ui_accents(), ui_shelf(), ''])
 
 
 def ui_accents():
@@ -531,6 +531,18 @@ def ui_accents():
         rows.append('{' + ', '.join(f'{c:#08x}' for c in (top, *accent_set(top))) + '}')
     return [f'#define UI_ACCENT_KEY {json.dumps(t["accent_key"])}', f'#define UI_ACCENT_N {len(rows)}',
             f'#define UI_ACCENT_DEFAULT {accent_default(t)}', '#define UI_ACCENTS {' + ', '.join(rows) + '}']
+
+
+# The shelf's numbers q2ui's Cover Flow (ui/page_coverflow.c) draws with: the built-in theme's coverflow.shelf as
+# patch/coverflow.c reads them (theme.h cf_style_t), the defaults and offsets.inc's CF_* filled in
+UI_SHELF = ('top', 'x1', 'xs', 'z1', 'zs', 'eye', 'bright1', 'bright2', 'reflect', 'reflect_top', 'radius', 'tilt', 'horizon',
+            'third', 'swing', 'lift', 'view_h', 'eye_turn', 'art_persp', 'thumb')
+
+
+def ui_shelf():
+    """tokens.h's UI_SHELF for q2ui: the one built-in theme's values of the fields UI_SHELF names, as a designated initialiser."""
+    t = builtins()[0]
+    return '#define UI_SHELF {' + ', '.join(f'.{a} = {t["cf." + a]}' for a in UI_SHELF) + '}'
 
 
 def write_tokens(path=ROOT/'patch/tokens.h'):

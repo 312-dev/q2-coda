@@ -1,7 +1,14 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Cover Flow on Home is the new UI's own: turn the wheel to glide through your albums and press Center to open one. Covers it has to make are saved where today's Vamp keeps them, so both share them.
+  - New UI (preview): on VampOS, Search on Home is the new UI's own: type on the letter strip and the songs, artists and albums that match show as you go.
+  - New UI (preview): on VampOS, Settings > Bluetooth's Name and a device's Rename open the letter strip and rename the Q2 or the device, as on today's Vamp; a name it can't take says why.
+  - New UI (preview): on VampOS, Relay to Computer switches, and its caption again says a headset you pair while it is on won't reconnect at startup until you turn it off.
+  - New UI (preview): on VampOS, a connected device's page shows the sample rate after the codec, and the bit rate where it is known ("aptX HD · 48 kHz · 576 kbps").
   - New UI (preview): on VampOS, a row whose page isn't in the new UI yet (Battery, Games and others) says "Not on VampOS yet" instead of flashing the screen back.
+  - New UI (preview): on VampOS, holding Next or Previous on a stream or the radio skips, as on today's Vamp, rather than trying to fast-forward.
+  - New UI (preview): on VampOS with Buttons Lock on, a locked button pressed with the screen off shows the Buttons Locked card for a moment, as on today's Vamp; press Center while it shows to unlock (holding Center there doesn't turn the Q2 off).
   - New UI (preview): on VampOS, holding Play/Pause on a song opens its menu, as on today's Vamp.
   - New UI (preview): the Library has Podcasts and Audiobooks while the card has those folders, each opening its folder, as the old menus do.
   - New UI (preview): on VampOS under Wake: Double Press, Return pressed with the screen off no longer lights it, as on today's Vamp.

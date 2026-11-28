@@ -14,8 +14,8 @@
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
  * Q2's own Bluetooth name (alias=, api_bt_alias), the name Guest Play's pages show when Guest Play has none. Q2BT/1's lines are
  * also Settings > Bluetooth's (ui/page_bluetooth.c bt_api_line): every status line, `devices`' device lines and their
- * closing ok (asked by the page at each change of the status line), a scan's `found` lines, and each other answer with the verb it
- * answers. Q2SYS/1's `screen` and its
+ * closing ok (asked by the page at each change of the status line), a watch's device line for a device that changed, a
+ * scan's `found` lines, and each other answer with the verb it answers. Q2SYS/1's `screen` and its
  * `screen on`/`screen off` events say whether the screen is dark (api_screen_dark, for ui/ui.c ui_dark): the Q2 has
  * no backlight device to read, q2sysd lights it through stock's PWM. Centre is the power key (116 on md-gpio-keys):
  * q2sysd lights a dark screen at its release and powers off at a 3 s hold, and leaves a lit press to q2ui; any other
@@ -128,12 +128,14 @@ static char bt_paid(void) {
     return head;
 }
 /* a Q2BT/1 command's kind by its first word: 's' status, 'd' devices, 'p' pair, 'c' connect, 'x' disconnect, 'g' forget,
- * 'w' power, 'n' scan, 'o' any other */
+ * 'w' power, 'n' scan, 'a' alias, 'r' rename, 'y' relay, 'l' limit, 'v' curve, 'o' any other */
 static char bt_kind(const char *cmd) {
-    static const char *const words[] = { "status", "devices", "pair", "connect", "disconnect", "forget", "power", "scan" };
+    static const char *const words[] = { "status", "devices", "pair",   "connect", "disconnect", "forget", "power",
+                                         "scan",   "alias",   "rename", "relay",   "limit",      "curve" };
+    static const char kinds[] = "sdpcxgwnarylv";
     size_t n = strcspn(cmd, " ");
-    for (int i = 0; i < 8; ++i)
-        if (strlen(words[i]) == n && !strncmp(cmd, words[i], n)) return "sdpcxgwn"[i];
+    for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
+        if (strlen(words[i]) == n && !strncmp(cmd, words[i], n)) return kinds[i];
     return 'o';
 }
 /* whether a Q2BT/1 line answers a command (and so counts for api_wait): not a device line of `devices` (its ok does),
@@ -168,7 +170,7 @@ static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sys
 static struct {
     int live, rated;
     char title[256], artist[256], album[256];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream;
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
@@ -335,6 +337,8 @@ static void play_line(char *line) {
         pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
         pl.wait = num(line, "wait", 0), pl.down = num(line, "down", 0);
+        char src[8];
+        pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
@@ -367,7 +371,8 @@ static void sys_line(char *line) {
     status_told_changed();
 }
 /* Q2BT/1 (docs/platform/bt.md): its status line kept (an answer or a watch's alike) and handed on with `devices`'
- * lines and a scan's `found` ones; each answer to the page with the verb it answers ('e' for the end of `devices`) */
+ * lines, a watch's `device` line for a paired device that changed ('u') and a scan's `found` ones; each answer to the
+ * page with the verb it answers ('e' for the end of `devices`) */
 static void bt_line(char *line) {
     char owed = bt_owing ? bt_owed[0] : 0;
     if (!strncmp(line, "status ", 7)) {
@@ -375,8 +380,8 @@ static void bt_line(char *line) {
         snprintf(bt_status, sizeof bt_status, "%s", line);
         status_told_changed();
         bt_api_line('s', line);
-    } else if (!strncmp(line, "device ", 7) && owed == 'd')
-        bt_api_line('d', line);
+    } else if (!strncmp(line, "device ", 7))
+        bt_api_line(owed == 'd' ? 'd' : 'u', line); /* outside a `devices` answer, a watch's: that device's line changed */
     else if (!strncmp(line, "found ", 6))
         bt_api_line('f', line);
     else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2BT/1 ", 7)) {
@@ -517,6 +522,14 @@ int api_bt_send(const char *verb) {
     if (!api_vamp || (bt.fd < 0 && connect_to(&bt))) return -1;
     return command(&bt, verb);
 }
+/* the word w among Q2BT/1's caps: a verb it serves (`alias`, `rename`, `relay`, `limit` and `curve` came after the
+ * first words). Read from the caps held, none while not connected, so a page's draw may ask */
+int api_bt_has(const char *w) {
+    char word[40];
+    if (!api_vamp) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(bt.caps, word) != 0;
+}
 const char *api_guest_status(void) {
     if (api_vamp && guest.fd < 0) connect_to(&guest);
     return guest_status;
@@ -532,6 +545,13 @@ const char *api_net_status(void) { return net_status; } /* read from the line he
 int api_net_send(const char *verb) {
     if (!api_vamp || (net.fd < 0 && connect_to(&net))) return -1;
     return command(&net, verb);
+}
+/* the word w among Q2SYS/1's caps: a verb it serves */
+int api_sys_has(const char *w) {
+    char word[40];
+    if (!api_vamp || (sys.fd < 0 && connect_to(&sys))) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(sys.caps, word) != 0;
 }
 /* the word w among Q2NET/1's caps: a verb it serves */
 int api_net_has(const char *w) {
@@ -637,7 +657,7 @@ int api_now_overlay(ui_now *n) {
     if (pl.shuffle != -2) n->shuffle = pl.shuffle;
     if (pl.repeat != -2) n->repeat = pl.repeat;
     n->hearts = pl.rated ? pl.stars : 0, n->liked = pl.rated ? pl.liked : -1;
-    n->wait = pl.wait, n->down = pl.down;
+    n->wait = pl.wait, n->down = pl.down, n->stream = pl.stream;
     n->read_us = pl.at_us;
     return 1;
 }
