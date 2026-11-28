@@ -1,6 +1,6 @@
 # Library 1: the media library
 
-`q2libd`'s two databases ([q2libd](../libd.md)), read-only to everyone else: open them with SQLite's read-only flag, and read again when they change (each is written whole beside itself and renamed over it, so a reader never sees half a scan; a reader holding the old file open keeps reading the old one). One change is made in place: `servermeta`'s `local`, in one transaction, as an app's Stream Cache gains or loses a copy. The same library is asked over a socket too, [Q2LIB/1](#q2lib1-the-library-socket), for a program that would rather not read SQLite: songs, albums, artists, genres and playlists, search, a song's cover, and a word when the library changes.
+`q2libd`'s two databases ([q2libd](../libd.md)), read-only to everyone else: open them with SQLite's read-only flag, and read again when they change (each is written whole beside itself and renamed over it, so a reader never sees half a scan; a reader holding the old file open keeps reading the old one). Two changes are made in place, each in one transaction: `servermeta`'s `local`, as an app's Stream Cache gains or loses a copy, and a song's rows taken out of `library.db` by Q2LIB/1's `delete`. The same library is asked over a socket too, [Q2LIB/1](#q2lib1-the-library-socket), for a program that would rather not read SQLite: songs, albums, artists, genres and playlists, search, a song's cover, and a word when the library changes.
 
 | File | Tables |
 | --- | --- |
@@ -38,7 +38,7 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Two commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card, and `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Three commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too).
 
 **A song** is one line, the same for a card song and a server song:
 
@@ -67,6 +67,7 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics, a server song or an unknown id |
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
 | `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
+| `delete ID [file]` | `ok`: Now Playing More's Delete Song, as today's ([q2libd: Delete Song](../libd.md#delete-song)): card song ID out of the library, and with `file` (the confirm's "Also delete source file") its file off the card first. `err none` for no such card song (a server song too), `err cue` for `file` on a CUE track (its file holds the other tracks), `err permission` without `library-write`, or without `music-files` for `file`, `err unwritable` when the file or `library.db` cannot be changed. The queue's side is [Q2PLAY/1](playback.md)'s `queue drop ID` |
 | `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
@@ -103,7 +104,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -194,6 +195,28 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < err none
 > watch
 < ok
+```
+
+Delete Song, from the library alone, and with its file:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> delete 3
+< ok
+> song 3
+< err none
+> delete 2 file
+< ok
+> songs source=card
+< song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
+< ok
+> delete 99
+< err none
+> delete 1073741824
+< err none
+> delete 1 files
+< err argument
 ```
 
 Add to Playlist, to today's Gym and to a New Playlist:

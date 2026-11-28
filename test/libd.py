@@ -492,6 +492,53 @@ def test_q2lib_playlist_add_needs_the_library_write_permission(binary, card):
         s.stop()
 
 
+def test_q2lib_delete_takes_a_song_out_of_the_library_and_with_file_off_the_card(binary, card):
+    """Delete Song (stock's playermore_delete_song): the song's rows out of library.db in place; with "Also delete
+    source file" its file off the card too; a CUE track's file is its other tracks', so only its row goes"""
+    m = card/'mnt/mmc/Music/Live'
+    song(m/'live.flac', seconds=10)
+    (m/'live.cue').write_bytes(CUE.encode())
+    s = Served(binary, card)
+    try:
+        lib = card/'mnt/data/vamp/library.db'
+        ids = dict(sqlite3.connect(lib).execute('select name, id from songtable'))
+        two, loose, beta = ids['Two'], ids['loose'], ids['Beta']
+        got = lines(s.sock, 'Q2LIB/1', f'delete {loose}', f'song {loose}', f'delete {beta} file', f'song {beta}', 'delete 99',
+                    'delete 1073741824', 'delete 1 files', 'delete x', f'delete {two} file', f'delete {two}', want=11)
+        assert got[1:] == ['ok', 'err none', 'ok', 'err none', 'err none', 'err none', 'err argument', 'err argument',
+                           'err cue', 'ok'], got
+        assert (card/'mnt/mmc/loose.wav').exists(), 'the library alone: the file stays'
+        assert not (card/'mnt/mmc/Music/Bob/b.mp3').exists(), 'with file: off the card'
+        assert (m/'live.flac').exists(), "a CUE track's file stays"
+        db = sqlite3.connect(lib)
+        for table in ('songtable', 'vamp_files', 'vamp_cover'):
+            assert db.execute(f'select count(*) from {table} where id in (?, ?, ?)', (beta, loose, two)).fetchone() == (0,), table
+        assert db.execute("select count(*) from songtable where fileurl = '/mnt/mmc/Music/Live/live.flac'").fetchone() == (2,)
+    finally:
+        s.stop()
+
+
+def test_q2lib_delete_s_file_needs_music_files(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'music-files'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 2 file', 'delete 3', want=3)[1:] == ['err permission', 'ok']
+        assert (card/'mnt/mmc/Music/Bob/b.mp3').exists()
+    finally:
+        s.stop()
+
+
+def test_q2lib_delete_needs_library_write(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1', want=2)[1:] == ['err permission']
+    finally:
+        s.stop()
+
+
 def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):
     s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library'])
     try:

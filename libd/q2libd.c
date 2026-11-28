@@ -2056,17 +2056,71 @@ out:
     lsay(c, "%s", said);
 }
 
+/* delete ID [file]: Now Playing More's Delete Song (stock's playermore_delete_song, delete_playqueue_file): card song ID
+ * out of library.db, in place in one transaction (songtable, vamp_files, vamp_cover), and with file ("Also delete source
+ * file") its file removed from the card first, nothing changed when that fails. A CUE track's file is its file's other
+ * tracks' too, so only its row goes. A song left on the card comes back, under a new id, at the next scan, as stock's
+ * comes back at its next. */
+static void song_delete(struct lclient *c, char *rest, int file) {
+    char *end, url[1100] = "", full[1700];
+    long long id = strtoll(rest, &end, 10);
+    if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
+    sqlite3 *d = 0;
+    sqlite3_stmt *st = 0;
+    const char *said = "err none";
+    int cue = 0;
+    if (sqlite3_open_v2(lib_db, &d, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) return sqlite3_close(d), lsay(c, "err unwritable");
+    sqlite3_busy_timeout(d, 2000);
+    if (exec_sql(d, "begin immediate")) {
+        said = "err unwritable";
+        goto out;
+    }
+    if (sqlite3_prepare_v2(d, "select t.fileurl, exists (select 1 from vamp_files f where f.id = t.id and f.fileurl != t.fileurl)"
+                              " from songtable t where t.id = ?1", -1, &st, 0) != SQLITE_OK)
+        goto back;
+    sqlite3_bind_int64(st, 1, id);
+    if (sqlite3_step(st) != SQLITE_ROW) goto back;
+    snprintf(url, sizeof url, "%s", col(st, 0)), cue = sqlite3_column_int(st, 1);
+    sqlite3_finalize(st), st = 0;
+    if (file && cue) {
+        said = "err cue";
+        goto back;
+    }
+    snprintf(full, sizeof full, "%s%s", root, url);
+    if (file && (strncmp(url, "/mnt/mmc/", 9) || strstr(url, "/../") || remove(full))) {
+        say("delete %lld: %s not removed: %s", id, url, strerror(errno));
+        said = "err unwritable";
+        goto back;
+    }
+    char q[200];
+    snprintf(q, sizeof q, "delete from songtable where id = %lld; delete from vamp_files where id = %lld;"
+                          " delete from vamp_cover where id = %lld; commit", id, id, id);
+    if (exec_sql(d, q)) {
+        said = "err unwritable";
+        goto back;
+    }
+    say("deleted song %lld (%s)%s", id, url, file ? " and its file" : "");
+    sqlite3_close(d);
+    return lsay(c, "ok");
+back:
+    sqlite3_finalize(st), st = 0;
+    exec_sql(d, "rollback");
+out:
+    sqlite3_close(d);
+    lsay(c, "%s", said);
+}
+
 static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
                              *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
-                !strcmp(line, "art") || !strcmp(line, "lyrics");
+                !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -2082,6 +2136,16 @@ static void lib_command(struct lclient *c, char *line) {
         if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who))
             return say("refused %s playlist add: no library-write permission", who), lsay(c, "err permission");
         return playlist_add(c, rest + 3 + (rest[3] == ' '));
+    }
+    if (!strcmp(line, "delete")) { /* library.db, and with file the card's music: library-write, and music-files too */
+        char who[100], *sp = strchr(rest, ' ');
+        int file = sp && !strcmp(sp + 1, "file");
+        if (sp && !file) return lsay(c, "err argument");
+        if (sp) *sp = 0;
+        if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who) ||
+            (file && !q2perm_allowed(c->fd, lib_passwd, lib_group, "music-files", who, sizeof who)))
+            return say("refused %s delete: no %s permission", who, file ? "library-write or music-files" : "library-write"), lsay(c, "err permission");
+        return song_delete(c, rest, file);
     }
     struct largs a;
     char q[1500], *end;
