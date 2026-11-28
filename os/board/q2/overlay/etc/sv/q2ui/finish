@@ -1,11 +1,32 @@
 #!/bin/sh
-# runsv's word on how q2ui ended ($1 its status, -1 for a signal). Every end is started again in place, never left
-# dark (the owner's hot reload, ui-rewrite.md): 0 (Return on the first page: demo's on today's Vamp, here nothing's),
-# 3 (a page of demo's asked for, which VampOS has not) and 4 (kill -HUP's restart, when q2ui could not exec itself)
-# at once; anything else, a crash, after 2 s, so a q2ui that cannot start does not spin.
+# runsv's word on how q2ui ended ($1 its status, -1 for a signal, $2 the signal). Every end is started again in place,
+# never left dark (the owner's hot reload, ui-rewrite.md): 0 (Return on the first page: demo's on today's Vamp, here
+# nothing's), 3 (a page of demo's asked for, which VampOS has not) and 4 (kill -HUP's restart, when q2ui could not exec
+# itself) at once, and so is a TERM from outside (sv restart, a kill); anything else, a crash, after a wait that
+# doubles with each crash that comes within 30 s of the last start (2, 4, 8, at most 16 s), so a q2ui that cannot
+# start does not spin. Until the new one draws, the screen
+# keeps the last frame q2ui drew (the framebuffer is not cleared). The end goes to boot.log and to services.log, where
+# its stderr is.
 . /usr/libexec/vamp/log
-step "q2ui: ended, status $1, signal ${2:-0}"
-case "$1" in
-0 | 3 | 4) ;;
-*) sleep 2 ;;
+C=/run/vamp/q2ui.crashes # "COUNT UPTIME": the crashes in a row, and when this one came
+read -r now rest < /proc/uptime
+now=${now%.*}
+case "$1 ${2:-0}" in
+"0 "* | "3 "* | "4 "* | "-1 15")
+    wait=0
+    rm -f $C
+    ;;
+*)
+    n=0 at=0
+    [ -f $C ] && read -r n at < $C
+    # q2ui's run started it about the last wait after the last crash; a crash 30 s after that starts the count again
+    [ $((now - at)) -gt $((30 + (1 << n))) ] && n=0
+    [ $n -lt 4 ] && n=$((n + 1))
+    wait=$((1 << n))
+    echo "$n $now" > $C
+    ;;
 esac
+step "q2ui: ended, status $1, signal ${2:-0}, again in $wait s"
+echo "q2ui: ended, status $1, signal ${2:-0}, again in $wait s" >> /run/vamp/services.log
+[ $wait -gt 0 ] && sleep $wait
+exit 0

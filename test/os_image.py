@@ -338,6 +338,9 @@ def q2play(fs, *lines):
     return out
 
 
+UI_BACK_S = 12  # the longest a crashed q2ui may leave the screen before drawing again: the third crash's 8 s, and its start
+
+
 def hot_reload_check(fs, log):
     """q2ui ended from outside (SIGTERM to its process) while a song is paused: runsv starts it again within 5 s, and
     q2playd keeps the song and q2player through it (still paused, the player still connected: no "went away"); then
@@ -359,6 +362,36 @@ def hot_reload_check(fs, log):
     after = q2play_now(fs)
     q2play(fs, 'resume')
     return before, after, bool(pids) and restarted
+
+def ui_pids():
+    return [int(p.name) for p in pathlib.Path('/proc').iterdir() if p.name.isdigit()
+            and (p/'cmdline').exists() and b'/usr/bin/q2ui' in (p/'cmdline').read_bytes()]
+
+
+def crash_check(fs, fb, log):
+    """q2ui crashing (SIGSEGV) three times, each as soon as it has drawn: each end in /run/vamp/services.log with its
+    signal, each restart drawing a frame again (the framebuffer zeroed while q2ui is down) within UI_BACK_S of the
+    end, and the waits growing (2, 4, 8 s: a crash loop backs off). [(signal line seen, drew again, seconds)]"""
+    import signal
+    out = []
+    for _ in range(3):
+        pids = ui_pids()
+        starts = log.read_bytes().count(b'q2ui: start')
+        for pid in pids:
+            os.kill(pid, signal.SIGSEGV)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and ui_pids():
+            time.sleep(0.05)
+        t0 = time.monotonic()
+        fb.write_bytes(bytes(fb.stat().st_size))
+        drew = False
+        while time.monotonic() < t0 + UI_BACK_S and not drew:
+            time.sleep(0.2)
+            drew = log.read_bytes().count(b'q2ui: start') > starts and any(fb.read_bytes())
+        said = (fs/'run/vamp/services.log').read_bytes()
+        out.append((said.count(b'q2ui: ended, status -1, signal 11'), bool(pids) and drew, round(time.monotonic() - t0, 1)))
+    return out
+
 
 def sys_heat(fs, ask='heat'):
     """Q2SYS/1's heat answer (or another command's) from the booted image's q2sysd (docs/sysd.md#heat), or what went wrong"""
@@ -874,6 +907,12 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
         if proc.poll() is None:
             lib_check(fs)
             stats_check(emu/'data' if card else fs/'mnt/data')
+        if not card and proc.poll() is None:
+            crashes = crash_check(fs, fb, emu/'record')
+            check([n for n, _, _ in crashes] == [1, 2, 3] and all(d for _, d, _ in crashes),
+                  f'q2ui crashing: each end in services.log with its signal, and a frame drawn again within {UI_BACK_S} s ({crashes})')
+            gaps = [t for _, _, t in crashes]
+            check(gaps == sorted(gaps) and gaps[-1] - gaps[0] >= 4, f'q2ui crashing again and again: the restarts back off ({gaps} s)')
         if proc.poll() is None:
             netd_check(fs, card)
         if not card and proc.poll() is None:
