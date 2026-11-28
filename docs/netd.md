@@ -49,6 +49,9 @@ Stock's `networktime_adjust_thd` (`0x5054b0`, read from `demo`'s binary): once a
 
 On a card boot no round runs: today's Vamp's own `networktime_adjust_thd` keeps the clock (`time` answers `state=external`).
 
+
+Automatic Time Zone (`[Q2POD] AUTOZONE`, `q2gate`'s `set autozone`) is not looked up here. ponytail: today's `patch/autozone.c` asks `ipinfo.io` and `ipapi.co` for the zone after a join and saves the table's entry that matches; the same lookup in `q2netd` on the image's libcurl, writing `[SYSSET] TIMEZONE` under `config.ini`'s lock, would lift it ([gate](gate.md)).
+
 ## On a card boot
 
 Run from the card by today's Vamp ([card boot](vamp-os-base.md#card-boot)), Wi-Fi is the developer's way to today's adbd outside the chroot, so `q2netd --card-boot` (the run script passes it when rcS has marked the boot) never takes it down: a `wpa_supplicant` already running (today's Vamp's) is left exactly as it is, with nothing started, stopped or restarted beside it and no `ifconfig` (`status state=external`); with none, the radio comes up on the saved networks and stays up. Either way Smart Wi-Fi's idle off does not apply and `off` and `smart on` answer `err card boot`.

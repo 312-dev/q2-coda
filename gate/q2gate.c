@@ -374,6 +374,12 @@ static int set(const char *name, int v) {
      * Time Zone, which a zone picked by hand turns off first, as patch/nav/rows_settings.c autozone_off does */
     if (!strcmp(name, "autotime") && v >= 0 && v <= 1) return ini_set("SYSSET", "AUTOSYNCTIME", v);
     if (!strcmp(name, "clock24") && v >= 0 && v <= 1) return ini_set("SYSSET", "TIME24H", v);
+    /* ponytail: nothing on VampOS reads AUTOZONE, so the switch is saved and honoured by none. Today's patch/autozone.c
+     * looks the zone up after a Wi-Fi join (ipinfo.io/timezone, then ipapi.co/timezone/, plain-text IANA names over
+     * HTTPS with no key, at most once a day, a failure retried at a new link 10 min on) and saves the table's entry
+     * that matches it (its own name, else the one agreeing with its offsets over the next year). A q2netd lookup on
+     * the image's libcurl and /etc/scrobble-ca.pem, writing TIMEZONE under config.ini's lock, would lift it; the
+     * switch is on unless chosen, so it would send every VampOS Q2's public address to those two services. */
     if (!strcmp(name, "autozone") && v >= 0 && v <= 1) return ini_set("Q2POD", "AUTOZONE", v);
     if (!strcmp(name, "timezone") && v >= 0 && v < zones()) return ini_set("Q2POD", "AUTOZONE", 0) | ini_set("SYSSET", "TIMEZONE", v);
     /* General > USB, today's USB picker (patch/usb_ui.c): [Q2POD] USBPICK as usb_remember saves it, 0 Automatic, 1 Charge
