@@ -620,6 +620,15 @@ unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c ta
 /* the cover under the first of keys there (keys[0] names the ask), else the placeholder; one not
  * read yet is asked for, and the screen drawn again when it comes */
 const image_t *art_cover(const unsigned *keys, int n);
+/* Cover Flow's: the same at TEX_SIDE square, fitted whole, of ART_RING kept apart from the rows'; 0 while it is not
+ * read, or there is none (draw the placeholder). song is the album's first song: on Vamp OS a cover the cache has none
+ * of is made from its Q2LIB/1 `art` and written into the cache (-1: none made). */
+#define TEX_SIDE 160
+#define ART_RING 15 /* patch/coverflow.h CF_WIDE: the ring's covers either side of the centre and it */
+const image_t *art_texture(const unsigned *keys, int n, int song);
+const image_t *art_placeholder(void); /* the TEX_SIDE placeholder, the rows' plain card */
+unsigned art_seq(void);               /* moves when a picture came in or one was let go: ask again */
+extern unsigned art_made, art_kept;   /* covers made from Q2LIB/1, and of those the ones written into the cache */
 extern const char *art_dir;
 extern int art_sync; /* read in place, not by the worker: a script's, so its pictures repeat */
 unsigned now_cover_seq(void);
@@ -839,7 +848,10 @@ int strip_typing(void); /* the top page is the strip's (Search's too) and the st
 void search_push(void);
 int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
 void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */
-int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
+int list_selected_y(const ui_list *l, int *h);
+/* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
+extern const ui_page page_coverflow;
+void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */

@@ -19,6 +19,7 @@ it fails with one line naming what is missing, so a run that forgot them cannot 
 prints why it is skipped and passes instead.
 """
 import json
+import math
 import os
 import pathlib
 import re
@@ -6455,6 +6456,188 @@ def search_page(binary, work):
     return good
 
 
+CF_TOP_Y = 71  # the centre cover's top on the screen: the frame under the status row (58) and the shelf's top (13)
+CF_FOLLOW_TAU = 0.081  # docs/internals.md#coverflow-step's follow, seconds
+TO_COVERFLOW = ['api', 'rest', 'tick 4', 'rest', 'key centre', 'api', 'rest']  # Home's fifth row with nothing playing
+
+
+def jpeg_baseline(data):
+    """What today's payload asks of a cache file before stb_image decodes it (patch/coverflow.c fx_fill, art_exists,
+    names_of): its frame header as (width, height, components) when it is a whole baseline JPEG (SOI, an SOF0 of 8-bit
+    samples, no progressive frame, EOI), else None."""
+    if data[:2] != b'\xff\xd8' or data[-2:] != b'\xff\xd9':
+        return None
+    at, frame = 2, None
+    while at + 4 <= len(data) and data[at] == 0xff:
+        kind, size = data[at + 1], struct.unpack('>H', data[at + 2:at + 4])[0]
+        if kind in (0xc2, 0xc1, 0xc3) or kind in range(0xc5, 0xd0) and kind not in (0xc8, 0xcc):
+            return None  # progressive, extended or lossless: not what the cache holds
+        if kind == 0xc0:
+            p, h, w, n = struct.unpack('>BHHB', data[at + 4:at + 10])
+            frame = (w, h, n) if p == 8 else None
+        if kind == 0xda:  # the scan: the header is whole
+            return frame
+        at += 2 + size
+    return None
+
+
+def payload_reads(path):
+    """Whether today's payload takes path as an album's cover: its name an art cache key (names_of's name_hash, 8 hex
+    digits then .jpg), not the empty "no art" marker (build_art), and within stock's decoder's limits (a JPEG to 6 MB,
+    4096 px a side, cf_decode)."""
+    data = path.read_bytes()
+    frame = jpeg_baseline(data)
+    return bool(re.fullmatch('[0-9a-f]{8}\\.jpg', path.name)) and 0 < len(data) <= 6 << 20 and frame is not None and \
+        max(frame[:2]) <= 4096
+
+
+def cover_flow(binary, work):
+    """Cover Flow, q2ui's own (ui/page_coverflow.c, docs/ui-rewrite.md#cover-flow-plan), step 1: on Vamp OS Home's Cover
+    Flow row opening it (off Vamp OS still asking demo for coverflow_page); the shelf, the centre cover its texture
+    pixel for pixel at rest between its neighbours mirrored; a tick moving the covers by the follow (an 81 ms time
+    constant, exactly its curve) and a tick mid-run carrying the speed on; Centre opening the album's songs as the
+    Library's Albums row does, Return going back; covers made on Vamp OS from Q2LIB/1's `art` written into the shared
+    cache as today's payload reads them, never over a file there; and a held spin turning only the shelf's band, with
+    no frame dropped or late by q2ui's own stats. Pictures to $Q2UI_PAGES/coverflow when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+    probe = folder(work, 60)
+    with sqlite3.connect(probe/'library.db') as db:
+        albums = [r[0] for r in db.execute('select distinct album from songtable order by album collate nocase')]
+        first = [db.execute('select songer from songtable where album = ? order by track, name collate nocase, id',
+                            (a,)).fetchone()[0] for a in albums]
+    key = [art_key(first[i], albums[i]) for i in range(len(albums))]
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
+
+    def run(name, lines, art, vamp=True, cover=None, page='home'):
+        held = {}
+
+        def start(d):
+            held['d'] = d
+            if not vamp:
+                return
+            (d/'vamp').mkdir()
+            fixed = {'caps': [LIB_CAPS], 'art': [f'art id=1 file={cover}'] if cover else ['err none']}
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', fixed))
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+        opts = ('--page', page, '--api-dir', '@vamp', '--art', art) if vamp else ('--page', page, '--art', art)
+        trace, pics, stats = script(binary, work, 60, lines, *opts, before=start, code=None)[:3]
+        for k in ('lib', 'play'):
+            if k in held:
+                held[k].close()
+        if keep:
+            (pathlib.Path(keep)/'coverflow').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'coverflow'/f'{name}-{pic}.png')
+        d = held['d']
+        raw = (d/'trace').read_text()
+        frames = [dict((k, float(v)) for k, v in (p.split('=', 1) for p in f.split() if '=' in p))
+                  for f in raw.splitlines() if ' albums=' in f]
+        asked = [g for g in held['lib'].lines[1:] if g.startswith('art ')] if 'lib' in held else []
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        return frames, pics, stats, rows, asked, raw, d
+
+    # the shelf: the first three albums' covers in the cache, the rest the placeholder
+    art = pathlib.Path(tempfile.mkdtemp(dir=work))
+    for i, rgb in enumerate(colours):
+        png(art/f'{key[i]:08x}.jpg', 160, 160, rgb)
+    fr, pics, stats, _, asked, raw, d = run('shelf', TO_COVERFLOW + ['shot @rest.ppm', 'tick 1', 'run 33', 'shot @turning.ppm', 'rest',
+                                                                   'shot @next.ppm'], art)
+    good &= check("On Vamp OS Home's Cover Flow row opens q2ui's Cover Flow, no toast and demo asked for nothing",
+                  stats.get('top') == 'coverflow' and 'toast=on' not in raw and not (d/'ask').exists() and bool(fr),
+                  (stats.get('top'), 'toast=on' in raw))
+    p = pics.get('rest')
+    inside = [p.at(x, y) for x in range(107 + 8, 267 - 8) for y in range(CF_TOP_Y + 8, CF_TOP_Y + 160 - 8)] if p else []
+    good &= check('At rest the centre cover is its texture pixel for pixel, 160 px square from y 71, its corners rounded',
+                  bool(inside) and set(inside) == {colours[0]} and p.at(107, CF_TOP_Y) != colours[0] and p.at(187, CF_TOP_Y) == colours[0]
+                  and p.at(187, CF_TOP_Y - 1) == (0, 0, 0) and p.at(187, CF_TOP_Y + 160) != colours[0],
+                  (set(inside), p.at(107, CF_TOP_Y) if p else None))
+    right = [p.at(x, 150) for x in range(268, 330)] if p else []
+    good &= check('... the next album turned and dimmed beside it on the right (192 of 256 one out)',
+                  any(c[1] > 100 and c[1] < 200 and c[0] < 60 for c in right), right[::12])
+    good &= check('... and the status row is not part of the band a frame turns', bool(fr) and min(f['band0'] for f in fr) >= 58
+                  and max(f['band1'] for f in fr) <= 58 + 220, (min(f['band0'] for f in fr), max(f['band1'] for f in fr)) if fr else None)
+    t = pics.get('turning')
+    good &= check('Mid-turn the next cover is coming in: the picture differs from rest and from the next rest',
+                  t and pics.get('next') and t.rgb != p.rgb and t.rgb != pics['next'].rgb and pics['next'].at(187, 151) == colours[1],
+                  pics['next'].at(187, 151) if pics.get('next') else None)
+
+    # the follow: one tick from rest, the position frame by frame on 1 - (1 + t / tau) e^(-t / tau), never past the goal
+    fr, _, _, _, _, _, _ = run('follow', TO_COVERFLOW + ['tick 1', 'run 900'], art)
+    moving = [f for f in fr if f['goal'] == 1]
+    t0 = moving[0]['t'] - 1e6 / 60 if moving else 0
+    err = max((abs(f['pos'] - (1 - (1 + (f['t'] - t0) / 1e6 / CF_FOLLOW_TAU) * math.exp(-(f['t'] - t0) / 1e6 / CF_FOLLOW_TAU)))
+               for f in moving if f['pos'] < 1), default=9)
+    good &= check('A tick moves the covers an album by the follow, a time constant of 81 ms: each frame on its curve',
+                  err < 2e-3 and moving and moving[-1]['pos'] == 1 and max(f['pos'] for f in moving) <= 1,
+                  f'largest error {err:.4f} albums over {len(moving)} frames')
+    fr, _, _, _, _, _, _ = run('carry', TO_COVERFLOW + ['tick 1', 'run 50', 'tick 1', 'run 900'], art)
+    pos = [f['pos'] for f in fr if f['goal'] >= 1]
+    steps = [b - a for a, b in zip(pos, pos[1:])]
+    at = next((i for i, f in enumerate([f for f in fr if f['goal'] >= 1]) if f['goal'] == 2), 0)
+    good &= check('A tick mid-run carries the speed on: the covers never slow at it, never pass the goal and rest on it',
+                  bool(steps) and min(steps) >= 0 and steps[at - 1] >= steps[at - 2] and pos[-1] == 2 and max(pos) <= 2,
+                  [round(s, 3) for s in steps[max(0, at - 3):at + 2]])
+
+    # Centre: the album's songs, as the Library's Albums row opens them; Return goes back
+    _, _, stats, rows, _, _, _ = run('centre', TO_COVERFLOW + ['tick 2', 'rest', 'key centre', 'rest', 'rows @songs.txt', 'key return',
+                                                            'rest', 'key return', 'rest'], art)
+    _, _, _, lib_rows, _, _, _ = run('library', ['api', 'rest', 'key centre', 'rest', 'tick 3', 'rest', 'key centre', 'rest', 'tick 2',
+                                                 'rest', 'key centre', 'rest', 'rows @songs.txt'], art)
+    good &= check("Centre opens the centre album's songs, those the Library's Albums row opens; Return twice is Home again",
+                  rows.get('songs') and rows.get('songs') == lib_rows.get('songs') and stats.get('top') == 'home',
+                  (rows.get('songs', [])[:2], lib_rows.get('songs', [])[:2], stats.get('top')))
+
+    # covers made on Vamp OS: album 0 has the payload's empty "no art" marker, album 1 a cover of its own; album 2 none
+    art = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (art/f'{key[0]:08x}.jpg').write_bytes(b'')
+    png(art/f'{key[1]:08x}.jpg', 160, 160, colours[1])
+    before = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in art.iterdir()}
+    cover = pathlib.Path(tempfile.mkdtemp(dir=work))/'cover.png'
+    png(cover, 240, 120, (30, 160, 220))  # wide: fitted whole, between black bars
+    fr, pics, _, _, asked, _, _ = run('made', TO_COVERFLOW + ['tick 2', 'rest', 'shot @made.ppm'], art, cover=cover)
+    made = art/f'{key[2]:08x}.jpg'
+    good &= check("On Vamp OS a cover the cache has none of is made from Q2LIB/1's art of its album's first song",
+                  bool(asked) and made.exists() and pics.get('made') and pics['made'].at(187, 151) == (30, 160, 220)
+                  and pics['made'].at(187, CF_TOP_Y + 20) == (0, 0, 0), (asked[:2], made.exists()))
+    good &= check("... written into the cache as today's payload reads it: <key>.jpg, a baseline 160 x 160 JPEG of three "
+                  "components, whole, and no name of q2ui's own left behind",
+                  made.exists() and payload_reads(made) and jpeg_baseline(made.read_bytes()) == (160, 160, 3)
+                  and not list(art.glob('*.q2ui')), (sorted(q.name for q in art.iterdir())[:4]))
+    after = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in art.iterdir() if q.name in before}
+    good &= check('... and a file already in the cache, the empty "no art" marker among them, is never written over or deleted',
+                  after == before, sorted(set(before) - set(after)) or [n for n in before if before[n] != after.get(n)])
+    names = sorted(q.name for q in art.iterdir())
+    fr, pics, _, _, _, _, _ = run('read', ['rest', 'tick 2', 'rest', 'shot @read.ppm'], art, vamp=False, page='coverflow')
+    got = pics['read'].at(187, 151) if pics.get('read') else None
+    good &= check("Off Vamp OS the cache is only read: the cover q2ui made is shown from its file, and nothing is written",
+                  got and all(abs(a - b) <= 6 for a, b in zip(got, (30, 160, 220))) and sorted(q.name for q in art.iterdir()) == names,
+                  got)
+
+    # off Vamp OS the row still asks demo for its page (today's Vamp keeps demo's Cover Flow)
+    _, _, _, _, _, _, d = run('demo', ['rest', 'tick 4', 'rest', 'key centre', 'rest'], art, vamp=False)
+    asked_demo = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    good &= check("Off Vamp OS Home's Cover Flow row still asks demo for coverflow_page", asked_demo == 'coverflow_page', asked_demo)
+
+    # a held spin, live: no frame dropped or late by q2ui's own stats, and only the shelf's band turned
+    run_ = Run(binary, work, 400, '--page', 'coverflow')
+    try:
+        run_.rest()
+        base = run_.stats()
+        run_.ticks(60, 0.03)
+        s = run_.rest()
+        moved = s['frames'] - base['frames']
+        good &= check('A held spin (60 ticks 30 ms apart): no frame dropped or late by q2ui\'s stats, under a refresh\'s work',
+                      moved > 30 and s['dropped'] == base['dropped'] and s['late'] == base['late'] and s['work_us_max'] < 16667,
+                      f"{moved} frames, dropped {base['dropped']} -> {s['dropped']}, late {base['late']} -> {s['late']}, "
+                      f"work max {s['work_us_max']} us")
+        good &= check('... each frame turning the shelf\'s band, not the screen (under 90,000 px a frame, the screen 120,000)',
+                      s['px_turned_per_frame'] < 90000, s['px_turned_per_frame'])
+    finally:
+        run_.proc.kill(), run_.proc.wait(timeout=5), os.close(run_.queue)
+    return good
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -6552,6 +6735,8 @@ def main():
             good &= radio(binary, work)
         if not only or 'search' in only:
             good &= search_page(binary, work)
+        if not only or 'coverflow' in only:
+            good &= cover_flow(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
         if not only or 'btdevice' in only:
