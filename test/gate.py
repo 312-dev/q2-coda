@@ -497,3 +497,29 @@ def test_a_click_takes_the_clicker_s_route(gate, tone, clicker, jack, out, play,
     time.sleep(1.0)
     assert [l for l in s['play'].asked() if l.startswith('click')] == play
     assert [l for l in s['sys'].asked() if l.startswith('click')] == sys_
+
+
+def test_folder_root_takes_a_top_level_card_folder_or_the_card(gate):
+    """Playback > Library > Folders' Folder Root ([Q2POD] FOLDERROOT, patch/nav/rows_settings.c root_next and root_dir):
+    a folder at the card's top that exists, not a dot-name, no '/', no space at either end, at most ROOT_MAX 200 bytes;
+    an empty name the card itself; anything else refused"""
+    root, s, ctl = gate
+    for d in ('Music', 'My Albums', '.hidden', ' Edge', 'Edge ', 'Music/Sub'):
+        (root/'mnt/mmc'/d).mkdir(parents=True, exist_ok=True)
+    (root/'mnt/mmc/song.flac').write_text('x')
+
+    def folder():
+        import re
+        m = re.search(r'\[Q2POD\][^\[]*?\nFOLDERROOT=([^\n]*)\n', config(root))
+        return m and m[1]
+    send(ctl, 'set folderroot My Albums')
+    assert until(lambda: folder() == 'My Albums'), config(root)
+    for i, bad in enumerate(('.hidden', ' Edge', 'Edge ', 'Music/Sub', 'song.flac', 'Nowhere', '..')):
+        send(ctl, f'set folderroot {bad}', f'set dlna {i % 2}')  # the switch after it: the line before it handled
+        assert until(lambda: f'\nDLNA={i % 2}\n' in config(root)) and folder() == 'My Albums', (bad, config(root))
+    send(ctl, 'set folderroot Music')
+    assert until(lambda: folder() == 'Music'), 'the refused ones wrote nothing in between'
+    send(ctl, 'set folderroot ')
+    assert until(lambda: folder() == ''), 'an empty name: the card'
+    send(ctl, 'set folderroot Music', 'set folderroot')
+    assert until(lambda: folder() == '') and config(root).count('FOLDERROOT=') == 1

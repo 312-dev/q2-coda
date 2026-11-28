@@ -552,10 +552,27 @@ static int stream_hide(const char *key, int hide) {
     return q2ini_set(path("/mnt/data/config.ini"), "Q2POD", "STREAMHIDE", out) < 0 ? -1 : 0;
 }
 
+/* "set folderroot NAME": Playback > Library > Folders' Folder Root, [Q2POD] FOLDERROOT, as patch/nav/rows_settings.c
+ * offers it (root_next, root_dir): a folder at the card's top that is there, not a dot-name, with no '/' and no space
+ * at either end, at most ROOT_MAX bytes (stock's config.ini line could not keep more); "" the card itself. q2libd
+ * reads it back (Q2LIB/1 media kind=root). A pipe line is 80 bytes, so a name here is at most 64. */
+#define ROOT_MAX 200
+static int folder_root(const char *name) {
+    size_t n = strlen(name);
+    struct stat sb;
+    char rel[220];
+    if (n && (n > ROOT_MAX || name[0] == '.' || name[0] == ' ' || name[n - 1] == ' ' || strchr(name, '/'))) return -1;
+    snprintf(rel, sizeof rel, "/mnt/mmc/%s", name);
+    if (n && (stat(path(rel), &sb) || !S_ISDIR(sb.st_mode))) return -1;
+    return q2ini_set(path("/mnt/data/config.ini"), "Q2POD", "FOLDERROOT", name) < 0 ? -1 : 0;
+}
+
 static void line(char *l) {
     char word[16], mac[18], word40[41];
     int v;
-    if (sscanf(l, "set %15s %d", word, &v) == 2) {
+    if (!strcmp(l, "set folderroot") || !strncmp(l, "set folderroot ", 15)) {
+        if (folder_root(l[14] ? l + 15 : "")) say("set folderroot %s refused", l[14] ? l + 15 : "");
+    } else if (sscanf(l, "set %15s %d", word, &v) == 2) {
         if (set(word, v)) say("set %s %d refused", word, v);
     } else if (sscanf(l, "click %d", &v) == 1) {
         click(v != 0);
