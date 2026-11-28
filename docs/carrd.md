@@ -28,7 +28,7 @@ Car Remote ([remote-protocol](remote-protocol.md), [internals: Car Remote](inter
 
 - **Commands `q2playd` does not have yet**: Start Radio (`radio`) is refused, until `q2playd` has song radio (Car Audio's held Next and Previous, `scan`, is [q2playd's](playd.md#scan)) (Find is [q2sysd's](sysd.md#find-my-vamp)) (Rate is [q2playd's](playd.md#ratings-and-likes)) (SetMode is [the play mode](playd.md#the-play-mode)) ([q2playd: What is missing](playd.md#what-is-missing)).
 - **The car's toasts**: the shim puts the Vamp's last toast in Now Playing for the car (`coda_rc_note`, `note=`); `q2ui`'s toasts do not reach `q2playd`'s now file.
-- **Settings > Car Remote** (the switch, the paired phones, Pair a Phone's QR code in `/tmp/coda-rc.qr`, `carremote_page.c`) is `q2ui`'s to draw.
+- **Settings > Car Remote** (the switch, the paired phones, Pair a Phone's QR code, `carremote_page.c`) is `q2ui`'s to draw; what it shows and does is served by `q2gate` ([gate: Car Remote](gate.md#car-remote)): `set car`, `/tmp/q2ui.car`, `carpair`, `carforget`, `carrename`.
 
 ## Tests
 

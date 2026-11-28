@@ -2,6 +2,7 @@
 
 - **Unreleased (q2-coda)**:
   - VampOS: a song whose file lists its album artist (or a sort name) before its album no longer shows the album artist as its album; the same for artist, title, composer, track and disc numbers. The library is read again once by itself to correct songs already listed.
+  - VampOS: Standby Limit, In-Vehicle Mode's shutdown 10 seconds after the car's power goes, and USB DAC Charging now work as on today's Vamp; they were saved but did nothing.
   - VampOS: Wake: Double Press works for the Center button too: with the screen off, one press (a bump in a pocket) leaves it off and powers nothing off however long it is held, and two presses within half a second light it; it lit at the first.
   - VampOS: Battery History keeps recording while VampOS runs, in the same record on the card as today's Vamp, so one history carries across both; and turning Charge Limit on or off takes effect within a second instead of at the next start.
   - VampOS: two settings saved at the same moment (a volume change while you rename the Q2's Bluetooth name, say) both keep; one of them could be lost.

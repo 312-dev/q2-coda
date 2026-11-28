@@ -193,16 +193,17 @@ def test_the_battery_page_s_settings_are_written_where_q2sysd_and_q2playd_read_t
     CHARGELIMIT 0 or 1), stock's Auto Standby ([SYSSET] STANDBYMODE 0 or 1) and Auto Power Off (SAVEPOWERMODE 0 to 4),
     which q2sysd reads again at a change of config.ini, and In-Vehicle Mode ([SYSSET] CARMODE), q2playd's kept queue's"""
     root, s, ctl = gate
-    send(ctl, 'set chargelimit 1', 'set standby 1', 'set autooff 4', 'set carmode 1',
-         'set chargelimit 2', 'set standby 2', 'set autooff 5', 'set autooff -1', 'set carmode 2')
+    send(ctl, 'set chargelimit 1', 'set standby 1', 'set autooff 4', 'set carmode 1', 'set standbylimit 3', 'set dacharge 0',
+         'set standbylimit 4', 'set dacharge 2', 'set chargelimit 2', 'set standby 2', 'set autooff 5', 'set autooff -1', 'set carmode 2')
     assert until(lambda: '\nCARMODE=1\n' in config(root)), config(root)
     time.sleep(0.3)
     c = config(root)
-    for line in ('CHARGELIMIT=1', 'STANDBYMODE=1', 'SAVEPOWERMODE=4', 'CARMODE=1'):
+    for line in ('CHARGELIMIT=1', 'STANDBYMODE=1', 'SAVEPOWERMODE=4', 'CARMODE=1', 'STANDBYLIMIT=3', 'USBDAC_CHARGE=0', 'DACCHARGEOWN=1'):
         assert f'\n{line}\n' in c, (line, c)
     assert c.index('[Q2POD]') < c.index('CHARGELIMIT=1'), 'in its own section'
     assert c.index('[SYSSET]') < c.index('STANDBYMODE=1') < c.index('[PLAYSET]'), 'stock\'s keys in stock\'s section'
-    for bad in ('CHARGELIMIT=2', 'STANDBYMODE=2', 'SAVEPOWERMODE=5', 'SAVEPOWERMODE=-1', 'CARMODE=2'):
+    assert c.index('[PLAYSET]') < c.index('USBDAC_CHARGE=0') < c.index('[Q2POD]')
+    for bad in ('USBDAC_CHARGE=2', 'STANDBYLIMIT=4', 'CHARGELIMIT=2', 'STANDBYMODE=2', 'SAVEPOWERMODE=5', 'SAVEPOWERMODE=-1', 'CARMODE=2'):
         assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
 
 
@@ -230,6 +231,64 @@ def test_the_controls_page_s_settings_are_written_as_the_payload_writes_them(gat
     assert until(lambda: '\nCLICKER=1\n' in config(root)), 'Speaker: CLICKER 1'
     send(ctl, 'set lock 0')
     assert until(lambda: '\nLOCKFLAG=0\n' in config(root)) and '\nLOCKMODE=2\n' in config(root), 'Off leaves the mode'
+
+
+def peer(pid, name, created):
+    """coda_rc.c crc_peers_save's record: id[8] ltk[32] name[32] created[4], little-endian"""
+    return bytes.fromhex(pid) + b'\xaa' * 32 + name.encode().ljust(32, b'\0') + created.to_bytes(4, 'little')
+
+
+def test_the_car_remote_page_reads_coda_rc_s_files_without_the_keys(gate):
+    """Settings > Car Remote (patch/carremote_page.c cr_read, cr_howto_mode): /tmp/q2ui.car has the switch, Bluetooth's
+    advertising, the pairing code, q2-iroh's id and relay, the Wi-Fi address, then each paired phone in the peers
+    file's order with whether it is connected and by what, when it paired and was last connected; its key never"""
+    root, s, ctl = gate
+    (root/'mnt/data/coda-rc').mkdir(parents=True)
+    a, b = '0102030405060708', 'a1b2c3d4e5f60718'
+    (root/'mnt/data/coda-rc/peers').write_bytes(peer(a, 'Pixel', 1700000000) + peer(b, 'Car\nKit', 1700000100))
+    (root/'mnt/data/coda-rc/seen').write_bytes(bytes.fromhex(b) + (1700000500).to_bytes(4, 'little'))
+    (root/'tmp/coda-rc.online').write_bytes(bytes.fromhex(a) + b'\x01')
+    (root/'tmp/coda-rc.ble').write_text('1\n')
+    (root/'tmp/coda-rc.iroh').write_text('id ' + 'f' * 64 + '\nrelay https://relay.example/\n')
+    want = ('on 1\nble 1\ncode -\niroh ' + 'f' * 64 + '\nrelay https://relay.example/\naddr 10.0.0.5\n'
+            f'{a} 1 1 1700000000 0 Pixel\n{b} 0 0 1700000100 1700000500 Car\\nKit\n')
+    assert until(lambda: text(root, 'q2ui.car') == want), text(root, 'q2ui.car')
+    (root/'dev').mkdir()
+    (root/'dev/urandom').write_bytes((4294000000).to_bytes(4, 'little') + (1234567).to_bytes(4, 'little'))
+    send(ctl, 'carpair')
+    assert until(lambda: (root/'tmp/coda-rc.qr').exists())
+    code = (root/'tmp/coda-rc.qr').read_text()
+    assert code == '234567\n', 'six digits, a draw past the last whole million taken again: ' + code
+    assert until(lambda: f'\ncode {code[:6]}\n' in text(root, 'q2ui.car')), text(root, 'q2ui.car')
+    os.unlink(root/'tmp/coda-rc.qr')  # the daemon spends it at a pairing (coda_rc.c crc_code_spent)
+    assert until(lambda: (root/'tmp/coda-rc.qr').exists()), 'a new code while Pair a Phone is up'
+    send(ctl, 'carpairend')
+    assert until(lambda: not (root/'tmp/coda-rc.qr').exists()) and until(lambda: '\ncode -\n' in text(root, 'q2ui.car'))
+    send(ctl, f'carrename {b} Road\\\\Trip', f'carforget {a}', 'carforget 00000000000000zz')
+    assert until(lambda: (root/'mnt/data/coda-rc/peers').read_bytes() == peer(b, 'Road\\Trip', 1700000100))
+    assert oct((root/'mnt/data/coda-rc/peers').stat().st_mode & 0o777) == '0o600', 'the keys stay the owner\'s'
+    assert until(lambda: text(root, 'q2ui.car').endswith(f'\n{b} 0 0 1700000100 1700000500 Road\\\\Trip\n'))
+    assert 'aa' * 4 not in text(root, 'q2ui.car')
+
+
+def test_streaming_s_configuration_is_written_as_the_payload_writes_it(gate):
+    """Streaming > Configuration (patch/stream_state.c ahead_step, patch/stream_config.c svc_toggle): Download Ahead,
+    [Q2POD] AHEAD 0 to 3, which q2playd reads again (docs/playd.md#download-ahead); Show in Streaming, [Q2POD]
+    STREAMHIDE, the hidden services' keys comma separated, one taken out or added as csv_toggle does (an upper-case
+    fixed row's key or a card app's lower-case id), at most 200 bytes (SVC_LINE)"""
+    root, s, ctl = gate
+    send(ctl, 'set ahead 3', 'set ahead 4', 'streamhide TIDAL 1', 'streamhide navi 1', 'streamhide RADIO 1',
+         'streamhide navi 1', 'streamhide TIDAL 0', 'streamhide bad,key 1', 'streamhide x 2')
+    assert until(lambda: '\nSTREAMHIDE=navi,RADIO\n' in config(root)), config(root)
+    c = config(root)
+    assert '\nAHEAD=3\n' in c and 'AHEAD=4' not in c and c.index('[Q2POD]') < c.index('STREAMHIDE=')
+    send(ctl, 'streamhide RADIO 0', 'streamhide navi 0')
+    assert until(lambda: '\nSTREAMHIDE=\n' in config(root)), config(root)
+    send(ctl, *[f'streamhide app{i:02d}xxxxxxxxxxxx 1' for i in range(12)])  # 17 bytes and a comma each: 11 fit in 200
+    assert until(lambda: 'app10' in config(root))
+    time.sleep(0.3)
+    want = ','.join(f'app{i:02d}xxxxxxxxxxxx' for i in range(11))
+    assert f'\nSTREAMHIDE={want}\n' in config(root), 'past 200 bytes: refused whole, no key cut short'
 
 
 def test_a_setting_waits_for_the_lock_every_writer_of_config_ini_takes(gate):

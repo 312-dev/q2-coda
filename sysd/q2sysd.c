@@ -158,6 +158,9 @@ static struct guard guard;
 static int heat_cancel, heat_slept, heat_on;
 static int jack_in[2]; /* the jacks' (below) */
 static int wake_double; /* Wake: Double Press (the power key's, below) */
+static int standby_limit; /* Standby Limit's choice, 0 to 3 (Standby's, below) */
+static int car_mode; /* In-Vehicle Mode, [SYSSET] CARMODE (below) */
+static int dac_charge = 1; /* USB DAC Charging's choice (charge_poll's, below) */
 
 /* The backlight. A /sys/class/backlight device where the kernel has one (bl_power, brightness over max_brightness).
  * The Q2 has none: stock's toolSetBackLight, for the model its demo is built for (23, the constant main passes to
@@ -450,6 +453,10 @@ static void light_poll(void) {
     /* Charge Limit too: the Power page's switch (q2gate's set chargelimit) takes at once, as the payload's charge_poll
      * takes a new value at its next pass */
     wake_double = config_int("Q2POD", "WAKEDOUBLE", 0) == 1; /* the power key's (below) */
+    car_mode = config_int("SYSSET", "CARMODE", 0) != 0;
+    dac_charge = config_int("Q2POD", "DACCHARGEOWN", 0) != 1 || config_int("PLAYSET", "USBDAC_CHARGE", 1) != 0;
+    v = config_int("Q2POD", "STANDBYLIMIT", 0);
+    standby_limit = v >= 0 && v <= 3 ? v : 0; /* Standby's (below) */
     int limit = config_int("Q2POD", "CHARGELIMIT", 0) == 1;
     if (limit != charge_limit) charge_limit = limit, say("charge limit %s", limit ? "on" : "off"), charge_poll();
     use_now();
@@ -473,14 +480,21 @@ static int charger(int allow) {
     return 0;
 }
 
+/* USB DAC Charging ([PLAYSET] USBDAC_CHARGE; Settings > Battery; patch/usb_charge.c charge_apply): off, the charger is
+ * held off while the Q2 is a USB DAC (usb dac) and handed back as it leaves, unless Charge Limit holds it. Stock's file
+ * says USBDAC_CHARGE=0 though nobody chose it, so until [Q2POD] DACCHARGEOWN marks the key as the owner's the choice is
+ * On, as the payload's dac_default makes it. Read with the screen off time's settings; applied on the 1 s tick. */
+static int dac_held; /* charging held off for USB DAC mode */
+static void dac_charge_poll(void);
+
 static void charge_poll(void) {
     if (!charge_limit) {
-        if (charge_held && !charger(1)) charge_held = 0;
+        if (charge_held && (dac_held || !charger(1))) charge_held = 0;
         return;
     }
     if (bat.level < 0) return;
     if (!charge_held && bat.level >= CHARGE_STOP && !charger(0)) charge_held = 1, tell("charge held level=%d", bat.level);
-    else if (charge_held && bat.level <= CHARGE_RESUME && !charger(1)) charge_held = 0, tell("charge allowed level=%d", bat.level);
+    else if (charge_held && bat.level <= CHARGE_RESUME && (dac_held || !charger(1))) charge_held = 0, tell("charge allowed level=%d", bat.level);
 }
 
 /* ---- Battery History (docs/sysd.md#battery-history) ----
@@ -855,7 +869,30 @@ static int card_boot;
 /* The screen off, the music paused, Wi-Fi off (not on a card boot, where it is the developer's way in), and the
  * kernel's suspend: the write to /sys/power/state returns when a wake source has resumed it. Then the screen on and Wi-Fi
  * woken. */
+/* Standby Limit ([Q2POD] STANDBYLIMIT 1, 2, 3: 1, 8, 24 hours; Settings > Battery; patch/system.c ringnav_standby and
+ * standby_poll): the RTC's wake alarm is set that far ahead before the suspend (cleared first: one already set refuses
+ * another) and cleared after. A resume at or past it is the alarm's, and with no cable in and nothing playing the Q2
+ * powers off, as Auto Power Off does with no cable; a key or anything else that resumes it sooner leaves it on, and the
+ * next Standby counts from zero. Without the RTC's time, or with an alarm it refuses, Standby is as before. */
+#define RTC_NOW "/sys/class/rtc/rtc0/since_epoch"
+#define RTC_ALARM "/sys/class/rtc/rtc0/wakealarm"
+static const int STANDBY_LIMIT_H[] = {0, 1, 8, 24}; /* patch/offsets.inc STANDBY_LIMIT_1 to _3 */
+static long long rtc_now(void) {                     /* the RTC's seconds since 1970 (UTC); 0 unreadable */
+    int v;
+    return read_int(path(RTC_NOW), &v) || v <= 0 ? 0 : (long long)(unsigned)v;
+}
+static int rtc_alarm(long long at) { /* 0 clears it; written as system.c's rtc_alarm writes it (fopen "w") */
+    FILE *f = fopen(path(RTC_ALARM), "w");
+    if (!f) return 0;
+    int ok = fprintf(f, "%lld", at) > 0;
+    return !fclose(f) && ok;
+}
+static int music_playing(void);
+static void power_off(const char *why);
+
 static int standby(void) {
+    long long start = standby_limit ? rtc_now() : 0, alarm = start + STANDBY_LIMIT_H[standby_limit] * 3600LL;
+    int armed = start && rtc_alarm(0) && rtc_alarm(alarm);
     int was_on = screen_on;
     if (screen_on) set_screen(0);
     ask("/run/vamp/play.sock", "Q2PLAY/1", "pause");
@@ -872,6 +909,13 @@ static int standby(void) {
     if (!card_boot) ask("/run/vamp/net.sock", "Q2NET/1", "wake");
     heat_slept = 1; /* the die's last reading is too old to hold the next to (q2guard_core.c) */
     tell("resumed");
+    if (armed) {
+        long long now = rtc_now();
+        rtc_alarm(0);
+        int v;
+        int cable = !read_int(path("/sys/class/power_supply/ac/online"), &v) && v == 1;
+        if (now >= alarm && !cable && !music_playing()) say("standby limit: %d h", STANDBY_LIMIT_H[standby_limit]), power_off("standby limit");
+    }
     return r;
 }
 
@@ -1269,6 +1313,38 @@ static void low_poll(void) {
     low_count = 0;
 }
 
+static void dac_charge_poll(void) {
+    int hold = usb_mode == USB_DAC && !dac_charge;
+    if (hold == dac_held) return;
+    if (hold ? !charger(0) : charge_held || !charger(1)) dac_held = hold, tell(hold ? "charge held dac" : "charge allowed dac");
+}
+
+/* ---- In-Vehicle Mode (docs/sysd.md#in-vehicle-mode) ----
+ * Stock's tie to the car's power, which the payload leaves alone (docs/internals.md, In-Vehicle Mode): with [SYSSET]
+ * CARMODE on and no cable, check_cardmode (0x4f3c24, every idle pass) starts it, on_wm_timer_dialog wakes the screen
+ * (awake_screen) and opens autoshutdown_dialog ("Shutdown"), whose one-second timer (0x498f04) closes it once the
+ * cable is back and otherwise counts down from CAR_OFF_S and opens poweroff_page. Here on the 1 s tick: the screen
+ * lit, Q2UI/1's "Shutdown" toast, "carmode off left=10" told, the power off at 0; the cable back (or the mode off)
+ * ends it, "carmode cancelled" told. Car mode also skips Auto Standby and Auto Power Off (power_held). */
+#define CAR_OFF_S 10
+static int car_left = -1; /* the countdown's seconds; -1 none */
+static void car_power_poll(void) {
+    if (!car_mode || cable_in == 1) {
+        if (car_left >= 0) car_left = -1, say("in-vehicle mode: the power is back"), tell("carmode cancelled");
+        return;
+    }
+    if (cable_in != 0) return; /* not read yet */
+    if (car_left < 0) {
+        car_left = CAR_OFF_S;
+        say("in-vehicle mode: no power, shutting down in %d s", CAR_OFF_S);
+        if (!screen_on) set_screen(1);
+        tell("carmode off left=%d", car_left);
+        ui_say("toast Shutdown");
+        return;
+    }
+    if (--car_left <= 0) car_left = -1, power_off("in-vehicle mode: the car's power went");
+}
+
 /* ---- Auto Standby and Auto Power Off (docs/sysd.md#auto-standby-and-auto-power-off) ---- */
 
 /* q2playd's now file says a song is playing (state=1) */
@@ -1289,7 +1365,7 @@ static long long standby_left, savepower_left; /* ms, already scaled */
 static unsigned long long ticked_at;
 static int charge_wait; /* Auto Power Off came with a cable in: waiting on the charge, as stock's poweroff_page does */
 
-static int power_held(void) { return music_playing() || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
+static int power_held(void) { return music_playing() || car_mode || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
 
 static void idle_poll(unsigned long long t) {
     long long dt = ticked_at ? (long long)(t - ticked_at) * time_scale : 0;
@@ -1643,6 +1719,8 @@ int main(int argc, char **argv) {
             cable_poll(), cable_at = t;
             if (bat.level >= 0 && bat.level < LOW_FLOOR) read_battery(), battery_at = t;
             low_poll();
+            car_power_poll();
+            dac_charge_poll();
             light_poll();
             if (screen_on && light_s && t >= used_at + (unsigned long long)light_s * 1000) {
                 say("unused %d s: the screen off", light_s);

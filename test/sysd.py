@@ -664,6 +664,84 @@ def test_standby_pauses_turns_off_and_resumes(run, card):
 
 
 
+class Suspend:
+    """/sys/power/state as a full FIFO: q2sysd's write of mem waits in it, as the kernel's suspend does, until end()"""
+    def __init__(self, root):
+        st = root/'sys/power/state'
+        if st.exists():
+            os.unlink(st)
+        st.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(st)
+        self.fd, self.filled = os.open(st, os.O_RDWR | os.O_NONBLOCK), 0
+        try:
+            while True:
+                self.filled += os.write(self.fd, b'x' * 4096)
+        except BlockingIOError:
+            pass
+
+    def end(self):
+        got, end = b'', time.monotonic() + 5
+        while not got.endswith(b'mem') and time.monotonic() < end:
+            try:
+                got += os.read(self.fd, 65536)
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.close(self.fd)
+        return got[self.filled:]
+
+
+def rtc(root, now, alarm=''):
+    put(root, '/sys/class/rtc/rtc0/since_epoch', f'{now}\n')
+    put(root, '/sys/class/rtc/rtc0/wakealarm', alarm)
+
+
+@pytest.mark.parametrize('limit,hours', [(1, 1), (2, 8), (3, 24)])
+def test_standby_limit_arms_the_rtc_and_a_resume_at_its_alarm_powers_off(run, limit, hours):
+    """Settings > Battery > Standby Limit ([Q2POD] STANDBYLIMIT 1, 2, 3: 1, 8, 24 h; patch/system.c ringnav_standby):
+    the RTC's wake alarm set that far ahead before the suspend (cleared first, as one set refuses another) and cleared
+    after; a resume at or past it is the alarm's, and with no cable and nothing playing the Q2 powers off"""
+    root, _ = run
+    put(root, '/mnt/data/config.ini', f'[Q2POD]\nSTANDBYLIMIT={limit}\n')
+    rtc(root, 1700000000)
+    time.sleep(1.3)
+    s = Suspend(root)
+    c = socket.socket(socket.AF_UNIX)
+    c.connect(str(root/'run/vamp/sys.sock'))
+    c.sendall(b'Q2SYS/1\nstandby\n')
+    alarm = 1700000000 + hours * 3600
+    armed = until(lambda: read(root, '/sys/class/rtc/rtc0/wakealarm') == str(alarm), 4)
+    put(root, '/sys/class/rtc/rtc0/since_epoch', f'{alarm}\n')  # the alarm resumed it
+    assert s.end() == b'mem' and armed, 'armed before the suspend'
+    assert until_powered_off(root, 4), 'a resume at the alarm powers off'
+    assert read(root, '/sys/class/rtc/rtc0/wakealarm') == '0', 'cleared after'
+    c.close()
+
+
+@pytest.mark.parametrize('case', ['early', 'cable', 'off'])
+def test_standby_limit_leaves_the_q2_on_for_a_key_a_cable_or_none(run, case):
+    """a resume before the alarm (a key), or a cable in at the resume (system.c standby_poll: g_usbdet_value), leaves
+    it on; with no limit the RTC is not touched"""
+    root, _ = run
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nSTANDBYLIMIT=%d\n' % (0 if case == 'off' else 1))
+    rtc(root, 1700000000, 'untouched')
+    time.sleep(1.3)
+    s = Suspend(root)
+    c = socket.socket(socket.AF_UNIX)
+    c.connect(str(root/'run/vamp/sys.sock'))
+    c.sendall(b'Q2SYS/1\nstandby\n')
+    time.sleep(0.8)
+    if case == 'cable':
+        put(root, '/sys/class/rtc/rtc0/since_epoch', '1700003600\n')
+        put(root, '/sys/class/power_supply/ac/online', '1\n')
+    elif case == 'early':
+        put(root, '/sys/class/rtc/rtc0/since_epoch', '1700003599\n')
+    assert s.end() == b'mem'
+    assert not until_powered_off(root, 2.5)
+    if case == 'off':
+        assert read(root, '/sys/class/rtc/rtc0/wakealarm') == 'untouched'
+    c.close()
+
+
 # ---- Auto Standby and Auto Power Off (docs/sysd.md#auto-standby-and-auto-power-off) ----
 # --time-scale 20 runs stock's 300 s as 15 s and its 60 s as 3 s; the screen off time is not scaled (LIGHTTIME=6: never)
 
@@ -1125,6 +1203,28 @@ def test_usb_dac_stops_the_player_binds_stock_s_uac2_gadget_and_starts_the_loop(
     assert a.line() == 'usb storage'
 
 
+@pytest.mark.parametrize('config,held', [('[PLAYSET]\nUSBDAC_CHARGE=0\n[Q2POD]\nDACCHARGEOWN=1\n', True),
+                                          ('[PLAYSET]\nUSBDAC_CHARGE=1\n[Q2POD]\nDACCHARGEOWN=1\n', False),
+                                          ('[PLAYSET]\nUSBDAC_CHARGE=0\n', False)])
+def test_usb_dac_charging_off_holds_the_charger_in_usb_dac_mode(run, config, held):
+    """Settings > Battery > USB DAC Charging ([PLAYSET] USBDAC_CHARGE; patch/usb_charge.c charge_apply): off, the
+    charger is held off while the Q2 is a USB DAC, and handed back as it leaves; a choice never made (no [Q2POD]
+    DACCHARGEOWN, the stock file's USBDAC_CHARGE=0 nobody chose) is On, as dac_default makes it"""
+    root, _ = run
+    usb_tree(root)
+    put(root, '/mnt/data/config.ini', config)
+    put(root, '/sys/class/gpio/export', '')
+    put(root, '/sys/class/gpio/gpio150/direction', 'in')
+    put(root, '/sys/class/gpio/gpio150/value', '0')
+    time.sleep(1.3)
+    assert ask_sys(root, 'usb dac') == 'ok'
+    want = '1' if held else '0'
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == want, 3) and \
+        (time.sleep(1.5) or read(root, '/sys/class/gpio/gpio150/value') == want), 'in USB DAC mode'
+    assert ask_sys(root, 'usb adb') == 'ok'
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 3), 'handed back out of it'
+
+
 def test_usb_car_shows_the_iphone_and_follows_q2_iap_s_verdict(run):
     root, _ = run
     play = usb_tree(root)
@@ -1287,6 +1387,45 @@ def test_a_cable_in_at_the_start_is_followed(binary, tree, tools):
         p.wait(5)
 
 # ---- a low battery (docs/sysd.md#a-low-battery) ----
+
+# ---- In-Vehicle Mode's tie to the car's power (docs/sysd.md#in-vehicle-mode) ----
+def test_in_vehicle_mode_powers_off_10_s_after_the_cable_goes(run):
+    """In-Vehicle Mode ([SYSSET] CARMODE 1; stock's check_cardmode 0x4f3c24 and autoshutdown_dialog's timer 0x498f04,
+    docs/internals.md): with no cable the screen lit, "Shutdown" shown and the Q2 powered off 10 s later"""
+    root, _ = run
+    ui = FakeUi(root)
+    cable(root, 1)
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=1\n[Q2POD]\nUSBPICK=1\n')
+    w = Watch(root)
+    time.sleep(2.5)
+    assert not any(l.startswith('carmode') for l in w.lines), 'a cable in: nothing'
+    assert ask_sys(root, 'screen off') == 'ok'
+    cable(root, 0)
+    assert until(lambda: 'carmode off left=10' in w.lines, 3), w.lines
+    assert read(root, '/sys/class/backlight/lcd/bl_power') == '0', 'the screen lit, as awake_screen'
+    assert until(lambda: 'toast Shutdown' in ui.lines, 2), ui.lines
+    time.sleep(7)
+    assert not (root/'powered-off').exists(), 'not before its 10 s'
+    assert until_powered_off(root, 5)
+
+
+@pytest.mark.parametrize('run', [['--time-scale', '20']], indirect=True)
+def test_in_vehicle_mode_s_countdown_ends_when_the_cable_is_back_and_holds_auto_power_off(run):
+    """the cable back closes the countdown (the dialog's timer); and car mode skips Auto Power Off
+    (check_to_poweroption 0x4f3e40), whose 60 s is 3 s here"""
+    root, _ = run
+    cable(root, 1)
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=1\nSAVEPOWERMODE=1\nLIGHTTIME=6\n[Q2POD]\nUSBPICK=1\n')
+    w = Watch(root)
+    time.sleep(1.5)
+    cable(root, 0)
+    assert until(lambda: 'carmode off left=10' in w.lines, 3), w.lines
+    time.sleep(3)
+    cable(root, 1)
+    assert until(lambda: 'carmode cancelled' in w.lines, 3), w.lines
+    time.sleep(6)
+    assert not (root/'powered-off').exists() and 'charge wait' not in w.lines, w.lines
+
 
 def batt(root, level=None, mv=None, cable=None):
     if level is not None:
