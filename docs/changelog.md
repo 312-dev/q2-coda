@@ -3,6 +3,10 @@
 - **Unreleased (q2-coda)**:
   - VampOS: a folder's Play Speed (1.25, 1.5 or 2 times, for audiobooks and podcasts) is now played by the new player, with the voice at its own pitch; it was saved but songs played at normal speed.
   - VampOS: lyrics saved in the Chinese GB18030 encoding show as text instead of garbled characters.
+  - VampOS: each Bluetooth device's Volume Limit, as set in today's Vamp, now caps the volume whoever sets it (the wheel, the headset's buttons, Car Remote); it was ignored.
+  - VampOS: when an AirPlay speaker stops after a headset connected meanwhile, the headset gets its own volume back instead of the earphones'.
+  - VampOS: Car Remote now runs when VampOS is started from the card; it waited for a remote that today's Vamp no longer runs there.
+  - VampOS: if the screen's program crashes again and again, it is restarted after a growing pause (2 to 16 seconds) rather than every 2 seconds, and each crash is written to the services' log.
   - VampOS: the last Bluetooth headset is reconnected at start-up even when the Bluetooth service lists it a moment after the radio comes on; it was sometimes not tried at all.
   - New UI (preview): it no longer writes its timing statistics to the player's internal storage once a second while a list moves or a song plays on Now Playing; they are kept in memory, sparing the flash, and the old file is removed.
   - Look: a connected Bluetooth headset shows the Bluetooth symbol alone in the status row, instead of headphones and a small battery; its battery level is on Settings > Bluetooth.
