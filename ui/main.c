@@ -4,7 +4,7 @@
  *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
  *          [--panel-bits 8|6|5|565]
  *          [--panel-mode 24|keep] [--panel-mem FILE]
- *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card] [--stats FILE] [--bench] [--pan-blocks]
+ *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card|coverflow] [--stats FILE] [--bench] [--pan-blocks]
  *          [--frame-log N] [--fb-flush 0|1|2] [--script FILE]
  *          [--trace FILE] [--clock HH:MM] [--state FILE] [--cmdq FIFO] [--ctl FD] [--playlist FILE]
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
@@ -21,7 +21,7 @@
  * same path, take effect with no restart of the Q2.
  * --living 0 leaves the selected row's cells out (ui/list.c live), --living-fps their frame rate.
  * --page depth is the card that finds it by eye; gallery and card are the toolkit's examples
- * (ui/page_gallery.c). --text awtk lays text out on whole pixels, as
+ * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script. --text awtk lays text out on whole pixels, as
  * demo does, for comparing screens.
  *
  * Options also come from /mnt/data/q2ui.args (one line), as demo starts it with none
@@ -393,6 +393,8 @@ static void first_page(void) {
         gallery_push();
     else if (!strcmp(opt.page, "card"))
         ui_push(&page_card, 0);
+    else if (!strcmp(opt.page, "coverflow"))
+        coverflow_push();
     else
         songs_push();
 }

@@ -27,6 +27,7 @@ static int open_strip(const char *n) { return (void)n, guest_name_edit(), 1; }
 static int open_radio(const char *n) { return (void)n, radio_push(), 1; }
 static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1; }
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
+static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -68,6 +69,7 @@ const ui_named ui_pages[] = {
     { "radio", open_radio, 1, 0 },
     { "radiolist", open_radio_list, 0, "radio" },
     { "search", open_search, 0, "home" },
+    { "coverflow", open_coverflow, 1, 0 },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 

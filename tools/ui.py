@@ -27,6 +27,10 @@ STB = ('1.26', 'https://raw.githubusercontent.com/nothings/stb/f0569113c93ad0954
 # stb_image 2.30, from the same commit: PNG (the theme's glyphs) and JPEG (covers)
 STB_IMAGE = ('2.30', 'https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h',
              '594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3')
+# stb_image_write 1.16, from the same commit and kept beside stb_image.h: the baseline JPEG ui/art.c writes a cover made
+# on Vamp OS into Cover Flow's cache as
+STB_IMAGE_WRITE = ('1.16', 'https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image_write.h',
+                   'cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05')
 # this machine's own SQLite, in its architecture's library folder (x86_64-linux-gnu, aarch64-linux-gnu)
 HOST_SQLITE = pathlib.Path(f'/usr/lib/{platform.machine()}-linux-gnu/libsqlite3.so.0')
 
@@ -39,8 +43,9 @@ def stb():
 
 
 def stb_image():
-    """The folder holding stb_image.h, fetched once."""
+    """The folder holding stb_image.h and stb_image_write.h, each fetched once."""
     version, url, digest = STB_IMAGE
+    thirdparty.fetch(STB_IMAGE_WRITE[1], STB_IMAGE_WRITE[2], f'stb_image-{version}/stb_image_write.h')
     path = thirdparty.fetch(url, digest, f'stb_image-{version}/stb_image.h')
     return path.parent
 
