@@ -161,7 +161,13 @@ def ui_art(tree):
     subprocess.run([sys.executable, '-c', code], cwd=tree, check=True)
 
 
-def build(out, worktree=False, jobs=JOBS):
+# The owner's own image with AAC over Bluetooth (docs/vamp-os-base.md#toolchain-decisions): C++ in the toolchain and
+# bluez-alsa's fdk-aac codec. Off unless asked; its own work folder, as a toolchain change rebuilds everything; and
+# `release` refuses what it makes (aac_inside).
+AAC_CONFIG = 'BR2_TOOLCHAIN_BUILDROOT_CXX=y\nBR2_PACKAGE_VAMP_BLUEALSA_AAC=y\n'
+
+
+def build(out, worktree=False, jobs=JOBS, aac=False):
     if platform.system() != 'Linux':
         sys.exit('os: build runs on Linux; on a Mac, under tools/mac/q2env')
     out.mkdir(parents=True, exist_ok=True)
@@ -171,16 +177,22 @@ def build(out, worktree=False, jobs=JOBS):
     vamp = export('HEAD', VAMP_PATHS, src/'vamp', worktree)
     q2ui = export('HEAD', Q2UI_PATHS, src/'q2ui', worktree)  # this tree's own ui/: one source for q2ui
     ui_art(src/'q2ui')
-    work = CACHE/'out'
+    work = CACHE/('out-aac' if aac else 'out')
     env = dict(os.environ, BR2_DL_DIR=str(DL))
     common = [f'O={work}', f'BR2_EXTERNAL={src}/vamp/os', f'VAMP_SRC={src}']
     run('make', '-C', tree, *common, 'vamp_q2_defconfig', env=env)
+    if aac:
+        with open(work/'.config', 'a') as f:
+            f.write(AAC_CONFIG)
+        run('make', '-C', tree, *common, 'olddefconfig', env=env)
+        if not all(l in (work/'.config').read_text().splitlines() for l in AAC_CONFIG.split()):
+            sys.exit('os: --aac: Buildroot did not keep C++ and the AAC codec in its configuration')
     run('nice', 'make', '-C', tree, *common, f'BR2_JLEVEL={jobs}', env=env)
     image = work/'images/rootfs.squashfs'
     shutil.copy(image, out/'vampos.squashfs')
     size = image.stat().st_size
     manifest = {'image': 'vampos.squashfs', 'sha256': sha256(image), 'bytes': size, 'room': ROOTFS_ROOM,
-                'buildroot': BUILDROOT[0], 'vamp_commit': vamp, 'q2ui_commit': q2ui,
+                'buildroot': BUILDROOT[0], 'vamp_commit': vamp, 'q2ui_commit': q2ui, 'aac': aac,
                 'build_seconds': round(time.monotonic() - started)}
     (out/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     if size > ROOTFS_ROOM:
@@ -325,8 +337,17 @@ def card(image, root, switch='boot-once'):
     print(f'{d}: vampos.squashfs, vampos.squashfs.sha256{", " + switch if switch else ""}')
 
 
+def aac_inside(image):
+    """The paths of fdk-aac's library in image, a squashfs (an --aac build's): none may ship in a release"""
+    listing = subprocess.run(['unsquashfs', '-l', '-n', str(image)], check=True, capture_output=True, text=True).stdout
+    return [l for l in listing.splitlines() if pathlib.PurePath(l).name.startswith('libfdk-aac.so')]
+
+
 def release(image, zip_path, tag, out, key=None):
     import signing
+    # fdk-aac's licence lets the owner's own images have it, never a release (docs/vamp-os-base.md#toolchain-decisions)
+    if found := aac_inside(image):
+        sys.exit(f'os: {image} holds fdk-aac ({found[0]}): an --aac build is for the owner\'s own device, never a release')
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     files, _ = read_manifest()
@@ -356,6 +377,7 @@ def main():
     b.add_argument('--out', type=pathlib.Path, required=True)
     b.add_argument('--worktree', action='store_true')
     b.add_argument('--jobs', default=JOBS)
+    b.add_argument('--aac', action='store_true', help="AAC over Bluetooth (fdk-aac): the owner's own device only, never a release")
     c = sub.add_parser('compose')
     c.add_argument('--image', type=pathlib.Path, required=True)
     c.add_argument('--out', type=pathlib.Path, required=True)
@@ -381,7 +403,7 @@ def main():
     s.add_argument('--no-switch', action='store_true')
     a = ap.parse_args()
     if a.cmd == 'build':
-        build(a.out, a.worktree, a.jobs)
+        build(a.out, a.worktree, a.jobs, a.aac)
     elif a.cmd == 'compose':
         compose(a.image, a.out, a.zip, a.rootfs)
     elif a.cmd == 'release':

@@ -34,13 +34,14 @@ if 'MUTANT_UNDER_TEST' in os.environ:
     ctypes.CDLL(None).mallopt(-8, 4)  # M_ARENA_MAX
 sys.path.insert(0, str(ROOT))
 # build first: the others import it, or each other in this order, while they load.
-for name in ('build', 'signing', 'shelf', 'module_elf', 'rotator', 'ipod', 'theme', 'art', 'peq', 'aic', 'mcu_park', 'pwm', 'q2remote', 'release', 'rebase', 'lastfm_key', 'player', 'scan', 'thirdparty', 'coda_rc_crypto', 'coda_rc_client', 'splash', 'radiodata'):
+for name in ('build', 'signing', 'shelf', 'module_elf', 'rotator', 'ipod', 'theme', 'art', 'peq', 'aic', 'mcu_park', 'pwm', 'q2remote', 'release', 'rebase', 'lastfm_key', 'player', 'scan', 'thirdparty', 'coda_rc_crypto', 'coda_rc_client', 'splash', 'radiodata', 'vampos'):
     sys.modules[name] = importlib.import_module('tools.' + name)
 
-# The compilers a test may run, and openssl, which tools/signing.py signs and checks with in files
-# a test made. A mutant changes these tools' commands before they run, and q2remote's are shell
-# scripts for a live Q2, reboot among them, so nothing else may execute.
-COMPILERS = {'clang', 'ld.lld', 'llvm-objcopy', 'llvm-nm', 'readelf', 'openssl'}
+# The compilers a test may run, openssl, which tools/signing.py signs and checks with in files a
+# test made, and squashfs-tools, which make and list a test's own image. A mutant changes these
+# tools' commands before they run, and q2remote's are shell scripts for a live Q2, reboot among
+# them, so nothing else may execute.
+COMPILERS = {'clang', 'ld.lld', 'llvm-objcopy', 'llvm-nm', 'readelf', 'openssl', 'mksquashfs', 'unsquashfs'}
 REAL_POPEN = subprocess.Popen
 
 
