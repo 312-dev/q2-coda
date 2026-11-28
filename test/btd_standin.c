@@ -3,7 +3,7 @@
  * the two daemons would. It answers the calls q2btd makes in the shapes BlueZ 5.88 and bluez-alsa 5.0.0 use (their
  * doc/ folders), sends their signals, and prints a line for each thing done to it on stdout; lines on stdin are what a
  * radio and a headset would do (`drop ADDR`, `come ADDR`, `reach ADDR 0|1`, `hvol ADDR LEVEL`, `battery ADDR N`,
- * `button Play`, `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
+ * `button Play`, `playerget`, `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
  *
  *     btd_standin --dev ADDR,NAME,CLASS,PAIRED,REACHABLE,BATTERY,CODECS ... --found ADDR,NAME,CLASS ... --late SPEC ...
  *
@@ -506,6 +506,47 @@ static void control(char *line) {
         dbus_error_init(&err);
         r = dbus_connection_send_with_reply_and_block(bz, m, 5000, &err);
         out("button %s: %s", a1, r ? "ok" : err.name);
+        if (r) dbus_message_unref(r);
+        dbus_message_unref(m), dbus_error_free(&err);
+    } else if (!strcmp(cmd, "playerget") && player_owner[0]) { /* the player's properties as BlueZ reads them: GetAll */
+        DBusMessage *m = dbus_message_new_method_call(player_owner, player_path, "org.freedesktop.DBus.Properties", "GetAll"), *r;
+        const char *pi = "org.mpris.MediaPlayer2.Player";
+        DBusError err;
+        dbus_error_init(&err);
+        dbus_message_append_args(m, DBUS_TYPE_STRING, &pi, DBUS_TYPE_INVALID);
+        r = dbus_connection_send_with_reply_and_block(bz, m, 5000, &err);
+        char line[800] = "";
+        DBusMessageIter it, d, e, v, md, me, mv, arr;
+        if (r && dbus_message_iter_init(r, &it))
+            for (dbus_message_iter_recurse(&it, &d); dbus_message_iter_get_arg_type(&d) == DBUS_TYPE_DICT_ENTRY; dbus_message_iter_next(&d)) {
+                const char *k, *s = "";
+                dbus_int64_t x;
+                dbus_message_iter_recurse(&d, &e);
+                dbus_message_iter_get_basic(&e, &k);
+                dbus_message_iter_next(&e);
+                dbus_message_iter_recurse(&e, &v);
+                if (!strcmp(k, "PlaybackStatus")) dbus_message_iter_get_basic(&v, &s), snprintf(line + strlen(line), sizeof line - strlen(line), " status=%s", s);
+                if (!strcmp(k, "Position")) dbus_message_iter_get_basic(&v, &x), snprintf(line + strlen(line), sizeof line - strlen(line), " position=%lld", (long long)x);
+                if (strcmp(k, "Metadata")) continue;
+                for (dbus_message_iter_recurse(&v, &md); dbus_message_iter_get_arg_type(&md) == DBUS_TYPE_DICT_ENTRY; dbus_message_iter_next(&md)) {
+                    dbus_message_iter_recurse(&md, &me);
+                    dbus_message_iter_get_basic(&me, &k);
+                    dbus_message_iter_next(&me);
+                    dbus_message_iter_recurse(&me, &mv);
+                    int t = dbus_message_iter_get_arg_type(&mv);
+                    dbus_int32_t i32;
+                    if (t == DBUS_TYPE_ARRAY) { /* xesam:artist, xesam:genre: the first */
+                        dbus_message_iter_recurse(&mv, &arr);
+                        if (dbus_message_iter_get_arg_type(&arr) != DBUS_TYPE_STRING) continue;
+                        dbus_message_iter_get_basic(&arr, &s);
+                    } else if (t == DBUS_TYPE_STRING) dbus_message_iter_get_basic(&mv, &s);
+                    if (!strcmp(k, "mpris:trackid")) continue;
+                    if (t == DBUS_TYPE_INT64) dbus_message_iter_get_basic(&mv, &x), snprintf(line + strlen(line), sizeof line - strlen(line), " %s=%lld", k, (long long)x);
+                    else if (t == DBUS_TYPE_INT32) dbus_message_iter_get_basic(&mv, &i32), snprintf(line + strlen(line), sizeof line - strlen(line), " %s=%d", k, i32);
+                    else snprintf(line + strlen(line), sizeof line - strlen(line), " %s=%s", k, s);
+                }
+            }
+        out("player%s%s", r ? line : " ", r ? "" : err.name);
         if (r) dbus_message_unref(r);
         dbus_message_unref(m), dbus_error_free(&err);
     } else if (!strcmp(cmd, "pairin") && d) {

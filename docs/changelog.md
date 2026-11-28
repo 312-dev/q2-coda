@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: while a friend plays from their phone through Guest Play, your car or headset shows their song, and its play, pause and skip buttons control their phone; it showed your paused song and its buttons worked your music.
   - VampOS: holding Next or Previous on the car's steering wheel or iDrive now scans through the song, faster the longer it is held, as on today's Vamp; it was refused.
   - VampOS: a folder's Play Speed (1.25, 1.5 or 2 times, for audiobooks and podcasts) is now played by the new player, with the voice at its own pitch; it was saved but songs played at normal speed.
   - VampOS: lyrics saved in the Chinese GB18030 encoding show as text instead of garbled characters.

@@ -4,12 +4,14 @@ bluez-alsa on a dbus-daemon of the test's own, and a stand-in q2playd on the Q2P
 its keeping, the auto-reconnect at the start (waiting for a last device BlueZ shows late, none to one unpaired) and
 after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
-told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, forget,
+told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, the same
+player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -149,8 +151,69 @@ class Ui:
             c.sendall(f'answer {ident} {n}\n'.encode())
 
 
+# Q2GUEST/1's status line with no guest (docs/platform/guest.md's transcript), and a phone guest's song, made up
+GUEST_IDLE = ('status state=idle enabled=1 name=Test%20Q2 allow=ask leave=resume window=0 guest= mac= trusted=0 code= '
+              'countdown=0 new= newmac= in= out=jack outmac= outcodec= title= artist= album= genre= track=0 tracks=0 duration=0 '
+              'position=0 status= hotspot=0 hotspot_up=0 hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_ip= '
+              'hotspot_clients=0 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;; source= newsource=')
+GUEST_SONG = dict(state='playing', guest='Fixture%20Phone', mac='AA:BB:CC:DD:EE:05', trusted='1', **{'in': 'SBC 44100 328'},
+                  out='Fixture%20Buds', outmac=BUDS, outcodec='SBC 44100 328', title='Paper%20Lanterns',
+                  artist='Juniper%20Vale', album='Harbor%20Lights', genre='Folk', track='3', tracks='11', duration='215000',
+                  position='42000', status='playing')
+
+
+def guest_line(**fields):
+    """GUEST_IDLE with fields changed (their values as they go on the wire)"""
+    return ' '.join([GUEST_IDLE.split(' ')[0]] + [f'{k}={fields.get(k, v)}' for k, v in
+                                                   (p.split('=', 1) for p in GUEST_IDLE.split(' ')[1:])])
+
+
+class Guest:
+    """a stand-in q2-guest serving Q2GUEST/1 (docs/platform/guest.md): the hello, `ok` to watch and key, the status
+    line held to `status`; push() changes it and sends it to every watcher, drop() ends every connection"""
+    def __init__(self, sock):
+        self.got, self.conns, self.now = Lines(), [], GUEST_IDLE
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.bind(str(sock))
+        self.s.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        try:
+            for line in c.makefile('r'):
+                line = line.rstrip('\n')
+                self.got.add(line)
+                c.sendall(b'Q2GUEST/1 ok\n' if line == 'Q2GUEST/1' else f'{self.now}\n'.encode() if line == 'status' else b'ok\n')
+        except OSError:
+            return
+
+    def push(self, line):
+        self.now = line
+        for c in self.conns:
+            try:
+                c.sendall(f'{line}\n'.encode())
+            except OSError:
+                pass
+
+    def drop(self):
+        conns, self.conns = self.conns, []
+        for c in conns:
+            c.shutdown(socket.SHUT_RDWR)
+            c.close()
+
+
 class Q2:
-    def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=()):
+    def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=(),
+                 guest=False):
         self.tmp, self.binary = tmp, binary
         for d in ('mnt/data', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
@@ -166,6 +229,7 @@ class Q2:
                      + [a for d in late for a in ('--late', d)])
         self.play = Play(tmp/'run/vamp/play.sock')
         self.ui = Ui(tmp/'run/vamp/ui.sock') if ui else None
+        self.guest = Guest(tmp/'run/vamp/guest.sock') if guest else None
         self.standin()
         self.log = Lines()
         self.btd = None
@@ -211,6 +275,8 @@ class Q2:
                 except subprocess.TimeoutExpired:
                     p.kill()
         self.play.s.close()
+        if self.guest:
+            self.guest.s.close()
 
 
 class Api:
@@ -502,6 +568,97 @@ def test_headset_buttons_and_track_display(q2):
     q.out.wait(lambda l: l == 'player-changed status=Playing title=Gamma')
     q.play.push(title='Delta', state=1)  # the next song, still playing: the title alone changed
     q.out.wait(lambda l: l == 'player-changed status=Playing title=Delta')
+
+
+# ---- Guest Play (docs/btd.md#a-guest-playing): the car's track display and keys are the guest's phone's ----
+
+def player(q):
+    """the player's properties as the stand-in BlueZ reads them (GetAll), a dict of what it printed"""
+    n = len(q.out.lines)
+    q.tell('playerget')
+    _, line = q.out.wait(lambda l: l.startswith('player ') and not l.startswith('player registered'), start=n)
+    return dict(re.findall(r' (\S+?)=(.*?)(?= \S+=|$)', line))
+
+
+OWNER = {'status': 'Playing', 'xesam:title': 'Alpha', 'xesam:album': 'First', 'xesam:artist': 'Ann', 'mpris:length': '200000000',
+         'position': '3000000'}
+GUESTS = {'status': 'Playing', 'xesam:title': 'Paper Lanterns', 'xesam:album': 'Harbor Lights', 'xesam:artist': 'Juniper Vale',
+          'xesam:genre': 'Folk', 'xesam:trackNumber': '3', 'mpris:length': '215000000', 'position': '42000000'}
+VERBS = ('resume', 'pause', 'toggle', 'next', 'previous')
+
+
+def owner_playing(q):
+    connected(q)
+    q.out.wait(lambda l: l == 'player registered /vamp/q2btd/player')
+    q.guest.got.wait(lambda l: l == 'status')
+    q.play.push(title='Alpha', state=1)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha')
+    assert player(q) == OWNER
+
+
+def test_a_phone_guest_is_what_the_car_shows_and_its_keys_go_to_the_phone(q2):
+    """patch/q2_guest.c's notify_car on today's Vamp: while a phone guest plays, the car's track display is the guest's
+    song and its keys go to the guest's phone (Q2GUEST/1 `key`), none to q2playd; when the guest goes, q2playd's again"""
+    q = q2(guest=True)
+    owner_playing(q)
+    m = len(q.out.lines)
+    q.guest.push(guest_line(**GUEST_SONG))
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    assert player(q) == GUESTS
+    n, g = len(q.play.got.lines), len(q.guest.got.lines)
+    for button, key in (('Next', 'next'), ('Previous', 'prev'), ('PlayPause', 'toggle'), ('Pause', 'pause'), ('Play', 'play'),
+                        ('Stop', 'pause')):
+        k = len(q.guest.got.lines)
+        q.tell(f'button {button}')
+        q.out.wait(lambda l, b=button: l == f'button {b}: ok')
+        q.guest.got.wait(lambda l, w=key: l == f'key {w}', start=k)
+    assert not [l for l in q.play.got.lines[n:] if l in VERBS], "a guest's key went to q2playd"
+    m = len(q.out.lines)
+    q.guest.push(guest_line(**dict(GUEST_SONG, state='paused', status='paused', position='44000')))
+    q.out.wait(lambda l: l.startswith('player-changed status=Paused'), start=m)
+    assert player(q) == dict(GUESTS, status='Paused', position='44000000')
+    m = len(q.out.lines)
+    q.guest.push(guest_line(**dict(GUEST_SONG, title='Salt%20Road', track='4', duration='180000', position='0')))
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Salt Road', start=m)
+    m = len(q.out.lines)
+    q.guest.push('event what=left name=Fixture%20Phone')
+    q.guest.push(GUEST_IDLE)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha', start=m)
+    assert player(q) == OWNER
+    g = len(q.guest.got.lines)
+    q.tell('button Next')
+    q.out.wait(lambda l: l == 'button Next: ok')
+    q.play.got.wait(lambda l: l == 'next', start=n)
+    assert not [l for l in q.guest.got.lines[g:] if l.startswith('key ')], "the owner's key went to the guest"
+
+
+def test_a_network_receivers_guest_stays_the_owners(q2):
+    """notify_car leaves a DLNA guest's song to the player (`source=dlna`): neither the display nor the keys move"""
+    q = q2(guest=True)
+    owner_playing(q)
+    q.guest.push(guest_line(**GUEST_SONG, source='dlna'))
+    time.sleep(0.5)
+    assert player(q) == OWNER
+    n = len(q.play.got.lines)
+    q.tell('button Next')
+    q.play.got.wait(lambda l: l == 'next', start=n)
+    assert not q.guest.got.has('key ')
+
+
+def test_the_guest_service_gone_and_back(q2):
+    """q2-guest ending mid-song gives the car q2playd's song again; q2btd connects again and asks the status anew"""
+    q = q2(guest=True)
+    owner_playing(q)
+    m = len(q.out.lines)
+    q.guest.push(guest_line(**GUEST_SONG))
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    m = len(q.out.lines)
+    q.guest.drop()
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha', start=m)
+    m = len(q.out.lines)
+    until(lambda: len(q.guest.got.has('Q2GUEST/1')) >= 2, timeout=8, what='connected again')
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    assert player(q) == GUESTS
 
 
 def test_forget(q2):

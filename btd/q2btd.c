@@ -22,6 +22,9 @@
  *     `volume V`; anything else gets `output bluetooth soft`, the player's own gain.
  *   - The headset's buttons and its track display: an org.mpris.MediaPlayer2.Player registered with BlueZ's Media1,
  *     whose Play, Pause, Next and Previous become q2playd's verbs and whose Metadata is q2playd's `now`.
+ *   - A guest's phone playing through Guest Play: a client of Q2GUEST/1 (docs/platform/guest.md), it makes that player
+ *     the guest's while one plays, its Metadata the guest's song and its keys Q2GUEST/1's `key`, which q2-guest sends
+ *     on to the phone, as today's Vamp gives the car the guest's song (patch/q2_guest.c's notify_car).
  *
  * Its state, /mnt/data/q2btd.state: power, the last device and the codec chosen, `key=value` lines. A unit with no
  * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written).
@@ -49,6 +52,7 @@
 #define PCMS 4
 #define SCAN_MS 60000          /* a scan's length, the Q2 discoverable for as long */
 #define PLAY_RETRY_MS 2000     /* q2playd's socket tried again this often while it is not there */
+#define GUEST_RETRY_MS 2000    /* and q2-guest's */
 #define CALL_MS 25000          /* a call to a daemon, at most (BlueZ's own page and connect timeouts are under it) */
 #define PAIR_CALL_MS 65000     /* a Pair, which waits on the agent (BlueZ's REQUEST_TIMEOUT is 60 s) */
 #define RECONNECT_FOR_MS 120000 /* auto-reconnect pages the last device for this long after a start, a power on or a drop */
@@ -501,7 +505,20 @@ static void np_field(const char *line, const char *key, char *out, size_t room) 
 }
 static void route(void);
 static void vol_sync(void);
-static void player_changed(void);
+/* the player's properties a PropertiesChanged carries, by bit */
+#define PC_STATUS 1 /* PlaybackStatus */
+#define PC_META 2   /* Metadata */
+#define PC_POS 4    /* Position */
+#define PC_CAN 8    /* CanGoNext and the rest, never changed */
+#define PC_ALL 15
+static void player_changed(int what);
+static struct guest_play {
+    int on;                        /* a phone guest plays or is paused: the player is the guest's */
+    int status, track;             /* status: 1 playing, 2 paused, 0 anything else, as notify_car's status byte */
+    long long duration, position;  /* ms */
+    char title[256], artist[256], album[256], genre[256];
+    unsigned id;                   /* counted at each song of the guest's, its mpris:trackid */
+} gp;
 static void play_line(const char *line) {
     if (strncmp(line, "now ", 4)) return; /* answers to what q2btd sent: ok, err */
     char v[256];
@@ -518,7 +535,8 @@ static void play_line(const char *line) {
     np_field(line, "id", v, sizeof v), np.id = atoi(v);
     np.have = 1, ++np.seq;
     if (!old_have || old_vol != np.volume) vol_sync();
-    if (!old_have || old_state != np.state || strcmp(old_title, np.title)) player_changed();
+    /* while a guest's song is the player's, the owner's (paused by q2ui meanwhile) is not told */
+    if (!gp.on && (!old_have || old_state != np.state || strcmp(old_title, np.title))) player_changed(PC_STATUS | PC_META);
 }
 static void play_read(void) {
     ssize_t got = recv(play_fd, play_in + play_n, sizeof play_in - 1 - play_n, 0);
@@ -571,6 +589,90 @@ static void pcm_volume(struct pcm *m, int was) {
     if (np.have && level_of(np.volume) == m->vol) return;
     say("the headset's volume: level %d, volume %d", m->vol, volume_of(m->vol));
     play_say("volume %d", volume_of(m->vol));
+}
+
+/* ---- Q2GUEST/1: Guest Play's q2-guest, whose guest's song the car shows and whose phone takes the car's keys ----
+ *
+ * Today's Vamp tells the car the guest's song from q2-guest itself, through stock bluetoothd's shanling.bluez
+ * (patch/q2_guest.c's notify_car), which VampOS's BlueZ does not have (docs/bluez.md). Here the car and the headset
+ * read the one player q2btd registers, so while a phone guest plays that player is the guest's: its fields come from
+ * q2-guest's status lines, and a key the car sends is Q2GUEST/1's `key`, which q2-guest passes to the phone. A guest
+ * through a network receiver (`source=dlna`) is left to the player, as notify_car leaves it. With no guest.sock (no
+ * q2-guest, or Guest Play not in the image) the player is q2playd's alone. */
+
+static int guest_fd = -1;
+static char guest_in[4096];
+static size_t guest_n;
+static unsigned long long guest_tried;
+
+static void guest_close(void) {
+    if (guest_fd >= 0) close(guest_fd), guest_fd = -1;
+    guest_n = 0;
+    if (gp.on) gp.on = 0, say("guest: q2-guest gone, the player is q2playd's"), player_changed(PC_STATUS | PC_META | PC_POS);
+}
+static void guest_say(const char *line) {
+    char b[64];
+    int n = snprintf(b, sizeof b, "%s\n", line);
+    if (guest_fd >= 0 && send(guest_fd, b, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT) != n) guest_close();
+}
+/* non-blocking, so a q2-guest whose backlog is full never holds the loop: connect fails, and is tried again */
+static void guest_connect(void) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    guest_tried = now_ms();
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/guest.sock"));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a)) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    guest_fd = fd, guest_n = 0;
+    guest_say("Q2GUEST/1"); /* the hello; watch for each change, status for how things stand now */
+    guest_say("watch");
+    guest_say("status");
+}
+/* a `status` line (guest.md's fields): whether a phone guest's song is the player's, and what of it the car is told */
+static void guest_status(const char *line) {
+    char state[24], source[64], st[24], v[64];
+    struct guest_play was = gp;
+    np_field(line, "state", state, sizeof state);
+    np_field(line, "source", source, sizeof source);
+    np_field(line, "status", st, sizeof st);
+    np_field(line, "title", gp.title, sizeof gp.title);
+    np_field(line, "artist", gp.artist, sizeof gp.artist);
+    np_field(line, "album", gp.album, sizeof gp.album);
+    np_field(line, "genre", gp.genre, sizeof gp.genre);
+    np_field(line, "track", v, sizeof v), gp.track = atoi(v);
+    np_field(line, "duration", v, sizeof v), gp.duration = atoll(v);
+    np_field(line, "position", v, sizeof v), gp.position = atoll(v);
+    /* replace: a second guest asks while the first still plays, whose song stays the car's */
+    gp.on = (!strcmp(state, "playing") || !strcmp(state, "paused") || !strcmp(state, "replace")) && !source[0];
+    gp.status = !strcmp(st, "playing") ? 1 : !strcmp(st, "paused") ? 2 : 0;
+    int song = strcmp(was.title, gp.title) || strcmp(was.artist, gp.artist) || strcmp(was.album, gp.album) ||
+               strcmp(was.genre, gp.genre) || was.track != gp.track || was.duration != gp.duration;
+    if (gp.on && (!was.on || song)) ++gp.id;
+    if (gp.on != was.on) say("guest: the player is %s", gp.on ? "the guest's" : "q2playd's");
+    /* Position only with a change of song or play state: BlueZ keeps the time from there with its own clock, and
+     * MPRIS signals no Position as it runs. It follows Metadata, which sets BlueZ's position to 0. */
+    if (gp.on != was.on || (gp.on && song)) player_changed(PC_STATUS | PC_META | PC_POS);
+    else if (gp.on && gp.status != was.status) player_changed(PC_STATUS | PC_POS);
+}
+static void guest_read(void) {
+    ssize_t got = recv(guest_fd, guest_in + guest_n, sizeof guest_in - 1 - guest_n, 0);
+    if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    if (got <= 0) {
+        guest_close();
+        return;
+    }
+    guest_n += (size_t)got;
+    char *p = guest_in, *nl;
+    while ((nl = memchr(p, '\n', guest_n - (size_t)(p - guest_in)))) {
+        *nl = 0;
+        if (!strncmp(p, "status ", 7)) guest_status(p); /* the rest: the hello's answer, ok, events, trusted changed */
+        p = nl + 1;
+    }
+    guest_n -= (size_t)(p - guest_in);
+    memmove(guest_in, p, guest_n);
+    if (guest_n >= sizeof guest_in - 1) guest_n = 0;
 }
 
 /* ---- Q2BT/1 ---- */
@@ -922,26 +1024,36 @@ static void dict_s(DBusMessageIter *d, const char *k, const char *sig, int type,
     dbus_message_iter_close_container(&e, &var);
     dbus_message_iter_close_container(d, &e);
 }
-/* Metadata's value, a variant holding the a{sv} MPRIS names: q2playd's `now` */
+/* an MPRIS list of one string (xesam:artist, xesam:genre) as a dict entry */
+static void dict_as(DBusMessageIter *d, const char *k, const char *s) {
+    DBusMessageIter me, mv, arr;
+    dbus_message_iter_open_container(d, DBUS_TYPE_DICT_ENTRY, 0, &me);
+    dbus_message_iter_append_basic(&me, DBUS_TYPE_STRING, &k);
+    dbus_message_iter_open_container(&me, DBUS_TYPE_VARIANT, "as", &mv);
+    dbus_message_iter_open_container(&mv, DBUS_TYPE_ARRAY, "s", &arr);
+    dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &s);
+    dbus_message_iter_close_container(&mv, &arr);
+    dbus_message_iter_close_container(&me, &mv);
+    dbus_message_iter_close_container(d, &me);
+}
+/* Metadata's value, a variant holding the a{sv} MPRIS names: q2playd's `now`, or a guest's song (with the genre and
+ * the track number notify_car's record has too; BlueZ 5.88's MPRIS player takes no count of tracks) */
 static void metadata_variant(DBusMessageIter *parent) {
-    DBusMessageIter var, md, me, mv, arr;
-    const char *t = np.title, *al = np.album, *ar = np.artist, *kar = "xesam:artist";
+    DBusMessageIter var, md;
+    const char *t = gp.on ? gp.title : np.title, *al = gp.on ? gp.album : np.album;
     char track[64];
     const char *tp = track;
-    long long len = np.len * 1000000;
-    snprintf(track, sizeof track, "/vamp/q2btd/track/%d", np.id > 0 ? np.id : 0);
+    long long len = gp.on ? gp.duration * 1000 : np.len * 1000000;
+    dbus_int32_t tn = gp.track;
+    if (gp.on) snprintf(track, sizeof track, "/vamp/q2btd/guest/%u", gp.id);
+    else snprintf(track, sizeof track, "/vamp/q2btd/track/%d", np.id > 0 ? np.id : 0);
     dbus_message_iter_open_container(parent, DBUS_TYPE_VARIANT, "a{sv}", &var);
     dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "{sv}", &md);
     dict_s(&md, "xesam:title", "s", DBUS_TYPE_STRING, &t);
     dict_s(&md, "xesam:album", "s", DBUS_TYPE_STRING, &al);
-    dbus_message_iter_open_container(&md, DBUS_TYPE_DICT_ENTRY, 0, &me);
-    dbus_message_iter_append_basic(&me, DBUS_TYPE_STRING, &kar);
-    dbus_message_iter_open_container(&me, DBUS_TYPE_VARIANT, "as", &mv);
-    dbus_message_iter_open_container(&mv, DBUS_TYPE_ARRAY, "s", &arr);
-    dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &ar);
-    dbus_message_iter_close_container(&mv, &arr);
-    dbus_message_iter_close_container(&me, &mv);
-    dbus_message_iter_close_container(&md, &me);
+    dict_as(&md, "xesam:artist", gp.on ? gp.artist : np.artist);
+    if (gp.on && gp.genre[0]) dict_as(&md, "xesam:genre", gp.genre);
+    if (gp.on && gp.track > 0) dict_s(&md, "xesam:trackNumber", "i", DBUS_TYPE_INT32, &tn);
     dict_s(&md, "mpris:length", "x", DBUS_TYPE_INT64, &len);
     dict_s(&md, "mpris:trackid", "o", DBUS_TYPE_OBJECT_PATH, &tp);
     dbus_message_iter_close_container(&var, &md);
@@ -952,8 +1064,9 @@ static const char *PLAYER_PROPS[] = {"PlaybackStatus", "Metadata", "Position", "
 /* one property's value as a variant appended to it; 0 for a name the player does not have */
 static int prop_variant(DBusMessageIter *it, const char *prop) {
     DBusMessageIter v;
-    const char *st = np.state == 1 ? "Playing" : np.state == 2 ? "Paused" : "Stopped";
-    long long pos = np.pos * 1000000;
+    int state = gp.on ? gp.status : np.state;
+    const char *st = state == 1 ? "Playing" : state == 2 ? "Paused" : "Stopped";
+    long long pos = gp.on ? gp.position * 1000 : np.pos * 1000000;
     dbus_bool_t yes = TRUE;
     if (!strcmp(prop, "Metadata")) return metadata_variant(it), 1;
     if (!strcmp(prop, "PlaybackStatus")) dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &v), dbus_message_iter_append_basic(&v, DBUS_TYPE_STRING, &st);
@@ -963,10 +1076,11 @@ static int prop_variant(DBusMessageIter *it, const char *prop) {
     dbus_message_iter_close_container(it, &v);
     return 1;
 }
-/* the player's properties as dict entries: all of them, or what a track change moves */
-static void player_props(DBusMessageIter *d, int all) {
-    for (unsigned i = 0; i < (all ? sizeof PLAYER_PROPS / sizeof *PLAYER_PROPS : 2); ++i) {
+/* the player's properties that `what`'s PC_ bits name, as dict entries in PLAYER_PROPS's order */
+static void player_props(DBusMessageIter *d, int what) {
+    for (unsigned i = 0; i < sizeof PLAYER_PROPS / sizeof *PLAYER_PROPS; ++i) {
         DBusMessageIter e;
+        if (!(what & (i < 3 ? 1 << i : PC_CAN))) continue;
         dbus_message_iter_open_container(d, DBUS_TYPE_DICT_ENTRY, 0, &e);
         dbus_message_iter_append_basic(&e, DBUS_TYPE_STRING, &PLAYER_PROPS[i]);
         prop_variant(&e, PLAYER_PROPS[i]);
@@ -974,7 +1088,7 @@ static void player_props(DBusMessageIter *d, int all) {
     }
 }
 static int player_registered;
-static void player_changed(void) {
+static void player_changed(int what) {
     if (!player_registered) return;
     DBusMessage *s = dbus_message_new_signal(PLAYER_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged");
     DBusMessageIter it, d, inv;
@@ -983,7 +1097,7 @@ static void player_changed(void) {
     dbus_message_iter_init_append(s, &it);
     dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &d);
-    player_props(&d, 0);
+    player_props(&d, what);
     dbus_message_iter_close_container(&it, &d);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
     dbus_message_iter_close_container(&it, &inv);
@@ -997,7 +1111,19 @@ static DBusHandlerResult player_msg(DBusConnection *c, DBusMessage *m, void *dat
     if (dbus_message_has_interface(m, "org.mpris.MediaPlayer2.Player")) {
         static const char *verbs[][2] = {{"Play", "resume"}, {"Pause", "pause"}, {"PlayPause", "toggle"}, {"Stop", "pause"},
                                          {"Next", "next"}, {"Previous", "previous"}};
-        for (unsigned i = 0; i < sizeof verbs / sizeof *verbs; ++i)
+        /* a guest's song shown: Q2GUEST/1's keys, sent on to the phone, as patch/guest.c maps the car's keys today
+         * (Stop a pause); one q2-guest did not take (it went) falls to q2playd, whose song the player is again */
+        static const char *keys[][2] = {{"Play", "play"}, {"Pause", "pause"}, {"PlayPause", "toggle"}, {"Stop", "pause"},
+                                        {"Next", "next"}, {"Previous", "prev"}};
+        for (unsigned i = 0; gp.on && i < sizeof keys / sizeof *keys; ++i)
+            if (!strcmp(member, keys[i][0])) {
+                char line[24];
+                snprintf(line, sizeof line, "key %s", keys[i][1]);
+                say("the headset's %s: the guest's %s", member, line);
+                guest_say(line);
+                if (gp.on) r = dbus_message_new_method_return(m);
+            }
+        for (unsigned i = 0; !r && i < sizeof verbs / sizeof *verbs; ++i)
             if (!strcmp(member, verbs[i][0])) {
                 say("the headset's %s: %s", member, verbs[i][1]);
                 play_say("%s", verbs[i][1]);
@@ -1012,7 +1138,7 @@ static DBusHandlerResult player_msg(DBusConnection *c, DBusMessage *m, void *dat
         dbus_message_iter_init_append(r, &it);
         if (!strcmp(member, "GetAll")) {
             dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &d);
-            player_props(&d, 1);
+            player_props(&d, PC_ALL);
             dbus_message_iter_close_container(&it, &d);
         } else if (!prop_variant(&it, prop)) {
             dbus_message_unref(r);
@@ -1069,7 +1195,7 @@ static void player_register(void) {
     dbus_message_iter_init_append(m, &it);
     dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &pp);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &d);
-    player_props(&d, 1);
+    player_props(&d, PC_ALL);
     dbus_message_iter_close_container(&it, &d);
     call(m, CALL_MS, registered_cb, strdup("player registered"));
 }
@@ -1332,12 +1458,13 @@ int main(int argc, char **argv) {
     unsigned seen = ~0u;
     int was_powered = 0, started = 0;
     while (!stopping) {
-        struct pollfd p[4 + CLIENTS];
+        struct pollfd p[5 + CLIENTS];
         int n = 0;
         p[n++] = (struct pollfd){.fd = dfd, .events = POLLIN | (dbus_connection_has_messages_to_send(bus) ? POLLOUT : 0)};
         p[n++] = (struct pollfd){.fd = api, .events = POLLIN};
         p[n++] = (struct pollfd){.fd = play_fd, .events = POLLIN};
         p[n++] = (struct pollfd){.fd = ui_fd, .events = POLLIN};
+        p[n++] = (struct pollfd){.fd = guest_fd, .events = POLLIN};
         for (int i = 0; i < CLIENTS; ++i) p[n++] = (struct pollfd){.fd = cl[i].fd, .events = POLLIN};
         poll(p, (nfds_t)n, tmo_next(500));
         dbus_connection_read_write(bus, 0);
@@ -1353,10 +1480,12 @@ int main(int argc, char **argv) {
         }
         if (play_fd >= 0 && p[2].fd == play_fd && p[2].revents) play_read();
         if (ui_fd >= 0 && p[3].fd == ui_fd && p[3].revents) ui_read();
+        if (guest_fd >= 0 && p[4].fd == guest_fd && p[4].revents) guest_read();
         for (int i = 0; i < CLIENTS; ++i)
-            if (cl[i].fd >= 0 && p[4 + i].fd == cl[i].fd && p[4 + i].revents) client_read(&cl[i]);
+            if (cl[i].fd >= 0 && p[5 + i].fd == cl[i].fd && p[5 + i].revents) client_read(&cl[i]);
         unsigned long long t = now_ms();
         if (play_fd < 0 && t >= play_tried + PLAY_RETRY_MS) play_connect(), route();
+        if (guest_fd < 0 && t >= guest_tried + GUEST_RETRY_MS) guest_connect();
         if (adapter.have && adapter.powered != power_wanted && power_asked != power_wanted) power_set(power_wanted, 0);
         if (adapter.have) player_register();
         if (adapter.powered && !was_powered) reconnect_round(started ? "powered on" : "start"), started = 1;
