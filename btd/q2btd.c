@@ -620,11 +620,33 @@ static int volume_of(int level, int g) {
     return best;
 }
 
+/* The volumes sent up to q2playd for the headset's own levels, the newest last. q2playd answers each `volume V` with a
+ * `now` line, on its own socket, so the headset can move again before that line comes: a `now` volume that is one of
+ * the older ones sent, within ECHO_MS of the newest, is that late echo, and writing its level would undo the headset's
+ * newer one. Today's Vamp takes the headset's level and sets the Q2's volume in one pass of its loop, where no such
+ * echo exists. A volume q2playd moves to by itself (the wheel, its Volume Limit) is not among them and is written. */
+#define ECHOES 8
+#define ECHO_MS 1000
+static struct { int v[ECHOES], n; unsigned long long at; } up;
+static void up_sent(int v) {
+    if (up.n == ECHOES) memmove(up.v, up.v + 1, sizeof up.v - sizeof *up.v), --up.n;
+    up.v[up.n++] = v, up.at = now_ms();
+}
+static int up_stale(int v) {
+    if (!up.n || now_ms() - up.at >= ECHO_MS) return up.n = 0, 0;
+    for (int i = 0; i < up.n - 1; ++i)
+        if (up.v[i] == v && v != up.v[up.n - 1]) return 1;
+    return 0;
+}
+
 static void vol_sync(void) {
     struct pcm *m = the_pcm();
     if (!m || !np.have || !absolute(dev_by_path(m->dev, 0)) || strcmp(out_sent, "bluetooth")) return;
-    int want = level_of(np.volume, gentle(m));
-    if (m->vol == want || m->vol_set == want) return;
+    if (up_stale(np.volume)) return say("volume %d: q2playd's echo of an older level of the headset's, not written", np.volume);
+    int g = gentle(m), want = level_of(np.volume, g);
+    /* bt_sync_volume's rule too: a level of the headset's own that reads as this volume holds (its own steps, where
+     * two levels read as one volume) */
+    if (m->vol == want || m->vol_set == want || (m->vol >= 0 && volume_of(m->vol, g) == np.volume)) return;
     m->vol_set = want;
     call_logged(set_prop("org.bluealsa", m->path, "org.bluealsa.PCM1", "Volume", DBUS_TYPE_BYTE, want), CALL_MS, "Volume");
 }
@@ -638,6 +660,7 @@ static void pcm_volume(struct pcm *m, int was) {
     if (np.have && level_of(np.volume, g) == m->vol) return;
     say("the headset's volume: level %d, volume %d", m->vol, volume_of(m->vol, g));
     play_say("volume %d", volume_of(m->vol, g));
+    up_sent(volume_of(m->vol, g));
 }
 
 /* ---- Q2GUEST/1: Guest Play's q2-guest, whose guest's song the car shows and whose phone takes the car's keys ----

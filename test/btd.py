@@ -633,6 +633,27 @@ def even(v):
     return 0 if v <= 0 else 127 if v >= 100 else 1 if v == 1 else (127 * v + 50) // 100
 
 
+def test_q2playds_echo_of_an_older_level_is_not_written_over_the_headsets(q2):
+    """the headset moves twice before q2playd's line for the first move comes: that line (the volume the first level
+    read as) is an echo, and the headset's newer level stays; a volume q2playd moves to on its own is still written"""
+    q = q2()
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    q.play.push(volume=50)
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64')
+    n = len(q.play.got.lines)
+    q.tell(f'hvol {BUDS} 100')
+    q.play.got.wait(lambda l: l == 'volume 79', start=n)
+    q.tell(f'hvol {BUDS} 2')
+    q.play.got.wait(lambda l: l == 'volume 1', start=n)
+    q.play.push(volume=79)  # q2playd's line for the first move, after the second
+    q.play.push(volume=1)
+    time.sleep(0.5)
+    assert q.out.has(f'set {BUDS} Volume') == [f'set {BUDS} Volume 64'], "an older level was written over the headset's"
+    q.play.push(volume=30)  # the wheel: written
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 38')
+
+
 def test_every_even_level_reads_back_as_todays(q2):
     """each of the headset's 128 levels reads back as bt_vol_q2 reads it on Even: the volume whose level is nearest,
     the lowest of those as near (at 2, 7, 16, ... a rounding of 100 L / 127 gives the higher)"""
@@ -666,7 +687,6 @@ def test_the_gentle_volume_curve_both_ways(q2):
         q.tell(f'hvol {BUDS} {level}')
         q.play.got.wait(lambda l, v=volume: l == f'volume {v}', start=n)
         q.play.push(volume=volume)  # q2playd follows: the level it gives is the headset's own, not written back
-        time.sleep(0.3)  # taken before the next level: q2playd's line and the headset's come on different sockets
     time.sleep(0.8)
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, "the headset's own level was written back to it"
 
