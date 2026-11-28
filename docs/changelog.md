@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Cover Flow on Home is the new UI's own: turn the wheel to glide through your albums and press Center to open one. Covers it has to make are saved where today's Vamp keeps them, so both share them.
   - New UI (preview): on VampOS, Search on Home is the new UI's own: type on the letter strip and the songs, artists and albums that match show as you go.
   - New UI (preview): on VampOS, a row whose page isn't in the new UI yet (Battery, Games and others) says "Not on VampOS yet" instead of flashing the screen back.
   - New UI (preview): on VampOS, a setting the system can't save yet (Light Mode, Reduce Motion and the other Display and Playback switches) says "Not on VampOS yet" and keeps its value, instead of seeming to change and doing nothing.

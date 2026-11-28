@@ -13,8 +13,8 @@
  * goes back. The albums wrap round, as today's covers do.
  *
  * A frame renders the shelf into the page's own frame only when the position, a texture or Light Mode changed, and
- * marks only the rows its covers touched then and the frame before (the changed band), so the status row and the rest
- * of the page are not turned. The textures are ui/art.c's (art_texture), read off the loop by its worker; a cover not
+ * marks only the rows its covers drew in then and the frame before (the changed band; a reflection at reflect_top 0 is
+ * the ground and is left out), so the status row and the rest of the page are not turned. The textures are ui/art.c's (art_texture), read off the loop by its worker; a cover not
  * read yet is the placeholder until art_seq moves. The caption, the thumb, letters at speed, the fold and touch are
  * later steps of the plan. */
 #include <math.h>
@@ -53,6 +53,7 @@ typedef struct {
     uint32_t *d;
     int pitch;
     int y0, y1; /* the rows any column was drawn in */
+    int m0, m1; /* and those of them that can differ from the page's ground: bodies, and reflections that show */
     short solid_top[CF_VIEW_W], solid_bottom[CF_VIEW_W];
 } shelf_t;
 
@@ -166,9 +167,13 @@ static int cf_r;
 static unsigned char *cf_cover;
 static unsigned char cf_part[ART_SIZE], cf_clear[ART_SIZE];
 
-HOT void span_seen(shelf_t *f, int y0, int y1) {
+/* rows y0 to y1 drawn in; with shown, they can differ from the ground. A reflection at none of its cover's brightness
+ * over black (OLED's reflect_top 0) is the ground itself, though it still hides what is behind it. */
+HOT void span_seen(shelf_t *f, int y0, int y1, int shown) {
     if (y0 < f->y0) f->y0 = y0;
     if (y1 > f->y1) f->y1 = y1;
+    if (shown && y0 < f->m0) f->m0 = y0;
+    if (shown && y1 > f->m1) f->m1 = y1;
 }
 
 /* One texture column (texels ART_SIZE apart) h high (1/256 px) on the horizon at frame column col, its partial end
@@ -181,7 +186,7 @@ static void plain_column(shelf_t *f, int col, const uint32_t *tex, int h, int br
     int first = y, final = end - 1; /* the rows the edges cross */
     int v = (((y << 8) + 128 - top) >> 4) * step >> 4, pitch = f->pitch; /* v: 16.16 texel row */
     if (y < 0) v -= y * step, y = 0;
-    span_seen(f, y, last);
+    span_seen(f, y, last, 1);
     uint32_t *px = d + y * pitch, wash = shade(cf_paper, 256u - (unsigned)bright);
     int whole = bright >= 256; /* the texel as it is */
     while (y < last) {
@@ -209,7 +214,7 @@ static void plain_column(shelf_t *f, int col, const uint32_t *tex, int h, int br
     unsigned dim = (unsigned)bright * (unsigned)cfs.reflect_top >> 8;
     wash = shade(cf_paper, 256u - dim);
     if (stop > cfs.view_h) stop = cfs.view_h;
-    span_seen(f, bottom >> 8, stop);
+    span_seen(f, bottom >> 8, stop, dim || cf_paper);
     for (y = bottom >> 8, px = d + y * pitch; y < stop; ++y, px += pitch) {
         int from = y << 8 > bottom ? y << 8 : bottom, dist = ((from + ((y + 1) << 8)) >> 1) - bottom;
         if (dist >= reflect) break;
@@ -245,7 +250,7 @@ static void corner_column(shelf_t *f, int col, const uint32_t *tex, int h, int b
     int b1 = (top + ins + 255) >> 8, b2 = (bottom - ins) >> 8; /* [b1, b2): whole rows of no corner */
     int v = (((y << 8) + 128 - top) >> 4) * step >> 4;
     if (y < 0) v -= y * step, y = 0;
-    span_seen(f, y, last);
+    span_seen(f, y, last, 1);
     uint32_t *px = d + y * pitch, wash = shade(cf_paper, 256u - (unsigned)bright);
     int whole = bright >= 256;
     while (y < last) {
@@ -276,7 +281,7 @@ static void corner_column(shelf_t *f, int col, const uint32_t *tex, int h, int b
     unsigned dim = (unsigned)bright * (unsigned)cfs.reflect_top >> 8;
     wash = shade(cf_paper, 256u - dim);
     if (stop > cfs.view_h) stop = cfs.view_h;
-    span_seen(f, (bottom + out) >> 8, stop);
+    span_seen(f, (bottom + out) >> 8, stop, dim || cf_paper);
     for (y = (bottom + out) >> 8; y < stop; ++y) {
         int from = y << 8 > bottom ? y << 8 : bottom, dist = ((from + ((y + 1) << 8)) >> 1) - bottom;
         if (dist >= reflect) break;
@@ -374,11 +379,12 @@ static int slot(int frac, int k, int i) { return (i == 0) == (frac < 0) ? CF_WID
 
 /* The shelf at frac (16.16, -CF_ONE/2 to under CF_ONE/2) past its centre cover into f's frame, whose rows outside
  * [f->y0, f->y1) of the render before are clear: ring[j] the texture of the cover j - CF_WIDE_REACH from the centre.
- * Nearest first; then each row drawn made opaque, over Light Mode's ground in its half. f->y0, f->y1 the rows drawn. */
+ * Nearest first; then each row drawn made opaque, over Light Mode's ground in its half. f->y0, f->y1 the rows drawn,
+ * f->m0, f->m1 those that can differ from the ground. */
 static void shelf_render(shelf_t *f, int frac, const uint32_t *const *ring) {
     for (int y = f->y0; y < f->y1; ++y) memset(f->d + y * f->pitch, 0, CF_VIEW_W * 4);
     for (int x = 0; x < CF_VIEW_W; ++x) f->solid_top[x] = f->solid_bottom[x] = 0;
-    f->y0 = cfs.view_h, f->y1 = 0;
+    f->y0 = f->m0 = cfs.view_h, f->y1 = f->m1 = 0;
     for (int k = 0; k <= fx_reach(); ++k)
         for (int i = 0; i < (k ? 2 : 1); ++i) {
             int j = slot(frac, k, i), t = (j - CF_WIDE_REACH) * CF_ONE - frac, side = t < 0 ? -1 : 1;
@@ -387,6 +393,7 @@ static void shelf_render(shelf_t *f, int frac, const uint32_t *const *ring) {
             draw_posed(f, &p, side, ring[j]);
         }
     if (f->y1 < f->y0) f->y0 = f->y1 = 0;
+    if (f->m1 < f->m0) f->m0 = f->m1 = 0;
     for (int y = f->y0; y < f->y1; ++y) {
         uint32_t *p = f->d + y * f->pitch;
         for (int x = 0; x < CF_VIEW_W; ++x, ++p) {
@@ -408,9 +415,10 @@ static struct cf {
     long ring_c;      /* the centre the ring was asked round, and art_seq then */
     unsigned ring_seq;
     int covers;       /* the ring's albums with their own cover in */
-    int drawn_frac, drawn_light, drawn_valid;
+    int drawn_frac, drawn_light, drawn_valid; /* what the frame holds; valid 0: nothing yet */
+    int stale;                                /* a texture of the ring changed: render again */
     long drawn_c;
-    int band0, band1; /* the frame rows the last render drew in */
+    int band0, band1; /* the frame rows the last render drew that can differ from the ground */
 } cf;
 
 static int wrap(long a) { return cf.n ? (int)(((a % cf.n) + cf.n) % cf.n) : 0; }
@@ -471,6 +479,8 @@ static void close(void *st) {
 static void event(void *st, const input_t *e) {
     (void)st;
     if (e->type == IN_TICK && cf.n) {
+        /* from rest the run starts a refresh before this frame's time, so the frame that takes the tick moves */
+        if (cf.pos == (double)cf.goal && cf.vel == 0) cf.at = ui_time() - fb_refresh_us();
         cf.goal += e->value;
         if (!list_motion) cf.pos = (double)cf.goal, cf.vel = 0;
         ui_click(0);
@@ -500,21 +510,20 @@ static void step(void *st) {
     }
     if (!cf.frame || !cf.n) return;
     long c = centre();
-    if (c != cf.ring_c || art_seq() != cf.ring_seq) ring_ask(c), cf.drawn_valid = 0;
+    if (c != cf.ring_c || art_seq() != cf.ring_seq) ring_ask(c), cf.stale = 1;
     int frac = (int)floor((cf.pos - (double)c) * CF_ONE);
     if (frac >= CF_ONE / 2) frac = CF_ONE / 2 - 1;
-    if (cf.drawn_valid && cf.drawn_c == c && cf.drawn_frac == frac && cf.drawn_light == ui_light) return;
+    if (cf.drawn_valid && !cf.stale && cf.drawn_c == c && cf.drawn_frac == frac && cf.drawn_light == ui_light) return;
     cf_paper = ui_light ? tok(TOK_CANVAS) : 0;
     rect_t was = { 0, FRAME_Y + cf.band0, CF_VIEW_W, cf.band1 - cf.band0 };
-    cf.f.y0 = cf.band0, cf.f.y1 = cf.band1;
     shelf_render(&cf.f, frac, cf.ring);
-    cf.band0 = cf.f.y0, cf.band1 = cf.f.y1;
+    cf.band0 = cf.f.m0, cf.band1 = cf.f.m1;
     rect_t band = { 0, FRAME_Y + cf.band0, CF_VIEW_W, cf.band1 - cf.band0 };
     if (!cf.drawn_valid || cf.drawn_light != ui_light) /* the whole frame: what was drawn before it is not known */
         ui_mark((rect_t){ 0, FRAME_Y, CF_VIEW_W, cfs.view_h });
     else /* the rows drawn then and now: the changed band */
         if (was.h || band.h) ui_mark(!was.h ? band : !band.h ? was : rect_union(was, band));
-    cf.drawn_c = c, cf.drawn_frac = frac, cf.drawn_light = ui_light, cf.drawn_valid = 1;
+    cf.drawn_c = c, cf.drawn_frac = frac, cf.drawn_light = ui_light, cf.drawn_valid = 1, cf.stale = 0;
 }
 
 static void draw(void *st, rect_t r) {
@@ -536,7 +545,7 @@ static int where(void *st, char *name, size_t room) {
 static void select_album(void *st, int sel) {
     (void)st;
     if (sel < 0 || sel >= cf.n) return;
-    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.drawn_valid = 0;
+    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1;
 }
 static int trace(void *st, char *out, size_t room) {
     (void)st;

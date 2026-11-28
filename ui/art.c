@@ -262,15 +262,22 @@ static void *worker(void *arg) {
     return 0;
 }
 
-/* the worker's covers are in: the screen again, as they may be anywhere on it */
+/* the worker's covers are in: a row's, the screen again, as they may be anywhere on it; one of the ring's that has a
+ * picture, art_seq moved for Cover Flow to draw its band again (one found with none changes nothing drawn) */
 static void arrived(void) {
     char buf[64];
     while (read(wake[0], buf, sizeof buf) > 0) {}
     pthread_mutex_lock(&lock);
-    int any = ndone || recheck;
+    int rows = recheck, ring = 0;
+    for (int i = 0; i < ndone; ++i)
+        if (done[i] < ART_KEPT)
+            rows = 1;
+        else
+            ring |= kept[done[i]].state == HAVE;
     ndone = recheck = 0;
     pthread_mutex_unlock(&lock);
-    if (any) ++seq, list_pictures_changed(), ui_mark_all();
+    if (rows || ring) ++seq;
+    if (rows) list_pictures_changed(), ui_mark_all();
 }
 unsigned art_seq(void) { return seq; }
 
