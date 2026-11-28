@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Radio on Home opens in the new UI: the dial with its stations as detents, the station's name, song, call sign and city once it is heard, Next and Previous to seek, Play/Pause to pause, Center for the volume, Center held for the stations list, Use My Location and a ZIP code, the error screen when no stations are found, and "No Wi-Fi" while Wi-Fi is down. The dial's click is silent there for now.
   - New UI (preview): on VampOS, Settings > Wi-Fi works in the new UI: the switch, the networks nearby with their signal and a lock on the ones that need a password, the one you are on first, and Search Again. Press Center on a network to join it; one that needs a password opens the letter strip for it, and a password the Q2 can't save says why and lets you fix it. Hold Center on a saved network to forget it. The page can't yet tell you a password was wrong: the network just stops saying Connecting.
   - New UI (preview): on Vamp OS a song's hold menu has Get Lyrics and Get Album Lyrics, which save LRCLIB's synced lyrics beside the song or every song of its album on the card, as Now Playing's More does in the old menus, and a toast says how it went.
   - New UI (preview): tap a lyric line on the lyrics page to play the song from that line.

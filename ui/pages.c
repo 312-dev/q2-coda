@@ -23,6 +23,8 @@ static int open_guest_trust(const char *n) { return (void)n, guest_trust_push(0)
 static int open_hotspot(const char *n) { return (void)n, guest_hotspot_push(), 1; }
 static int open_guest_connect(const char *n) { return (void)n, guest_connect_push(), 1; }
 static int open_strip(const char *n) { return (void)n, guest_name_edit(), 1; }
+static int open_radio(const char *n) { return (void)n, radio_push(), 1; }
+static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -60,6 +62,8 @@ const ui_named ui_pages[] = {
     { "depth", open_depth, 0, 0 },
     { "gallery", open_gallery, 0, 0 },
     { "card", open_card, 0, 0 },
+    { "radio", open_radio, 1, 0 },
+    { "radiolist", open_radio_list, 0, "radio" },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 

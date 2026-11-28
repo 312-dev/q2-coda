@@ -5270,6 +5270,184 @@ def pages_listed(engine):
     return ok
 
 
+# Q2RADIO/1's stand-ins (docs/platform/radio.md's conformance transcript): two made-up stations, 99.9 WXYZ with a
+# stream and 101.1 WABC with none, the ZIP 12345
+RADIO_CAPS = 'caps status stations place refresh tune seek pause resume stop watch'
+RADIO_ST = ['station freq=9990 band=FM call=WXYZ name=Example%2099 city=Springfield km=12 db=55 stream=1',
+            'station freq=10110 band=FM call=WABC name=WABC city=Springfield km=30 db=41 stream=0']
+RADIO_READY = ['ok', 'list state=loading stations=0 why=', 'list state=ready stations=2 why=']
+PLAY_IDLE = 'now title= artist= album= state=0 pos=0 len=0 volume=40 id=0'  # nothing loaded: Home has no Playing row
+TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Home's second row with nothing playing
+
+
+def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
+    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order."""
+    who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
+    return f'status state={state} freq={freq} {who} title={title} zip={zip_} near=Springfield'
+
+
+def radio(binary, work):
+    """Radio on Vamp OS (ui/page_radio.c over Q2RADIO/1, docs/platform/radio.md; patch/radio_tuner.c's rules): Home's
+    Radio row opening q2ui's page; the loading screen until the list, then the tuner on the station the dial was on,
+    told with `tune`; the words waiting for the station's sound and title (or 4 s); the wheel's fine and fast steps, a
+    station's detent and its capture; Next and Previous seeking; Play/Pause pausing and resuming; Centre's volume band
+    (its wheel, its 3 s, a tap closing it, a double press turning the screen off) and Centre held opening the stations
+    list, whose rows tune, `place here` and open the ZIP entry, which asks `place zip`; a failed fetch's screen, Centre
+    trying again and Return opening the ZIP entry; "No Wi-Fi" standing while Q2NET/1 is not connected; a tap and a drag
+    on the dial; Return leaving with the receiver playing on. Pictures to $Q2UI_PAGES/radio when set."""
+    good = True
+    page = vamp_page('radio')
+    if page:
+        said = [text for b in transcripts(page) for kind, text in b if kind == '<'] + \
+            [line[2:] for line in page.splitlines() if line.startswith('< ')]
+        keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+        doc_status = next((t for t in said if t.startswith('status ')), '')
+        doc_station = next((t for t in said if t.startswith('station ')), '')
+        good &= check("The stand-in's caps, station and status lines are radio.md's, their fields in its order",
+                      RADIO_CAPS in said and keys(doc_station) == keys(RADIO_ST[0]) and keys(doc_status) == keys(rstatus()),
+                      (keys(doc_station), keys(doc_status)))
+        good &= check("The stand-in's stations are radio.md's own", all(st in said for st in RADIO_ST), RADIO_ST[0])
+    else:
+        print('  (no feat/vamp-os-base here: the stand-in is not checked against radio.md)')
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, answers=None, net=None, status=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [RADIO_CAPS], 'status': [status or rstatus()], 'stations': [['err none'], RADIO_ST + ['ok']],
+                   'refresh': RADIO_READY,
+                   'tune 9990': ['ok', rstatus('connecting'), rstatus('playing'), rstatus('playing', title='Ann%20-%20Alpha')]}
+            got.update(answers or {})
+            held['radio'] = Service(d/'vamp/radio.sock', 'Q2RADIO/1', got)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+            held['sys'] = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY],
+                                                                  'jack': ['jack po=0 bal=0'], 'screen': ['screen on']})
+            if net:
+                held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': [net]})
+            held['d'] = d
+        _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', before=start, code=None)[:3]
+        for k in ('radio', 'play', 'sys', 'net'):
+            if k in held:
+                held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'radio').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'radio'/f'{name}-{pic}.png')
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        sent = [g for g in held['radio'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch')]
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        return [f for f in frames if 'radio' in f], sent, held['play'].lines, held['sys'].lines, stats, pics, rows
+
+    # Home's Radio row opens q2ui's page: loading until the list, then the tuner on 99.9, told `tune 9990`; the words
+    # once the station sounds with its title
+    fr, sent, _, _, stats, pics, _ = run('open', TO_RADIO + ['shot @tuner.ppm'],
+                                         {'stations': [['err none'], RADIO_ST + ['ok']]})
+    good &= check("On Vamp OS Home's Radio row opens q2ui's Radio page, demo asked for nothing",
+                  stats.get('top') == 'radio' and fr and fr[0]['radio'] == '0', (stats.get('top'), fr[:1]))
+    good &= check('Opening Radio with no receiver asks for the list and a fresh fetch, and once the list comes tunes to the '
+                  'station the dial was on (stations, refresh, stations, tune 9990)',
+                  sent == ['stations', 'refresh', 'stations', 'tune 9990'], sent)
+    good &= check('The tuner shows once the list has come, on 99.9 with its words (WXYZ sounding, its title in)',
+                  fr and fr[-1]['radio'] == '2' and fr[-1]['freq'] == '9990' and fr[-1]['words'] == '1', fr[-1:])
+
+    # the words wait: playing with no title, 4 s of sound before they come; the name's ink at y 84 then
+    lines = TO_RADIO[:-1] + ['run 3000', 'shot @wait.ppm', 'run 1500', 'shot @words.ppm']  # no rest: its wake is the 4 s
+    fr, _, _, _, _, pics, _ = run('words', lines, {'tune 9990': ['ok', rstatus('connecting'), rstatus('playing')]})
+    ink = lambda p: sum(1 for x in range(120, 255) for y in range(76, 92) if max(p.at(x, y)) > 128)  # noqa: E731
+    good &= check('With no title the words wait 4 s of sound, then the name is drawn at y 84',
+                  'wait' in pics and 'words' in pics and ink(pics['wait']) == 0 and ink(pics['words']) > 40 and fr[-1]['words'] == '1',
+                  (ink(pics['wait']) if 'wait' in pics else None, ink(pics['words']) if 'words' in pics else None))
+
+    # the wheel: three steps held on 99.9's detent, then 0.02 a slow tick; a fast spin 0.06 a tick, captured by 101.1
+    # within 0.04 and held there three steps; Next seeks up (round to 99.9), Previous down (none: it stays)
+    slow = [x for _ in range(6) for x in ('tick 1', 'run 100')]
+    lines = TO_RADIO + slow + ['tick 23', 'rest', 'key next', 'api', 'rest', 'key prev', 'api', 'rest']
+    fr, sent, _, _, _, _, _ = run('wheel', lines, {'seek up': ['tuned freq=9990', rstatus('playing', title='Ann%20-%20Alpha')],
+                                                  'seek down': ['err none']})
+    tunes = [int(t.split()[1]) for t in sent if t.startswith('tune ')]
+    good &= check("Six slow ticks from 99.9: three held by its detent, then 99.92, 99.94, 99.96 told (the spin's first next, 99.98)",
+                  tunes[1:5] == [9992, 9994, 9996, 9998], tunes[:6])
+    fast = tunes[4:]
+    good &= check('A fast spin steps 0.06 a tick, lands on 101.1 from 101.06 (within 0.04), holds three, then 101.16',
+                  fast[:2] == [9998, 10004] and 10110 in fast and 10106 not in fast and fast[-1] == 10116,
+                  fast[:3] + fast[-3:])
+    good &= check('Next sends seek up and the needle goes where it says (99.9); Previous sends seek down, err none leaves it',
+                  'seek up' in sent and 'seek down' in sent and fr[-1]['freq'] == '9990', (sent[-2:], fr[-1].get('freq')))
+
+    # Play/Pause pauses, and resumes the paused receiver; the song line reads Paused
+    fr, sent, _, _, _, pics, _ = run('pause', TO_RADIO + ['key play', 'api', 'rest', 'shot @paused.ppm', 'key play', 'api', 'rest'],
+                                     {'pause': ['ok', rstatus('paused', title='Ann%20-%20Alpha')],
+                                      'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
+    good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
+                  [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
+
+    # Centre's volume band: a tap shows it, the wheel sets the volume on Q2PLAY/1, 3 s after the last turn the dial is
+    # back; a tap while it shows ends it; a double press turns the screen off
+    lines = TO_RADIO + ['key centre', 'run 300', 'shot @volume.ppm', 'tick 1', 'api', 'run 2900', 'shot @still.ppm', 'rest',
+                        'shot @gone.ppm', 'key centre', 'run 300',
+                        'key centre', 'run 300', 'key centre', 'key centre', 'api', 'run 300']
+    fr, sent, plines, slines, _, pics, _ = run('volume', lines)
+    vols = [f['vol'] for f in fr]
+    runs_ = [v for i, v in enumerate(vols) if not i or vols[i - 1] != v]  # the band's ups and downs in turn
+    good &= check('A Centre tap shows the volume band, whose tick sends volume 41 to Q2PLAY/1',
+                  'volume 41' in plines and runs_[:2] == ['0', '1'], (runs_, [p for p in plines if p.startswith('volume')]))
+    needle = lambda p: p.platter(187, 240)  # noqa: E731  the dial's needle, in the accent, above the band's row
+    good &= check('The band stays 2.9 s after the last turn and is the dial again by 3 s; a tap opens it and a second '
+                  'tap closes it', not needle(pics['still']) and needle(pics['gone']) and runs_[:5] == ['0', '1', '0', '1', '0'],
+                  (needle(pics['still']), needle(pics['gone']), runs_))
+    good &= check('A double press undoes its first tap and turns the screen off (Q2SYS/1 screen off)',
+                  'screen off' in slines and runs_ == ['0', '1', '0', '1', '0', '1', '0'], (slines[-2:], runs_))
+
+    # Centre held: the stations list on the station heard; its rows; Centre on 101.1 tunes there and goes back
+    lines = TO_RADIO + ['down centre', 'run 700', 'up centre', 'rest', 'rows @list.txt', 'shot @list.ppm', 'tick 1', 'rest',
+                        'key centre', 'api', 'rest', 'key centre', 'run 300']
+    fr, sent, _, _, stats, pics, rows = run('list', lines)
+    good &= check('Centre held 550 ms opens the stations list: each station and its frequency, then the two places',
+                  rows.get('list') == ['Example 99\t99.9', 'WABC\t101.1', 'Use My Location', 'Enter ZIP Code…'], rows.get('list'))
+    good &= check("Centre on the list's 101.1 tunes there and is the tuner again", sent[-1:] == ['tune 10110'] and
+                  stats.get('top') == 'radio' and fr[-1]['freq'] == '10110', (sent[-2:], stats.get('top')))
+    good &= check('Back from the list, a Centre tap on the tuner is a tap (the volume band), the hold having shown none',
+                  fr[-1]['vol'] == '1' and all(f['vol'] == '0' for f in fr[:-20]), [f['vol'] for f in fr[-3:]])
+    # Use My Location, and Enter ZIP Code... from the status line's 12345: the first digit turned to 2, place zip 22345
+    hold = ['down centre', 'run 700', 'up centre', 'rest']
+    _, sent, _, _, _, _, _ = run('here', TO_RADIO + hold + ['tick 2', 'rest', 'key centre', 'api', 'rest'])
+    good &= check('Use My Location sends place here', 'place here' in sent, sent[-2:])
+    fr, sent, _, _, _, pics, _ = run('zip', TO_RADIO + hold + ['tick 3', 'rest', 'key centre', 'rest', 'tick 1', 'shot @zip.ppm',
+                                                                'key centre', 'key centre', 'key return', 'key centre', 'key centre',
+                                                                'key centre', 'key centre', 'api', 'rest'])
+    good &= check('Enter ZIP Code opens the entry on the saved ZIP; the wheel turns a digit, Return goes back one, and the '
+                  'fifth Centre asks place zip 22345', [s for s in sent if s.startswith('place')] == ['place zip 22345'],
+                  [s for s in sent if s.startswith('place')])
+
+    # a fetch that brought nothing: the error screen, Centre trying again, Return opening the ZIP entry
+    fails = ['ok', 'list state=loading stations=0 why=', 'list state=failed stations=0 why=offline']
+    fr, sent, _, _, _, pics, _ = run('failed', TO_RADIO + ['shot @failed.ppm', 'key centre', 'api', 'rest', 'key return', 'rest'],
+                                     {'stations': ['err none'], 'refresh': fails})
+    screens = [f['radio'] for f in fr]
+    good &= check("A fetch that fails with no list is the error screen; Centre sends refresh again, Return opens the ZIP entry",
+                  '1' in screens and sent.count('refresh') == 2 and screens[-1] == '3', (sent, screens[-1:]))
+
+    # No Wi-Fi standing while Q2NET/1 is not connected; none while it is
+    fr, _, _, _, _, pics, _ = run('nowifi', TO_RADIO + ['shot @nowifi.ppm'], net=NET_SEARCH)
+    fr2, _, _, _, _, pics2, _ = run('wifi', TO_RADIO + ['shot @wifi.ppm'], net=NET_ON)
+    good &= check('"No Wi-Fi" stands over the tuner while Wi-Fi is not connected (its pill at y 252), none when it is',
+                  fr[-1]['nowifi'] == '1' and fr2[-1]['nowifi'] == '0' and pics['nowifi'].at(145, 252) != pics2['wifi'].at(145, 252),
+                  (fr[-1].get('nowifi'), fr2[-1].get('nowifi')))
+
+    # the dial by touch: a tap lands on 101.1 within 0.15; a drag scrubs a MHz; Return leaves, the receiver playing on
+    lines = TO_RADIO + ['touch 258 262', 'lift', 'api', 'rest', 'swipe 250 262 188 262 300', 'api', 'rest', 'key return', 'api', 'rest']
+    fr, sent, _, _, stats, _, _ = run('touch', lines)
+    tunes = [s for s in sent if s.startswith('tune')]
+    good &= check('A tap on the dial at 101.04 lands on 101.1; a drag 62 px left scrubs to 102.1',
+                  tunes[1:2] == ['tune 10110'] and tunes[-1] == 'tune 10210', tunes)
+    good &= check('Return leaves Radio for Home and the receiver plays on (no stop)', stats.get('top') == 'home' and 'stop' not in sent,
+                  (stats.get('top'), sent[-2:]))
+    return good
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -5361,6 +5539,8 @@ def main():
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
             good &= guest_play(binary, work)
+        if not only or 'radio' in only:
+            good &= radio(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
         if not only or 'strip' in only:
