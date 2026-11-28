@@ -11,7 +11,8 @@
  *
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
- * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2SYS/1's `screen` and its
+ * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
+ * Q2's own Bluetooth name (alias=, api_bt_alias), the name Guest Play's pages show when Guest Play has none. Q2SYS/1's `screen` and its
  * `screen on`/`screen off` events say whether the screen is dark (api_screen_dark, for ui/ui.c ui_dark): the Q2 has
  * no backlight device to read, q2sysd lights it through stock's PWM. Centre is the power key (116 on md-gpio-keys):
  * q2sysd lights a dark screen at its release and powers off at a 3 s hold, and leaves a lit press to q2ui; any other
@@ -331,6 +332,12 @@ int api_screen_dark(void) { return api_vamp && sys.fd >= 0 && sys_lit >= 0 ? !sy
 int api_screen(int on) { return api_sys_send(on ? "screen on" : "screen off"); }
 
 /* Q2GUEST/1's last status line ("" with none), and a command to it (connected first if it is not; 0 sent) */
+/* The adapter's Alias from Q2BT/1's last status, there with the radio off too; read from the line already held, so a
+ * page's draw may ask */
+const char *api_bt_alias(char *out, size_t room) {
+    if (!api_field(bt_status, "alias", out, room)) *out = 0;
+    return out;
+}
 const char *api_guest_status(void) {
     if (api_vamp && guest.fd < 0) connect_to(&guest);
     return guest_status;

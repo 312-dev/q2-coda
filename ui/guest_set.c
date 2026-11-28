@@ -60,6 +60,10 @@ static int is(const char *key, const char *want) {
     return !strcmp(field(key, v, sizeof v), want);
 }
 static int enabled(void) { return is("enabled", "1"); }
+/* The name a phone sees (patch/guest_ui.c play_name): Guest Play's, else the Q2's Bluetooth name (Q2BT/1's alias=) */
+static const char *play_name(char *out, size_t room) {
+    return *field("name", out, room) ? out : api_bt_alias(out, room);
+}
 
 const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "trusted") ? "Trusted" : "Ask"; }
 
@@ -144,7 +148,7 @@ static void edit_text(int what) {
     else if (what == EDIT_RENAME)
         o = (strip_opts){ .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Rename", .done = renamed };
     if (what == EDIT_RENAME && !g) return;
-    o.text = what == EDIT_RENAME ? g->name : field(what == EDIT_PASS ? "hotspot_pass" : "name", text, sizeof text);
+    o.text = what == EDIT_RENAME ? g->name : what == EDIT_PASS ? field("hotspot_pass", text, sizeof text) : play_name(text, sizeof text);
     if (what != EDIT_PASS) o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
     strip_edit(&o);
 }
@@ -220,7 +224,7 @@ static void set_row(void *ctx, int i, ui_row *out) {
     int guests = guest_trusted(&t), g = guest_of(i);
     switch (i < n_kinds ? kinds[i] : -1) {
     case R_SWITCH: out->title = "Guest Play", out->flags = ROW_SWITCH | (enabled() ? ROW_ON : 0); break;
-    case R_NAME: out->title = "Name", out->value = field("name", name, sizeof name); break;
+    case R_NAME: out->title = "Name", out->value = play_name(name, sizeof name); break;
     case R_CONNECT: out->title = "Let a Guest Connect", out->flags = ROW_CHEVRON; break;
     case R_ALLOW: out->title = "Allow", out->flags = ROW_HEADER; break;
     case R_ASK: out->title = "Ask Every Time", out->flags = is("allow", "trusted") ? 0 : ROW_CHECK; break;
@@ -373,14 +377,13 @@ void guest_hotspot_push(void) {
 
 static int conn_open_n; /* the page is open */
 static rectf_t done_rect(void) { return (rectf_t){ (SCREEN_W - GC_PILL_W) / 2.0f, GC_PILL_Y, GC_PILL_W, PILL_H }; }
-/* the name a phone sees: Guest Play's own. ponytail: the payload falls back to the Q2's Bluetooth name
- * when it is empty; q2ui is not told that name (Q2BT/1's status has none), so an empty one shows nothing. */
+/* the name a phone sees, play_name */
 static void conn_draw(void *st, rect_t r) {
     (void)st;
     char name[NAME_MAX], s[64], v[16];
     uint32_t primary = tok(TOK_PRIMARY), secondary = tok(TOK_SECONDARY), tertiary = tok(TOK_TERTIARY);
     fill(r, tok(TOK_CANVAS));
-    field("name", name, sizeof name);
+    play_name(name, sizeof name);
     text_at("On your phone, connect to", FACE_REGULAR, 16, GC_X, GC_LEAD_Y, 260, 0, secondary);
     text_at(name, FACE_MEDIUM, 30, GC_X, GC_NAME_Y, 250, 0, primary);
     const image_t *bt = icon("bttoast_bt_off."); /* tools/art.py's grey Bluetooth rune, in its own ink */
@@ -434,7 +437,8 @@ static void conn_close(void *st) {
 }
 static int conn_trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=0 gpage=4");
+    char name[NAME_MAX]; /* the name it shows, by its length: a trace's values are numbers */
+    return snprintf(out, room, "sel=0 gpage=4 gname=%zu", strlen(play_name(name, sizeof name)));
 }
 static const ui_page conn_page = { .name = "guestconnect",
                                    .open = conn_open,

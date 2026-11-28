@@ -624,6 +624,7 @@ int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no 
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
+const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 

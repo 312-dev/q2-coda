@@ -3416,7 +3416,9 @@ def guest_settings(binary, engine, work):
     good = True
     keep = os.environ.get('Q2UI_PAGES')
 
-    def run(name, status, lines, answers=None):
+    seen = {}  # the last run's every trace line, a strip's among them
+
+    def run(name, status, lines, answers=None, bt=GS_BT):
         held = {}
 
         def start(d):
@@ -3424,8 +3426,7 @@ def guest_settings(binary, engine, work):
             got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
             got.update(answers or {})
             held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
-            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
-                                                                                          'kind= codec= battery=-1 output=dac']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [bt]})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
             png(d/'oled_bttoast_bt_off.png', 15, 15, BT_OFF_GREY)  # the icons folder is the run's (base_args)
@@ -3441,6 +3442,7 @@ def guest_settings(binary, engine, work):
         rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
         frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
         verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+        seen['frames'] = frames
         return rows, pics, verbs, [f for f in frames if 'gpage' in f]
 
     def last(frames, page, **want):
@@ -3503,6 +3505,16 @@ def guest_settings(binary, engine, work):
     else:
         good &= check("Let a Guest Connect's picture was taken", False, sorted(pics))
 
+    # Guest Play with no name of its own: the Q2's Bluetooth name (Q2BT/1's alias=) on Name, its strip and the page
+    rows, pics, verbs, frames = run('guestalias', guest_line(name=''), GS_TO_BT + [
+        'key centre', 'rest', 'rows @on.txt', 'tick 1', 'rest', 'key centre', 'run 100', 'key return', 'key return', 'rest',
+        'tick 1', 'rest', 'key centre', 'api', 'rest', 'shot @connect.ppm'], {'open': ['ok', guest_line(name='', state='open')]}, bt=GS_BT_ALIAS)
+    strip = [f for f in seen['frames'] if f.get('strip') == '1']
+    good &= check("With Guest Play's name empty, Name shows the Q2's Bluetooth name (alias=), its strip starts with it (10 bytes) "
+                  'and Let a Guest Connect names it; set, Guest Play\'s own name shows (the other runs, alias=Fixture%20Adapter)',
+                  'Name\tFixture Q2' in rows.get('on', []) and bool(strip) and strip[-1].get('len') == '10'
+                  and last(frames, 4).get('gname') == '10', f"{rows.get('on')} {strip[-1:] } {last(frames, 4)}")
+
     # a Trusted Guest's page: Rename (nothing yet), Ask Before Playing, Forget on the danger card
     asked = SAM.replace('ask=0', 'ask=1')
     rows, pics, verbs, frames = run('guesttrust', GUEST_IDLE, GS_TO_BT + [
@@ -3541,6 +3553,8 @@ def guest_settings(binary, engine, work):
 
 
 STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
+GS_BT_ALIAS = GS_BT.replace('Fixture%20Adapter', 'Fixture%20Q2')
 TO_NAME = GS_TO_BT + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'run 100']  # Guest Play > Name, on the strip
 TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'run 100']  # Sam's Rename
 TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']
