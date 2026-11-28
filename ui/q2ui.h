@@ -636,6 +636,7 @@ int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
+int api_sys_has(const char *w);       /* the word w among Q2SYS/1's caps (a verb it serves) */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
 const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */

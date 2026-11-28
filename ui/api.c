@@ -533,6 +533,13 @@ int api_net_send(const char *verb) {
     if (!api_vamp || (net.fd < 0 && connect_to(&net))) return -1;
     return command(&net, verb);
 }
+/* the word w among Q2SYS/1's caps: a verb it serves */
+int api_sys_has(const char *w) {
+    char word[40];
+    if (!api_vamp || (sys.fd < 0 && connect_to(&sys))) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(sys.caps, word) != 0;
+}
 /* the word w among Q2NET/1's caps: a verb it serves */
 int api_net_has(const char *w) {
     char word[40];

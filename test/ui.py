@@ -740,6 +740,45 @@ def vamp_missing(binary, work):
     return good
 
 
+def vamp_set(binary, work):
+    """On Vamp OS a setting has no demo to take it (ui/player.c vamp_set): Display's Light Mode and Reduce Motion go to
+    Q2SYS/1 as `set SECTION KEY VALUE` when its caps name `set`, config.ini's one writer there; without the word each
+    press says "Not on VampOS yet", sends nothing, and the row keeps the value config.ini has."""
+    good = True
+    ini = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
+    ini.write_text('[IPOD]\nLIGHT=0\nREDUCEMOTION=0\n')
+    # Home with a song playing (Settings the eighth row) > Settings > Display > Light Mode, under Brightness
+    to = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest']
+    lines = to + ['key centre', 'run 30', 'rest', 'tick 1', 'rest', 'key centre', 'run 30', 'rest', 'rows @rows.txt']
+    for caps, want in ((SYS_CAPS, []), (SYS_CAPS + ' set', ['set IPOD LIGHT 1', 'set IPOD REDUCEMOTION 1'])):
+        held = []
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [caps], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on']}))
+        try:
+            _, _, _, (_, _, d) = script(binary, work, 60, lines, '--page', 'home', '--api-dir', '@vamp', '--config', ini,
+                                        code=0, queue=True, before=svc)
+            raw = (d/'trace').read_text()
+            sets = [x for x in held[1].lines if x.startswith('set ') or x.startswith('brightness ')]
+            rows = (d/'rows.txt').read_text().splitlines()[1:3] if (d/'rows.txt').exists() else []
+            if want:
+                good &= check('With Q2SYS/1 serving `set`, Light Mode and Reduce Motion are sent to it by section and key',
+                              sets == want, str(sets))
+            else:
+                good &= check('Without the word, Light Mode and Reduce Motion each toast "Not on VampOS yet", send nothing, '
+                              'and Light Mode shows config.ini\'s Off', sets == [] and 'toast=on' in raw and
+                              rows == ['Light Mode\tOff', 'Reduce Motion'], f'{sets} {rows}')
+        except RuntimeError as e:
+            good &= check(f'On Vamp OS Display\'s settings with caps {caps.split()[-1]}', False, str(e))
+        finally:
+            for s in held:
+                s.close()
+    return good
+
+
 def library_media(binary, work):
     """The Library's Podcasts and Audiobooks rows, as the payload's (patch/home.c, media_find): each only while the card
     holds its folder, named so in any case, in demo's default order after Most Played, and Centre on one asks demo
@@ -6235,6 +6274,8 @@ def main():
             good &= screen_dark(binary, work)
         if not only or 'vampmissing' in only:
             good &= vamp_missing(binary, work)
+        if not only or 'vampset' in only:
+            good &= vamp_set(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

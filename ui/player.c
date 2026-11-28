@@ -32,7 +32,37 @@ int player_send(const char *verb) {
 
 int player_ctl = -1;
 
+/* On Vamp OS there is no demo to take a setting. config.ini has one writer there, a service: a setting q2ui
+ * itself reads back from the file (ui/config.c) goes to Q2SYS/1 as `set SECTION KEY VALUE` (VAMP_SET, the word its
+ * caps must name), the backlight to Q2SYS/1 `brightness P` and the EQ to Q2PLAY/1 `eq on|off`. Anything else, or
+ * a service without the word, says "Not on VampOS yet" and is not sent (-1), so the row keeps the value it read
+ * rather than flipping and going back. ponytail: Gapless, Smart Crossfade, Night Shift, Smart Wi-Fi and Car
+ * Remote each need the service that acts on them to take the word; until then they toast. */
+#define VAMP_SET "set"
+static const struct {
+    const char *name, *section, *key;
+} vamp_keys[] = { { "light", "IPOD", "LIGHT" },           { "motion", "IPOD", "REDUCEMOTION" },
+                  { "home", "IPOD", "HOME" },             { "songartist", "IPOD", "SONGARTIST" },
+                  { "songlength", "IPOD", "SONGLENGTH" } };
+
+static int vamp_set(const char *name, int value) {
+    char verb[64];
+    if (!strcmp(name, "bright") && api_sys_has("brightness")) {
+        snprintf(verb, sizeof verb, "brightness %d", value);
+        return api_sys_send(verb);
+    }
+    if (!strcmp(name, "eq") && api_play_has("eq")) return api_play_send(value ? "eq on" : "eq off");
+    for (unsigned i = 0; i < sizeof vamp_keys / sizeof *vamp_keys; ++i)
+        if (!strcmp(name, vamp_keys[i].name) && api_sys_has(VAMP_SET)) {
+            snprintf(verb, sizeof verb, VAMP_SET " %s %s %d", vamp_keys[i].section, vamp_keys[i].key, value);
+            return api_sys_send(verb);
+        }
+    notice_toast("Not on VampOS yet");
+    return -1;
+}
+
 int player_set(const char *name, int value) {
+    if (api_vamp) return vamp_set(name, value);
     char line[64]; /* patch/q2ui_gate.c Q2UI_CTL_LINE: one write, whole */
     int n = snprintf(line, sizeof line, "set %s %d\n", name, value);
     if (player_ctl < 0 || n <= 0 || n >= (int)sizeof line) return -1;
