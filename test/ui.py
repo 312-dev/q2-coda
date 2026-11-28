@@ -1986,7 +1986,8 @@ def touch_tuning(binary, work):
     good &= check('--touch-catchup on under Reduce Motion jumps the gap at the slop', all(abs(t) <= 0.5 for t in rm[1:]),
                   str(rm[:8]))
     # past the top: Songs at rest is at the top; a drag down 100 px gives 90 px past the slop
-    for give, opts in ((0.35, ()), (0.6, ('--edge-give', '0.6'))):
+    # 0 is today's Vamp: the payload stops a drag at an end (docs/internals.md#list-ends)
+    for give, opts in ((0.35, ()), (0.6, ('--edge-give', '0.6')), (0.0, ('--edge-give', '0'))):
         moves = drag(120, 10, 10, *opts)
         r = moves[-1][1]
         good &= check(f'with {" ".join(opts) or "no option"} the rows follow {give} of the finger past the top',
