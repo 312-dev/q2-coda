@@ -3690,11 +3690,15 @@ NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
 
 
 def strip_touch(binary, work):
-    """A finger in the letter strip's text (ui/strip.c, the payload's ss_grab), on the hotspot's Password field: held still
-    it puts the cursor at the press and shows the loupe 250 ms on, grown from half size over 100 ms (whole at once under
-    Reduce Motion), drawn over the status row; a drag shows it at once and the cursor follows; held at an edge that cuts
-    the text it nudges the cursor a character every 150 ms until that end is in view. Times are q2ui's own, the trace's
-    t. Pictures to $Q2UI_PAGES/strip when set."""
+    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
+    grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
+    once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
+    that end is in view. On Guest Play's Name, a double tap selects a word (the accent behind it, a handle at either end)
+    and a triple tap the text; typing replaces it, Previous held deletes it, Previous and Next collapse it; a drag on
+    from the double tap or on a handle moves an end. Return held shows its card at 200 ms and closes the page at 600 ms,
+    never Control Center; let go sooner it is a press. A swipe right from the left edge shuts the open strip. Times are
+    q2ui's own, the trace's t. Pictures to $Q2UI_PAGES/strip when set."""
     good = True
 
     # held still at x 120: the cursor there, the loupe 250 ms on and grown 100 ms later; the lift leaves the cursor
