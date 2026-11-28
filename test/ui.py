@@ -6742,6 +6742,31 @@ def cover_flow(binary, work):
                   rows.get('songs') and rows.get('songs') == lib_rows.get('songs') and stats.get('top') == 'home',
                   (rows.get('songs', [])[:2], lib_rows.get('songs', [])[:2], stats.get('top')))
 
+    # touch (patch/coverflow.c touch, docs/internals.md#coverflow-touch): a drag moves the covers with the finger, 90 px
+    # an album; a release glides on at its speed; a tap brings a side cover to the middle or opens the middle one
+    fr, _, _, _, _, _, _ = run('drag', TO_COVERFLOW + ['touch 300 150', 'move 290 150', 'move 200 150', 'move 110 150',
+                                                       'run 100', 'lift', 'rest'], art)
+    held = [f['pos'] for f in fr if f.get('touch')]
+    good &= check('A drag moves the covers with the finger from where it passed the slop, an album each 90 px, and a '
+                  'finger at rest before it lifts throws nothing', set(held) == {0.0, 1.0, 2.0} and fr[-1]['pos'] == 2
+                  and fr[-1].get('named') == 2, (sorted(set(held)), fr[-1]['pos'] if fr else None))
+    fr, _, _, _, _, _, _ = run('flick', TO_COVERFLOW + ['swipe 300 150 120 150 200', 'rest'], art)
+    after = [f['pos'] for f in fr if not f.get('touch') and f['pos'] > 0]
+    # 165 px dragged past the slop at 900 px/s: 1.83 albums under the finger, then 10 albums a second for 400 ms
+    good &= check('... a flick glides on past the finger at its speed, never back against it, to a whole album',
+                  bool(after) and fr[-1]['pos'] == round(fr[-1]['pos']) >= after[0] + 3 and all(b >= a for a, b in zip(after, after[1:])),
+                  (after[:1], fr[-1]['pos'] if fr else None))
+    _, _, stats, rows2, _, _, _ = run('tap', TO_COVERFLOW + ['touch 300 150', 'lift', 'rest', 'touch 300 150', 'lift', 'rest',
+                                                            'touch 187 150', 'lift', 'rest', 'rows @songs.txt'], art)
+    good &= check("A tap on a side cover brings it to the middle, one on the middle cover opens its songs, as Centre does",
+                  rows2.get('songs') and rows2.get('songs') == rows.get('songs'), (rows2.get('songs', [])[:1], rows.get('songs', [])[:1]))
+    fr, _, _, _, _, _, _ = run('catch', TO_COVERFLOW + ['tick 4', 'run 50', 'touch 187 150', 'run 300', 'lift', 'rest'], art)
+    caught = [f['pos'] for f in fr if f.get('touch')]
+    at = caught[0] if caught else None
+    good &= check('A touch catches the moving covers where they are, held there while it stays, and its lift settles them '
+                  'on the nearest album', at is not None and 0 < at < 3 and set(caught) == {at}
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(at), (sorted(set(caught))[:3], fr[-1]['pos'] if fr else None))
+
     # covers made on Vamp OS: album 0 has the payload's empty "no art" marker, album 1 a cover of its own; album 2 none
     art = pathlib.Path(tempfile.mkdtemp(dir=work))
     (art/f'{key[0]:08x}.jpg').write_bytes(b'')

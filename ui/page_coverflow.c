@@ -13,7 +13,8 @@
  * names. Ticks that come with no thumb (a script's, a remote's) move the goal the same steps, the covers following by
  * FOLLOW_TAU_MS (docs/internals.md#coverflow-step's follow). Either way a tick only moves the goal, so the speed
  * carries on through it and nothing overshoots. Centre lands on the album named and opens its songs, as the Library's
- * Albums row does; Return goes back. The albums wrap round, as today's covers do.
+ * Albums row does; Return goes back. The albums wrap round, as today's covers do. A finger drags, flicks and taps
+ * the covers as patch/coverflow.c touch has it (touch below).
  *
  * A frame renders the shelf into the page's own frame only when the position, a texture or Light Mode changed, and
  * marks only the rows its covers drew in then and the frame before (the changed band; a reflection at reflect_top 0 is
@@ -199,6 +200,7 @@ static uint32_t cf_paper; /* what dimming washes towards: black, or Light Mode's
 static int cf_r;
 static unsigned char *cf_cover;
 static unsigned char cf_part[ART_SIZE], cf_clear[ART_SIZE];
+static unsigned short cf_inset[ART_SIZE]; /* the hit test's: how far in each texel column's corner arc starts, 1/256 texel */
 
 /* rows y0 to y1 drawn in; with shown, they can differ from the ground. A reflection at none of its cover's brightness
  * over black (OLED's reflect_top 0) is the ground itself, though it still hides what is behind it. */
@@ -382,6 +384,11 @@ static void cf_corners(void) {
         cf_part[k] = cf_part[ART_SIZE - 1 - k] = (unsigned char)n;
         cf_clear[k] = cf_clear[ART_SIZE - 1 - k] = (unsigned char)z;
     }
+    for (int k = 0; k < r; ++k) { /* patch/offsets.inc arc_out: row k's arc, 1/16 texel in, times 16 */
+        int d = 2 * (r - k) - 1, v = (4 * r * r - d * d) * 64, q = 0;
+        while ((q + 1) * (q + 1) <= v) ++q;
+        cf_inset[k] = cf_inset[ART_SIZE - 1 - k] = (unsigned short)((16 * r - q) * 16);
+    }
 }
 
 /* the texel (0 at the far edge) at x of n from the far edge, the near half q (of 256) times as wide as the far half */
@@ -434,6 +441,24 @@ static void shelf_render(shelf_t *f, int frac, float arch, const uint32_t *const
             *p |= 0xff000000u;
         }
     }
+}
+
+#define CF_MISS 99
+/* The ring offset of the frontmost cover body (not its reflection) drawn at frame pixel x, y at frac, or CF_MISS:
+ * nearest first, as drawn, the rounded corners left out; a cover under a quarter bright is no target
+ * (patch/coverflow.c coverflow_hit). Only at rest, where the arch is gone. */
+static int shelf_hit(int frac, int x, int y) {
+    for (int k = 0; k <= fx_reach(); ++k)
+        for (int i = 0; i < (k ? 2 : 1); ++i) {
+            int j = slot(frac, k, i), t = (j - CF_WIDE_REACH) * CF_ONE - frac, side = t < 0 ? -1 : 1;
+            int v = side > 0 ? x : 2 * CF_CX - 1 - x, u, h;
+            pose_t p;
+            pose(t * side, &p);
+            if (p.bright < 64 || !unproject(&p, (2 * v + 1 - 2 * CF_CX) * 8, &u, &h)) continue;
+            int ins = h * cf_inset[(u + CF_HALF16) >> 4] / (ART_SIZE * 256), top = CF_TOP256(h);
+            if ((y << 8) + 128 >= top + ins && (y << 8) + 128 < top + h - ins) return j - CF_WIDE_REACH;
+        }
+    return CF_MISS;
 }
 
 /* ---- the caption (patch/coverflow.c titles, caption_text) ---- */
@@ -513,6 +538,10 @@ static struct cf {
     double pos, vel; /* the visual position and its speed, albums and albums a second */
     double goal;     /* where the wheel has the covers go, round the ring unwrapped: a whole album but for the thumb's */
     int ticks;       /* ticks with no tug after them yet: a script's or a remote's, not a thumb's (thumb_tug) */
+    struct {
+        int on, sine;           /* a touch's glide: cubic out, or a tap's sine in-out */
+        double from, to, t0, ms; /* albums, and its start and length, ms */
+    } gl;
     wheel_accel_t wa;
     uint64_t at;     /* the step's time */
     shelf_t f;
@@ -642,7 +671,8 @@ static void thumb_tug(float share) {
     travel = th.dead > cfs.dead ? th.dead - cfs.dead : th.dead < -cfs.dead ? th.dead + cfs.dead : 0;
     th.dead -= travel;
     if (!travel) return;
-    if (!th.on) { /* from rest, or from the ticks' follow, whose goal it takes over */
+    if (!th.on) { /* from rest, or from the ticks' follow or a touch's glide, whose goal it takes over */
+        cf.gl.on = 0;
         th.on = 1, th.rate = th.ticks = th.arch = 0, th.at = now;
         th.clicked = whole(cf.goal);
     }
@@ -691,10 +721,119 @@ static void th_step(void) {
         ui_again();
 }
 
+/* ---- touch (patch/coverflow.c touch, docs/internals.md#coverflow-touch) ----
+ * A drag moves the covers with the finger, CF_DRAG_PX an album; the release glides on at the finger's speed,
+ * decelerating, to the cover that speed reaches; a tap brings a side cover to the middle or opens the middle one. A
+ * touch while the covers move catches them, and its lift settles them on a whole album; one while the thumb holds them
+ * does nothing, the covers running down to the album named. The numbers are patch/offsets.inc's. */
+#define CF_DRAG_PX 90     /* finger travel an album: about the centre cover's own on screen */
+#define CF_SLOP 8         /* px a touch moves before it is a drag, not a tap */
+#define CF_PROJECT_MS 400 /* a flick's reach: the finger's speed carried on this long */
+#define CF_FLICK 250      /* px/s: a release this fast moves on at least to the next cover */
+#define CF_STILL_MS 60    /* a finger resting this long before it lifts throws nothing */
+#define CF_VMAX 6000      /* px/s, the fastest flick counted */
+#define CF_GLIDE_MAX 1400 /* ms, the longest glide */
+#define CF_SETTLE_MS 280  /* a release with no flick settles on the nearest cover */
+#define CF_TAP_MS 320     /* a tapped side cover's glide to the middle */
+#define CF_SAMPLES 8
+static struct touch {
+    int down, drag, caught, x, y, n;
+    double from;              /* the position at the press, or at the drag's start */
+    int sx[CF_SAMPLES];
+    unsigned st[CF_SAMPLES];
+} tc;
+static void glide(double to, double ms, int sine) {
+    cf.gl.on = 1, cf.gl.sine = sine, cf.gl.from = cf.pos, cf.gl.to = to, cf.gl.t0 = th_now(), cf.gl.ms = ms;
+    cf.goal = to, cf.vel = 0;
+    ui_again();
+}
+/* a glide's place now; done, it lands */
+static void glide_step(void) {
+    double k = (th_now() - cf.gl.t0) / cf.gl.ms, was = cf.pos;
+    if (k >= 1) {
+        cf.pos = cf.goal = cf.gl.to, cf.vel = 0, cf.gl.on = 0;
+        return;
+    }
+    double e = cf.gl.sine ? (1 - cos(M_PI * k)) / 2 : ease_cubic_out((float)k);
+    cf.pos = cf.gl.from + (cf.gl.to - cf.gl.from) * e;
+    cf.vel = (cf.pos - was) * 1e6 / (double)(fb_refresh_us() ? fb_refresh_us() : 16667); /* for a tick taking it over */
+    ui_again();
+}
+/* px/s over the last 100 ms of moves; 0 if the finger rested CF_STILL_MS before it lifted */
+static int velocity(unsigned now) {
+    int last = (tc.n - 1) % CF_SAMPLES, first = last;
+    if (!tc.n || now - tc.st[last] > CF_STILL_MS) return 0;
+    for (int k = 1; k < (tc.n < CF_SAMPLES ? tc.n : CF_SAMPLES); ++k) {
+        int j = (tc.n - 1 - k) % CF_SAMPLES;
+        if (tc.st[last] - tc.st[j] > 100) break;
+        first = j;
+    }
+    int dt = (int)(tc.st[last] - tc.st[first]), v = dt ? (tc.sx[last] - tc.sx[first]) * 1000 / dt : 0;
+    return v > CF_VMAX ? CF_VMAX : v < -CF_VMAX ? -CF_VMAX : v; /* a burst of queued moves */
+}
+/* the covers glide on from the release (v px/s, finger rightwards positive; 0 to settle) to a whole album: where the
+ * speed carries them in CF_PROJECT_MS, never back against a flick, starting at the finger's speed */
+static void release(int v) {
+    double live = cf.pos, vo = (double)v / CF_DRAG_PX; /* albums a second, the finger's way: back through the albums */
+    double goal = (double)whole(live - vo * CF_PROJECT_MS / 1000);
+    if (abs(v) >= CF_FLICK && v > 0 && goal > floor(live)) goal = floor(live);
+    if (abs(v) >= CF_FLICK && v < 0 && goal < ceil(live)) goal = ceil(live);
+    if (goal == live) {
+        cf.goal = goal, cf.vel = 0;
+        return;
+    }
+    double d = fabs(goal - live), a = fabs(vo);
+    int ahead = (goal < live && v > 0) || (goal > live && v < 0);
+    double ms = ahead ? 3000 * d / a : CF_SETTLE_MS; /* cubic out: 3 d / v */
+    glide(goal, ms < CF_SETTLE_MS ? CF_SETTLE_MS : ms > CF_GLIDE_MAX ? CF_GLIDE_MAX : ms, 0);
+}
+/* a tap at rest: the cover drawn under it comes to the middle, or opens if it is there */
+static void tap(int x, int y) {
+    long c = centre();
+    int frac = (int)floor((cf.pos - (double)c) * CF_ONE), j = shelf_hit(frac, x, y - FRAME_Y);
+    if (j == CF_MISS) return;
+    if (!j && !frac)
+        group_songs_push(LIB_ALBUM, wrap(c));
+    else
+        glide((double)(c + j), CF_TAP_MS, 1);
+}
+static void touch(const input_t *e) {
+    if (e->type == IN_TOUCH_DOWN) {
+        if (th.on) return; /* the thumb's covers run down first */
+        int moving = cf.gl.on || cf.pos != cf.goal || cf.vel != 0;
+        if (moving) cf.gl.on = 0, cf.goal = cf.pos, cf.vel = 0; /* caught where they are */
+        tc = (struct touch){ .down = 1, .caught = moving, .x = e->x, .y = e->y, .from = cf.pos };
+        return;
+    }
+    if (!tc.down) return;
+    if (e->type == IN_TOUCH_UP) {
+        tc.down = 0;
+        if (tc.drag || tc.caught)
+            release(tc.drag ? velocity(e->ms) : 0);
+        else
+            tap(tc.x, tc.y);
+        return;
+    }
+    int dx = e->x - tc.x, dy = e->y - tc.y;
+    if (!tc.drag) {
+        if (abs(dx) < CF_SLOP && abs(dy) < CF_SLOP) return;
+        if (abs(dy) > abs(dx)) { /* up or down: not the covers' */
+            tc.down = 0;
+            if (tc.caught) release(0);
+            return;
+        }
+        tc.drag = 1, tc.x = e->x, dx = 0; /* from here, so the covers don't jump the slop */
+    }
+    tc.sx[tc.n % CF_SAMPLES] = e->x, tc.st[tc.n % CF_SAMPLES] = e->ms, ++tc.n;
+    cf.pos = cf.goal = tc.from - (double)dx / CF_DRAG_PX, cf.vel = 0;
+    ui_again();
+}
+
 static void *open(void *arg) {
     (void)arg;
     memset(&cf, 0, sizeof cf);
     memset(&th, 0, sizeof th);
+    memset(&tc, 0, sizeof tc);
     cf_restyle();
     cf_corners();
     cf.n = lib_groups(LIB_ALBUM);
@@ -716,11 +855,15 @@ static void event(void *st, const input_t *e) {
     if (e->type == IN_TICK && cf.n) {
         cf.ticks += e->value; /* a thumb's travel if a tug follows it (thumb_tug), else the step's ticks */
         ui_again();
-    } else if (e->type == IN_TUG && cf.n)
+    } else if (e->type == IN_TUG && cf.n && !tc.down)
         thumb_tug(e->share);
+    else if (e->type >= IN_TOUCH_DOWN && cf.n)
+        touch(e);
     else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE && cf.n) {
         if (th.on) /* lands at once on the album named, then opens it (coverflow_wheel_land) */
             cf.goal = cf.pos = (double)th_aim(), cf.vel = 0, th.on = 0, th.arch = 0, cf.stale = 1;
+        else if (cf.gl.on) /* a glide's album, at once */
+            cf.goal = cf.pos = cf.gl.to, cf.vel = 0, cf.gl.on = 0, cf.stale = 1;
         group_songs_push(LIB_ALBUM, wrap(centre()));
     } else if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN)
         ui_pop();
@@ -739,6 +882,7 @@ static void ticks_take(void) {
     int n = cf.ticks, dir = n > 0 ? 1 : -1;
     cf.ticks = 0;
     if (th.on) cf.goal = (double)th_aim(), th.on = 0, th.arch = 0;
+    cf.gl.on = 0; /* a touch's glide taken over, its goal kept and its speed carried on */
     /* from rest the run starts a refresh before this frame's time, so the frame that takes the tick moves */
     if (cf.pos == cf.goal && cf.vel == 0) cf.at = ui_time() - fb_refresh_us();
     for (int i = 0; i < abs(n); ++i) cf.goal += dir * wheel_accel(&cf.wa, &cf, dir, (unsigned)(ui_time() / 1000), 0);
@@ -754,6 +898,10 @@ static void step(void *st) {
     cf.at = now;
     if (th.on)
         th_step();
+    else if (cf.gl.on)
+        glide_step();
+    else if (tc.down)
+        ; /* a finger holds them */
     else if (cf.pos != cf.goal || cf.vel != 0) {
         follow(dt > 0.1 ? 0.1 : dt, FOLLOW_TAU_MS, cf.goal);
         if (fabs(cf.pos - cf.goal) < FOLLOW_REST && fabs(cf.vel) < 0.05) cf.pos = cf.goal, cf.vel = 0;
@@ -804,13 +952,13 @@ static int where(void *st, char *name, size_t room) {
 static void select_album(void *st, int sel) {
     (void)st;
     if (sel < 0 || sel >= cf.n) return;
-    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1, th.on = 0, th.arch = 0;
+    cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1, th.on = 0, th.arch = 0, cf.gl.on = 0, tc.down = 0;
 }
 static int trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=%d pos=%.4f goal=%.4f vel=%.3f albums=%d covers=%d band0=%d band1=%d named=%d thumb=%d dir=%d arch=%.3f",
+    return snprintf(out, room, "sel=%d pos=%.4f goal=%.4f vel=%.3f albums=%d covers=%d band0=%d band1=%d named=%d thumb=%d dir=%d arch=%.3f touch=%d",
                     cf.n ? wrap(centre()) : -1, cf.pos, cf.goal, cf.vel, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1,
-                    cap.g, th.on, th.dir, th.arch);
+                    cap.g, th.on, th.dir, th.arch, tc.down);
 }
 
 const ui_page page_coverflow = { .name = "coverflow", .open = open, .event = event, .step = step, .draw = draw,
