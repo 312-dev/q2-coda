@@ -29,17 +29,19 @@
  * text (the payload's ss_grab), a press puts the cursor at the nearest character boundary; held
  * LOUPE_HOLD_MS or moved TAP, the loupe shows over the cursor, the text at 1.6 times, and the cursor
  * follows the finger; held at an edge that cuts the text, the finger nudges it a character every
- * NUDGE_MS. The release leaves the cursor. With the strip shut, a tap in the text opens it, the
- * cursor there.
+ * NUDGE_MS. The release leaves the cursor. A double tap selects a word and a triple tap the text,
+ * the accent behind it and a handle at either end; a drag on from the double tap, or on a handle,
+ * moves an end. Typing replaces a selection, Previous held deletes it, Previous or Next collapses
+ * it. With the strip shut, a tap in the text opens it, the cursor there.
  *
  * Where the text shows (the payload's ss_place): given the row it was opened from, a box over that
  * row, the page under as it was above it, the text the row's whole width, or after the caller's label
  * at the right column (a cell); else a field of its own under its label (a password's "Password").
  * A password shows as dots, the character just typed for a second.
  *
- * ponytail: the payload's word and whole-text selection with handles, Return held's card and an edge
- * swipe shutting the strip are not here: held, Return opens Control Center as on every q2ui page.
- * Each needs its own piece of the payload's ss_grab or ss_hold_* brought over. */
+ * ponytail: the payload's Return held's card and an edge swipe shutting the strip are not here: held,
+ * Return opens Control Center as on every q2ui page. Each needs its own piece of the payload's
+ * ss_hold_* or search_strip_close brought over. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,6 +119,17 @@
 #define LOUPE_GROW_MS 100
 #define ZOOM(v) (((v) * 8 + 2) / 5)
 #define NUDGE_MS 150
+/* A selection (search_strip.c ss_sel): a second tap within MULTI_MS of a tap's release and MULTI_DX of
+ * it selects the word there, a third all of the text, a fourth puts the cursor back. The highlight is
+ * the accent at SEL_ALPHA behind the selected characters, the cursor's height; each end has a 2 px line
+ * in the accent and a DOT px dot, over the start and under the end, which a press within HANDLE_DX of
+ * grabs. */
+#define MULTI_MS 350
+#define MULTI_DX 20
+#define SEL_ALPHA 0.4f
+#define DOT 8
+#define HANDLE_DX 12
+enum { DRAG_CARET, DRAG_WORD, DRAG_HANDLE }; /* what a finger in the text moves (reach) */
 #define PEEK_MS 1000 /* a password's last character typed shows this long */
 /* The key pop (tools/art.py POP_*): a 30 px head with 9 px corners, its sides running an S-curve over
  * POP_NECK px down to the key, 18 by 24 with 5 px corners, the lit key's own box; the big character
@@ -168,6 +181,11 @@ typedef struct {
     int grab, loupe, nudge, grab_x;
     uint64_t grab_at, loupe_at, nudge_at; /* its press; the loupe shown; the next nudge */
     float grown;                          /* the loupe's growth as last stepped, 0 (half size) to 1 */
+    /* The selection: from the byte mark - 1 (0: none) to the cursor, either way round (sel); a double
+     * tap's word, which a drag on from it keeps; the last tap's x and release, and how many came in a
+     * row; what the finger in the text moves, DRAG_* */
+    int mark, word_a, word_b, tap_x, taps, drag;
+    uint64_t tap_at;
     uint32_t *under;            /* the page under as the strip opened over it (a row's or a cell's form) */
     int form, row_y, row_h;
     /* the text as laid out (lay): what shows, each character boundary's x, the text's room and line;
@@ -283,11 +301,11 @@ static void lay(strip_st *s) {
     s->lbox = (rect_t){ c - half, top < LOUPE_IN ? LOUPE_IN : top, LOUPE_W, LOUPE_H };
 }
 
-/* What a change touches, marked: the text's place (its box or field, the label and the note) and the
- * strip with the pop's room over it. */
+/* What a change touches, marked: the text's place (its box or field, the label, the note, and a
+ * selection's handles, whose dots reach past a row's box) and the strip with the pop's room over it. */
 static rect_t text_rect(const strip_st *s) {
     if (s->form == FORM_FIELD) return (rect_t){ 0, LABEL_Y - 16, SCREEN_W, FIELD_NOTE_Y + 12 - (LABEL_Y - 16) };
-    return (rect_t){ 0, s->row_y - 2, SCREEN_W, s->row_h + NOTE_DY + 14 };
+    return (rect_t){ 0, s->row_y - DOT, SCREEN_W, s->row_h + NOTE_DY + 12 + DOT };
 }
 static void marks(strip_st *s) {
     if (s->loupe) ui_mark(s->lbox); /* where the loupe was */
@@ -325,25 +343,71 @@ static int turn(strip_st *s, int dir, int cont) {
     return 1;
 }
 
-/* Run entry e typed at the cursor; nothing past the most bytes. What the strip types is ASCII, a byte
- * each. A space goes in anywhere, as a box's does: a password may hold them. */
+/* The selection's bytes, a to b; 0 while there is only the cursor. */
+static int sel(const strip_st *s, int *a, int *b) {
+    int m = s->mark - 1;
+    if (!s->mark || m == s->cur) return 0;
+    *a = m < s->cur ? m : s->cur, *b = m < s->cur ? s->cur : m;
+    return 1;
+}
+/* The selection taken out, the cursor where it began. A space it leaves doubled stays: the strip
+ * types a space anywhere, as a box does. */
+static void cut_sel(strip_st *s) {
+    int a, b;
+    if (!sel(s, &a, &b)) return;
+    memmove(s->text + a, s->text + b, strlen(s->text + b) + 1);
+    s->cur = a, s->mark = 0;
+    s->typed_at = 0;
+}
+/* The word around byte at (spaces end it; the one a boundary ends, else the one it starts), or the
+ * run of spaces it is in: a double tap's. A password's words don't show, so its word is all of it. */
+static void word(strip_st *s, int at) {
+    int a = at, b = at, sp;
+    if (s->o.secret) {
+        s->word_a = 0, s->word_b = (int)strlen(s->text);
+        return;
+    }
+    if ((!s->text[a] || s->text[a] == ' ') && a > 0 && s->text[a - 1] != ' ') --a; /* the word it ends */
+    sp = s->text[a] == ' ';
+    while (a > 0 && (s->text[a - 1] == ' ') == sp) --a;
+    while (s->text[b] && (s->text[b] == ' ') == sp) ++b;
+    s->word_a = a, s->word_b = b;
+}
+
+/* Run entry e typed at the cursor, in place of a selection; nothing past the most bytes. What the
+ * strip types is ASCII, a byte each. A space goes in anywhere, as a box's does: a password may hold
+ * them. */
 static void type(strip_st *s, int e) {
+    cut_sel(s);
+    s->mark = 0;
     int n = (int)strlen(s->text);
     if (n >= s->max) return;
     memmove(s->text + s->cur + 1, s->text + s->cur, (size_t)(n - s->cur + 1));
     s->text[s->cur++] = char_of(s, e);
     s->typed_at = s->o.secret ? ui_time() | 1 : 0;
 }
-/* The character before the cursor taken off (Previous held); nothing at the text's start. */
+/* The character before the cursor taken off (Previous held), or the selection; nothing at the text's
+ * start. */
 static void erase(strip_st *s) {
-    int at = s->cur;
+    int at = s->cur, a, b;
+    if (sel(s, &a, &b)) {
+        cut_sel(s);
+        return;
+    }
+    s->mark = 0;
     if (!at) return;
     s->cur = next_at(s, at, -1);
     memmove(s->text + s->cur, s->text + at, strlen(s->text + at) + 1);
     s->typed_at = 0; /* the peek went with it */
 }
+/* Previous or Next pressed: a selection collapsed to its start or end, else the cursor stepped. */
 static void move(strip_st *s, int dir) {
-    s->cur = next_at(s, s->cur, dir);
+    int a, b;
+    if (sel(s, &a, &b))
+        s->cur = dir < 0 ? a : b;
+    else
+        s->cur = next_at(s, s->cur, dir);
+    s->mark = 0;
     s->typed_at = 0; /* a password's peek is the character just typed alone */
 }
 
@@ -408,9 +472,20 @@ static void loupe_show(strip_st *s) {
     ui_mark(status_rect());
 }
 
-/* The cursor where the finger is: at the boundary nearest it, or, with the loupe up and the finger
- * held KEEP from an edge that cuts the text, there and then a character on toward the edge, at once
- * and every NUDGE_MS after (strip_step). */
+/* The finger at byte at: the cursor there; a selection's moving end there (a handle's, kept off the
+ * other end), or, on from a double tap, the word and on to there. */
+static void reach(strip_st *s, int at) {
+    if (s->drag == DRAG_WORD) {
+        int out = at < s->word_a || at > s->word_b;
+        s->mark = (at < s->word_a ? s->word_b : s->word_a) + 1;
+        s->cur = out ? at : s->word_b;
+    } else if (s->drag != DRAG_HANDLE || at != s->mark - 1)
+        s->cur = at;
+}
+
+/* What the finger holds (reach) where it is: at the boundary nearest it, or, with the loupe up and the
+ * finger held KEEP from an edge that cuts the text, there and then a character on toward the edge, at
+ * once and every NUDGE_MS after (strip_step). */
 static void aim(strip_st *s) {
     int x = s->grab_x, dir = !s->loupe                         ? 0
                              : x < s->x0 + KEEP && cut(s, -1) ? -1
@@ -419,15 +494,45 @@ static void aim(strip_st *s) {
     if (dir && dir == s->nudge) return; /* nudging already */
     s->nudge = dir;
     s->typed_at = 0;
-    s->cur = next_at(s, byte_of(s, nearest(s, x)), dir);
+    reach(s, next_at(s, byte_of(s, nearest(s, x)), dir));
     if (dir) s->nudge_at = ui_time() + ms_us(NUDGE_MS);
 }
 
 /* A finger in the text: its press puts the cursor at the boundary nearest it; held (strip_step) or
- * moved, the loupe shows and the cursor follows it; the release leaves the cursor where it is. */
+ * moved, the loupe shows and the cursor follows it; the release leaves the cursor where it is. A
+ * second press soon after a tap and near it selects the word there, a third the text, a fourth puts
+ * the cursor back; a press on a selection's handle takes that end. */
 static void grab_down(strip_st *s, int x) {
-    s->grab = 1, s->loupe = 0, s->nudge = 0, s->grab_x = x, s->grab_at = ui_time();
-    aim(s);
+    uint64_t now = ui_time();
+    int again = s->taps && now - s->tap_at < ms_us(MULTI_MS) && abs(x - s->tap_x) < MULTI_DX, a, b, end = -1;
+    s->grab = 1, s->loupe = 0, s->nudge = 0, s->grab_x = x, s->grab_at = now;
+    s->taps = again && s->taps < 3 ? s->taps + 1 : 1;
+    s->drag = DRAG_CARET;
+    if (s->taps == 1 && sel(s, &a, &b)) { /* on a handle: the nearer end's */
+        int da = abs((int)(s->edge[chars_before(s, a)] + 0.5f) - x), db = abs((int)(s->edge[chars_before(s, b)] + 0.5f) - x);
+        end = db <= da && db < HANDLE_DX ? b : da < HANDLE_DX ? a : -1;
+    }
+    if (end >= 0) {
+        if (end == s->mark - 1) s->mark = s->cur + 1; /* the anchor's: the two swap */
+        s->cur = end, s->taps = 0, s->drag = DRAG_HANDLE;
+    } else if (s->taps == 1) {
+        s->mark = 0;
+        aim(s);
+    } else { /* the word there, or all of it */
+        word(s, byte_of(s, nearest(s, x)));
+        if (s->taps == 3) s->word_a = 0, s->word_b = (int)strlen(s->text);
+        s->drag = DRAG_WORD;
+        reach(s, s->word_b);
+        s->typed_at = 0;
+    }
+}
+/* ... let go: a tap's release starts the next tap's clock; a hold or a handle's drag counts no tap */
+static void grab_up(strip_st *s) {
+    if (s->loupe || s->drag == DRAG_HANDLE)
+        s->taps = 0;
+    else
+        s->tap_at = ui_time(), s->tap_x = s->down_x;
+    ungrab(s);
 }
 static void grab_move(strip_st *s, int x, int tap) {
     s->grab_x = x;
@@ -456,7 +561,7 @@ static int finger(strip_st *s, const input_t *e) {
         if (e->type == IN_TOUCH_MOVE)
             grab_move(s, e->x, tap);
         else
-            ungrab(s), s->touch = 0;
+            grab_up(s), s->touch = 0;
         return 0;
     }
     if (s->touch == 3) { /* the shut strip's text: a drag from it is no tap */
@@ -465,7 +570,7 @@ static int finger(strip_st *s, const input_t *e) {
         else if (e->type == IN_TOUCH_UP) {
             s->touch = 0, s->open = 1;
             grab_down(s, s->down_x);
-            ungrab(s);
+            grab_up(s);
         }
         return 0;
     }
@@ -571,7 +676,7 @@ static void strip_step(void *st) {
             if (!cut(s, s->nudge))
                 s->nudge = 0, aim(s); /* that end is in view: the cursor follows the finger again */
             else
-                s->cur = next_at(s, s->cur, s->nudge), s->typed_at = 0, s->nudge_at += ms_us(NUDGE_MS);
+                reach(s, next_at(s, s->cur, s->nudge)), s->typed_at = 0, s->nudge_at += ms_us(NUDGE_MS);
             dirty(s);
         }
         if (s->nudge) DUE(s->nudge_at);
@@ -686,30 +791,46 @@ static void strip_paint(const strip_st *s) {
 }
 
 /* The text in its room, faded at an edge that cuts it and clipped to it, and the cursor after the
- * characters before it while the strip is open and the blink lit. */
+ * characters before it while the strip is open and the blink lit; or a selection: the accent at
+ * SEL_ALPHA behind it, the cursor's height, and at either end in the room a handle, a 2 px accent line
+ * with a DOT dot over the start and under the end, and no cursor. */
 static void field_paint(const strip_st *s, rect_t r) {
     rect_t room = { s->x0 - 2, s->y - 16, s->x1 - s->x0 + 4, 32 }, on;
-    if (!rect_meet(r, room, &on)) return;
-    clip_set(on);
-    fade_set(s->x0, s->x1, s->cut_l ? EDGE : 0, s->cut_r ? EDGE : 0);
-    if (s->n) {
-        run_t t;
-        run_make(&t, s->face, s->px, s->shown, -1);
-        run_draw(&t, s->edge[0], s->y - s->px / 2.0f, tok(TOK_PRIMARY), 256);
+    int a, b, selected = sel(s, &a, &b), top = s->y - 13;
+    if (rect_meet(r, room, &on)) {
+        clip_set(on);
+        if (selected) { /* the highlight, under the text and inside its room */
+            float h0 = s->edge[chars_before(s, a)], h1 = s->edge[chars_before(s, b)];
+            h0 = h0 < s->x0 ? s->x0 : h0, h1 = h1 > s->x1 ? s->x1 : h1;
+            if (h0 < h1) fill_round((rectf_t){ h0, (float)top, h1 - h0, (float)s->ch }, 0, 0, RGB_ACCENT, SEL_ALPHA, 0);
+        }
+        fade_set(s->x0, s->x1, s->cut_l ? EDGE : 0, s->cut_r ? EDGE : 0);
+        if (s->n) {
+            run_t t;
+            run_make(&t, s->face, s->px, s->shown, -1);
+            run_draw(&t, s->edge[0], s->y - s->px / 2.0f, tok(TOK_PRIMARY), 256);
+        }
+        fade_clear();
+        if (!selected && s->open && (s->lit || ui_reduce_motion)) {
+            int k = chars_before(s, s->cur);
+            float cx = k ? s->edge[k] + 1 : s->edge[0];
+            fill_round((rectf_t){ cx, (float)top, 2, (float)s->ch }, 0, 0, tok(TOK_PRIMARY), 1, 0);
+        }
+        clip_set(r);
     }
-    fade_clear();
-    if (s->open && (s->lit || ui_reduce_motion)) {
-        int k = chars_before(s, s->cur);
-        float cx = k ? s->edge[k] + 1 : s->edge[0];
-        fill_round((rectf_t){ cx, (float)(s->y - 13), 2, (float)s->ch }, 0, 0, tok(TOK_PRIMARY), 1, 0);
+    for (int end = 0; selected && end < 2; ++end) { /* a handle at either end in view, over the text */
+        float hx = s->edge[chars_before(s, end ? b : a)];
+        if (hx < s->x0 - 1 || hx > s->x1 + 1) continue;
+        fill_round((rectf_t){ hx - 1, (float)top, 2, (float)s->ch }, 0, 0, RGB_ACCENT, 1, 0);
+        fill_disc(hx, end ? top + s->ch - 2 + DOT / 2.0f : top - DOT + 2 + DOT / 2.0f, DOT / 2.0f, RGB_ACCENT, 1);
     }
-    clip_set(r);
 }
 
 /* The loupe (the payload's ss_loupe_paint): a LOUPE_LINE outline round a lens in the raised grey, the
  * box's own ground, grown about its foot; in it the text drawn again by the same renderer at 1.6
  * times, the cursor's boundary at its middle, kept LOUPE_PAD in from its sides and inside the
- * field's ends as zoomed, faded where the field cuts the text, under a steady 3 px cursor. */
+ * field's ends as zoomed, faded where the field cuts the text, under a steady 3 px cursor; a
+ * selection's highlight under the text too, and the cursor in the accent, its moving end's handle. */
 static void loupe_draw(const strip_st *s, rect_t r) {
     float lw = LOUPE_W * (1 + s->grown) / 2, lh = LOUPE_H * (1 + s->grown) / 2, cx = s->lbox.x + LOUPE_W / 2.0f;
     rectf_t box = { cx - lw / 2, s->lbox.y + LOUPE_H - lh, lw, lh };
@@ -722,8 +843,14 @@ static void loupe_draw(const strip_st *s, rect_t r) {
     if (f0 > c0) c0 = f0;
     if (f1 < c1) c1 = f1;
     rect_t room = { (int)c0, (int)(box.y + 1), (int)(c1 - c0), (int)(lh - 2) }, on;
+    int a, b, selected = sel(s, &a, &b);
     if (s->n && c0 < c1 && rect_meet(r, room, &on)) {
         clip_set(on);
+        if (selected) { /* the selection's highlight, as the text's, at 1.6 times */
+            float h0 = lx + s->zedge[chars_before(s, a)], h1 = lx + s->zedge[chars_before(s, b)];
+            h0 = h0 < c0 ? c0 : h0, h1 = h1 > c1 ? c1 : h1;
+            if (h0 < h1) fill_round((rectf_t){ h0, mid - zh / 2, h1 - h0, zh }, 0, 0, RGB_ACCENT, SEL_ALPHA, 0);
+        }
         fade_set((int)c0, (int)c1, fl ? ZOOM(EDGE) : 0, fr ? ZOOM(EDGE) : 0);
         run_t t;
         run_make(&t, s->face, zpx, s->shown, -1);
@@ -731,7 +858,8 @@ static void loupe_draw(const strip_st *s, rect_t r) {
         fade_clear();
         clip_set(r);
     }
-    fill_round((rectf_t){ cx - 1, mid - zh / 2, 3, zh }, 0, 0, tok(TOK_PRIMARY), 1, 0);
+    /* the cursor, or the moving end's handle line in the accent */
+    fill_round((rectf_t){ cx - 1, mid - zh / 2, 3, zh }, 0, 0, selected ? RGB_ACCENT : tok(TOK_PRIMARY), 1, 0);
 }
 
 static void strip_draw(void *st, rect_t r) {
@@ -792,14 +920,17 @@ static void strip_close(void *st) {
     free(s->under);
     free(s);
 }
-/* "sel=0 strip=OPEN stop=N set=S off=O cur=C len=L pop=P lit=B loupe=G nudge=D scroll=X": numbers
+/* "sel=0 strip=OPEN stop=N set=S off=O cur=C len=L pop=P lit=B loupe=G nudge=D scroll=X mark=M": numbers
  * alone, the text never (a password's would reach the stats' input log); a script reads the text
- * from what done sent. loupe is its growth in percent, -1 while it is not up. */
+ * from what done sent. loupe is its growth in percent, -1 while it is not up; mark the selection's
+ * other end in characters, -1 with none. */
 static int strip_trace(void *st, char *out, size_t room) {
     const strip_st *s = st;
-    return snprintf(out, room, "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d", s->open,
-                    s->stop, s->set, s->off, chars_before(s, s->cur), (int)strlen(s->text), popping(s), s->lit,
-                    s->loupe ? (int)(s->grown * 100 + 0.5f) : -1, s->nudge, (int)(s->scroll + 0.5f));
+    int a, b;
+    return snprintf(out, room, "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d",
+                    s->open, s->stop, s->set, s->off, chars_before(s, s->cur), (int)strlen(s->text), popping(s), s->lit,
+                    s->loupe ? (int)(s->grown * 100 + 0.5f) : -1, s->nudge, (int)(s->scroll + 0.5f),
+                    sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1);
 }
 static const ui_page strip_page = { .name = "strip",
                                     .open = strip_open,

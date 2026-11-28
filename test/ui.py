@@ -3686,6 +3686,7 @@ def strip_first(frames, test, start=0):
 
 
 PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
 
 
 def strip_touch(binary, work):
@@ -3755,6 +3756,56 @@ def strip_touch(binary, work):
                   start is not None and frames[start - 1]['scroll'] > 0 and len(gaps) >= 4 and all(133 < g < 167 for g in gaps)
                   and 145 <= sum(gaps) / len(gaps) <= 155 and end['scroll'] == 0 and end['nudge'] == 0 and end['cur'] == 0,
                   f'gaps {gaps}, end {end}')
+
+    # selecting, on Guest Play's Name, "Test Q2" right-aligned in its box (y 90 to 122): a double tap on Test selects it
+    # (the accent behind it, a handle at either end) and Centre's a replaces it
+    tap = lambda x: [f'touch {x} {NAME_Y}', 'lift']
+    pics, verbs, frames, _ = strip_run(binary, work, 'select', TO_NAME + ['run 600', 'shot @none.ppm'] + tap(291) + ['run 100'] + tap(291)
+                                       + ['run 600', 'shot @word.ppm', 'key centre', 'key play', 'api', 'rest'])
+    word = strip_first(frames, lambda f: f['mark'] >= 0)
+    good &= check('A double tap selects the word there; typing replaces it: name a%20Q2 sent',
+                  word is not None and (frames[word]['mark'], frames[word]['cur']) == (0, 4) and verbs == ['name a%20Q2'],
+                  f'{frames[word:word + 1] if word is not None else None} {verbs}')
+    none, sel = pics.get('none'), pics.get('word')
+    if none and sel:
+        lit = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if p.at(x, y)[0] > p.at(x, y)[1] + 40)
+        near = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if all(abs(a - b) <= 12 for a, b in zip(p.at(x, y), ACCENT)))
+        # the dots ride the box's 2 px accent line (y 90 and 120): seen past it, above and below
+        band, lines, over, under = range(NAME_Y - 8, NAME_Y + 9), range(95, 118), range(86, 89), range(123, 125)
+        good &= check("The selection is the accent behind the word, a handle's line at either end, its dot over the start "
+                      'and under the end', lit(sel, band) > 80 and lit(none, band) == 0 and near(sel, lines) >= 30
+                      and near(none, lines) == 0 and near(sel, over) >= 2 and near(sel, under) >= 2
+                      and near(none, over) == near(none, under) == 0,
+                      f'{lit(sel, band)} lit ({lit(none, band)} before), lines {near(sel, lines)}, dots {near(sel, over)} {near(sel, under)}')
+    else:
+        good &= check("The selection's pictures were taken", False, sorted(pics))
+
+    # a triple tap selects the text; Previous held deletes it (and erases nothing more by 500 ms): name a sent
+    _, verbs, frames, _ = strip_run(binary, work, 'all', TO_NAME + ['run 600'] + tap(291) * 3 + [
+        'run 400', 'down prev', 'run 500', 'up prev', 'key centre', 'key play', 'api', 'rest'])
+    whole = strip_first(frames, lambda f: f['mark'] == 0 and f['cur'] == 7)
+    good &= check('A triple tap selects all of the text; Previous held deletes it, and typing goes in its place: name a sent',
+                  whole is not None and verbs == ['name a'], verbs)
+
+    # Next collapses a selection to its end, Previous to its start: then a typed at the start
+    _, verbs, frames, _ = strip_run(binary, work, 'collapse', TO_NAME + ['run 600'] + tap(291) * 2 + ['run 400', 'key next', 'run 100']
+                                    + tap(291) * 2 + ['run 400', 'key prev', 'key centre', 'key play', 'api', 'rest'])
+    ends = [(f['mark'], f['cur']) for f in frames]
+    nexted = strip_first(frames, lambda f: f['mark'] == -1 and f['cur'] == 4, strip_first(frames, lambda f: f['mark'] >= 0))
+    good &= check('Next puts the cursor at a selection\'s end and Previous at its start: name aTest%20Q2 sent',
+                  nexted is not None and verbs == ['name aTest%20Q2'], f'{verbs} {sorted(set(ends))}')
+
+    # a drag on from a double tap on Q2 keeps the word and takes the end on the finger's side to the text's start; a
+    # press on that end's handle then drags it right; Centre's a replaces what is left selected
+    _, verbs, frames, _ = strip_run(binary, work, 'handle', TO_NAME + ['run 600'] + tap(335) + ['run 100', f'touch 335 {NAME_Y}',
+                                    f'move 300 {NAME_Y}', f'move 276 {NAME_Y}', 'lift', 'run 400', f'touch 276 {NAME_Y}', f'move 287 {NAME_Y}',
+                                    f'move 297 {NAME_Y}', 'lift', 'run 100', 'key centre', 'key play', 'api', 'rest'])
+    dragged = strip_first(frames, lambda f: (f['mark'], f['cur']) == (7, 0))
+    last = frames[-1] if frames else {}
+    held = next((f for f in reversed(frames) if f['mark'] == 7 and f['cur'] > 0), None)
+    good &= check("A drag on from a double tap keeps the word and moves the end on the finger's side; a handle drags its end; "
+                  'typing replaces what is selected', dragged is not None and held is not None and 0 < held['cur'] < 5
+                  and verbs == ['name ' + 'Test Q2'[:held['cur']] + 'a'], f'{verbs} {held} {last}')
     return good
 
 
