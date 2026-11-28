@@ -1,0 +1,41 @@
+package/pkg-generic: take the file-list snapshots again on a reinstall
+
+Each package's .files-list.txt is the difference between a snapshot of the
+target directory taken at its configure step and one taken after its install.
+A reinstall (<pkg>-reinstall, or tools/vampos.py's target directory rebuilt
+from empty, docs/vamp-os-base.md#build) skips the configure step, so the first
+snapshot is missing and the list comes out empty. This takes the snapshots at
+the start of the target install when they are missing, after making the
+directories the configure step would have made, so the list names every file
+the install puts in place; a fresh install keeps its configure-time snapshot.
+
+--- a/package/pkg-generic.mk
++++ b/package/pkg-generic.mk
+@@ -139,6 +139,19 @@
+ 		> $($(PKG)_DIR)/.files-list$(2).txt
+ 	rm -f $($(PKG)_DIR)/.files-list$(2).before
+ 	rm -f $($(PKG)_DIR)/.files-list$(2).after
++endef
++
++# A reinstall (<pkg>-reinstall, or a target directory rebuilt from empty) reaches
++# the target install with the configure step's snapshots gone, and the target
++# list would come out empty: take them now, so that it names every file this
++# install puts in place.
++define pkg_size_before_reinstall
++	test -e $($(PKG)_DIR)/.files-list.before || { \
++		mkdir -p $(HOST_DIR) $(TARGET_DIR) $(STAGING_DIR) $(BINARIES_DIR); \
++		$(call pkg_size_before,$(TARGET_DIR)); \
++		$(call pkg_size_before,$(STAGING_DIR),-staging); \
++		$(call pkg_size_before,$(BINARIES_DIR),-images); \
++		$(call pkg_size_before,$(HOST_DIR),-host); }
+ endef
+ 
+ define check_bin_arch
+@@ -358,6 +371,7 @@
+ 
+ # Install to target dir
+ $(BUILD_DIR)/%/.stamp_target_installed:
++	@$(call pkg_size_before_reinstall)
+ 	@$(call step_start,install-target)
+ 	@$(call MESSAGE,"Installing to target")
+ 	$(foreach hook,$($(PKG)_PRE_INSTALL_TARGET_HOOKS),$(call $(hook))$(sep))
