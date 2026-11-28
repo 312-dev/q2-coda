@@ -3,8 +3,9 @@
 stand-in card: the songs' tags into /mnt/data/vamp/library.db's songtable (stock's columns), ids kept across scans,
 unchanged files not read again, a changed one read again, a removed one gone, dot folders and other files left out;
 a signed-in app's Q2CAT/1 catalogue into /mnt/mmc/.vamp/catalogue.db's servertable, a signed-out or cut-short one
-left out; stock's database.db untouched; and q2ui's own query (ui/lib.c's union) over the two. Needs ffmpeg to make
-the songs. Run it as python3 test/libd.py (pytest). Q2LIBD_SOURCE builds another copy, to show a broken one fails."""
+left out; stock's database.db untouched; q2ui's own query (ui/lib.c's union) over the two; and Q2LIB/1, lyrics fetch
+against a stand-in LRCLIB over HTTPS. Needs ffmpeg to make the songs and openssl for the stand-in's CA. Run it as
+python3 test/libd.py (pytest). Q2LIBD_SOURCE builds another copy, to show a broken one fails."""
 import os
 import pathlib
 import platform
@@ -20,6 +21,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import conformance  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'tools'))
+import player  # noqa: E402
 SOURCE = pathlib.Path(os.environ.get('Q2LIBD_SOURCE') or ROOT/'libd/q2libd.c')
 # ui/lib.c's query with a server catalogue attached as cat, as q2ui runs it
 Q2UI_SQL = ('select name, songer, id, album, track from (select name, songer, id, album, track from main.songtable union all '
@@ -53,8 +56,10 @@ def binary(tmp_path_factory):
     src.write_bytes(SOURCE.read_bytes())
     inc = sorted(pathlib.Path(os.environ.get('Q2_THIRDPARTY_CACHE', pathlib.Path.home()/'.cache/q2-thirdparty')).glob('out/sqlite-*/usr/include'))
     lib = next(pathlib.Path('/usr/lib').glob('*-linux-gnu/libsqlite3.so.0'))
+    tls = player.mbedtls('host')  # tools/player.py's: the image's mbedTLS release and settings, built for this machine
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', *(['-isystem', str(inc[-1])] if inc else []), '-I', str(conformance.PERM),
-                    '-o', str(out/'q2libd'), str(src), '-lavformat', '-lavcodec', '-lavutil', str(lib), '-pthread'], check=True)
+                    '-isystem', str(tls/'include'), '-o', str(out/'q2libd'), str(src), '-lavformat', '-lavcodec', '-lavutil', str(lib),
+                    *(str(tls/'lib'/a) for a in ('libmbedtls.a', 'libmbedx509.a', 'libmbedcrypto.a')), '-pthread'], check=True)
     return out/'q2libd'
 
 
@@ -359,7 +364,7 @@ def test_conformance_library(binary, card):
 
 class Served:
     """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written"""
-    def __init__(self, binary, root, perms=conformance.PERMISSIONS):
+    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=()):
         m = root/'mnt/mmc'
         picture(m/'Music/Ann/First/cover.jpg', 'blue')
         d = m/'_explaylist_data'
@@ -370,7 +375,7 @@ class Served:
         (root/'proc/mounts').write_text('/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n')
         conformance.accounts(root, perms)
         self.sock = root/'run/vamp/lib.sock'
-        self.p = subprocess.Popen([str(binary), '--root', str(root)], stderr=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([str(binary), '--root', str(root), *args], stderr=subprocess.PIPE, text=True)
         end = time.monotonic() + 30
         while time.monotonic() < end and not (self.sock.exists() and (root/'mnt/mmc/.vamp/catalogue.db').exists()):
             time.sleep(0.1)
@@ -501,3 +506,282 @@ def test_a_cue_sheet_with_no_audio_beside_it_adds_nothing(binary, card):
     (m/'gone.cue').write_text(CUE.replace('live.wav', 'gone.wav'))
     log = scan(binary, card)
     assert 'card: 3 songs' in log and 'gone.cue: no gone.wav beside it' in log, log
+
+
+# ---- lyrics fetch: LRCLIB (docs/libd.md#lyrics-from-lrclib) ----
+# A stand-in LRCLIB over HTTPS with a CA made for the run, as test/scrobd.py serves its stand-ins; never the real host.
+
+import http.server  # noqa: E402
+import json  # noqa: E402
+import socket  # noqa: E402
+import ssl  # noqa: E402
+import threading  # noqa: E402
+import urllib.parse  # noqa: E402
+
+BOM = b'\xef\xbb\xbf'
+# two opening credits around a blank line (onlinematch.c lrc_body cuts them), then the sung lines
+SYNCED = '[00:00.50] Mix Engineer : Zed\n\n[00:00.70] Lyricist : Ida\n[00:01.00]Hello there\n[00:02.50]Göod night'
+SAVED = BOM + '[00:01.00]Hello there\n[00:02.50]Göod night'.encode()
+
+
+@pytest.fixture(scope='session')
+def certs(tmp_path_factory):
+    """a CA and a leaf for localhost it signs"""
+    d = tmp_path_factory.mktemp('certs')
+    o = lambda *a: subprocess.run(['openssl', *a], cwd=d, check=True, capture_output=True)  # noqa: E731
+    o('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=Test CA')
+    o('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', '/CN=localhost')
+    (d/'ext').write_text('subjectAltName=DNS:localhost\n')
+    o('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'leaf.pem', '-days', '2', '-extfile', 'ext')
+    return d
+
+
+class Lrclib:
+    """LRCLIB's /api/search on a local HTTPS port: each request's raw path, (track_name, artist_name) and headers kept;
+    answered as self.answer says for that pair, else [] (none found), always chunked, as a real server may send it"""
+    def __init__(self, certs):
+        self.got, self.answer = [], {}
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                key = (q.get('track_name', [''])[0], q.get('artist_name', [''])[0])
+                outer.got.append((self.path, key, dict(self.headers)))
+                code, body = outer.answer.get(key, (200, '[]'))
+                data = body.encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                for part in (data[:len(data) // 2], data[len(data) // 2:]):
+                    if part:
+                        self.wfile.write(b'%x\r\n' % len(part) + part + b'\r\n')
+                self.wfile.write(b'0\r\n\r\n')
+                self.close_connection = True
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certs/'leaf.pem', certs/'leaf.key')
+        self.srv.socket = ctx.wrap_socket(self.srv.socket, server_side=True)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f'https://localhost:{self.srv.server_address[1]}/api/search'
+
+    def keys(self):
+        return [g[1] for g in self.got]
+
+
+class Net:
+    """Q2NET/1 (docs/platform/network.md): status as self.state and self.smart, each command kept; a wake makes the
+    state wakes_to when given (Smart Wi-Fi's radio joining)"""
+    def __init__(self, root, state='connected', smart=1, wakes_to=None):
+        self.state, self.smart, self.wakes_to, self.got = state, smart, wakes_to, []
+        (root/'run/vamp').mkdir(parents=True, exist_ok=True)
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(str(root/'run/vamp/net.sock'))
+        self.srv.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            c, _ = self.srv.accept()
+            f = c.makefile('rw')
+            for line in f:
+                line = line.rstrip('\n')
+                self.got.append(line)
+                if line == 'wake' and self.wakes_to:
+                    self.state = self.wakes_to
+                f.write('Q2NET/1 ok\n' if line == 'Q2NET/1' else
+                        f'status state={self.state} ssid=Home ip= smart={self.smart} held=0\n' if line == 'status' else 'ok\n')
+                f.flush()
+            c.close()
+
+
+class Watch:
+    """a Q2LIB/1 connection that has sent watch: ask() a command's first line, read() the next line"""
+    def __init__(self, sock):
+        self.c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.c.connect(str(sock))
+        self.c.settimeout(30)
+        self.f = self.c.makefile('rw')
+        assert self.ask('Q2LIB/1') == 'Q2LIB/1 ok' and self.ask('watch') == 'ok'
+
+    def ask(self, line):
+        self.f.write(line + '\n')
+        self.f.flush()
+        return self.read()
+
+    def read(self):
+        return self.f.readline().rstrip('\n')
+
+
+@pytest.fixture
+def lyric_net(binary, card, certs):
+    """start(...): q2libd served on the stand-in card with LRCLIB's stand-in as --lrclib and the run's CA as the image's
+    CA file; returns (served, lrclib)"""
+    (card/'etc').mkdir(parents=True, exist_ok=True)
+    (card/'etc/scrobble-ca.pem').write_bytes((certs/'ca.pem').read_bytes())
+    lrc, started = Lrclib(certs), []
+
+    def start(url=None, **kw):
+        s = Served(binary, card, args=['--lrclib', url or lrc.url], **kw)
+        started.append(s)
+        return s, lrc
+    yield start
+    for s in started:
+        s.stop()
+
+
+def song_id(root, title):
+    return rows(root, f"select id from songtable where name = '{title}'")[0][0]
+
+
+def test_lyrics_fetch_saves_lrclib_s_first_synced_result_beside_the_song(lyric_net, card):
+    served, lrc = lyric_net()
+    lrc.answer[('Beta', 'Bob')] = (200, json.dumps([{'id': 7, 'trackName': 'Beta', 'syncedLyrics': None, 'plainLyrics': 'Plain only'},
+                                                   {'id': 8, 'syncedLyrics': SYNCED}, {'id': 9, 'syncedLyrics': '[00:01.00]Later'}]))
+    assert lines(served.sock, 'Q2LIB/1', 'lyrics 2', want=2)[1] == 'lyrics id=2 kind=plain source=tag lines=2', 'its tag, before'
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok', 'answered at once'
+    assert w.read() == 'lyrics id=2 state=saved'
+    side = card/'mnt/mmc/Music/Bob/b.lrc'
+    assert side.read_bytes() == SAVED, 'UTF-8 with a BOM, the credits cut, the first result with synced lyrics'
+    assert lrc.got[0][0] == '/api/search?track_name=Beta&artist_name=Bob' and lrc.keys() == [('Beta', 'Bob')]
+    assert lrc.got[0][2]['User-Agent'].startswith('Vamp')
+    assert not [p for p in side.parent.iterdir() if p.name.endswith('.part')]
+    assert lines(served.sock, 'Q2LIB/1', 'lyrics 2', want=5)[1:] == [
+        'lyrics id=2 kind=line source=file lines=2', 'line at=1000 text=Hello%20there words=', 'line at=2500 text=Göod%20night words=',
+        'ok'], 'a later lyrics ID finds the sidecar'
+
+
+def test_lyrics_fetch_asks_again_without_accents(lyric_net, card):
+    song(card/'mnt/mmc/Music/Cleo/s.flac', title='Smørrebrød', artist='Åse Łukas', album='Fourth')
+    served, lrc = lyric_net()
+    lrc.answer[('Smorrebrod', 'Ase Lukas')] = (200, json.dumps([{'syncedLyrics': '[00:01.00]Plain names'}]))
+    w = Watch(served.sock)
+    n = song_id(card, 'Smørrebrød')
+    assert w.ask(f'lyrics fetch {n}') == 'ok' and w.read() == f'lyrics id={n} state=saved'
+    assert lrc.keys() == [('Smørrebrød', 'Åse Łukas'), ('Smorrebrod', 'Ase Lukas')]
+    assert lrc.got[0][0] == '/api/search?track_name=Sm%C3%B8rrebr%C3%B8d&artist_name=%C3%85se%20%C5%81ukas'
+    assert (card/'mnt/mmc/Music/Cleo/s.lrc').read_bytes() == BOM + b'[00:01.00]Plain names'
+
+
+def test_lyrics_fetch_with_no_synced_result_is_none_and_keeps_a_sidecar(lyric_net, card):
+    served, lrc = lyric_net()
+    lrc.answer[('Alpha', 'Ann')] = (200, json.dumps([{'syncedLyrics': None, 'plainLyrics': 'Only plain'},
+                                                    {'syncedLyrics': '[00:00.50] Producer : Max\n'}]))
+    side = card/'mnt/mmc/Music/Ann/First/01 Alpha.lrc'
+    before = side.read_bytes()
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 1') == 'ok' and w.read() == 'lyrics id=1 state=none', 'plain only, or credits alone, is none'
+    assert w.ask('lyrics fetch 3') == 'ok' and w.read() == 'lyrics id=3 state=none'
+    assert lrc.keys() == [('Alpha', 'Ann'), ('loose', '')]
+    assert side.read_bytes() == before and not (card/'mnt/mmc/loose.lrc').exists()
+
+
+def test_lyrics_fetch_when_wi_fi_is_off_is_offline(lyric_net, card):
+    served, lrc = lyric_net()
+    net = Net(card, state='off', smart=0)
+    lrc.answer[('Beta', 'Bob')] = (200, json.dumps([{'syncedLyrics': SYNCED}]))
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok' and w.read() == 'lyrics id=2 state=offline'
+    assert lrc.got == [] and 'status' in net.got and 'wake' not in net.got
+    assert not (card/'mnt/mmc/Music/Bob/b.lrc').exists()
+
+
+def test_lyrics_fetch_wakes_smart_wi_fi_s_radio_and_waits_for_it(lyric_net, card):
+    served, lrc = lyric_net()
+    net = Net(card, state='off', smart=1, wakes_to='connected')
+    lrc.answer[('Beta', 'Bob')] = (200, json.dumps([{'syncedLyrics': SYNCED}]))
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok' and w.read() == 'lyrics id=2 state=saved'
+    assert 'wake' in net.got and any(g.startswith('hold ') for g in net.got), 'woken, then held while it asks'
+    assert (card/'mnt/mmc/Music/Bob/b.lrc').read_bytes() == SAVED
+
+
+def test_lyrics_fetch_lrclib_unreachable_is_offline(lyric_net, card):
+    served, _ = lyric_net(url='https://localhost:1/api/search')
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok' and w.read() == 'lyrics id=2 state=offline'
+
+
+def test_lyrics_fetch_lrclib_busy_is_asked_three_times_then_busy(lyric_net, card):
+    served, lrc = lyric_net()
+    lrc.answer[('Beta', 'Bob')] = (503, '{"code":503,"name":"ServerOverloaded","message":"Try again"}')
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok' and w.read() == 'lyrics id=2 state=busy'
+    assert lrc.keys() == [('Beta', 'Bob')] * 3
+
+
+def test_lyrics_fetch_into_a_read_only_folder_is_unwritable(lyric_net, card):
+    if os.getuid() == 0:
+        pytest.skip('root writes any folder')
+    served, lrc = lyric_net()
+    lrc.answer[('Beta', 'Bob')] = (200, json.dumps([{'syncedLyrics': SYNCED}]))
+    folder = card/'mnt/mmc/Music/Bob'
+    folder.chmod(0o555)
+    try:
+        w = Watch(served.sock)
+        assert w.ask('lyrics fetch 2') == 'ok' and w.read() == 'lyrics id=2 state=unwritable'
+        assert sorted(p.name for p in folder.iterdir()) == ['b.mp3']
+    finally:
+        folder.chmod(0o755)
+
+
+def cleo_album(card, sidecar=True):
+    m = card/'mnt/mmc/Music/Cleo/Third'
+    for n, t in enumerate(['One', 'Two', 'Three'], 1):
+        song(m/f'{n}.flac', title=t, artist='Cleo', album='Third', track=str(n))
+    if sidecar:
+        (m/'1.lrc').write_text('[00:01.00]Had it\n')
+    return m
+
+
+def test_lyrics_fetch_album_asks_for_each_song_of_the_album(lyric_net, card):
+    m = cleo_album(card)
+    song(card/'mnt/mmc/Music/Dee/x.flac', title='Two', artist='Dee', album='Third')  # another artist's Third
+    served, lrc = lyric_net()
+    lrc.answer[('Two', 'Cleo')] = (200, json.dumps([{'syncedLyrics': SYNCED}]))
+    ids = [song_id(card, t) for t in ('One', 'Three')]
+    two = rows(card, "select id from songtable where name = 'Two' and songer = 'Cleo'")[0][0]
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch album=third artist=CLEO') == 'ok'
+    assert [w.read() for _ in range(4)] == [f'lyrics id={ids[0]} state=had', f'lyrics id={two} state=saved',
+                                            f'lyrics id={ids[1]} state=none',
+                                            'lyrics album=third artist=CLEO state=done saved=1 none=1 had=1 failed=0']
+    assert lrc.keys() == [('Two', 'Cleo'), ('Three', 'Cleo')], 'in track order, a song with a sidecar left as it is'
+    assert (m/'1.lrc').read_text() == '[00:01.00]Had it\n' and (m/'2.lrc').read_bytes() == SAVED and not (m/'3.lrc').exists()
+
+
+def test_lyrics_fetch_album_ends_after_two_songs_unanswered(lyric_net, card):
+    cleo_album(card, sidecar=False)
+    served, _ = lyric_net(url='https://localhost:1/api/search')
+    ids = [song_id(card, t) for t in ('One', 'Two', 'Three')]
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch album=Third') == 'ok'
+    assert [w.read() for _ in range(4)] == [*(f'lyrics id={i} state=offline' for i in ids),
+                                            'lyrics album=Third artist= state=offline saved=0 none=0 had=0 failed=2']
+
+
+def test_lyrics_fetch_a_second_while_one_runs_waits_its_turn(lyric_net, card):
+    served, lrc = lyric_net()
+    lrc.answer[('Beta', 'Bob')] = (200, json.dumps([{'syncedLyrics': SYNCED}]))
+    w = Watch(served.sock)
+    assert w.ask('lyrics fetch 2') == 'ok' and w.ask('lyrics fetch 3') == 'ok'
+    assert [w.read() for _ in range(2)] == ['lyrics id=2 state=saved', 'lyrics id=3 state=none']
+
+
+def test_lyrics_fetch_needs_the_library_write_permission(lyric_net, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    served, lrc = lyric_net(perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    assert lines(served.sock, 'Q2LIB/1', 'lyrics fetch 2', 'lyrics 1', want=4)[1:] == [
+        'err permission', 'lyrics id=1 kind=word source=file lines=3', 'line at=1000 text=Hello%20world words=1000:0,1500:6'], \
+        'refused, the connection kept for reading'
+    time.sleep(0.5)
+    assert lrc.got == []

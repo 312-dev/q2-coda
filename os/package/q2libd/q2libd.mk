@@ -11,7 +11,8 @@ Q2LIBD_LICENSE = GPL-3.0+
 Q2LIBD_LICENSE_FILES = LICENSE
 Q2LIBD_DEPENDENCIES = sqlite q2player-ffmpeg q2-mbedtls
 
-# FFmpeg is static and built with https (mbedTLS), so its libraries and TLS's go on the link line
+# FFmpeg is static and built with https (mbedTLS), so its libraries and TLS's go on the link line; lyrics fetch's own
+# HTTPS uses the same mbedTLS, and q2scrobd's CA file (assets/scrobble-ca.pem), installed by either package
 define Q2LIBD_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D)/libd OUT=$(@D)/out CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS)" \
 		LDFLAGS="$(TARGET_LDFLAGS) -Wl,--gc-sections" \
@@ -21,6 +22,7 @@ endef
 
 define Q2LIBD_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/out/q2libd $(TARGET_DIR)/usr/bin/q2libd
+	$(INSTALL) -D -m 0644 $(@D)/assets/scrobble-ca.pem $(TARGET_DIR)/etc/scrobble-ca.pem
 endef
 
 $(eval $(generic-package))
