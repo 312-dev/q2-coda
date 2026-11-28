@@ -4003,7 +4003,10 @@ def strip_entry(binary, work):
     return good
 
 
-NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+# Q2NET/1's caps with join (network.md from 3b09f775, not yet on feat/vamp-os-base, whose caps NET_CAPS below holds
+# api_status's stand-in to), and without it
+NET_CAPS_JOIN = 'caps status scan networks add forget join wake hold off smart time watch'
+NET_CAPS_NO_JOIN = 'caps status scan networks add forget wake hold off smart time watch'
 NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
 NET_OFF = 'status state=off ssid= ip= smart=1 held=0'
 NET_SEARCH = 'status state=searching ssid= ip= smart=1 held=300'  # on, joined to none
@@ -4020,25 +4023,28 @@ def wifi_net(binary, work):
     the connected one first and its state, each signal's glyph and a lock for secure=1, and Search Again (scan); the
     switch stands as status says and sends off and wake; Centre on an open network sends add SSID; on a secure one not
     saved the letter strip opens for its password (dots, a field of its own) and its submit sends add SSID PASSPHRASE,
-    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre held on a saved
-    network asks Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget.
-    Pictures to $Q2UI_PAGES/wifi when set."""
+    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre on a saved one
+    sends join SSID (wake without join in caps), a watch's join failed showing Wrong password or Couldn't connect on it,
+    an err a toast; a name in wpa_supplicant's \\xNN escapes is drawn decoded; Centre held on a saved network asks
+    Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget. Pictures to
+    $Q2UI_PAGES/wifi when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
+    toasts = []  # each run's last toast (ui/notice.c toast_text), None for none
 
-    def run(name, lines, answers=None, status=NET_ON):
+    def run(name, lines, answers=None, status=NET_ON, caps=NET_CAPS_JOIN):
         held = {}
 
         def start(d):
             (d/'vamp').mkdir()
-            got = {'caps': [NET_CAPS], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
+            got = {'caps': [caps], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
             got.update(answers or {})
             held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', got)
             held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
-        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
-                            code=None)[:3]
+        _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                                code=None)[:3]
         for k in ('net', 'bt', 'play'):
             held[k].close()
         d = held['d']
@@ -4046,7 +4052,8 @@ def wifi_net(binary, work):
             (pathlib.Path(keep)/'wifi').mkdir(parents=True, exist_ok=True)
             for pic in pics:
                 save_png(pics[pic], pathlib.Path(keep)/'wifi'/f'{name}-{pic}.png')
-        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        rows = {p.stem: p.read_text(encoding='utf-8').splitlines() for p in d.glob('*.txt')}
+        toasts.append(stats.get('toast_text'))
         text = (d/'trace').read_text()
         strip = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines()
                  if ' strip=' in f]
@@ -4091,9 +4098,57 @@ def wifi_net(binary, work):
                   'is joining, first', 'toast=on' in after and verbs.count('add Fixture%20Net bbbbbbbb') == 2 and
                   ' strip=' not in text.splitlines()[-1] and
                   rows.get('joining', [''] * 3)[2:3] == [f'Fixture Net{joining}wifi_2 lock'], rows.get('joining'))
-    good &= check('Centre on a saved network sends wake (Q2NET/1 has no join verb), it joining first',
-                  verbs[7:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+    good &= check('Centre on a saved network not joined sends join SSID, it joining first',
+                  verbs[7:] == ['join Fixture%20Home'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
                   f"{verbs} {rows.get('saved')}")
+    rows, _, verbs, _, _ = run('wake', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @saved.txt'],
+                               status=NET_SEARCH, caps=NET_CAPS_NO_JOIN)
+    good &= check("With a Q2NET/1 whose caps has no join, Centre on a saved network sends wake, it joining first",
+                  verbs[2:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+                  f"{verbs} {rows.get('saved')}")
+
+    # a join that fails, told to watchers: Wrong password for reason=key, Couldn't connect for reason=other, the network
+    # first with it; a second Centre joins again
+    failed = [['ok', 'join failed ssid=Fixture%20Home reason=key'], ['ok', 'join failed ssid=Fixture%20Home reason=other']]
+    rows, _, verbs, _, _ = run('joinfail', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @key.txt',
+                                                      'key centre', 'api', 'rest', 'rows @other.txt'], {'join': failed},
+                               status=NET_SEARCH)
+    good &= check("A join failed with reason=key shows Wrong password on that network, first",
+                  rows.get('key', [''] * 3)[2:3] == ['Fixture Home\t\tWrong password\twifi_3 lock'], rows.get('key'))
+    good &= check("Centre on it joins again; reason=other shows Couldn't connect, first",
+                  verbs[2:] == ['join Fixture%20Home'] * 2 and
+                  rows.get('other', [''] * 3)[2:3] == ["Fixture Home\t\tCouldn't connect\twifi_3 lock"],
+                  f"{verbs} {rows.get('other')}")
+
+    # a join refused: err card boot a toast, the network not joining; err no such network the toast Network not saved,
+    # the saved networks asked again
+    none = ['Wi-Fi', 'Networks', 'Fixture Cafe\t\t\twifi_1', 'Fixture Home\t\t\twifi_3 lock', 'Fixture Net\t\t\twifi_2 lock',
+            'Search Again']
+    rows, _, verbs, _, _ = run('cardboot', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @boot.txt'],
+                               {'join': ['err card boot']}, status=NET_SEARCH)
+    good &= check("join's err card boot is the toast Can't join on a card boot, the network not joining",
+                  verbs[2:] == ['join Fixture%20Home'] and rows.get('boot') == none and toasts[-1] == "Can't join on a card boot",
+                  f"{verbs} {rows.get('boot')} {toasts[-1]}")
+    rows, _, verbs, _, _ = run('notsaved', TO_WIFI + ['tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
+                               {'join': ['err no such network']}, status=NET_SEARCH)
+    good &= check("join's err no such network is the toast Network not saved, the saved networks asked again",
+                  verbs[2:] == ['join Fixture%20Home', 'networks'] and rows.get('gone') == none
+                  and toasts[-1] == 'Network not saved', f"{verbs} {rows.get('gone')} {toasts[-1]}")
+
+    # a name past ASCII: status and a scan's ap lines carry wpa_supplicant's \xNN escapes (q2netd passes its text on),
+    # networks and join percent-encoded UTF-8; each drawn as the same name, the joined one once
+    cafe_on = r'status state=connected ssid=Caf\xc3\xa9%20Test ip=10.0.0.3 smart=1 held=300'
+    esc = {'scan': [r'ap ssid=Caf\xc3\xa9%20Test signal=-50 secure=1', 'ap ssid=Fixture%20Cafe signal=-70 secure=0', 'ok'],
+           'networks': ['network ssid=Caf%C3%A9%20Test', 'ok'], 'join': ['ok', cafe_on]}
+    rows, _, verbs, _, _ = run('escapes', TO_WIFI + ['rows @heard.txt', 'tick 1', 'rest', 'key centre', 'api', 'rest',
+                                                     'rows @joined.txt'], esc, status=NET_SEARCH)
+    good &= check("A scan's \\xNN-escaped name is drawn decoded, and is the saved network of that name",
+                  rows.get('heard', [''] * 3)[2:4] == ['Café Test\t\t\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
+                  rows.get('heard'))
+    good &= check("Centre on it sends join with the name percent-encoded UTF-8; status's \\xNN-escaped name is the same "
+                  "network, Connected, once", verbs[2:] == ['join Caf%C3%A9%20Test'] and
+                  rows.get('joined', [''] * 5)[2:4] == ['Café Test\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
+                  f"{verbs} {rows.get('joined')}")
     dots = pics.get('dots')
     if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
         ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
@@ -4533,22 +4588,32 @@ def lyrics_tap(binary, work):
 
 
 def lyrics_server(binary, work):
-    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
-    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are asked of Q2LIB/1 as a card song's
+    are: its answer (source=server) is the page's lines; err offline, its server never answering, is No Lyrics."""
     now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
-    held = {}
+    server = ['lyrics id=1073741824 kind=line source=server lines=2', 'line at=0 text=First%20line words=',
+              'line at=5000 text=Second%20line words=', 'ok']
+    good = True
+    for name, answer in (('server', server), ('offline', ['err offline'])):
+        held = {}
 
-    def start(d):
-        (d/'vamp').mkdir()
-        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
-        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
-    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
-                            '--page', 'lyrics', queue=True, before=start)
-    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
-    for svc in held.values():
-        svc.close()
-    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
-                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
+        def start(d):
+            (d/'vamp').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics': answer})
+        trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp',
+                                '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+        asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+        for svc in held.values():
+            svc.close()
+        last = trace[-1] if trace else {}
+        if name == 'server':
+            good &= check("a server song's lyrics are asked with lyrics ID; its source=server answer is the page's lines",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 3 and last.get('lines') == 2, f'{asked} {last}')
+        else:
+            good &= check("a server song's err offline: the page says it has none",
+                          asked == ['lyrics 1073741824'] and last.get('kind') == 0 and last.get('lines') == 0, f'{asked} {last}')
+    return good
 
 
 def api_checks(runs, sent, mode):

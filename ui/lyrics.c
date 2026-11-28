@@ -1,6 +1,7 @@
 /* A song's lyrics from the library, Q2LIB/1's `lyrics ID` on lib.sock (docs/platform/library.md#q2lib1-the-library-socket
- * on feat/vamp-os-base): a header `lyrics id=ID kind=word|line|plain source=file|tag lines=N`, a `line at=MS text=T
- * words=MS:BYTE,...` each in time order, then `ok`; `err none` for a song with none. Asked on a connection of its own
+ * on feat/vamp-os-base; a server song's since Q2LIB/1 385d09e6): a header `lyrics id=ID kind=word|line|plain
+ * source=file|tag|server lines=N`, a `line at=MS text=T words=MS:BYTE,...` each in time order, then `ok`; `err none`
+ * for a song with none, `err offline` for a server song whose server never answered. Asked on a connection of its own
  * when a page wants another song's, read as it comes (ui_watch), so the loop never waits on q2libd.
  *
  * The text is taken as strict UTF-8: each ill-formed sequence (a GB18030 file q2libd could not convert arrives as its
@@ -171,12 +172,10 @@ const lyrics_t *lyrics_for(int id) {
     if (fd >= 0) ui_unwatch(fd), close(fd), fd = -1, len = 0;
     reset(id, LYR_NONE);
     ++seq;
-    /* A server song's are not asked: Q2LIB/1 answers `err none` for one, so the page says No Lyrics, as today's
-     * does while the song's app has not answered. ponytail: today's payload reads the .lrc a card app leaves for
-     * its streamed track and asks the app for a song's (patch/lyrics.c ringnav_lyric and lyrics_ask_poll, a q2app's
-     * lyrics=1, docs/internals.md#server-lyrics); Q2LIB/1 has no word for either (library.md: "Not served: ... a
-     * card app's lyrics=1"), and a `lyrics ID` that answered for a server song would lift it. */
-    if (!api_vamp || id <= 0 || id >= LIB_SERVER_ID) return &cur;
+    /* A server song's are asked as a card song's are: q2libd answers from its offline copy or asks its server
+     * (library.md, Lyrics from a server), the answer coming when the server's does; its `err offline` (the server
+     * never answering) is No Lyrics, as today's page says while the song's app has not answered. */
+    if (!api_vamp || id <= 0) return &cur;
     char path[300], ask[64];
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     snprintf(path, sizeof path, "%s/lib.sock", api_dir);
