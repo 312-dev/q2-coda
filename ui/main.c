@@ -227,7 +227,7 @@ static void write_stats(void) {
     FILE *f = fopen(tmp, "w");
     const struct ui_stats *s = &ui_stats;
     if (!f) return;
-    char notices[300], title[256];
+    char notices[1400], title[256];
     notice_stats(notices, sizeof notices);
     size_t tn = 0; /* what plays, JSON-safe: a quote, a backslash or a control byte left out */
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)

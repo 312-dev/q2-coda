@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on Vamp OS a song's hold menu has Get Lyrics and Get Album Lyrics, which save LRCLIB's synced lyrics beside the song or every song of its album on the card, as Now Playing's More does in the old menus, and a toast says how it went.
   - New UI (preview): when Guest Play has no name of its own, its Name row, the letter strip and Let a Guest Connect show the Q2's Bluetooth name, the name a phone sees, as the old menus did.
   - New UI (preview): Guest Play has its settings in the new UI, under Settings > Bluetooth: the switch, who may play (Ask Every Time or Trusted Guests Only), what your music does when a guest leaves, each Trusted Guest (Ask Before Playing, Forget), Let a Guest Connect with its two-minute countdown, and the Hotspot with its join code.
   - New UI (preview): text is typed on the letter strip, as in the old menus: Guest Play's name, a Trusted Guest's Rename and the hotspot's password open it. Turn to a letter and press Center to type it, Center on **abc** for the other sets, Previous and Next to move the cursor, hold Previous to erase, Play/Pause or the round key to save, Return to put the strip away and Return again to leave unchanged; tapping and dragging along the strip work too. Not yet in the new UI: the magnifier over the cursor and selecting a word.

@@ -405,7 +405,7 @@ int notice_ask_timed(const char *from, const char *title, const char *body, cons
 void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
-void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting" */
+void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text" */
 /* ---- status.c: the status row, an overlay drawn over every page ---- */
 void status_draw(rect_t r);
 #define HOME_PANE_X 196   /* Home's art from here to the right edge, from the top (page_home.c) */
@@ -628,8 +628,9 @@ const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
-/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID` ---- */
+/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
 enum { LYR_NONE, LYR_ASKING, LYR_PLAIN, LYR_LINE, LYR_WORD };
+#define LIB_SERVER_ID 0x40000000 /* a server song's id is this or more, a card song's below (docs/platform/library.md) */
 #define LYRICS_ANSWER_MAX (512u * 1024u) /* q2libd reads 64 KB of text at most; percent-encoded, three times that */
 typedef struct {
     int ms;      /* the word's start */
@@ -650,7 +651,10 @@ typedef struct {
 const lyrics_t *lyrics_for(int id); /* song id's lyrics, asked when another song's are held; LYR_ASKING until they come */
 unsigned lyrics_seq(void);          /* moves when what lyrics_for holds changes */
 const lyrics_t *lyrics_held(void);  /* what lyrics_for holds, asking for nothing */
-void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for, up to ms */
+void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for and each fetch's outcome, up to ms */
+void lyrics_fetch(int id);          /* Get Lyrics: card song id's from LRCLIB, the outcome a toast */
+void lyrics_fetch_album(const char *album); /* Get Album Lyrics: every card song's of the album, summed up in a toast */
+int lyrics_fetching(void);          /* the fetches whose outcome has not come */
 int lyrics_line_at(const lyrics_t *l, int ms);
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
