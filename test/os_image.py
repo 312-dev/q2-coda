@@ -651,8 +651,9 @@ def stats_check(data):
 
 
 def lib_check(fs):
-    """q2libd's Q2LIB/1 in the booted image (docs/platform/library.md#q2lib1-the-library-socket): its caps, the
-    card's one song (song1.wav, scanned for play_check) asked by id, as a client of the socket, and its GB18030
+    """q2libd's Q2LIB/1 in the booted image (docs/platform/library.md#q2lib1-the-library-socket): its caps as the
+    page's transcript gives them, the card's one song (song1.wav, scanned for play_check) asked by id, as a client of
+    the socket, and its GB18030
     song1.lrc answered as UTF-8, which needs the image's gconv module (with no converter the bytes go as they are)"""
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -670,7 +671,8 @@ def lib_check(fs):
         s.close()
     except OSError as e:
         return check(False, f'q2libd: Q2LIB/1 on /run/vamp/lib.sock ({e!r})')
-    check(out[:2] == ['Q2LIB/1 ok', 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'] and
+    caps = next(l[2:] for l in (ROOT/'docs/platform/library.md').read_text().splitlines() if l.startswith('< caps '))
+    check(out[:2] == ['Q2LIB/1 ok', caps] and
           out[2].startswith('song id=1 title=song1 ') and out[2].endswith(' time=60 source=card'), f'q2libd: Q2LIB/1 answers on the image ({out})')
     check(lyrics == ['lyrics id=1 kind=line source=file lines=1', 'line at=1000 text=\u4f60\u597d words=', 'ok'],
           f'q2libd: a GB18030 .lrc answered as UTF-8 through the image\'s gconv ({lyrics})')
