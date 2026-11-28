@@ -25,7 +25,8 @@ checkout's venv, ~/repos/q2-pod/.venv, has them all). The suites, by tier:
                                affected.py's rules plan for a change no merge suite covers; run when a plan
                                names them (an everything plan names all), and in a release's gate
     cov:tools/X.py             tools/ci/covcheck.py: one tools/ module's coverage by the test/unit files that name it,
-                               against unit-cov's floor; a plan names one per changed module (COV), never a tier
+                               against unit-cov's floor; a plan names one per changed module (COV), an everything plan
+                               and a release's gate one per tools/ module (cov_modules), never a tier
     post    fw-asan            tools/ci/fw.py --asan: the sanitizers, a group of files to a process
             unit-cov           test/unit under coverage, then `coverage report` (the floor in pyproject.toml)
             smoke              tools/ci/smoke.py BUILD: the build on a pooled emulator, walked as a user would
@@ -312,6 +313,14 @@ def other_suite(path, py):
     return Suite(path, [py, path, *args], needs_build=any('{build}' in a or '{stockfs}' in a for a in args), heavy=True)
 
 
+def cov_modules(root=ROOT):
+    """Every tools/ module (tools/ci/ aside, which test/unit does not cover) held to the coverage floor as
+    cov:tools/X.py: what an everything plan and a release run besides their tier, as a branch that changes one
+    does (affected.cov_target)."""
+    out = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', 'tools/*.py'], capture_output=True, text=True).stdout
+    return sorted(p for p in out.split('\0') if p and not p.startswith('tools/ci/') and (root/p).exists())
+
+
 def declared():
     """Every script SCRIPTS says can run here, but test/patch.py, which is the patch suite: what an everything plan
     and a release run besides their tier."""
@@ -342,8 +351,8 @@ def suites_for(plan, only, py, logs, tier=None):
     out = {}
     if everything(plan):
         out = {n: named_suite(n, py, logs) for n in TIERS[tier or ('release' if plan is None else 'merge')]}
-        if plan is None and not tier:  # a release: every declared script too, as an everything plan names them
-            out |= {n: named_suite(n, py, logs) for n in sorted(declared()) if n not in out}
+        if plan is None and not tier:  # a release: every declared script and cov check too, as an everything plan names them
+            out |= {n: named_suite(n, py, logs) for n in [*sorted(declared()), *(COV + m for m in cov_modules())] if n not in out}
         for o in plan['other'] if plan else ():  # a test/X.py the branch changed runs itself, whatever else
             if o not in out and o not in OPTIONAL:
                 out[o] = named_suite(o, py, logs)
