@@ -57,9 +57,12 @@ def folder(work, n):
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     fixture.make(n, d/'library.db')
     (d/'fonts').mkdir()
-    shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', d/'fonts/inter.ttf')
-    shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', d/'fonts/inter-medium.ttf')
-    (d/'fb').write_bytes(bytes(320 * 375 * 2 * 4))
+    # Links and a sparse panel file: the suite makes a few hundred folders on the gate's shared /tmp (tools/ci/gate.py
+    # TMP), and copies took 1.8 MB each before q2ui drew a pixel.
+    (d/'fonts/inter.ttf').symlink_to(ROOT/'assets/fonts/Inter-Regular.ttf')
+    (d/'fonts/inter-medium.ttf').symlink_to(ROOT/'assets/fonts/Inter-Medium.ttf')
+    with open(d/'fb', 'wb') as f:
+        f.truncate(320 * 375 * 2 * 4)
     (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n')  # dark, as these checks were written for (Light Mode is Auto unset)
     return d
 
@@ -4455,7 +4458,7 @@ def api_window(binary, work, caps):
 
 SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/platform/system.md's stand-in
 BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 '
-           'output=bluetooth')  # docs/platform/bt.md's stand-in
+           'output=bluetooth alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'

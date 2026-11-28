@@ -602,6 +602,7 @@ void power_poll(void) {
     state_poll();
     heatguard_poll(); /* q2guard's cards (heatguard.c) */
     bt_trace_poll();  /* stock's Bluetooth state's changes, to the log (bt_trace.c) */
+    bt_relay_poll();  /* the saved device held while the relay is on (bt_relay.c) */
     smart_poll();
     autozone_poll(); /* after smart_poll: a lookup running keeps the link (smart_needed) */
     localsend_poll(); /* LocalSend's daemon and its requests (localsend_ui.c) */

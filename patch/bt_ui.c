@@ -701,7 +701,7 @@ void bt_page(void *view, int on) {
         off_note(view);
         return;
     }
-    if (n < 7 || n - 2 > BT_ROWS_MAX - 8) return;
+    if (n < 7 || n - 2 > BT_ROWS_MAX - 9) return;
     void *rows[BT_ROWS_MAX], *quality = widget_get_child(view, 2),
                              *volume = widget_get_child(view, 3), *scan = widget_get_child(view, 4);
     void *unheard[BT_ROWS_MAX];
@@ -747,6 +747,8 @@ void bt_page(void *view, int on) {
     void *guest = list_row_into(view, 0, guest_settings_open, 0);
     list_value(guest, "Guest Play", guest_ui_value());
     rows[k++] = P(P(guest, W_PARENT), W_PARENT);
+    void *relay = bt_relay_row(view); /* Relay to Computer, in a build with Vamp's bluealsa */
+    if (relay) rows[k++] = relay;
     quality_value(quality);
     rows[k++] = quality;
     rows[k++] = volume;

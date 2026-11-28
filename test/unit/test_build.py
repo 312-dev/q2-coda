@@ -65,6 +65,19 @@ def test_dev_build_counts_across_worktrees(tmp_path, monkeypatch):
     assert (tmp_path/'repo.git/build-number').read_text() == '3\n'
 
 
+def test_dev_build_counts_on_alone_when_git_cannot_name_its_directory(tmp_path, monkeypatch):
+    # A checkout whose git fails (no git, a broken .git) still numbers its builds, by .build-number alone.
+    def fails(*args):
+        raise subprocess.CalledProcessError(128, args)
+    monkeypatch.setattr(build, 'run', fails)
+    monkeypatch.delenv('Q2_DEV_NUMBER', raising=False)
+    monkeypatch.setattr(build, 'ROOT', tmp_path)
+    (tmp_path/'.git').write_text('gitdir: gone\n')
+    (tmp_path/'.build-number').write_text('41\n')
+    assert build.dev_build() == 42 and (tmp_path/'.build-number').read_text() == '42\n'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['.build-number', '.git']
+
+
 def test_dev_build_after_an_empty_counter(tmp_path, monkeypatch):
     # A counter emptied by a power loss mid-write counts as 0, not a crash on int('').
     (tmp_path/'.build-number').write_text('')
@@ -1422,6 +1435,83 @@ def test_adbd_binary_is_thirdpartys_stripped(tmp_path, monkeypatch):
     assert build.adbd_binary(tmp_path) == b'\x7fELF adbd'
     assert build.adbd_record(tmp_path) == dict(version=thirdparty.SOURCES['adbd'][0],
                                                sha256=hashlib.sha256(b'\x7fELF adbd').hexdigest(), bytes=9)
+
+
+def test_squashfuse_binary_is_thirdpartys_stripped_static(tmp_path, monkeypatch):
+    import thirdparty
+    monkeypatch.setattr(thirdparty, 'build', lambda name: tmp_path/f'stage-{name}')
+    def stripped(src, dst):
+        assert src == tmp_path/'stage-squashfuse'/build.VAMPOS_FUSE and dst == tmp_path/'squashfuse_ll'
+        dst.write_bytes(b'\x7fELF fuse')
+        return dst
+    monkeypatch.setattr(thirdparty, 'stripped', stripped)
+    assert build.squashfuse_binary(tmp_path) == b'\x7fELF fuse'
+    assert build.squashfuse_record(tmp_path) == dict(version=thirdparty.SOURCES['squashfuse'][0],
+                                                     sha256=hashlib.sha256(b'\x7fELF fuse').hexdigest(), bytes=9)
+
+
+# Stock's S90play as far as the build reads it: the two lines it hooks, once each (a stand-in, as stock's files are
+# never here). The lines the --dev hooks rewrite (LOG_HOOK's to VAMPOS_HOOK's) are BOOT_HOOK's own text.
+STOCK_S90 = b'#!/bin/sh\n' + build.REMOTE_HOOK[0] + b'if true; then\n' + build.BOOT_HOOK[0] + b'fi\n'
+DEV_HOOKS = ('REMOTE_HOOK', 'LOG_HOOK', 'WHEEL_LOG_HOOK', 'GUARD_DEV_HOOK', 'VAMPOS_HOOK', 'USBTRACE_HOOK')
+
+
+def test_s90play_of_a_release_carries_the_boot_hook_alone():
+    out = build.s90play_script(STOCK_S90, False)
+    assert out == STOCK_S90.replace(*build.BOOT_HOOK) and build.BOOT_HOOK[0] not in out
+    assert all(getattr(build, h)[1] not in out for h in DEV_HOOKS)  # no --dev hook in a release
+
+
+def test_s90play_of_a_dev_build_carries_every_hook_with_adb_after_q2remote():
+    out = build.s90play_script(STOCK_S90, True)
+    for h in DEV_HOOKS:
+        assert getattr(build, h)[1] in out, h
+    assert out.index(b'/usr/bin/q2remote &') < out.index(b'/usr/bin/adbd') < out.index(b'/usr/bin/q2adb-wifi &')
+    assert out.index(b'/usr/bin/q2vampos;') < out.index(b'/mnt/data/boot-target')  # the image's choice first
+
+
+@pytest.mark.parametrize('hook', ['BOOT_HOOK', 'REMOTE_HOOK'])
+def test_s90play_refuses_a_stock_script_without_its_hooked_line_once(hook):
+    line = getattr(build, hook)[0]
+    for stock in (STOCK_S90.replace(line, b''), STOCK_S90 + line):  # gone, or there twice
+        with pytest.raises(ValueError, match='Unexpected S90play'):
+            build.s90play_script(stock, False)
+
+
+@pytest.mark.parametrize('hook,message', [('LOG_HOOK', 'Unexpected demo loop'), ('WHEEL_LOG_HOOK', 'Unexpected card path'),
+                                          ('GUARD_DEV_HOOK', 'Unexpected q2guard start'),
+                                          ('VAMPOS_HOOK', 'Unexpected boot choice')])
+def test_s90play_refuses_a_boot_hook_without_each_dev_hooks_line_once(hook, message, monkeypatch):
+    line, (old, new) = getattr(build, hook)[0], build.BOOT_HOOK
+    for boot in (new.replace(line, b''), new + line):  # gone from BOOT_HOOK's text, or there twice
+        monkeypatch.setattr(build, 'BOOT_HOOK', (old, boot))
+        with pytest.raises(ValueError, match=message):
+            build.s90play_script(STOCK_S90, False)
+
+
+def test_stock_program_is_where_the_launcher_moved_it():
+    bt, ba, aplay = build.BLUETOOTHD, build.BLUEALSA, build.BLUEALSA_APLAY
+    assert [build.stock_program(p, {}) for p in (bt, ba, aplay)] == [bt, ba, aplay]
+    assert build.stock_program(bt, {'own_bluez': {}}) == 'usr/lib/bluez-stock/bluetoothd'
+    assert build.stock_program(ba, {'own_bluez': {}}) == ba  # only the daemon the build carries an own one of
+    both = {'own_bluez': {}, 'own_bluealsa': {}}
+    assert [build.stock_program(p, both) for p in (ba, aplay)] == ['usr/lib/bluealsa-stock/bluealsa',
+                                                                    'usr/lib/bluealsa-stock/bluealsa-aplay']
+    assert build.stock_program('usr/bin/hciplayer', both) == 'usr/bin/hciplayer'
+
+
+def test_adb_files_are_adbd_its_scripts_and_stocks_usb_scripts_wrapped(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, 'adbd_binary', lambda out: b'adbd')
+    monkeypatch.setattr(build, 'squashfuse_binary', lambda out: b'fuse')
+    monkeypatch.setattr(build, 'compile_helper', lambda out, cat, sources, name, libs: f'{name} {",".join(sources)}'.encode())
+    files = build.adb_files(tmp_path, lambda path: b'stock ' + path.encode())
+    assert files[build.ADBD] == (build.HELPER_LIKE, b'adbd') and files[build.VAMPOS_FUSE] == (build.HELPER_LIKE, b'fuse')
+    assert files[build.ADB_MDNS] == (build.HELPER_LIKE, b'q2adb-mdns adb_mdns,coda_rc_mdns')
+    assert files[build.ADB_GADGET][1] == (build.ROOT/'patch/adb_gadget.sh').read_bytes()
+    for n in build.USB_SCRIPTS:  # stock's copy keeps its inode's metadata, the wrapper stands at its name
+        stock = f'usr/bin/{n.replace(".sh", "_stock.sh")}'
+        assert files[stock] == (f'usr/bin/{n}', f'stock usr/bin/{n}'.encode())
+        assert files[f'usr/bin/{n}'] == (f'usr/bin/{n}', build.adb_wrapper(n))
 
 
 def test_the_own_bluetoothd_is_thirdpartys_stripped_and_built_for_stocks_abi(tmp_path, monkeypatch):

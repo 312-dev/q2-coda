@@ -7,6 +7,11 @@
 #   [Q2POD] BLUEZ=1, BLUEALSA=1 in config.ini   Vamp's own (/usr/lib/vamp-bluez, /usr/lib/vamp-bluealsa), watched
 #   anything else, or a fallback this boot       stock's, exec'd with the arguments it was given, nothing watching
 #
+# and [Q2POD] BTRELAY=1 (the Bluetooth relay, docs/bt-relay.md#the-relay-as-a-feature) picks Vamp's bluealsa too,
+# every daemon of it so the ALSA plugins (which follow the last started) stay one pair, and starts the main one
+# (no -B) in the A2DP source role alone whatever -p its caller gave: stock's -p adds to its built-in roles and
+# keeps the sink, which a computer then pairs with as a speaker.
+#
 # Vamp's daemon runs as the child of this script exec'd again as bt-watch, a name of its own, so that demo's
 # `killall -9 bluetoothd` and `killall -9 bluealsa`, q2guard's search by name and q2-guest's pidof find the
 # daemon alone. The watcher:
@@ -75,6 +80,13 @@ choose() { # KIND ARGS...: exec stock's, or Vamp's under bt-watch
         log W "$key=1, but this build has no $own: stock's"
         v=
     fi
+    if [ $kind = bluealsa ] && [ "$v" != 1 ] && [ "$(setting BTRELAY)" = 1 ]; then
+        if [ -x "$own" ]; then
+            v=1
+        else
+            log W "BTRELAY=1, but this build has no $own: stock's, which keeps its sink role"
+        fi
+    fi
     [ -e "$D/$kind.fallback" ] && v=
     if [ "$v" != 1 ]; then
         if [ $kind = bluealsa ]; then
@@ -113,15 +125,32 @@ watch() { # KIND ARGS...: Vamp's daemon, as the header says
             case $a in -B?*) name=org.bluealsa.${a#-B} ;; --dbus=*) name=org.bluealsa.${a#--dbus=} ;; esac
             prev=$a
         done
+        args=$*
+        if [ "$main" ] && [ "$(setting BTRELAY)" = 1 ]; then # the relay: the source role alone
+            profiles='-p a2dp-source' args= skip=
+            for a in "$@"; do
+                if [ "$skip" ]; then
+                    skip=
+                    continue
+                fi
+                case $a in
+                -p | --profile) skip=1 ;;
+                -p?* | --profile=*) ;;
+                *) args="$args $a" ;;
+                esac
+            done
+            log I "bluealsa: the relay is on: the A2DP source role alone"
+        fi
         extra="$profiles $main $extra"
         mkdir -p /tmp/q2-bluealsa/lib # its per-device store's parent (docs/bluealsa.md#version)
         plugins /usr/lib/vamp-bluealsa
         echo own >$D/bluealsa.which
     fi
+    [ $kind = bluealsa ] || args=$*
     ends=
     while :; do
-        # shellcheck disable=SC2086 # extra is words
-        "$own" $extra "$@" &
+        # shellcheck disable=SC2086 # extra and args are words
+        "$own" $extra $args &
         pid=$!
         log I "$kind: Vamp's $own, pid $pid"
         t=0 up=

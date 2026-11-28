@@ -298,7 +298,10 @@ plugins' ALSA file; a build without the flag is what it was.
    --aac-bitrate=240000` ([The patches](#the-patches), `BT_AAC_SITES`). It makes `/tmp/q2-bluealsa/lib`, the
    per-device store's parent. The watcher falls back to stock's when `org.bluealsa` (or `org.bluealsa.NAME`
    for `-B NAME`) is not taken by ours 20 s after its start, or ours has ended three times in 120 s, and logs
-   each start, crash and fallback in the unified log, as bluetoothd's.
+   each start, crash and fallback in the unified log, as bluetoothd's. `[Q2POD] BTRELAY=1` (the Bluetooth page's
+   Relay to Computer, [bt-relay](bt-relay.md#the-relay-as-a-feature)) picks ours as `BLUEALSA=1` does, for every
+   daemon so the plugins stay one pair, and gives the main one `-p a2dp-source` alone in place of any `-p` its
+   caller gave: stock's `-p` adds to its built-in roles and keeps the sink.
 2. **The plugins follow the daemon.** A plugin reads its own daemon's interface, so each pair stays whole.
    `/usr/share/alsa/alsa.conf.d/25-vamp-bluealsa.conf` (`assets/alsa/`, in `--own-bluealsa` builds) points
    `pcm_type.bluealsa` and `ctl_type.bluealsa` at two links in `/tmp/q2-bt`, which each start of a bluealsa
