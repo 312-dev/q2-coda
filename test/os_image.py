@@ -104,10 +104,11 @@ def check_pins():
         check(f'{var}_VERSION = {version}\n' in mk(package) and hashes(pkg/package).get(url.rsplit('/', 1)[1]) == digest,
               f'{name} {version} as tools/thirdparty.py pins it')
     got = hashes(pkg/'q2ui-stb')
-    # tools/ui.py is on q2ui's branch: its STB and STB_IMAGE at the commit the image builds
+    # tools/ui.py is on q2ui's branch: each stb header it pins (STB, STB_IMAGE, and STB_IMAGE_WRITE once Cover Flow's
+    # cache writes JPEGs) at the commit the image builds, in the package with the same hash
     text = subprocess.check_output([*vamp_os.GIT, 'show', 'HEAD:tools/ui.py'], text=True)
-    pins = re.findall(r"^STB(?:_IMAGE)? = \('[^']*', '([^']+)',\s*'([0-9a-f]{64})'\)", text, re.M)
-    check(len(pins) == 2, 'tools/ui.py names two stb headers')
+    pins = re.findall(r"^STB(?:_IMAGE(?:_WRITE)?)? = \('[^']*', '([^']+)',\s*'([0-9a-f]{64})'\)", text, re.M)
+    check(len(pins) >= 2, 'tools/ui.py names its stb headers')
     for url, digest in pins:
         commit = url.split('/')[-2]
         check(f'Q2UI_STB_VERSION = {commit}\n' in mk('q2ui-stb') and got.get(url.rsplit('/', 1)[1]) == digest,
