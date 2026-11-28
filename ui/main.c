@@ -39,7 +39,7 @@
  * (ui/status.c), --networks and --bt-devices the ones it lists Wi-Fi's networks and Bluetooth's devices in
  * (ui/page_wifi.c, ui/page_bluetooth.c), --bt-limits today's file of the Bluetooth devices' Volume Limits and
  * Curves, which Settings > Bluetooth sets on VampOS (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
- * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures
+ * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures and the Library looks on for its Podcasts and Audiobooks folders
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where

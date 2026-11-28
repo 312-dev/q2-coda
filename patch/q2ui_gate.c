@@ -138,6 +138,11 @@ int tuner_open(void *ctx, void *event), games_open(void *ctx, void *event), era_
 int ratings_menu(void *ctx, void *event), most_played(void *ctx, void *event);
 int library_search_open(void *ctx, void *event), coverflow_row_open(void *ctx, void *event);
 int carremote_open(void *ctx, void *event), controls_open(void *ctx, void *event), usb_pick_open(void *ctx, void *event);
+int media_click(void *ctx, void *event);
+/* the Library's Podcasts and Audiobooks rows' click (patch/home.c): demo's folder page on the card's folder, its ctx
+ * the MEDIA kind */
+static int podcasts_open(void *ctx, void *event) { return (void)ctx, media_click((void *)1L, event); }
+static int audiobooks_open(void *ctx, void *event) { return (void)ctx, media_click((void *)2L, event); }
 
 static const struct {
     const char *name;
@@ -146,7 +151,8 @@ static const struct {
                 { "ratings_page", ratings_menu }, { "mostplayed_page", most_played },
                 { "searchstrip_page", library_search_open }, { "coverflow_page", coverflow_row_open },
                 { "carremote_page", carremote_open }, { "controls_page", controls_open },
-                { "usbpick_page", usb_pick_open } };
+                { "usbpick_page", usb_pick_open }, { "podcasts_page", podcasts_open },
+                { "audiobooks_page", audiobooks_open } };
 
 /* The page q2ui named as it left, opened: one of the openers' names, else a stock page's name and
  * nothing else (lower case and underscores ending _page, after at most one folder of lower case

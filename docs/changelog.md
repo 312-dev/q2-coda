@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): the Library has Podcasts and Audiobooks while the card has those folders, each opening its folder, as the old menus do.
   - New UI (preview): on VampOS under Wake: Double Press, Return pressed with the screen off no longer lights it, as on today's Vamp.
   - New UI (preview): typing a password on the letter strip, the character just typed shows for a second every time; about half the time it turned into a dot at once.
   - New UI (preview): on VampOS, holding Center on Now Playing opens the new UI's own More: Speed, showing the song's play speed and opening a picker of 1x, 1.25x, 1.5x and 2x (the song's folder keeps it, as before), and for a song on the card Get Lyrics and Get Album Lyrics. The old More's other rows (A-B Repeat, Add to Up Next, Add to Playlist, Delete Song, AirPlay, About) are not there yet.

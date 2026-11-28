@@ -692,6 +692,33 @@ def pages(binary, work):
     return good
 
 
+def library_media(binary, work):
+    """The Library's Podcasts and Audiobooks rows, as the payload's (patch/home.c, media_find): each only while the card
+    holds its folder, named so in any case, in demo's default order after Most Played, and Centre on one asks demo
+    for its folder page by the payload's opener (patch/q2ui_gate.c)."""
+    good = True
+    home = ('--page', 'home')
+    card = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (card/'podcasts').mkdir()
+    (card/'AUDIOBOOKS').mkdir()
+    (card/'Audiobooks.txt').write_text('')  # a file, not a folder: not its row
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', 'rows @rows.txt'], *home, '--card', card, queue=True)
+    rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+    good &= check("With the card's Podcasts and Audiobooks folders (any case), the Library has their rows after Most Played",
+                  rows[-3:] == ['Most Played', 'Podcasts', 'Audiobooks'], str(rows))
+    bare = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (bare/'Podcasts.mp3').write_text('')
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', 'rows @rows.txt'], *home, '--card', bare, queue=True)
+    rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+    good &= check('without those folders, neither row', rows[-1:] == ['Most Played'] and 'Podcasts' not in rows, str(rows))
+    for ticks, page in ((9, 'podcasts_page'), (10, 'audiobooks_page')):
+        _, _, _, (sent, _, d) = script(binary, work, 60, ['rest', 'key centre', 'rest', f'tick {ticks}', 'rest', 'key centre', 'run 100'],
+                                       *home, '--card', card, code=3, queue=True)
+        asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+        good &= check(f"Centre on its row asks demo for {page}", asked == page + '\n' and sent == [], repr(asked))
+    return good
+
+
 def now_cycle(binary, work, home):
     """Now Playing's Centre is demo's iPod Centre cycle (patch/nav/now_playing.c np_centre): a press scrubs, the wheel
     moving the place 5 s a tick (more on a fast spin) with a playing song following it at most every 200 ms; the next
@@ -5645,6 +5672,8 @@ def main():
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'librarymedia' in only:
+            good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
             good &= side_keys(binary, work) & side_keys_dark(binary, work)
         if not only or 'notices' in only:

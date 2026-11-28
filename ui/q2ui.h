@@ -524,7 +524,7 @@ extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (
 extern const char *bt_limits_file;     /* today's per-device Volume Limits and Curves (--bt-limits) */
 void bt_devices_changed(void);
 void bluetooth_push(void);       /* Settings > Bluetooth (page_bluetooth.c) */
-extern const char *general_card; /* About's card: --card */
+extern const char *general_card; /* the card: About's figures, the Library's Podcasts and Audiobooks folders; --card */
 ui_list *list_new(const ui_source *src);
 void list_free(ui_list *l);
 void list_event(ui_list *l, const input_t *e);

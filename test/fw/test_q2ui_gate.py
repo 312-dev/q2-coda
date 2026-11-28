@@ -273,7 +273,7 @@ def test_every_start_and_end_is_a_line_in_demos_log(fw):
 
 
 @pytest.mark.parametrize('name', ['tuner_page', 'games_page', 'era_page', 'ratings_page', 'mostplayed_page', 'searchstrip_page',
-                                  'coverflow_page', 'carremote_page'])
+                                  'coverflow_page', 'carremote_page', 'podcasts_page', 'audiobooks_page'])
 def test_a_page_the_payload_builds_is_not_opened_by_its_name(fw, name):
     """Those are built by openers of the payload's own (the click of the row that leads to each), which the gate
     calls; a stock page's name would open nothing for them. That each opener then puts its page up is the emulator's
