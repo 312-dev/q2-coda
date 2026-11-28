@@ -40,7 +40,9 @@ static void s_row(void *ctx, int i, ui_row *out) {
 }
 static void s_chosen(void *ctx, int i) {
     struct songs_st *s = ctx;
-    if (!player_play(s->ids, s->n, i, 0)) ui_push(&page_now, 0); /* as demo's Now Playing comes up for a song chosen */
+    if (player_play(s->ids, s->n, i, 0)) return;
+    if (s->kind == PLAYLIST && s->group < 0) player_q2list = -1 - s->group; /* one of the Q2's own (q2_songs) */
+    ui_push(&page_now, 0); /* as demo's Now Playing comes up for a song chosen */
 }
 static void s_held(void *ctx, int i) { song_menu(((struct songs_st *)ctx)->songs[i]); }
 static int s_song(void *ctx, int i) { return ((struct songs_st *)ctx)->ids[i]; }
@@ -84,10 +86,63 @@ static void playlist_push(int list) {
     ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
+/* On Vamp OS the Q2's own playlists (today's firmware's, ui/q2lists.c) follow the card's, as Q2LIB/1's `playlists`
+ * lists them, when its answer comes: each held as -1 - N for q2=N, its songs asked with `playlist q2=N` as it is
+ * opened and the page pushed once they have come (a song the Library has not got is left out) */
 static struct {
-    int n, ids[PLAYLISTS_MAX];
-    char names[PLAYLISTS_MAX][64];
+    int n, ids[PLAYLISTS_MAX + Q2LISTS_MAX];
+    char names[PLAYLISTS_MAX + Q2LISTS_MAX][64];
+    int card; /* of n, the card's (lib_playlists) */
 } pls;
+static struct {
+    int on, list, n, *songs;
+    char name[64];
+} q2open;
+static int q2_songs(void *ctx, const char *l) {
+    (void)ctx;
+    char v[16];
+    if (l && !strncmp(l, "song ", 5) && api_field(l, "id", v, sizeof v) && q2open.n < PLAYLIST_SONGS) {
+        int song = lib_song_of(atoi(v));
+        if (song >= 0) q2open.songs[q2open.n++] = song;
+        return 0;
+    }
+    q2open.on = 0;
+    if (!l || strcmp(l, "ok")) {
+        free(q2open.songs), q2open.songs = 0;
+        notice_toast("Can't open the playlist");
+        return 1;
+    }
+    struct songs_st *s = calloc(1, sizeof *s);
+    s->kind = PLAYLIST, s->group = q2open.list, s->n = q2open.n, s->songs = q2open.songs, q2open.songs = 0;
+    s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
+    for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
+    snprintf(s->name, sizeof s->name, "q2list.%d", -1 - q2open.list);
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_push(&list_page, &src);
+    return 1;
+}
+static void q2_playlist_push(int list) {
+    char cmd[32];
+    if (q2open.on) return;
+    snprintf(cmd, sizeof cmd, "playlist q2=%d", -1 - list);
+    q2open.songs = malloc(PLAYLIST_SONGS * sizeof *q2open.songs);
+    q2open.n = 0, q2open.list = list;
+    if (!q2open.songs || lib_ask(cmd, q2_songs, 0)) {
+        free(q2open.songs), q2open.songs = 0;
+        notice_toast("Can't open the playlist");
+        return;
+    }
+    q2open.on = 1;
+}
+static void q2_listed(int ok) {
+    if (!ok) return;
+    pls.n = pls.card;
+    for (int i = 0; i < q2lists_count() && pls.n < PLAYLISTS_MAX + Q2LISTS_MAX; ++i, ++pls.n) {
+        pls.ids[pls.n] = -1 - q2lists_num(i);
+        snprintf(pls.names[pls.n], sizeof pls.names[pls.n], "%s", q2lists_name(i));
+    }
+    list_rows_changed();
+}
 /* with none, one greyed row says so (demo's empty state, docs/oled-design.md#empty-and-offline, is a
  * glyph and words over the page: ponytail) */
 static int p_count(void *ctx) {
@@ -101,10 +156,12 @@ static void p_row(void *ctx, int i, ui_row *out) {
 }
 static void p_chosen(void *ctx, int i) {
     (void)ctx;
-    if (pls.n) playlist_push(pls.ids[i]);
+    if (pls.n && pls.ids[i] < 0) q2_playlist_push(pls.ids[i]);
+    else if (pls.n) playlist_push(pls.ids[i]);
 }
 static void playlists_push(void) {
-    pls.n = lib_playlists(pls.ids, pls.names, PLAYLISTS_MAX); /* read again each time: demo edits them */
+    pls.n = pls.card = lib_playlists(pls.ids, pls.names, PLAYLISTS_MAX); /* read again each time: demo edits them */
+    if (api_vamp) q2lists_ask(q2_listed);
     ui_source src = { .count = p_count, .row = p_row, .chosen = p_chosen, .name = "playlists" };
     ui_push(&list_page, &src);
 }
@@ -219,11 +276,14 @@ static edit_row lib_edit[LIB_ROWS];
 
 /* Whether the card has a folder named as row k (Podcasts, Audiobooks) in any case, as the payload's media_find
  * (patch/nav/chapters_streams_folders.c) looks for it each time the Library is built; other rows always are.
- * ponytail: on Vamp OS no demo opens the folder and Q2LIB/1 has no word listing a card folder, so the two rows
- * are left out there until it has one and q2ui a folder page. */
+ * On Vamp OS the card is Q2LIB/1's to look at: its `media` lists `media kind=podcasts|audiobooks path=P` for each
+ * folder there, asked as the Library opens, and the two rows follow its answer (media_seen); before it, neither.
+ * ponytail: Vamp OS has no demo to open the folder and q2ui no folder page yet, so Centre on one says so
+ * (ui_demo_page's toast). */
+static int media_seen; /* on Vamp OS, the kinds `media` last listed: 1 podcasts, 2 audiobooks */
 static int lib_present(int k) {
     if (k != LIB_PODCASTS && k != LIB_AUDIOBOOKS) return 1;
-    if (api_vamp) return 0;
+    if (api_vamp) return media_seen & (k == LIB_PODCASTS ? 1 : 2);
     DIR *dir = opendir(general_card);
     int found = 0;
     for (struct dirent *e; dir && !found && (e = readdir(dir));) {
@@ -284,7 +344,22 @@ static void l_chosen(void *ctx, int i) {
     else
         groups_push(k == LIB_ARTISTS ? LIB_ARTIST : k == LIB_GENRES ? LIB_GENRE : LIB_ALBUM);
 }
+static int media_said(void *ctx, const char *l) {
+    static int seen;
+    char kind[16];
+    (void)ctx;
+    if (l && !strncmp(l, "media ", 6) && api_field(l, "kind", kind, sizeof kind)) {
+        seen |= !strcmp(kind, "podcasts") ? 1 : !strcmp(kind, "audiobooks") ? 2 : 0;
+        return 0;
+    }
+    if (l && !strcmp(l, "ok")) media_seen = seen; /* a refusal or a lost answer keeps what was last listed */
+    seen = 0;
+    lib_order();
+    list_rows_changed();
+    return 1;
+}
 void library_push(void) {
+    if (api_vamp && lib_has("media")) lib_ask("media", media_said, 0); /* the two rows once it answers */
     lib_order(); /* read at each open: demo's Edit Library may have changed it while q2ui was away */
     ui_source src = { .count = l_count, .row = l_row, .chosen = l_chosen, .held = l_held, .name = "library" };
     ui_push(&list_page, &src);

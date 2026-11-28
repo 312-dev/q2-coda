@@ -4953,7 +4953,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -6136,27 +6136,261 @@ def np_more(binary, work):
     song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
     speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
-    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+    _, _, _, _, d = ns_run(binary, work, song, held + ['rows @more.txt'], {k: list(v) for k, v in speed.items()})  # answers are used up
+    more = (d/'more.txt').read_text().splitlines() if (d/'more.txt').exists() else []
+    at = [r.split('\t')[0] for r in more].index('Speed') if any(r.startswith('Speed') for r in more) else 0
+    lines = held + [f'tick {at}', 'rest', 'run 1000', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
                     'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
     _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
     ns_keep(pics, 'speed')
     rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
-    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
-    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
-                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
-                  str(more))
+    pick, after = rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More in today\'s order: Get Lyrics, Get Album Lyrics, Look up Album, Look up '
+                  'Artist, then Speed at its answer\'s value',
+                  [r.split('\t')[0] for r in more] == ['Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'Speed']
+                  and more[-1:] == ['Speed\t1.25x'], str(more))
     good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
     verbs = [v for v in play if v.split(' ')[0] == 'speed']
     good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
                   verbs == ['speed', 'speed 2', 'speed'], str(verbs))
-    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
-    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[-1:] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['key centre', 'rest', 'api'], speed,
                              {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
-    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2',
+                  [x for x in lib if x not in ('caps', 'Q2LIB/1')] == ['watch', 'lyrics fetch 2'], str(lib))  # caps: More's rows ask
     _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
     asked = (d/'ask').read_text() if (d/'ask').exists() else ''
     good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
                   f'{asked!r} {play}')
+    return good
+
+
+# Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
+# line's fields in its order. np_doc_keys checks the stand-ins against the page.
+NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
+           'like album click eq queue mode speed retry ab')
+
+
+def np_now(**over):
+    """A Q2PLAY/1 now line in playback.md's field order: a made-up card song playing, each field overridable"""
+    f = dict(title='Made-Up%20Song', artist='Ann', album='First', state=1, pos=12, len=200, volume=40, id=2, shuffle=0,
+             repeat=0, wait=0, down=0, ab_a=-1, ab_b=-1, source='', have=0, total=0, reason='', speaker='')
+    f.update(over)
+    return 'now ' + ' '.join(f'{k}={v}' for k, v in f.items())
+
+
+def np_doc_keys():
+    """The stand-in's caps and now line against playback.md's at the pin: the same verbs, the now fields in its order"""
+    page = vamp_page('playback')
+    if not page:
+        print('  (no pinned Vamp OS docs here: the Q2PLAY/1 stand-in is not checked against playback.md)')
+        return True
+    said = [text for b in transcripts(page) for kind, text in b if kind == '<'] + \
+        [line[2:] for line in page.splitlines() if line.startswith('< ')]
+    doc_now = next((t.lstrip('~ ') for t in said if t.lstrip('~ ').startswith('now ')), '')
+    keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+    return check("The Q2PLAY/1 stand-in's caps and now line are playback.md's, the now fields in its order",
+                 NP_CAPS in said and keys(doc_now) == keys(np_now()), (keys(doc_now), keys(np_now())))
+
+
+def np_more_rows(binary, work):
+    """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
+    while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
+    Repeat while caps name ab, Speed. AB Repeat's Centre sends ab a, then ab b, then ab off, each opening More again
+    on it with the points now's answer says (Off, "A 0:12", "0:12 to 0:40"); Look up Album opens the song's album."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    caps = {'caps': [NP_CAPS], 'speed': ['speed mode=0 folder=1']}
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    _, _, _, _, d = ns_run(binary, work, np_now(speaker='Kitchen'), held + ['rows @more.txt'], caps)
+    more = rows(d, 'more.txt')
+    names = [r.split('\t')[0] for r in more]
+    good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
+                  'Look up Album, Look up Artist, AB Repeat (Off), Speed',
+                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
+                  and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat\tOff' in more, str(more))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('... no AirPlay row with no speaker, no AB Repeat without ab in caps', 'AirPlay' not in names and
+                  'AB Repeat' not in names and 'Speed' in names, str(names))
+    ab = names_ab = None
+    at = ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed'].index('AB Repeat') - 1
+    steps = {'ab a': ['ok', np_now(ab_a=12)], 'ab b': ['ok', np_now(ab_a=12, ab_b=40)], 'ab off': ['ok', np_now()]}
+    lines = held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @a.txt', 'key centre', 'rest',
+                    'api', 'run 50', 'rest', 'rows @b.txt', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @off.txt']
+    _, _, play, _, d = ns_run(binary, work, np_now(), lines, dict(caps, **steps))
+    ab = [v for v in play if v.startswith('ab')]
+    names_ab = [next((r for r in rows(d, f) if r.startswith('AB Repeat')), '') for f in ('a.txt', 'b.txt', 'off.txt')]
+    good &= check('AB Repeat\'s Centre sends ab a, ab b, ab off in turn, More opening again on it with the points the answer '
+                  'says', ab == ['ab a', 'ab b', 'ab off'] and
+                  names_ab == ['AB Repeat\tA 0:12', 'AB Repeat\t0:12 to 0:40', 'AB Repeat\tOff'], f'{ab} {names_ab}')
+    at = names.index('Look up Album')
+    trace, _, _, _, d = ns_run(binary, work, np_now(), held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest',
+                                                                  'rows @album.txt'], {'caps': [NS_CAPS]})
+    good &= check('Look up Album opens a page of the song\'s album (its rows the album\'s songs)', bool(rows(d, 'album.txt'))
+                  and rows(d, 'album.txt') != rows(d, 'more.txt'), str(rows(d, 'album.txt')[:3]))
+    return good
+
+
+# Q2LIB/1's playlists answer as library.md's conformance gives it: a card playlist, today's Gym, a server's Mix
+LIB_PLAYLISTS = ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=1',
+                 'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok']
+
+
+def lib_doc_said():
+    """library.md's lines at the pin, as a client is answered them ('<' lines), [] without the pinned docs"""
+    page = vamp_page('library')
+    return [line[2:] for line in page.splitlines() if line.startswith('< ')] if page else []  # its schema blocks are no transcript
+
+
+def lib_home(binary, work, path, lib):
+    """Vamp OS's Home, then its rows named by path (Library, Playlists, ...) opened in turn, each found by its label;
+    the last page's rows, Q2LIB/1's lines and the toast the stats last held"""
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: list(v) for k, v in lib.items()})
+    lines, rows = ['api', 'rest'], []
+    for name in path + [None]:
+        held = {}
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest', 'rows @rows.txt'], '--page', 'home',
+                                    '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+        said, stats = held['lib'].lines[1:], json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in rows]
+        if name is None or name not in titles:
+            return rows, said, stats
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return rows, said, stats
+
+
+def np_playlists(binary, work):
+    """Add to Playlist on Vamp OS (ui/page_now.c, ui/q2lists.c over Q2LIB/1's playlists and playlist add, patch/
+    playlists.c's words): More's row, first with no speaker, while caps name playlist-add; its picker New Playlist and
+    the Q2's own playlists by name (not the card's or a server's); a pick sends playlist add q2=N ID or new ID once and
+    toasts "Added to Gym", "Already in Gym", "Could not save playlist" for err unwritable, never asking again. The
+    Library's Playlists shows the Q2's own after the card's, and Gym opens its songs (playlist q2=0)."""
+    said = lib_doc_said()
+    good = check("The Q2LIB/1 stand-in's caps and playlists lines are library.md's", not said or
+                 (LIB_CAPS in said and all(x in said for x in LIB_PLAYLISTS[:3])), str(LIB_CAPS in said))
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS], 'playlists': LIB_PLAYLISTS}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('More has Add to Playlist first (no speaker) while Q2LIB/1 caps name playlist-add',
+                  names[:2] == ['Add to Playlist', 'Get Lyrics'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, {'caps': ['caps songs']})
+    good &= check('... and none without it', 'Add to Playlist' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    for answer, toast in ((['added q2=0 name=Gym'], 'Added to Gym'), (['err had'], 'Already in Gym'),
+                          (['err unwritable'], 'Could not save playlist')):
+        lines = held + ['key centre', 'rest', 'api', 'rest', 'rows @pick.txt', 'tick 1', 'rest', 'run 1000', 'key centre',
+                        'rest', 'api', 'rest']
+        _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]}, dict(lib, **{'playlist add q2=0 2': answer}))
+        stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        pick = [r.split('\t')[0] for r in rows(d, 'pick.txt')]
+        adds = [x for x in said if x.startswith('playlist add')]
+        good &= check(f'{answer[0]}: the picker is New Playlist and the Q2\'s Gym, Gym sends playlist add q2=0 2 once, '
+                      f'toast "{toast}"', pick == ['New Playlist', 'Gym'] and adds == ['playlist add q2=0 2'] and
+                      stats.get('toast_text') == toast, f'{pick} {adds} {stats.get("toast_text")}')
+    lines = held + ['key centre', 'rest', 'api', 'rest', 'key centre', 'rest', 'api', 'rest']
+    _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]},
+                              dict(lib, **{'playlist add new 2': ['added q2=1 name=New%20Playlist%202']}))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('New Playlist sends playlist add new 2 and toasts the name the service gave',
+                  [x for x in said if x.startswith('playlist add')] == ['playlist add new 2'] and
+                  stats.get('toast_text') == 'Added to New Playlist 2', f'{said} {stats.get("toast_text")}')
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists'], lib)
+    good &= check("The Library's Playlists shows the Q2's own Gym (after the card's)", 'Gym' in [r.split('\t')[0] for r in got],
+                  str(got))
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists', 'Gym'], dict(lib, **{'playlist q2=0': [
+        'song id=3 title=x artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card', 'ok']}))
+    good &= check('... and Gym opens its songs, asked with playlist q2=0', 'playlist q2=0' in said and len(got) == 1, f'{said} {got}')
+    return good
+
+
+def np_delete(binary, work):
+    """Delete Song on Vamp OS (ui/page_now.c MORE_DELETE, today's confirm in patch/feedback.c, library.md's delete and
+    playback.md's queue drop), over stand-ins only: last in More for a card song while Q2LIB/1's caps name delete and
+    Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete then a second Centre at once
+    sends exactly one delete 2 and, on its ok, one queue drop 2, never with file; err cue says "Can't delete a track
+    from a CUE album" and drops nothing."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS]}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('Delete Song is More\'s last row while caps name delete and queue', names[-1:] == ['Delete Song'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]},
+                           {'caps': [LIB_CAPS.replace(' delete', '')]})
+    good &= check('... and none without delete in Q2LIB/1\'s caps', 'Delete Song' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    to = held + [f'tick {len(names) - 1}', 'rest', 'run 1000', 'key centre', 'rest', 'api', 'rest']
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['key centre', 'rest', 'api', 'rest'], {'caps': [NP_CAPS]}, dict(lib))
+    good &= check('The card opens on Cancel: Centre at once sends no delete and no queue drop',
+                  not [x for x in said if x.startswith('delete')] and not [x for x in play if x.startswith('queue')],
+                  f'{said} {play}')
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'key centre', 'rest', 'api', 'rest'],
+                                 {'caps': [NP_CAPS]}, dict(lib))
+    good &= check('Delete, then a second Centre at once: exactly one delete 2 (no file) and one queue drop 2',
+                  [x for x in said if x.startswith('delete')] == ['delete 2'] and
+                  [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {play}')
+    _, _, play, said, d = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest', 'api', 'rest'],
+                                 {'caps': [NP_CAPS]}, dict(lib, delete=['err cue']))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('err cue: the toast says "Can\'t delete a track from a CUE album" and no queue drop is sent',
+                  stats.get('toast_text') == "Can't delete a track from a CUE album" and
+                  not [x for x in play if x.startswith('queue')], f'{stats.get("toast_text")} {play}')
+    return good
+
+
+def library_media_vamp(binary, work):
+    """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
+    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
+    good = True
+    said = lib_doc_said()
+    good &= check("The stand-in's caps are library.md's, media among them", not said or LIB_CAPS in said, str(LIB_CAPS in said))
+    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok']}
+    for lib, want, what in ((both, ['Podcasts', 'Audiobooks'], 'both listed'),
+                            (dict(both, media=['media kind=audiobooks path=/mnt/mmc/Audiobooks', 'ok']), ['Audiobooks'], 'audiobooks alone'),
+                            (dict(both, media=['ok']), [], 'none listed'),
+                            ({'caps': [LIB_CAPS.replace(' media', '')]}, [], 'no media in caps')):
+        got, said_lines, _ = lib_home(binary, work, ['Library'], lib)
+        titles = [r.split('\t')[0] for r in got]
+        good &= check(f'media with {what}: the Library\'s rows end {want or "with neither"}',
+                      [t for t in titles if t in ('Podcasts', 'Audiobooks')] == want and bool(titles), f'{titles} {said_lines}')
+    return good
+
+
+def np_loading(binary, work):
+    """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
+    reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
+    always in tenths); a reason gives why in
+    np_stream.c's words ("Server error 502 · trying again", then alone) and, 10 s on, Retry and Skip, as down=1 does."""
+    good = np_doc_keys()
+    words = lambda trace: [urllib.parse.unquote(str(f.get('ns', ''))) for f in trace if 'spin' in f]  # noqa: E731
+    caps = {'caps': [NP_CAPS]}
+    for over, want in ((dict(wait=1, have=7000000, total=20000000), '7.0 of 20 MB'),
+                       (dict(wait=1, have=12345678), '12.3 MB'),
+                       (dict(wait=0, have=150000000, total=200000000), '150.0 of 200 MB')):
+        trace, _, _, _, _ = ns_run(binary, work, np_now(**over), ['api', 'rest', 'run 200'], caps)
+        said = words(trace)
+        good &= check(f'loading ({", ".join(f"{k}={v}" for k, v in over.items())}): the spinner turns with "{want}" beside it',
+                      said[-1:] == [want] and any(f.get('spin', 0) > 0 for f in trace), str(said[-1:]))
+    for reason, why in (('http-502', 'Server error 502'), ('no-answer', 'Server not answering'),
+                        ('not-found', 'Server not found'), ('unreachable', "Can't reach the server")):
+        trace, _, play, _, _ = ns_run(binary, work, np_now(wait=1, have=7000000, total=20000000, reason=reason),
+                                      ['api', 'rest', 'run 2000', 'run 9000', 'key centre', 'api', 'rest'], caps)
+        said = words(trace)
+        err = [f['t'] for f in trace if f.get('err') == 1]
+        good &= check(f'reason={reason} (down=0): "{why} · trying again" in the bytes\' place, then "{why}" alone with '
+                      'Retry and Skip, and Centre sends retry',
+                      f'{why} · trying again' in said and said[-1:] == [why] and err and
+                      [v for v in play if v.split(' ')[0] == 'retry'] == ['retry'], f'{sorted(set(said))} {bool(err)}')
     return good
 
 
@@ -6368,7 +6602,7 @@ def radio(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
@@ -6916,6 +7150,10 @@ def main():
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
+        if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
+            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+        if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
+            good &= library_media_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

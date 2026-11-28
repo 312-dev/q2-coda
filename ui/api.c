@@ -169,8 +169,8 @@ static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sys
  * `speed`'s last answer (mode=, -1 before one) */
 static struct {
     int live, rated;
-    char title[256], artist[256], album[256];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream;
+    char title[256], artist[256], album[256], reason[16], speaker[64];
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream, have, total, ab_a, ab_b;
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
@@ -337,6 +337,12 @@ static void play_line(char *line) {
         pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
         pl.wait = num(line, "wait", 0), pl.down = num(line, "down", 0);
+        pl.have = num(line, "have", 0), pl.total = num(line, "total", 0); /* the loading row's bytes */
+        api_field(line, "reason", pl.reason, sizeof pl.reason) || (*pl.reason = 0);
+        int ab = pl.ab_a * 100003 + pl.ab_b;
+        pl.ab_a = num(line, "ab_a", -1), pl.ab_b = num(line, "ab_b", -1);
+        api_field(line, "speaker", pl.speaker, sizeof pl.speaker) || (*pl.speaker = 0);
+        if (ab != pl.ab_a * 100003 + pl.ab_b) list_rows_changed(); /* More's A-B Repeat row shows the points */
         char src[8];
         pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
         pl.at_us = mono_us(), pl.live = 1;
@@ -658,6 +664,9 @@ int api_now_overlay(ui_now *n) {
     if (pl.repeat != -2) n->repeat = pl.repeat;
     n->hearts = pl.rated ? pl.stars : 0, n->liked = pl.rated ? pl.liked : -1;
     n->wait = pl.wait, n->down = pl.down, n->stream = pl.stream;
+    n->have = pl.have, n->total = pl.total, n->ab_a = pl.ab_a, n->ab_b = pl.ab_b;
+    snprintf(n->reason, sizeof n->reason, "%s", pl.reason);
+    snprintf(n->speaker, sizeof n->speaker, "%s", pl.speaker);
     n->read_us = pl.at_us;
     return 1;
 }
