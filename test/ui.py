@@ -6344,6 +6344,24 @@ def np_delete(binary, work):
     return good
 
 
+def library_media_vamp(binary, work):
+    """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
+    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
+    good = True
+    said = lib_doc_said()
+    good &= check("The stand-in's caps are library.md's, media among them", not said or LIB_CAPS in said, str(LIB_CAPS in said))
+    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok']}
+    for lib, want, what in ((both, ['Podcasts', 'Audiobooks'], 'both listed'),
+                            (dict(both, media=['media kind=audiobooks path=/mnt/mmc/Audiobooks', 'ok']), ['Audiobooks'], 'audiobooks alone'),
+                            (dict(both, media=['ok']), [], 'none listed'),
+                            ({'caps': [LIB_CAPS.replace(' media', '')]}, [], 'no media in caps')):
+        got, said_lines, _ = lib_home(binary, work, ['Library'], lib)
+        titles = [r.split('\t')[0] for r in got]
+        good &= check(f'media with {what}: the Library\'s rows end {want or "with neither"}',
+                      [t for t in titles if t in ('Podcasts', 'Audiobooks')] == want and bool(titles), f'{titles} {said_lines}')
+    return good
+
+
 def np_loading(binary, work):
     """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
     reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
@@ -7039,6 +7057,8 @@ def main():
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
             good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+        if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
+            good &= library_media_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

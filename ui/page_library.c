@@ -276,11 +276,14 @@ static edit_row lib_edit[LIB_ROWS];
 
 /* Whether the card has a folder named as row k (Podcasts, Audiobooks) in any case, as the payload's media_find
  * (patch/nav/chapters_streams_folders.c) looks for it each time the Library is built; other rows always are.
- * ponytail: on Vamp OS no demo opens the folder and Q2LIB/1 has no word listing a card folder, so the two rows
- * are left out there until it has one and q2ui a folder page. */
+ * On Vamp OS the card is Q2LIB/1's to look at: its `media` lists `media kind=podcasts|audiobooks path=P` for each
+ * folder there, asked as the Library opens, and the two rows follow its answer (media_seen); before it, neither.
+ * ponytail: Vamp OS has no demo to open the folder and q2ui no folder page yet, so Centre on one says so
+ * (ui_demo_page's toast). */
+static int media_seen; /* on Vamp OS, the kinds `media` last listed: 1 podcasts, 2 audiobooks */
 static int lib_present(int k) {
     if (k != LIB_PODCASTS && k != LIB_AUDIOBOOKS) return 1;
-    if (api_vamp) return 0;
+    if (api_vamp) return media_seen & (k == LIB_PODCASTS ? 1 : 2);
     DIR *dir = opendir(general_card);
     int found = 0;
     for (struct dirent *e; dir && !found && (e = readdir(dir));) {
@@ -341,7 +344,22 @@ static void l_chosen(void *ctx, int i) {
     else
         groups_push(k == LIB_ARTISTS ? LIB_ARTIST : k == LIB_GENRES ? LIB_GENRE : LIB_ALBUM);
 }
+static int media_said(void *ctx, const char *l) {
+    static int seen;
+    char kind[16];
+    (void)ctx;
+    if (l && !strncmp(l, "media ", 6) && api_field(l, "kind", kind, sizeof kind)) {
+        seen |= !strcmp(kind, "podcasts") ? 1 : !strcmp(kind, "audiobooks") ? 2 : 0;
+        return 0;
+    }
+    if (l && !strcmp(l, "ok")) media_seen = seen; /* a refusal or a lost answer keeps what was last listed */
+    seen = 0;
+    lib_order();
+    list_rows_changed();
+    return 1;
+}
 void library_push(void) {
+    if (api_vamp && lib_has("media")) lib_ask("media", media_said, 0); /* the two rows once it answers */
     lib_order(); /* read at each open: demo's Edit Library may have changed it while q2ui was away */
     ui_source src = { .count = l_count, .row = l_row, .chosen = l_chosen, .held = l_held, .name = "library" };
     ui_push(&list_page, &src);
