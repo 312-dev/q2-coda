@@ -1072,15 +1072,15 @@ static sqlite3 *lib_open(void) {
     if (exec_sql(d, "create temp view s as"
                     " select id, name, songer, albumsonger, album, style, composer, year, track, cd_num,"
                     " max(time_end - time, 0) as time, 'card' as source,"
-                    " fileurl, coalesce(nullif(albumsonger, ''), songer, '') as aa from main.songtable"
+                    " fileurl, coalesce(nullif(albumsonger, ''), songer, '') as aa, '' as copy from main.songtable"
                     " union all select t.id, t.name, t.songer, t.albumsonger, t.album, t.style, t.composer, t.year, t.track,"
-                    " t.cd_num, t.time, coalesce(m.app, ''), t.fileurl, coalesce(nullif(t.albumsonger, ''), t.songer, '')"
-                    " from cat.servertable t left join cat.servermeta m on m.id = t.id"))
+                    " t.cd_num, t.time, coalesce(m.app, ''), t.fileurl, coalesce(nullif(t.albumsonger, ''), t.songer, ''),"
+                    " coalesce(m.local, '') from cat.servertable t left join cat.servermeta m on m.id = t.id"))
         return sqlite3_close(d), (sqlite3 *)0;
     return d;
 }
 
-#define SONG_COLS "s.id, s.name, s.songer, s.albumsonger, s.album, s.style, s.composer, s.year, s.track, s.cd_num, s.time, s.source"
+#define SONG_COLS "s.id, s.name, s.songer, s.albumsonger, s.album, s.style, s.composer, s.year, s.track, s.cd_num, s.time, s.source, s.copy"
 #define SONG_ORDER " order by s.aa collate nocase, s.album collate nocase, s.cd_num, s.track, s.name collate nocase, s.id"
 
 static const char *col(sqlite3_stmt *st, int i) {
@@ -1088,14 +1088,47 @@ static const char *col(sqlite3_stmt *st, int i) {
     return t ? (const char *)t : "";
 }
 
+/* ---- a server song that cannot play now (docs/libd.md#songs-that-cannot-play) ----
+ * Today's patch/catalogue.c path_unavailable, which greys the row: a server song with no offline copy while the
+ * catalogue is not online, online being an app's server up (its /tmp/q2-<app>.state not server=down, catalogue_poll)
+ * and a link, Wi-Fi joined or Smart Wi-Fi's radio off to be woken (smart_wifi_back), as lyrics fetch judges it with
+ * no q2netd to ask counting as one. Looked at once a second at most. */
+static int lrc_net(const char *cmd, char *out, size_t room);
+static int cat_online(sqlite3 *d) {
+    static long long at = -1;
+    static int on;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long long now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+    if (at >= 0 && now - at < 1000) return on;
+    at = now, on = 0;
+    sqlite3_stmt *st = 0;
+    if (sqlite3_prepare_v2(d, "select distinct app from cat.servermeta", -1, &st, 0) == SQLITE_OK)
+        while (!on && sqlite3_step(st) == SQLITE_ROW) {
+            char f[700], line[200];
+            snprintf(f, sizeof f, "%s/tmp/q2-%s.state", root, col(st, 0));
+            FILE *g = fopen(f, "r");
+            int down = 0;
+            while (g && !down && fgets(line, sizeof line, g)) down = !strncmp(line, "server=down", 11);
+            if (g) fclose(g);
+            on = !down;
+        }
+    sqlite3_finalize(st);
+    char w[400];
+    if (on && !lrc_net("status", w, sizeof w) && !strncmp(w, "status ", 7))
+        on = !strncmp(w, "status state=connected", 22) || (strstr(w, "state=off") && strstr(w, " smart=1"));
+    return on;
+}
+
 static void song_line(struct lclient *c, sqlite3_stmt *st) {
     char t[6][1200];
     for (int i = 0; i < 6; ++i) lenc(t[i], sizeof t[i], col(st, 1 + i));
     char src[200];
     lenc(src, sizeof src, col(st, 11));
-    lsay(c, "song id=%lld title=%s artist=%s albumartist=%s album=%s genre=%s composer=%s year=%d track=%d disc=%d time=%d source=%s",
+    int away = strcmp(col(st, 11), "card") && !*col(st, 12) && !cat_online(sqlite3_db_handle(st));
+    lsay(c, "song id=%lld title=%s artist=%s albumartist=%s album=%s genre=%s composer=%s year=%d track=%d disc=%d time=%d source=%s%s",
          sqlite3_column_int64(st, 0), t[0], t[1], t[2], t[3], t[4], t[5], sqlite3_column_int(st, 7), sqlite3_column_int(st, 8),
-         sqlite3_column_int(st, 9), sqlite3_column_int(st, 10), src);
+         sqlite3_column_int(st, 9), sqlite3_column_int(st, 10), src, away ? " away=1" : "");
 }
 
 /* a command's key=value words: each key one of keys (vals[i] its value, decoded, or 0), from and count numbers; -1 when
@@ -2751,6 +2784,31 @@ static int dir_name_less(const char *a, const char *b) {
     if (!x && (na = dir_atoi(a)) != (nb = dir_atoi(b))) return na < nb;
     return strcasecmp(a, b) < 0;
 }
+/* The Library's title order (docs/libd.md#search): stock's All Songs comparator (0x5cc870, every language but Japanese)
+ * with the payload's ringnav_sort_key in its trims, as q2playd's title_less (docs/playd.md#the-ratings-lists): an empty
+ * title last; else past leading tabs, line ends and spaces and a "the ", "a " or "an ", a number at the same place
+ * after the same bytes by its value, else the first bytes' groups (dir_group), then case aside. A leading number is
+ * text here, where Folder view's comparator takes its value. */
+static const char *title_key(const char *s) {
+    while (*s == '\t' || *s == '\n' || *s == '\r' || *s == ' ') ++s;
+    for (const char *a = "the a an "; *a;) {
+        unsigned n = 0;
+        while (a[n] != ' ' && (s[n] | 32) == a[n]) ++n;
+        if (a[n] == ' ' && s[n] == ' ' && (unsigned char)s[n + 1] > ' ') return s + n + 1;
+        while (*a++ != ' ') {}
+    }
+    return s;
+}
+static int title_less(const char *x, const char *y) {
+    if (!*x || !*y) return *x && !*y;
+    const char *a = title_key(x), *b = title_key(y);
+    char da[12], db[12];
+    int ia = dir_run(a, da), ib = dir_run(b, db), same = ia > 0 && ia == ib && !strncmp(a, b, (size_t)ia);
+    if (same && dir_atoi(da) != dir_atoi(db)) return dir_atoi(da) < dir_atoi(db);
+    if (!same && dir_group((unsigned char)*a) != dir_group((unsigned char)*b)) return dir_group((unsigned char)*a) < dir_group((unsigned char)*b);
+    return strcasecmp(a, b) < 0;
+}
+
 /* folders, then playlists, then whole files, then CUE tracks; tracks by their file's path case aside, and one file's,
  * which stock's comparator holds equal, in their order in it (docs/libd.md#folder-view) */
 static int dir_cmp(const void *pa, const void *pb) {
@@ -2845,6 +2903,55 @@ static void folder_list(struct lclient *c, sqlite3 *d, const char *at, const str
     lsay(c, bad ? "err library" : "ok");
 }
 
+/* ---- Search (docs/libd.md#search) ----
+ * Today's Search (patch/search_strip.c ss_filter) over the Library's music (all_songs of LIBRARY_MUSIC, MUSIC_WHERE):
+ * a song whose title, artist or album holds the text, ASCII case aside (strcasestr, as LIKE's escaped pattern here),
+ * in the Library's title order (title_less; equal titles in the album order, SONG_ORDER); an artist or an album whose
+ * own name holds it, one a name, A to Z case aside. */
+#define MUSIC_ONLY " s.fileurl not like '/mnt/mmc/audiobooks/%' and s.fileurl not like '/mnt/mmc/podcasts/%' and s.fileurl not like '%.m4b'"
+struct hit { long long id; char title[512]; int at; };
+static int search_cmp(const void *pa, const void *pb) {
+    const struct hit *a = pa, *b = pb;
+    return title_less(a->title, b->title) ? -1 : title_less(b->title, a->title) ? 1 : a->at - b->at;
+}
+static void search_say(struct lclient *c, sqlite3 *d, const char *pat, const struct largs *a) {
+    sqlite3_stmt *st = 0;
+    struct hit *v = 0;
+    size_t n = 0, cap = 0;
+    int bad = sqlite3_prepare_v2(d, "select s.id, s.name from s where (s.name like ?1 escape '\\' or s.songer like ?1 escape '\\'"
+                                    " or s.album like ?1 escape '\\') and" MUSIC_ONLY SONG_ORDER, -1, &st, 0) != SQLITE_OK;
+    if (!bad) sqlite3_bind_text(st, 1, pat, -1, SQLITE_TRANSIENT);
+    while (!bad && sqlite3_step(st) == SQLITE_ROW) {
+        if (n == cap) {
+            struct hit *g = realloc(v, (cap = cap * 2 + 256) * sizeof *v);
+            if (!g) { bad = 1; break; }
+            v = g;
+        }
+        v[n].id = sqlite3_column_int64(st, 0), v[n].at = (int)n;
+        snprintf(v[n].title, sizeof v[n].title, "%s", col(st, 1)), ++n;
+    }
+    sqlite3_finalize(st), st = 0;
+    if (!bad) qsort(v, n, sizeof *v, search_cmp);
+    if (!bad && sqlite3_prepare_v2(d, "select " SONG_COLS " from s where s.id = ?", -1, &st, 0) != SQLITE_OK) bad = 1;
+    for (size_t i = (size_t)a->from; !bad && c->fd >= 0 && i < n && i < (size_t)(a->from + a->count); ++i) {
+        sqlite3_reset(st), sqlite3_bind_int64(st, 1, v[i].id);
+        if (sqlite3_step(st) == SQLITE_ROW) song_line(c, st);
+    }
+    sqlite3_finalize(st);
+    free(v);
+    lsay(c, bad ? "err library" : "ok");
+}
+/* text as a LIKE pattern holding it anywhere, its %, _ and \ escaped */
+static void like_pat(char *pat, size_t room, const char *text) {
+    size_t j = 0;
+    pat[j++] = '%';
+    for (const char *p = text; *p && j + 4 < room; ++p) {
+        if (*p == '%' || *p == '_' || *p == '\\') pat[j++] = '\\';
+        pat[j++] = *p;
+    }
+    pat[j++] = '%', pat[j] = 0;
+}
+
 /* ---- Years (docs/libd.md#years) ----
  * Today's Years page (patch/library_lists.c era_menu, era_open_decade): albums grouped as Cover Flow tells them apart
  * (patch/offsets.inc ALBUM_GROUP: the name and the album artist case aside, and with no album artist the folder), the
@@ -2885,7 +2992,7 @@ static void lib_command(struct lclient *c, char *line) {
         return lsay(c, "ok");
     }
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
-                             *const ALBUM_KEYS[] = {"artist", "decade", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
+                             *const ALBUM_KEYS[] = {"artist", "decade", "name", 0}, *const ARTIST_KEYS[] = {"name", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
@@ -2936,7 +3043,8 @@ static void lib_command(struct lclient *c, char *line) {
         snprintf(text, sizeof text, "%s", rest);
         ldec(text);
         if (!*text || largs(sp ? sp : rest + strlen(rest), NONE, &a) || (line[0] == 'f' && !dir_path(text))) return lsay(c, "err argument");
-    } else if (largs(rest, !strcmp(line, "songs") ? SONG_KEYS : !strcmp(line, "albums") ? ALBUM_KEYS : !strcmp(line, "playlist") ? PL_KEYS : NONE, &a)) {
+    } else if (largs(rest, !strcmp(line, "songs") ? SONG_KEYS : !strcmp(line, "albums") ? ALBUM_KEYS : !strcmp(line, "artists") ? ARTIST_KEYS : !strcmp(line, "playlist") ? PL_KEYS : NONE,
+                     &a) || (a.v[2] && !strcmp(line, "albums") && (a.v[0] || a.v[1] || !*a.v[2])) || (a.v[0] && !strcmp(line, "artists") && !*a.v[0])) {
         return lsay(c, "err argument");
     }
     sqlite3 *d = lib_open();
@@ -2961,19 +3069,8 @@ static void lib_command(struct lclient *c, char *line) {
         }
     } else if (!strcmp(line, "search")) {
         char pat[1300];
-        size_t j = 0;
-        pat[j++] = '%';
-        for (const char *p = text; *p && j + 4 < sizeof pat; ++p) {
-            if (*p == '%' || *p == '_' || *p == '\\') pat[j++] = '\\';
-            pat[j++] = *p;
-        }
-        pat[j++] = '%', pat[j] = 0;
-        const char *texts[] = {pat};
-        if (!songs_of(c, d, "select " SONG_COLS " from s where s.name like ?1 escape '\\' or s.songer like ?1 escape '\\'"
-                            " or s.albumsonger like ?1 escape '\\' or s.album like ?1 escape '\\'" SONG_ORDER " limit ?2 offset ?3",
-                      texts, 1, &a))
-            lsay(c, "ok");
-        else lsay(c, "err library");
+        like_pat(pat, sizeof pat, text);
+        search_say(c, d, pat, &a);
     } else if (!strcmp(line, "folder")) {
         folder_list(c, d, text, &a);
     } else if (!strcmp(line, "decades")) {
@@ -2983,6 +3080,30 @@ static void lib_command(struct lclient *c, char *line) {
             sqlite3_bind_int(st, 1, ERA_DECADES);
             while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW)
                 lsay(c, "decade year=%d albums=%d", sqlite3_column_int(st, 0), sqlite3_column_int(st, 1));
+            lsay(c, "ok");
+        } else lsay(c, "err library");
+    } else if ((!strcmp(line, "albums") && a.v[2]) || (!strcmp(line, "artists") && a.v[0])) {
+        /* Search's Albums and Artists tabs (ss_filter): each album name, or each song artist, of the music that holds
+         * the text, once a name case aside, A to Z; an album's line as albums gives it, its first song in the album
+         * order, an artist's with its own songs' counts */
+        char pat[1300];
+        int albums = line[1] == 'l';
+        like_pat(pat, sizeof pat, a.v[albums ? 2 : 0]);
+        if (sqlite3_prepare_v2(d, albums ? "select album, aa, y, n, id from (select s.album, s.aa, s.id, max(s.year) over w as y, count(*) over w as n,"
+                                           " row_number() over (w order by s.aa collate nocase, s.cd_num, s.track, s.name collate nocase, s.id) as r"
+                                           " from s where s.album like ?1 escape '\\' and" MUSIC_ONLY " window w as (partition by lower(s.album)))"
+                                           " where r = 1 order by album collate nocase limit ?2 offset ?3"
+                                         : "select min(s.songer), count(distinct case when coalesce(s.album, '') != '' then lower(s.album) end), count(*)"
+                                           " from s where s.songer like ?1 escape '\\' and" MUSIC_ONLY " group by s.songer collate nocase"
+                                           " order by s.songer collate nocase limit ?2 offset ?3", -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, pat, -1, SQLITE_TRANSIENT), sqlite3_bind_int64(st, 2, a.count), sqlite3_bind_int64(st, 3, a.from);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
+                char al[1200], aa[1200];
+                lenc(al, sizeof al, col(st, 0)), lenc(aa, sizeof aa, col(st, 1));
+                if (albums) lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2),
+                                 sqlite3_column_int(st, 3), sqlite3_column_int64(st, 4));
+                else lsay(c, "artist name=%s albums=%d songs=%d", al, sqlite3_column_int(st, 1), sqlite3_column_int(st, 2));
+            }
             lsay(c, "ok");
         } else lsay(c, "err library");
     } else if (!strcmp(line, "albums") && a.v[1]) {

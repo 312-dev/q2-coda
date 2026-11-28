@@ -28,13 +28,39 @@
 | `like L ID` | `ok`: song ID (0 the song playing) liked (L 1) or not (L 0); asking for what it is already is `ok`; `err like` otherwise |
 | `album N ID` | `ok`: song ID's album made a favourite (N 5), which likes its songs, or not (N 0), which takes them out; `err album` for another N or no such song |
 | `plays [count=N]` | today's Most Played ([q2playd: Most Played](../playd.md#most-played)), from the [play counts](../playd.md#play-counts) today's Vamp keeps: `played id=ID plays=N` for each of the library's songs counted (card and server songs; a song of the card's Podcasts or Audiobooks, or an `.m4b`, is not music and never listed), most plays first and among equal counts the most recently counted first, the 100 most played or the first `count` (1 to 100), then `ok`; `err plays count=N` for another N |
+| `rated stars=LO-HI`, `rated liked=1` | today's Ratings lists ([q2playd: The Ratings lists](../playd.md#the-ratings-lists)): `rated id=ID stars=S liked=L` for each card and server song with LO to HI stars (Top Rated `4-5`, All Rated `1-5`, Disliked `1-1`), or for each liked song whatever its stars (Loved), most stars first, then the Library's title order, then `ok`. `err rated ...` for an LO below 1, above HI, or an HI past 5 |
+| `rated albums` | the Ratings menu's Albums: `album first=ID hearts=N` for each album of music with 1 to 5 hearts, `first` its lowest disc's lowest track, most hearts first, then by name in the title order, then `ok` |
 | `click wheel`, `click button`, `click beep` | `ok`: the Clicker's click mixed into what the player plays ([q2playd: Key Tone](../playd.md#key-tone)); whoever holds the player (the queue or a source); `err click` with no player |
 | `eq` | `eq on=O mode=M`: O 1 while an EQ plays; M `off`, `3eq` (the three-band EQ) or `peq` (the parametric EQ) |
 | `eq on`, `eq off` | `ok`: the EQ switch, Control Center's EQ circle ([q2playd: The EQ switch](../playd.md#the-eq-switch)). `on` plays the parametric EQ, or keeps an EQ already playing; `off` plays none. `err eq on` or `err eq off` when the state cannot be saved |
 | `speed` | `speed mode=M folder=F`: the song playing's play speed, M 0 normal, 1 1.25, 2 1.5 and 3 2 times; F 1 when its folder keeps it, 0 for a song with no folder (a stream). `speed mode=0 folder=0` with nothing playing |
 | `speed M` | `ok`: the song playing at M (0 to 3) from now on, and every song in its folder from their start, as today's Vamp keeps it ([q2playd: Speed](../playd.md#speed)); a song with no folder takes it for itself alone. `err speed M` for another M, with nothing playing, or when the folder's speed cannot be saved |
 | `ab a [S]`, `ab b [S]`, `ab off` | `ok`: A-B Repeat, as today's Now Playing More sets it ([q2playd: A-B Repeat](../playd.md#a-b-repeat)): point A, then point B, at S seconds into the song or, with no S, the second playing; from then on the song plays from B back to A, again and again, until `ab off`, another song, a stop or a source clears both. `err ab ...` with nothing loaded, while a source plays, for B with no A or not after A, or for S past the song's length |
-| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays` |
+| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated` |
+
+The Ratings lists:
+
+```conformance
+> Q2PLAY/1
+< Q2PLAY/1 ok
+> rate 4 2
+< ok
+> rate 5 1
+< ok
+> rated stars=4-5
+< rated id=1 stars=5 liked=0
+< rated id=2 stars=4 liked=0
+< ok
+> like 1 2
+< ok
+> rated liked=1
+< rated id=2 stars=4 liked=1
+< ok
+> rated albums
+< ok
+> rated stars=0-5
+< err rated stars=0-5
+```
 
 Most Played, before anything was counted:
 
@@ -100,7 +126,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > caps
-< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays
+< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated
 > now
 < ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > retry

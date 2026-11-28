@@ -46,7 +46,7 @@ serveritem: app pid pos sid path
 song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y track=N disc=N time=S source=SRC
 ```
 
-`id` is the song's id in the two files (**Ids**, above), what [Q2PLAY/1](playback.md) plays; `time` the length in seconds; `source` is `card`, or the app id of the server it came from (`servermeta`'s `app`). Text is percent-encoded, an empty value is nothing after the `=`, and a number not known is `0`.
+`id` is the song's id in the two files (**Ids**, above), what [Q2PLAY/1](playback.md) plays; `time` the length in seconds; `source` is `card`, or the app id of the server it came from (`servermeta`'s `app`). Text is percent-encoded, an empty value is nothing after the `=`, and a number not known is `0`. A server song that cannot play now, as today's Library greys its row, ends `away=1`: no offline copy, and no app's server up or no link ([q2libd: Songs that cannot play](../libd.md#songs-that-cannot-play)).
 
 **Order.** Songs are listed by album artist (the artist where there is none), album, disc, track, title, then id, each text case aside: the Library's own album order. Albums by artist then name, artists and genres by name.
 
@@ -56,15 +56,17 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | --- | --- |
 | `songs [album=A] [artist=A] [genre=G] [source=SRC] [from=N] [count=N]` | the songs that match every filter given, each compared case aside (`artist` is the artist or the album artist), a `song` line each, then `ok` |
 | `song ID` | its `song` line, or `err none` |
+| `albums name=TEXT [from=N] [count=N]` | Search's Albums ([q2libd: Search](../libd.md#search)): each album name of the music (not the card's `podcasts` and `audiobooks` folders, not an `.m4b`) holding TEXT, case aside, once a name whoever's it is, A to Z, the same `album` lines over all its songs (`first` and `artist` its first in the order above), then `ok` |
 | `albums [artist=A] [from=N] [count=N]` | `album name=AL artist=AA year=Y songs=N first=ID` a line, `first` its first song in the order above (for its cover, `art`), then `ok`; songs with no album are in none |
 | `albums decade=D [artist=A] [from=N] [count=N]` | the albums of the decade D (1990: 1990 to 1999) as today's Years page lists them ([q2libd: Years](../libd.md#years)), the same `album` lines then `ok`: albums told apart as Cover Flow tells them (the name and album artist case aside, and an album with no album artist by its folder too), the music alone (not the card's `podcasts` and `audiobooks` folders, not an `.m4b`), an album's `year` its tracks' latest (a year tag's first four digits), by year, then name, album artist and folder, case aside; `artist` its first song's album artist (else artist), `first` its lowest disc's lowest track (then path). An undated album is in no decade; `err argument` for a D that is not a whole decade |
 | `decades` | today's Years list: `decade year=D albums=N` for each decade with a dated album, N its albums as `albums decade=D` counts them, oldest first, at most 32, then `ok` |
 | `artists [from=N] [count=N]` | `artist name=AA albums=N songs=N` a line, the album artist where a song has one (songs with neither are in none), then `ok` |
+| `artists name=TEXT [from=N] [count=N]` | Search's Artists: each song artist of the music (its own artist, not the album artist) holding TEXT, case aside, once a name, A to Z, `artist name=A albums=N songs=N` counting that artist's songs, then `ok` |
 | `genres [from=N] [count=N]` | `genre name=G songs=N` a line (songs with no genre are in none), then `ok` |
 | `playlists` | the card's playlists, `playlist id=N name=T songs=N`, then the Q2's own (today's firmware's, [The Q2's playlists](#the-q2s-playlists)), `playlist q2=N name=T songs=N` by name, then the servers', `playlist app=APP pid=P name=T songs=N`, then `ok` |
 | `playlist id=N`, `playlist q2=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
 | `playlist add q2=N ID`, `playlist add new ID` | song ID added to the Q2's playlist N, or to a new one, "New Playlist K" (K the Q2's playlists' count and one, or the first free after it), as today's Add to Playlist adds it: `added q2=N name=T`; `err had` when it is in the playlist already (today's "Already in T"), `err none` for no such song or playlist (or 100 playlists made), `err permission` without `library-write`, `err unwritable` when `database.db` cannot be written |
-| `search TEXT [count=N]` | the songs whose title, artist, album artist or album holds TEXT (percent-encoded; case aside), in the order above, then `ok` |
+| `search TEXT [from=N] [count=N]` | today's Search's songs ([q2libd: Search](../libd.md#search)): the music whose title, artist or album holds TEXT (percent-encoded; ASCII case aside; not the album artist, as today), in the Library's title order (a leading "the", "a" or "an" passed over, "Track 9" before "Track 10"), then `ok` |
 | `about ID` | `about id=ID path=P format=F bits=N rate=N kbps=N size=N copy=P`, Now Playing More's About beside the song's `song` line (`patch/np_about.c` is the reference): `path` the file (a server song's row's name, **Paths** above), `format` its extension as it is (`flac`, `mp3`), `bits` and `rate` the bit depth and sample rate the scan read, `size` the file's bytes, `kbps` the average bit rate from the size and the length, and `copy` a server song's offline copy on the card, whose size it then is (empty: it streams); 0 for what is not known (a server song's depth and rate, the size of one with no copy, a CUE track's bit rate, its size being its file's). `err none` for no such song |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag\|server lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics or an unknown id; for a server song asked of its server, the answer when the server's comes ([below](#lyrics-from-a-server)), `err offline` when it never does |
@@ -153,6 +155,15 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < ok
 > albums artist=Bob
 < album name=Second artist=Bob year=0 songs=1 first=2
+< ok
+> albums name=s
+< album name=B-Sides artist=Sue year=0 songs=1 first=1073741825
+< album name=First artist=Ann year=2001 songs=1 first=1
+< album name=Second artist=Bob year=0 songs=1 first=2
+< ok
+> artists name=s
+< artist name=Sam albums=1 songs=1
+< artist name=Sue albums=1 songs=1
 < ok
 > decades
 < decade year=1990 albums=1
