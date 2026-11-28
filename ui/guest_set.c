@@ -299,7 +299,7 @@ static void conn_draw(void *st, rect_t r) {
     field("name", name, sizeof name);
     text_at("On your phone, connect to", FACE_REGULAR, 16, GC_X, GC_LEAD_Y, 260, 0, secondary);
     text_at(name, FACE_MEDIUM, 30, GC_X, GC_NAME_Y, 250, 0, primary);
-    const image_t *bt = icon("bttoast_bt_off.");
+    const image_t *bt = icon("bttoast_bt_off."); /* tools/art.py's grey Bluetooth rune, in its own ink */
     if (bt) image_draw(bt, (rectf_t){ GC_X, GC_BT_Y - GLYPH / 2.0f, GLYPH, GLYPH }, 0, 0, 256, -1);
     text_at("in Bluetooth settings", FACE_REGULAR, 16, GC_X + GLYPH + 6, GC_BT_Y, 240, 0, secondary);
     /* the window's two minutes: a ring from the top, clockwise, emptying as they go, m:ss in it */

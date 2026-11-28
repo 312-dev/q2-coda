@@ -3386,6 +3386,7 @@ GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'As
               'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
               'Guests play through the Q2 to what it plays to.']
 GC_QR_X, GC_QR_Y, HS_QR_X, HS_QR_Y = 24, 160, 24, 186  # ui/guest_set.c's codes' corners (QR_PX 86 a side)
+BT_OFF_GREY = (0xab, 0xab, 0xab)  # tools/art.py's bttoast_bt_off ink
 
 
 def qr_sampled(engine, picture, text, x0, y0, side_px=86):
@@ -3408,7 +3409,8 @@ def guest_settings(binary, engine, work):
     says and each row's verb (on|off, allow ask|trusted, leave resume|stay); the rows drawn again when the line changes;
     Let a Guest Connect's open, its ring and code, and close on Done by Centre, Return or a tap; a Trusted Guest's page with
     Ask Before Playing (ask MAC 0|1) and Forget asked on the danger card (forget MAC only at Forget); Hotspot's switch
-    (hotspot on|off) and its code while it runs; and Name, Password and Rename sending nothing (no keyboard yet).
+    (hotspot on|off) and its code while it runs; Name, Password and Rename sending nothing (no keyboard yet); and the
+    Bluetooth glyph before "in Bluetooth settings" on Let a Guest Connect, in its file's own ink.
     Pictures of each page to $Q2UI_PAGES when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
@@ -3425,6 +3427,7 @@ def guest_settings(binary, engine, work):
                                                                                           'kind= codec= battery=-1 output=dac']})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
+            png(d/'oled_bttoast_bt_off.png', 15, 15, BT_OFF_GREY)  # the icons folder is the run's (base_args)
         _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
                             code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
         for k in ('guest', 'bt', 'play'):
@@ -3494,6 +3497,8 @@ def guest_settings(binary, engine, work):
         ok, why = qr_sampled(engine, w, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', GC_QR_X, GC_QR_Y)
         good &= check("Let a Guest Connect's ring starts at its top in the accent (window=95), the hotspot's code under it",
                       top[0] > 140 and top[0] - top[1] > 60 and ok, f'ring {top}, {why}')
+        glyph = w.at(GC_QR_X + 7, 134)  # ui/guest_set.c GC_X, GC_BT_Y: the glyph's middle
+        good &= check('The Bluetooth glyph is drawn before "in Bluetooth settings", in its own ink', glyph == BT_OFF_GREY, glyph)
     else:
         good &= check("Let a Guest Connect's picture was taken", False, sorted(pics))
 
