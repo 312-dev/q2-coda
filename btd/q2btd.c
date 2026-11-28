@@ -28,9 +28,13 @@
  *   - A guest's phone playing through Guest Play: a client of Q2GUEST/1 (docs/platform/guest.md), it makes that player
  *     the guest's while one plays, its Metadata the guest's song and its keys Q2GUEST/1's `key`, which q2-guest sends
  *     on to the phone, as today's Vamp gives the car the guest's song (patch/q2_guest.c's notify_car).
+ *   - Relay to Computer: config.ini's [Q2POD] BTRELAY, today's switch, written by `relay`, bluealsa started again in
+ *     the A2DP source role alone by its run script, and the device paged at the start held while it is on.
  *
  * Its state, /mnt/data/q2btd.state: power, the last device and the codec chosen, `key=value` lines. A unit with no
- * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written).
+ * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written). The
+ * Q2's Bluetooth name is today's Vamp's record of it, config.ini's [Q2POD] BTNAME, written by `alias` and set as
+ * the adapter's Alias each time the radio comes on; a device's own name (`rename`) is BlueZ's Device1.Alias.
  *
  * --root prefixes its paths (the sockets, /mnt/data) for test/btd.py, and --aacp DIR stands a Unix socket in for AACP; the bus is the system bus, which
  * DBUS_SYSTEM_BUS_ADDRESS points elsewhere. */
@@ -38,6 +42,7 @@
 #include <ctype.h>
 #include <dbus/dbus.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -99,7 +104,7 @@ static void say(const char *fmt, ...) {
 static struct dev {
     int used, paired, connected, trusted, battery, announced, asked_off; /* asked_off: a disconnect the Q2 asked for */
     unsigned cls;
-    char path[96], addr[18], name[128];
+    char path[96], addr[18], name[128], told[600]; /* told: its device line as watchers last had it */
 } devs[DEVS];
 static struct pcm {
     int used, source, vol, vol_set, rate; /* source: the Q2 sends (A2DP-source), the headset's sink; vol_set: the level last written */
@@ -212,6 +217,106 @@ static void state_save(void) {
     if (fclose(f) || rename(tmp, path("/mnt/data/q2btd.state"))) say("the state not saved: %s", strerror(errno));
 }
 
+/* ---- stock's config.ini, which today's Vamp shares: a key read, and one written with every other byte kept ---- */
+
+#define CONFIG "/mnt/data/config.ini"
+static char *read_all(const char *p) {
+    FILE *f = fopen(p, "rb");
+    char *t = 0;
+    size_t n = 0, room = 0;
+    for (int c; f && (c = getc(f)) != EOF;) {
+        if (n + 2 > room && !(t = realloc(t, room = room ? room * 2 : 4096))) break;
+        t[n++] = (char)c;
+    }
+    if (f) fclose(f);
+    if (!t && !(t = malloc(1))) return 0;
+    t[n] = 0;
+    return t;
+}
+/* KEY's value under [SECTION] into out, "" when there is none; 1 when the key is there */
+static int ini_get(const char *section, const char *key, char *out, size_t room) {
+    FILE *f = fopen(path(CONFIG), "r");
+    char l[300], head[64];
+    int in = 0, found = 0;
+    size_t k = strlen(key);
+    snprintf(head, sizeof head, "[%s]", section);
+    *out = 0;
+    while (f && fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (l[0] == '[') in = !strcmp(l, head);
+        else if (in && !strncmp(l, key, k) && l[k] == '=') {
+            size_t n = strlen(l + k + 1);
+            n = n < room - 1 ? n : room - 1;
+            memcpy(out, l + k + 1, n), out[n] = 0, found = 1;
+        }
+    }
+    if (f) fclose(f);
+    return found;
+}
+/* KEY=VALUE under [SECTION]: the key's first line there rewritten up to its own line end, else a line after the
+ * section's header (ending as the header does, CRLF or LF), else the section at the end; every other byte as it was.
+ * Written whole, a .q2btd beside it renamed into place. 0 when written. */
+static int ini_set(const char *section, const char *key, const char *value) {
+    char *t = read_all(path(CONFIG)), head[64], tmp[620];
+    if (!t) return -1;
+    size_t k = strlen(key), hl = (size_t)snprintf(head, sizeof head, "[%s]", section);
+    char *at = 0, *at_end = 0, *after = 0; /* the key's line and where its value ends; just past the section's header */
+    const char *eol = "\n";
+    int in = 0;
+    for (char *l = t; *l;) {
+        char *end = l + strcspn(l, "\r\n"), *next = end + (*end == '\r') + (end[*end == '\r'] == '\n');
+        if (*l == '[') {
+            in = (size_t)(end - l) == hl && !strncmp(l, head, hl);
+            if (in && !after) after = next, eol = *end == '\r' ? "\r\n" : "\n";
+        } else if (in && !at && !strncmp(l, key, k) && l[k] == '=') at = l, at_end = end;
+        l = next;
+    }
+    snprintf(tmp, sizeof tmp, "%s.q2btd", path(CONFIG));
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return free(t), say("%s: %s", tmp, strerror(errno)), -1;
+    if (at) fprintf(f, "%.*s%s=%s%s", (int)(at - t), t, key, value, at_end);
+    else if (after) /* a header with no line end, the file's last, is given one */
+        fprintf(f, "%.*s%s%s=%s%s%s", (int)(after - t), t, after > t && (after[-1] == '\n' || after[-1] == '\r') ? "" : eol, key,
+                value, eol, after);
+    else fprintf(f, "%s%s%s\n%s=%s\n", t, *t && t[strlen(t) - 1] != '\n' ? "\n" : "", head, key, value);
+    free(t);
+    if (fclose(f) || rename(tmp, path(CONFIG))) return say("%s not written: %s", CONFIG, strerror(errno)), unlink(tmp), -1;
+    return 0;
+}
+
+/* ---- Relay to Computer (docs/btd.md#relay-to-computer) ----
+ *
+ * Today's patch/bt_relay.c: config.ini's [Q2POD] BTRELAY=1 runs bluealsa in the A2DP source role alone (its run script
+ * reads the key as it starts), so a computer pairs with the Q2 as a source to listen to; while it is on, the device
+ * paged at the start is held at the one saved when it came on (bt_relay_poll's hold of BTLINKMAC), so a computer
+ * connecting does not take a headset's place. Read once at the start, then kept here; `relay` is its one writer. */
+static int relay;
+#define BLUEALSA_SV "/etc/sv/bluealsa"
+/* runsv's control pipe: 't', the service ended (TERM) and started again by runsv */
+static int sv_term(const char *sv) {
+    char p[620];
+    snprintf(p, sizeof p, "%s/supervise/control", path(sv));
+    int fd = open(p, O_WRONLY | O_NONBLOCK | O_APPEND | O_CLOEXEC), ok = fd >= 0 && write(fd, "t", 1) == 1;
+    if (fd >= 0) close(fd);
+    return ok ? 0 : -1;
+}
+
+/* ---- the Q2's Bluetooth name (docs/btd.md#the-bluetooth-name) ----
+ *
+ * As today's patch/bt_name.c: config.ini's [Q2POD] BTNAME is the one record of the name, shared with today's Vamp, the
+ * default (main.conf's Name) saved as none; BlueZ's Alias is set to it, "" for none, which BlueZ takes as main.conf's
+ * Name. A rename writes both; each time the radio comes on the Alias is made BTNAME's again. */
+#define NAME_DEFAULT "Vamp" /* os/board/q2/overlay/etc/bluetooth/main.conf's Name, tools/build.py's BT_NAME */
+#define NAME_MAX 30         /* bt_name.c's BT_NAME_MAX */
+/* bt_name_valid: 1 to 30 printable ASCII characters, no quote, backslash or backquote, no space first or last */
+static int name_valid(const char *s) {
+    size_t n = strlen(s);
+    if (!n || n > NAME_MAX || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; ++i)
+        if (s[i] < ' ' || s[i] > '~' || s[i] == '\'' || s[i] == '"' || s[i] == '\\' || s[i] == '`') return 0;
+    return 1;
+}
+
 /* ---- percent-encoding, Vamp API 1's (docs/platform/README.md#the-common-shape) ---- */
 
 static void enc(char *out, size_t room, const char *in) {
@@ -275,6 +380,7 @@ static int iter_volume(DBusMessageIter *it) {
 static void pcm_added(struct pcm *p);
 static void pcm_volume(struct pcm *p, int was);
 static void dev_changed(struct dev *d, int was_connected);
+static void device_tell(struct dev *d);
 
 /* one interface's properties (an a{sv} iterator) applied to the object at p */
 static void props_apply(const char *p, const char *iface, DBusMessageIter *dict) {
@@ -321,7 +427,7 @@ static void props_apply(const char *p, const char *iface, DBusMessageIter *dict)
         }
     }
     ++seq;
-    if (d) dev_changed(d, was);
+    if (d) dev_changed(d, was), device_tell(d);
     if (m && new_pcm) pcm_added(m);
     else if (m && m->vol != was_vol) pcm_volume(m, was_vol);
 }
@@ -415,6 +521,19 @@ static DBusMessage *set_prop(const char *dest, const char *p, const char *iface,
         dbus_message_iter_append_fixed_array(&a, DBUS_TYPE_BYTE, &p2, 2);
         dbus_message_iter_close_container(&v, &a);
     }
+    dbus_message_iter_close_container(&it, &v);
+    return m;
+}
+/* Properties.Set of a string (an Alias) */
+static DBusMessage *set_str(const char *p, const char *iface, const char *prop, const char *value) {
+    DBusMessage *m = method("org.bluez", p, "org.freedesktop.DBus.Properties", "Set");
+    DBusMessageIter it, v;
+    if (!m) return 0;
+    dbus_message_iter_init_append(m, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &v);
+    dbus_message_iter_append_basic(&v, DBUS_TYPE_STRING, &value);
     dbus_message_iter_close_container(&it, &v);
     return m;
 }
@@ -588,8 +707,8 @@ static void route(void) {
 
 /* The device's Volume Curve, today's Vamp's (patch/bt_vol_limit.c): Even, the default and never stored, or Gentle, an
  * "AA:BB:CC:DD:EE:FF gentle" line in the file that also holds the Volume Limits (which q2playd reads), its address
- * matched in any case and any other line passed over. Read, never written, at each level written or read back, so a
- * curve set on today's Vamp is the one used. */
+ * matched in any case and any other line passed over. Read at each level written or read back, so a curve set on
+ * today's Vamp is the one used; written by Q2BT/1's `limit` and `curve` (btlim_set), in today's format. */
 #define BTLIM_FILE "/mnt/data/q2-btvollimit"
 static int gentle(const struct pcm *m) {
     const struct dev *d = m ? dev_by_path(m->dev, 0) : 0;
@@ -603,6 +722,70 @@ static int gentle(const struct pcm *m) {
     if (f) fclose(f);
     return g;
 }
+/* A line of the file: 'l' a Volume Limit of addr's (bt_vol_limit.c's load: 1 to 3 digits, under 100), 'c' its Gentle
+ * curve, 0 anything else (another device's line, a cut one). l is the line, n its length without the newline. */
+static int btlim_kind(const char *l, size_t n, const char *addr, int *value) {
+    if (n <= 18 || l[17] != ' ' || strncasecmp(l, addr, 17)) return 0;
+    size_t d = 18;
+    int v = 0;
+    while (d < n && d < 21 && isdigit((unsigned char)l[d])) v = v * 10 + l[d++] - '0';
+    if (d > 18 && d == n && v < 100) return value ? *value = v : 0, 'l';
+    return n == 24 && !memcmp(l + 18, "gentle", 6) ? 'c' : 0;
+}
+/* addr's Volume Limit (100, No Limit, for none) and whether its curve is Gentle, from the file */
+static void btlim_of(const char *addr, int *limit, int *g) {
+    char *t = read_all(path(BTLIM_FILE));
+    *limit = 100, *g = 0;
+    for (char *l = t; l && *l;) {
+        size_t n = strcspn(l, "\n"), m = n && l[n - 1] == '\r' ? n - 1 : n; /* q2playd's reader takes a CR too */
+        int v, k = btlim_kind(l, m, addr, &v);
+        if (k == 'l') *limit = v;
+        else if (k == 'c') *g = 1;
+        l += n + (l[n] == '\n');
+    }
+    free(t);
+}
+/* addr's line of a kind ('l' its limit, 'c' its curve) made `line`, or dropped for "": the first such line rewritten
+ * where it is and any later one dropped, else the line added at the end; every other line byte for byte. A device new
+ * to a file that holds today's 16 (BTLIM_MAX, past which today's reader passes a device over) takes the place of the
+ * file's first, as bt_vol_limit.c's slot does. Written whole, a .tmp renamed into place. 0 when written. */
+#define BTLIM_MAX 16
+static int btlim_set(const char *addr, int kind, const char *line) {
+    char *t = read_all(path(BTLIM_FILE)), tmp[620], macs[BTLIM_MAX + 1][18], drop[18] = "";
+    if (!t) return -1;
+    int nmacs = 0, have = 0;
+    for (char *l = t; *l;) { /* the devices the file names, in order */
+        size_t n = strcspn(l, "\n");
+        int v;
+        char a[18];
+        snprintf(a, sizeof a, "%.17s", l);
+        if (is_addr(a) && (btlim_kind(l, n && l[n - 1] == '\r' ? n - 1 : n, a, &v))) {
+            int seen = !strcasecmp(a, addr);
+            for (int i = 0; i < nmacs && !seen; ++i) seen = !strcasecmp(macs[i], a);
+            have |= !strcasecmp(a, addr);
+            if (!seen && nmacs < BTLIM_MAX + 1) snprintf(macs[nmacs++], sizeof macs[0], "%s", a);
+        }
+        l += n + (l[n] == '\n');
+    }
+    if (*line && !have && nmacs >= BTLIM_MAX) snprintf(drop, sizeof drop, "%s", macs[0]);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path(BTLIM_FILE));
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return free(t), say("%s: %s", tmp, strerror(errno)), -1;
+    int done = 0;
+    for (char *l = t; *l;) {
+        size_t n = strcspn(l, "\n"), m = n && l[n - 1] == '\r' ? n - 1 : n, whole = n + (l[n] == '\n');
+        int k = btlim_kind(l, m, addr, 0);
+        if (*drop && (btlim_kind(l, m, drop, 0))) {} /* the oldest device out */
+        else if (k == kind && !done && *line) fprintf(f, "%s\n", line), done = 1;
+        else if (k != kind) fwrite(l, 1, whole, f);
+        l += whole;
+    }
+    if (!done && *line) fprintf(f, "%s%s\n", *t && t[strlen(t) - 1] != '\n' ? "\n" : "", line);
+    free(t);
+    if (fclose(f) || rename(tmp, path(BTLIM_FILE))) return say("%s not written: %s", BTLIM_FILE, strerror(errno)), unlink(tmp), -1;
+    return 0;
+}
+
 /* Absolute volume (docs/internals.md#headset-controls-and-volume). Even: 127 v / 100, at least 1 above 0. Gentle:
  * patch/nav/playback_power.c's bt_vol_gentle table, a 40 dB curve for a headset that takes the value as a plain gain,
  * each step 0.4 dB, rising no slower than 127 v / 400 at the bottom. */
@@ -966,6 +1149,16 @@ static const char *state_word(void) {
     if (adapter.discovering) return "scanning";
     return "on";
 }
+/* The stream's bit rate where it is known, today's bt_kbps (patch/bt_detail.c): aptX and aptX HD fixed by the rate's
+ * family (44.1 kHz's or 48 kHz's); 0 for SBC and AAC, whose rate the headset negotiates and bluealsa does not report,
+ * and for LDAC, whose quality (bt_kbps's g_btcoding) VampOS's bluealsa leaves to its own default */
+static int kbps(const struct pcm *m) {
+    int k441 = m && m->rate % 8000;
+    if (!m || !m->rate) return 0;
+    if (!strcmp(m->codec, "aptX-HD")) return k441 ? 529 : 576;
+    if (!strcmp(m->codec, "aptX")) return k441 ? 352 : 384;
+    return 0;
+}
 static void status_line(char *out, size_t room) {
     struct dev *d = the_dev();
     struct pcm *m = the_pcm();
@@ -973,15 +1166,41 @@ static void status_line(char *out, size_t room) {
     enc(name, sizeof name, d ? d->name : "");
     enc(alias, sizeof alias, adapter.have ? adapter.alias : "");
     /* alias last: a client that keeps the line in less room loses the name, not the fields before it */
-    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s alias=%s", adapter.powered,
-             state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", d ? d->battery : -1,
-             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", alias);
+    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s rate=%d kbps=%d battery=%d output=%s relay=%d alias=%s",
+             adapter.powered, state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", m ? m->rate : 0, kbps(m),
+             d ? d->battery : -1,
+             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", relay, alias);
+}
+static void device_text(char *out, size_t room, const struct dev *d) {
+    char name[400];
+    int limit, g;
+    enc(name, sizeof name, d->name);
+    btlim_of(d->addr, &limit, &g);
+    snprintf(out, room, "device addr=%s name=%s kind=%s paired=%d connected=%d battery=%d limit=%d curve=%s", d->addr, name,
+             kind(d->cls), d->paired, d->connected, d->battery, limit, g ? "gentle" : "even");
 }
 static void device_line(struct client *c, const struct dev *d) {
-    char name[400];
-    enc(name, sizeof name, d->name);
-    client_say(c, "device addr=%s name=%s kind=%s paired=%d connected=%d battery=%d", d->addr, name, kind(d->cls), d->paired,
-               d->connected, d->battery);
+    char l[sizeof d->told];
+    device_text(l, sizeof l, d);
+    client_say(c, "%s", l);
+}
+/* a paired device's line to watchers when it reads differently from the last one told (a rename, a connection, its
+ * battery), so a page showing the device needs no `devices` again */
+static void device_tell(struct dev *d) {
+    char l[sizeof d->told];
+    if (!d->paired || !d->addr[0]) return;
+    device_text(l, sizeof l, d);
+    if (strcmp(l, d->told)) tell("%s", l), snprintf(d->told, sizeof d->told, "%s", l);
+}
+
+/* the Alias made BTNAME's when they differ (bt_name_apply, at each Bluetooth on) */
+static void alias_apply(void) {
+    char raw[NAME_MAX * 2 + 2];
+    ini_get("Q2POD", "BTNAME", raw, sizeof raw);
+    if (!name_valid(raw)) raw[0] = 0;
+    if (!adapter.have || !strcmp(adapter.alias, *raw ? raw : NAME_DEFAULT)) return;
+    say("the Bluetooth name: %s, config.ini's", *raw ? raw : NAME_DEFAULT);
+    call_logged(set_str(adapter.path, "org.bluez.Adapter1", "Alias", raw), CALL_MS, "Alias");
 }
 
 /* ---- connecting, and the auto-reconnect ---- */
@@ -1034,7 +1253,8 @@ static void reconnect_poll(void) {
 static void dev_changed(struct dev *d, int was) {
     if (!was && d->connected) {
         say("connected %s", d->addr);
-        if (d->paired && d->addr[0] && strcasecmp(last, d->addr)) snprintf(last, sizeof last, "%s", d->addr), state_save();
+        if (d->paired && d->addr[0] && strcasecmp(last, d->addr) && relay) say("relay: %s is not saved over %s", d->addr, last[0] ? last : "none");
+        else if (d->paired && d->addr[0] && strcasecmp(last, d->addr)) snprintf(last, sizeof last, "%s", d->addr), state_save();
         rc.on = 0;
     } else if (was && !d->connected) {
         say("disconnected %s%s", d->addr, d->asked_off ? " (asked)" : "");
@@ -1543,7 +1763,7 @@ static void client_line(struct client *c, char *line) {
     struct dev *d = 0;
     if (sscanf(line, "%*s %63s", b) == 1) dec(b), d = dev_by_addr(b);
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps status power scan devices pair connect disconnect forget codec watch");
+        client_say(c, "caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch");
     } else if (!strcmp(line, "status")) {
         status_line(a, sizeof a);
         client_say(c, "%s", a);
@@ -1610,6 +1830,50 @@ static void client_line(struct client *c, char *line) {
         dbus_message_iter_open_container(&si, DBUS_TYPE_ARRAY, "{sv}", &sd);
         dbus_message_iter_close_container(&si, &sd);
         call(s, CALL_MS, answered, waiter(c, "codec", m->path));
+    } else if (!strcmp(line, "alias") || !strncmp(line, "alias ", 6)) { /* the Q2's own name, today's Name row */
+        snprintf(a, sizeof a, "%s", line[5] ? line + 6 : ""), dec(a);
+        if (!name_valid(a)) { client_say(c, "err name"); return; }
+        const char *raw = strcmp(a, NAME_DEFAULT) ? a : ""; /* the default saved as none (bt_name_done) */
+        if (ini_set("Q2POD", "BTNAME", raw)) { client_say(c, "err alias"); return; }
+        say("the Bluetooth name: %s", a);
+        if (!adapter.have) { client_say(c, "ok"); return; } /* set when the adapter comes on */
+        call(set_str(adapter.path, "org.bluez.Adapter1", "Alias", raw), CALL_MS, answered, waiter(c, "alias", 0));
+    } else if (!strncmp(line, "rename ", 7)) { /* a device's name, today's Rename (bt_detail.c): BlueZ keeps it */
+        char *n = strchr(line + 7, ' ');
+        snprintf(a, sizeof a, "%s", n ? n + 1 : ""), dec(a);
+        if (!d) { client_say(c, "err no such device"); return; }
+        if (!name_valid(a)) { client_say(c, "err name"); return; }
+        call(set_str(d->path, "org.bluez.Device1", "Alias", a), CALL_MS, answered, waiter(c, "rename", d->path));
+    } else if (!strncmp(line, "limit ", 6) || !strncmp(line, "curve ", 6)) { /* the device page's two rows (bt_detail.c) */
+        int lim = line[0] == 'l', v = -1;
+        char *arg = strchr(line + 6, ' '), up[18], l[40], *e = 0;
+        if (!d) { client_say(c, "err no such device"); return; }
+        if (lim && arg && isdigit((unsigned char)arg[1])) v = (int)strtol(arg + 1, &e, 10);
+        if (lim ? !e || *e || v > 100 : !arg || (strcmp(arg + 1, "even") && strcmp(arg + 1, "gentle"))) {
+            client_say(c, lim ? "err limit" : "err curve");
+            return;
+        }
+        for (int i = 0; i < 18; ++i) up[i] = (char)toupper((unsigned char)d->addr[i]);
+        *l = 0; /* No Limit and Even are never stored */
+        if (lim && v < 100) snprintf(l, sizeof l, "%s %d", up, v);
+        else if (!lim && !strcmp(arg + 1, "gentle")) snprintf(l, sizeof l, "%s gentle", up);
+        if (btlim_set(d->addr, lim ? 'l' : 'c', l)) { client_say(c, lim ? "err limit" : "err curve"); return; }
+        say("%s %s: %s", lim ? "the volume limit of" : "the volume curve of", d->addr, arg + 1);
+        client_say(c, "ok");
+        device_tell(d);
+        struct pcm *m = the_pcm();
+        if (!lim && m && dev_by_path(m->dev, 0) == d) vol_sync(); /* the headset's level on its new curve */
+        if (lim && out_sent[0] && strcmp(out_sent, "dac") && !strcasecmp(out_dev, d->addr)) /* q2playd reads it again */
+            play_say("output %s dev=%s", out_sent, out_dev);
+    } else if (!strcmp(line, "relay on") || !strcmp(line, "relay off")) {
+        int on = line[7] == 'n';
+        if (on == relay) { client_say(c, "ok"); return; }
+        if (ini_set("Q2POD", "BTRELAY", on ? "1" : "0")) { client_say(c, "err relay"); return; }
+        relay = on, ++seq;
+        say("relay %s: bluealsa ended, to start again in its new roles%s%s", on ? "on" : "off", on ? ", the device paged at the start held at " : "",
+            on ? (last[0] ? last : "none") : "");
+        if (sv_term(BLUEALSA_SV)) say("%s: not ended: %s", BLUEALSA_SV, strerror(errno));
+        client_say(c, "ok");
     } else if (!strcmp(line, "watch")) {
         c->watch = 1;
         client_say(c, "ok");
@@ -1648,6 +1912,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_term);
     for (int i = 0; i < CLIENTS; ++i) cl[i].fd = -1;
     state_load();
+    char rv[8];
+    ini_get("Q2POD", "BTRELAY", rv, sizeof rv), relay = atoi(rv) == 1;
     DBusError err;
     dbus_error_init(&err);
     bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
@@ -1685,7 +1951,8 @@ int main(int argc, char **argv) {
     if (api < 0 || bind(api, (struct sockaddr *)&a, sizeof a) || listen(api, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
     chmod(a.sun_path, 0600);
     if (rename(a.sun_path, sock)) say("%s: %s", sock, strerror(errno));
-    say("start: power %s, last device %s, codec %s", power_wanted ? "on" : "off", last[0] ? last : "none", codec_choice);
+    say("start: power %s, last device %s, codec %s%s", power_wanted ? "on" : "off", last[0] ? last : "none", codec_choice,
+        relay ? ", relay on" : "");
     int dfd = -1;
     dbus_connection_get_unix_fd(bus, &dfd);
     unsigned seen = ~0u;
@@ -1724,7 +1991,7 @@ int main(int argc, char **argv) {
         aacp_poll();
         if (adapter.have && adapter.powered != power_wanted && power_asked != power_wanted) power_set(power_wanted, 0);
         if (adapter.have) player_register();
-        if (adapter.powered && !was_powered) reconnect_round(started ? "powered on" : "start"), started = 1;
+        if (adapter.powered && !was_powered) reconnect_round(started ? "powered on" : "start"), alias_apply(), started = 1;
         was_powered = adapter.powered;
         if (scan_until && t >= scan_until) scan_stop();
         reconnect_poll();

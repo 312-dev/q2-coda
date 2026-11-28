@@ -851,9 +851,12 @@ static int btlim_unpulled(void) {
 }
 
 /* the device the output goes to: a new one starts from the level the last one pulled down from, then is held to its
- * own limit */
+ * own limit; the same one named again has its limit read again (q2btd's `limit`, docs/btd.md#volume-limit-and-volume-curve) */
 static void btlim_device(const char *dev) {
-    if (!strcasecmp(dev, lim.dev)) return;
+    if (!strcasecmp(dev, lim.dev)) {
+        if (*dev) lim.limit = btlim_read(lim.dev);
+        return;
+    }
     if (way && *lim.dev && *dev) {
         int v = btlim_unpulled();
         if (v != q.volume) q.volume = v > max_volume ? max_volume : v, ++q.seq;

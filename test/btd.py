@@ -6,7 +6,8 @@ after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
 told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, the same
 player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), AirPods'
-ears (a stand-in AACP channel), forget,
+ears (a stand-in AACP channel), the Q2's name (config.ini's BTNAME) and a device's, Relay to Computer (BTRELAY, bluealsa's run script and the
+device paged at the start held), forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
@@ -355,7 +356,7 @@ class Api:
         self.f.flush()
         while True:
             got = self.line()
-            if got.split(' ', 1)[0] in ('status', 'found', 'pair-request') and not line.startswith(('status', 'Q2BT')):
+            if got.split(' ', 1)[0] in ('status', 'found', 'pair-request', 'device') and not line.startswith(('status', 'Q2BT')):
                 self.events.append(got)
                 continue
             return got
@@ -588,6 +589,171 @@ def test_the_adapters_alias_is_in_the_status(q2):
     assert (s['state'], s['alias']) == ('off', 'Den%20Q2'), s
 
 
+INI = '[SYSSET]\r\nBTLINKMAC=\r\n[Q2POD]\r\nTHEME=2\r\n[PLAYSET]\r\nVOLUME=30\r\n'  # made up; stock's CRLF lines
+
+
+def test_alias_renames_the_q2_and_config_ini_keeps_it(q2):
+    """`alias NAME` sets Adapter1.Alias and writes today's record of it, [Q2POD] BTNAME (patch/bt_name.c: the default,
+    Vamp, saved as none and set as "", main.conf's Name), every other line kept byte for byte; a watcher gets the
+    status line with the new alias=; a new key goes after its section's header, in the header's CRLF; a name today's bt_name_valid refuses is refused"""
+    q = q2(devs=(), state='')
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    assert a.ask('watch') == 'ok'
+    assert a.ask('alias Den%20Q2') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Den Q2')
+    a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Den%20Q2'))
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=Den Q2\r\n').encode()
+    assert a.ask('alias Vamp') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias ')
+    a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Vamp'))
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=\r\n').encode()
+    for bad in ('Den%22Q2', '%20Den', 'D%C3%A9n', 'A' * 31, ''):
+        assert a.ask(f'alias {bad}'.rstrip()) == 'err name', bad
+    assert a.ask('alias') == 'err name'
+
+
+def test_btname_is_the_alias_at_each_radio_on(q2):
+    """as bt_name_apply at each Bluetooth on: config.ini's BTNAME, shared with today's Vamp, is set as the Alias when the
+    adapter comes on, so a name chosen on either firmware is the one phones see on both"""
+    q = q2(devs=(), state='')
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    q.stop_btd()
+    (q.tmp/'mnt/data/config.ini').write_text('[Q2POD]\nBTNAME=Car Kit\n')
+    n = len(q.out.lines)
+    q.start()
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Car Kit', start=n)
+    b = q.api()
+    until(lambda: b.status()['alias'] == 'Car%20Kit', what='the alias')
+    assert b.ask('power off') == 'ok'
+    q.tell('alias Elsewhere')  # BlueZ's store holding another name
+    n = len(q.out.lines)
+    assert b.ask('power on') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Car Kit', start=n)
+
+
+def test_rename_a_device(q2):
+    """`rename ADDR NAME` sets that device's Device1.Alias (patch/bt_detail.c's Rename, today's name rule); a watcher
+    gets its device line again, and the status line too while it is the one connected"""
+    q = q2()
+    connected(q)
+    a = q.api()
+    assert a.ask('watch') == 'ok'
+    assert a.ask(f'rename {BUDS} Kitchen%20Buds') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Alias Kitchen Buds')
+    a.wait_event(lambda e: e.startswith(f'device addr={BUDS} name=Kitchen%20Buds kind=headphones paired=1 connected=1 '))
+    a.wait_event(lambda e: e.startswith('status ') and ' name=Kitchen%20Buds ' in e)
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} name=Kitchen%20Buds ')]
+    assert a.ask('rename AA:BB:CC:DD:EE:09 Spare') == 'err no such device'
+    assert a.ask(f'rename {BUDS}') == 'err name'
+    assert a.ask(f'rename {BUDS} Bad%5CName') == 'err name'
+
+
+# ---- Relay to Computer (docs/bt-relay.md#the-relay-as-a-feature): bluealsa in the source role alone ----
+
+LAPTOP = 'AA:BB:CC:DD:EE:04'  # made up: a computer (major class 1), paired, which takes the Q2's A2DP source
+LAPTOP_DEV = f'{LAPTOP},Fixture Laptop,10010c,1,1,-1,SBC'
+
+
+def control(q):
+    """bluealsa's runsv control pipe as a file the test reads: what q2btd wrote to it"""
+    sv = q.tmp/'etc/sv/bluealsa/supervise'
+    sv.mkdir(parents=True, exist_ok=True)
+    (sv/'control').touch()
+    return sv/'control'
+
+
+def test_relay_on_and_off_is_config_inis_btrelay_and_restarts_bluealsa(q2):
+    """`relay on|off` writes today's [Q2POD] BTRELAY (bt_relay_set), every other byte kept, says relay= in `status` (a
+    watcher gets the line) and has runsv end bluealsa, whose run script reads BTRELAY as it starts again"""
+    q = q2()
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
+    ctl = control(q)
+    connected(q)
+    a = q.api()
+    assert a.status()['relay'] == '0'
+    assert a.ask('watch') == 'ok'
+    assert a.ask('relay on') == 'ok'
+    a.wait_event(lambda e: e.startswith('status ') and ' relay=1 ' in e)
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=1\r\n').encode()
+    assert ctl.read_text() == 't'
+    assert a.ask('relay on') == 'ok' and ctl.read_text() == 't', 'bluealsa ended for a relay already on'
+    assert a.ask('relay off') == 'ok'
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=0\r\n').encode()
+    assert ctl.read_text() == 'tt' and a.status()['relay'] == '0'
+    assert a.ask('relay maybe') == 'err relay maybe'
+    assert a.ask('relay on') == 'ok'
+    q.stop_btd()
+    q.start()
+    assert q.api().status()['relay'] == '1', "the relay's setting was not read again at the start"
+
+
+def test_relay_holds_the_boot_reconnect_device(q2):
+    """bt_relay_poll's hold: while the relay is on, the device paged at the start stays the one saved when it came on, a
+    computer (or any device) connecting meanwhile does not take its place; once it is off the next device connected
+    does, as before"""
+    q = q2(devs=(BUDS_DEV, LAPTOP_DEV))
+    control(q)
+    connected(q)
+    a = q.api()
+    assert a.ask('relay on') == 'ok'
+    assert a.ask('disconnect') == 'ok'
+    assert a.ask(f'connect {LAPTOP}') == 'ok'
+    q.play.got.wait(lambda l: l == f'output bluetooth soft dev={LAPTOP}')
+    time.sleep(0.3)
+    assert f'last={BUDS}' in (q.tmp/'mnt/data/q2btd.state').read_text(), 'the computer became the device paged at the start'
+    q.stop_btd()
+    q.tell(f'drop {LAPTOP}')
+    n = len(q.out.lines)
+    q.start()
+    q.out.wait(lambda l: l == f'Connect {BUDS}', start=n)
+    b = q.api()
+    until(lambda: b.status()['device'] == BUDS, what='the headset again')
+    assert b.ask('relay off') == 'ok'
+    assert b.ask('disconnect') == 'ok'
+    assert b.ask(f'connect {LAPTOP}') == 'ok'
+    until(lambda: f'last={LAPTOP}' in (q.tmp/'mnt/data/q2btd.state').read_text(), what='the computer saved with the relay off')
+
+
+def bluealsa_args(tmp, ini):
+    """the arguments os/board/q2/overlay/etc/sv/bluealsa/run gives bluealsa for a config.ini (None: no file), its paths
+    moved under tmp and bluealsa a stand-in that prints them"""
+    tmp.mkdir(parents=True, exist_ok=True)
+    (tmp/'bin').mkdir(exist_ok=True)
+    (tmp/'bin/bluealsa').write_text('#!/bin/sh\n[ "$1" = --help ] && exit 0\necho "$@"\n')
+    (tmp/'bin/bluealsa').chmod(0o755)
+    (tmp/'log').write_text('step() { :; }\n')
+    bus = tmp/'bus.sock'
+    if not bus.exists():
+        socket.socket(socket.AF_UNIX).bind(str(bus))
+    if ini is not None:
+        (tmp/'config.ini').write_bytes(ini.encode())
+    text = (ROOT/'os/board/q2/overlay/etc/sv/bluealsa/run').read_text()
+    for old, new in (('/usr/libexec/vamp/log', tmp/'log'), ('/run/dbus/system_bus_socket', bus),
+                     ('/mnt/data/config.ini', tmp/'config.ini'), ('/tmp/q2-bluealsa', tmp/'q2-bluealsa')):
+        assert old in text, old
+        text = text.replace(old, str(new))
+    (tmp/'run').write_text(text)
+    r = subprocess.run(['sh', str(tmp/'run')], capture_output=True, text=True, timeout=10,
+                       env=dict(os.environ, PATH=f'{tmp/"bin"}:{os.environ["PATH"]}'))
+    assert r.returncode == 0, r
+    return r.stdout.split()
+
+
+@pytest.mark.parametrize('ini, source_alone', [
+    (None, False), ('[Q2POD]\nTHEME=1\n', False), ('[Q2POD]\nBTRELAY=0\n', False), ('[Q2POD]\r\nBTRELAY=1\r\n', True),
+    ('[SYSSET]\nBTLINKMAC=\n[Q2POD]\nTHEME=2\nBTRELAY=1\n[PLAYSET]\nVOLUME=3\n', True),
+    ('[OTHER]\nBTRELAY=1\n[Q2POD]\nTHEME=2\n', False), ('[Q2POD]\nBTRELAY=1', True)])
+def test_bluealsa_runs_the_source_role_alone_while_the_relay_is_on(tmp_path, ini, source_alone):
+    """bluealsa's run script, as patch/bt_launch.sh with BTRELAY=1: `-p a2dp-source` alone, else every role"""
+    args = bluealsa_args(tmp_path, ini)
+    profiles = [args[i + 1] for i, a in enumerate(args) if a == '-p']
+    assert profiles == (['a2dp-source'] if source_alone else ['a2dp-source', 'a2dp-sink', 'hfp-ag', 'hsp-ag']), args
+    assert '-c' in args and '--keep-alive=5' in args
+
+
 def test_codec_chosen_is_asked_for_and_kept(q2):
     q = q2()
     connected(q)
@@ -602,6 +768,22 @@ def test_codec_chosen_is_asked_for_and_kept(q2):
     n = len(q.out.lines)
     assert a.ask(f'connect {BUDS}') == 'ok'
     q.out.wait(lambda l: l == f'SelectCodec {BUDS} LDAC', start=n)
+
+
+def test_the_status_line_says_the_codecs_rate_and_bit_rate(q2):
+    """`rate=` (the PCM's) and `kbps=` beside `codec=`, today's bt_kbps (patch/bt_detail.c): aptX and aptX HD by the
+    rate's family, 0 where bluealsa does not say (SBC, AAC, and LDAC, whose quality VampOS's bluealsa leaves to its
+    default); both 0 with no headset"""
+    q = q2()
+    connected(q)
+    a = q.api()
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('48000', '0'), what='SBC at 48 kHz')
+    assert a.ask('codec aptX') == 'ok'
+    until(lambda: (a.status()['codec'], a.status()['kbps']) == ('aptX', '384'), what='aptX at 384 kbps')
+    assert a.ask('codec LDAC') == 'ok'
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('96000', '0'), what='LDAC at 96 kHz')
+    assert a.ask('disconnect') == 'ok'
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('0', '0'), what='none')
 
 
 def test_battery(q2):
@@ -696,6 +878,68 @@ def test_the_gentle_volume_curve_both_ways(q2):
         q.play.push(volume=volume)  # q2playd follows: the level it gives is the headset's own, not written back
     time.sleep(0.8)
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, "the headset's own level was written back to it"
+
+
+def test_a_volume_limit_set_is_todays_file_and_q2playd_is_told_at_once(q2):
+    """`limit ADDR N` writes today's /mnt/data/q2-btvollimit (patch/bt_vol_limit.c: `MAC N` for 0 to 99, No Limit, 100,
+    never stored), the device's other line and every other device's kept byte for byte, through a temp file renamed; the
+    device line says limit= and curve=; while the device is q2playd's output, `output bluetooth dev=MAC` is sent again,
+    on which q2playd reads its limit at once"""
+    btlim = f'{SPEAKER} 60\n{BUDS.lower()} gentle\nnot a line\n'
+    q = q2(btlim=btlim)
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    f = q.tmp/'mnt/data/q2-btvollimit'
+    a = q.api()
+    assert a.ask('watch') == 'ok'
+    ino = f.stat().st_ino
+    n = len(q.play.got.lines)
+    assert a.ask(f'limit {BUDS} 30') == 'ok'
+    assert f.read_text() == btlim + f'{BUDS} 30\n'
+    assert f.stat().st_ino != ino, 'written in place, not renamed into place'
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}', start=n, timeout=1)
+    a.wait_event(lambda e: e.startswith(f'device addr={BUDS} ') and e.endswith(' limit=30 curve=gentle'))
+    assert a.ask(f'limit {BUDS} 45') == 'ok'
+    assert f.read_text() == btlim + f'{BUDS} 45\n'
+    assert a.ask(f'limit {BUDS} 100') == 'ok'
+    assert f.read_text() == btlim
+    for bad in ('101', '-1', 'none', '', '4x'):
+        assert a.ask(f'limit {BUDS} {bad}'.rstrip()) == 'err limit', bad
+    assert a.ask('limit AA:BB:CC:DD:EE:09 30') == 'err no such device'
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} ') and l.endswith(' limit=100 curve=gentle')]
+
+
+def test_a_new_devices_line_past_todays_16_takes_the_oldest_ones_place(q2):
+    """bt_vol_limit.c holds 16 devices and passes over a 17th in the file: a new one takes the first device's place"""
+    others = [f'AA:BB:CC:DD:F0:{i:02X}' for i in range(16)]  # made up
+    btlim = ''.join(f'{m} {50 + i}\n' for i, m in enumerate(others)) + f'{others[0]} gentle\n'
+    q = q2(btlim=btlim)
+    connected(q)
+    assert q.api().ask(f'limit {BUDS} 30') == 'ok'
+    assert (q.tmp/'mnt/data/q2-btvollimit').read_text() == ''.join(f'{m} {50 + i}\n' for i, m in enumerate(others) if i) + f'{BUDS} 30\n'
+
+
+def test_a_volume_curve_set_is_written_and_the_headset_moved_to_it_at_once(q2):
+    """`curve ADDR even|gentle`: today's `MAC gentle` line written or dropped (Even never stored) beside the device's
+    limit line, and the connected headset's level written on the new curve at once"""
+    q = q2(btlim=f'{BUDS} 70\n')
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    q.play.push(volume=50)
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64')
+    f = q.tmp/'mnt/data/q2-btvollimit'
+    a = q.api()
+    n = len(q.out.lines)
+    assert a.ask(f'curve {BUDS} gentle') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Volume {GENTLE[50]}', start=n, timeout=1)
+    assert f.read_text() == f'{BUDS} 70\n{BUDS} gentle\n'
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} ') and l.endswith(' limit=70 curve=gentle')]
+    n = len(q.out.lines)
+    assert a.ask(f'curve {BUDS} even') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64', start=n, timeout=1)
+    assert f.read_text() == f'{BUDS} 70\n'
+    assert a.ask(f'curve {BUDS} steep') == 'err curve'
+    assert a.ask('curve AA:BB:CC:DD:EE:09 gentle') == 'err no such device'
 
 
 def test_headset_buttons_and_track_display(q2):

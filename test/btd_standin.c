@@ -1,7 +1,7 @@
 /* test/btd.py's stand-in for BlueZ (org.bluez) and bluez-alsa (org.bluealsa): one adapter, hci0, and the made-up
  * devices its arguments give, on the bus DBUS_SYSTEM_BUS_ADDRESS names, each name owned by a connection of its own as
  * the two daemons would. It answers the calls q2btd makes in the shapes BlueZ 5.88 and bluez-alsa 5.0.0 use (their
- * doc/ folders), sends their signals, and prints a line for each thing done to it on stdout; lines on stdin are what a
+ * doc/ folders; a Set of Alias as BlueZ takes it, the adapter's "" its main.conf Name), sends their signals, and prints a line for each thing done to it on stdout; lines on stdin are what a
  * radio and a headset would do (`drop ADDR`, `come ADDR`, `reach ADDR 0|1`, `hvol ADDR LEVEL`, `battery ADDR N`,
  * `button Play`, `playerget`, `alias NAME` (the adapter renamed, its PropertiesChanged), `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
  *
@@ -187,7 +187,7 @@ static void removed(DBusConnection *c, const char *p, const char *iface) {
     dbus_message_iter_close_container(&it, &a);
     dbus_connection_send(c, s, 0), dbus_message_unref(s);
 }
-/* PropertiesChanged of one property: 'b' a bool, 's' a string, 'v' the PCM's Volume, 'y' a byte */
+/* PropertiesChanged of one property: 'b' a bool, 's' a string, 'v' the PCM's Volume, 'u' a uint32, 'y' a byte */
 static void changed(DBusConnection *c, const char *p, const char *iface, const char *k, int t, const void *v) {
     DBusMessage *s = dbus_message_new_signal(p, "org.freedesktop.DBus.Properties", "PropertiesChanged");
     DBusMessageIter it, d, inv;
@@ -197,6 +197,7 @@ static void changed(DBusConnection *c, const char *p, const char *iface, const c
     if (t == 'b') entry_b(&d, k, *(const int *)v);
     else if (t == 's') entry_s(&d, k, v);
     else if (t == 'v') entry_vol(&d, *(const int *)v);
+    else if (t == 'u') entry(&d, k, "u", DBUS_TYPE_UINT32, v);
     else entry(&d, k, "y", DBUS_TYPE_BYTE, v);
     dbus_message_iter_close_container(&it, &d);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
@@ -279,7 +280,7 @@ static DBusMessage *props_get(DBusMessage *m, const char *iface, const char *pro
     dbus_message_iter_close_container(&it, &dict);
     return r;
 }
-static int set_value(DBusMessage *m, const char **iface, const char **prop, long long *num, int *vol) {
+static int set_value(DBusMessage *m, const char **iface, const char **prop, long long *num, int *vol, const char **str) {
     DBusMessageIter it, v, a;
     if (!dbus_message_iter_init(m, &it)) return 0;
     dbus_message_iter_get_basic(&it, iface), dbus_message_iter_next(&it);
@@ -295,7 +296,7 @@ static int set_value(DBusMessage *m, const char **iface, const char **prop, long
         dbus_message_iter_recurse(&v, &a);
         dbus_message_iter_get_fixed_array(&a, &bytes, &n);
         *vol = n ? bytes[0] : -1;
-    }
+    } else if (dbus_message_iter_get_arg_type(&v) == DBUS_TYPE_STRING) dbus_message_iter_get_basic(&v, str);
     return 1;
 }
 
@@ -414,9 +415,17 @@ static DBusHandlerResult on_bz(DBusConnection *c, DBusMessage *m, void *data) {
         if (!strcmp(member, "Set")) {
             long long num = 0;
             int vol = -1;
-            set_value(m, &pi, &pp, &num, &vol);
-            out("set %s %s %lld", d ? d->addr : p, pp, num);
-            if (!strcmp(pp, "Powered")) powered = (int)num, changed(bz, p, pi, pp, 'b', &powered);
+            const char *str = 0;
+            set_value(m, &pi, &pp, &num, &vol, &str);
+            if (str) out("set %s %s %s", d ? d->addr : p, pp, str);
+            else out("set %s %s %lld", d ? d->addr : p, pp, num);
+            /* an Alias: the adapter's "" is main.conf's Name again (BlueZ's adapter.c), the stand-in's Vamp */
+            if (!strcmp(pp, "Alias") && str && !d) snprintf(alias, sizeof alias, "%s", *str ? str : "Vamp"), changed(bz, p, pi, pp, 's', alias);
+            else if (!strcmp(pp, "Alias") && str && d) { /* a device's "" is its own Name again, which the stand-in does not keep apart */
+                if (*str) snprintf(d->name, sizeof d->name, "%s", str);
+                changed(bz, p, pi, pp, 's', d->name);
+            }
+            else if (!strcmp(pp, "Powered")) powered = (int)num, changed(bz, p, pi, pp, 'b', &powered);
             else if (!strcmp(pp, "Discoverable")) discoverable = (int)num, changed(bz, p, pi, pp, 'b', &discoverable);
             else if (!strcmp(pp, "Trusted") && d) d->trusted = (int)num, changed(bz, p, pi, pp, 'b', &d->trusted);
             r = dbus_message_new_method_return(m);
@@ -473,14 +482,17 @@ static DBusHandlerResult on_ba(DBusConnection *c, DBusMessage *m, void *data) {
         if (!strstr(have, want)) r = dbus_message_new_error(m, "org.bluealsa.Error.NotSupported", codec);
         else {
             snprintf(d->codec, sizeof d->codec, "%s", codec);
+            unsigned rate = !strcmp(d->codec, "LDAC") ? 96000 : 48000; /* as pcm_props gives it */
             changed(ba, d->pcm, "org.bluealsa.PCM1", "Codec", 's', d->codec);
+            changed(ba, d->pcm, "org.bluealsa.PCM1", "Rate", 'u', &rate);
             r = dbus_message_new_method_return(m);
         }
     } else if (!strcmp(iface, "org.freedesktop.DBus.Properties") && d && !strcmp(member, "Set")) {
         const char *pi = "", *pp = "";
         long long num = 0;
         int vol = -1;
-        set_value(m, &pi, &pp, &num, &vol);
+        const char *str = 0;
+        set_value(m, &pi, &pp, &num, &vol, &str);
         out("set %s %s %d", d->addr, pp, vol);
         if (!strcmp(pp, "Volume") && vol >= 0) d->vol = vol & 0x7f, changed(ba, d->pcm, pi, pp, 'v', &d->vol);
         r = dbus_message_new_method_return(m);

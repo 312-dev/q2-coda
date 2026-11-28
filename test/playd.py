@@ -607,6 +607,25 @@ def test_a_bluetooth_devices_volume_limit_caps_the_volume_from_every_client(run)
     assert now(root)['volume'] == '50', 'no device named: no limit'
 
 
+def test_the_same_output_line_again_reads_the_devices_limit_at_once(run):
+    """q2btd's `limit` sends `output bluetooth dev=MAC` again for the device that is the output: its limit is read again
+    then, not at the next look at the file (here the file's size and time are as before, which no look would notice)"""
+    root, pl = run
+    lim = root/'mnt/data/q2-btvollimit'
+    lim.write_text(f'{A1} 25\n')
+    play_list(root, [1], 0)
+    pl.pump()
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '25'
+    st = lim.stat()
+    lim.write_text(f'{A1} 15\n')
+    os.utime(lim, ns=(st.st_atime_ns, st.st_mtime_ns))
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '15', 'the same output line again did not read the limit'
+
+
 def test_the_pulled_level_is_what_bluetooth_keeps_when_it_goes(run):
     root, pl = run
     (root/'mnt/data/q2-btvollimit').write_text(f'{A1} 25\n')
