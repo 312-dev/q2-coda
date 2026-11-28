@@ -715,6 +715,10 @@ void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
 
+/* ---- qr.c: a QR code of a text ---- */
+#define QR_MAX 57 /* version 10's side, the largest made */
+int qr_encode(const char *text, unsigned char out[QR_MAX][QR_MAX]); /* its side, out[y][x] 1 dark; 0 too long */
+
 /* ---- pages.c: every page by name ---- */
 typedef struct {
     const char *name;              /* its name in a route (ui_route), or a sample of one ("playlist.0"), or a label */

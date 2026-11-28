@@ -6,6 +6,7 @@
 1. The toolkit's own checks (ui/test_engine.c): springs, smoothed edges, sub-pixel glyphs, dithered ramps, the turn
    to a 6-bit panel, and the rule that a draw changes no state and opens no file, held over every page ui/pages.c
    lists, a list that must hold every page named in ui/*.c.
+   With them (the qr group), ui/qr.c's QR codes, module for module the reference encoder's (Project Nayuki's).
 2. Scripts (q2ui --script): input on the program's own clock, a frame every 1/60 s whatever this machine's speed, with
    the list's motion traced a line a frame and the canvas saved where the script says. They hold the motion the owner
    asked for: a tick is one row and the list glides there, a tick mid-glide carries on from where the list is, the
@@ -4128,6 +4129,53 @@ def living(binary, work):
     return good
 
 
+# Project Nayuki's QR Code generator 1.8.0 (MIT), the reference ui/qr.c's modules are held to: its C library, from
+# the v1.8.0 tag's commit
+QRCODEGEN = 'https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/c/'
+QRCODEGEN_FILES = {'qrcodegen.c': '300eff07ee25baaa7578f20284411638154716379437391e7e689c0e6ce81403',
+                   'qrcodegen.h': 'e82df4bff37d18b5863b9e7486fe6bda1b6cda8c3b9ecebfec473907265cb589'}
+QR_REFERENCE = r"""#include <stdio.h>
+#include <string.h>
+#include "qrcodegen.h"
+int main(int argc, char **argv) {
+    static uint8_t data[qrcodegen_BUFFER_LEN_MAX], qr[qrcodegen_BUFFER_LEN_MAX];
+    size_t n = strlen(argv[1]);
+    memcpy(data, argv[1], n);
+    if (argc < 2 || !qrcodegen_encodeBinary(data, n, qr, qrcodegen_Ecc_MEDIUM, 1, 10, qrcodegen_Mask_AUTO, 0)) return 1;
+    int s = qrcodegen_getSize(qr);
+    for (int y = 0; y < s; ++y, putchar('\n'))
+        for (int x = 0; x < s; ++x) putchar('0' + qrcodegen_getModule(qr, x, y));
+    return 0;
+}
+"""
+
+
+def qr_codes(engine, work):
+    """ui/qr.c's QR code of a text is the reference encoder's, module for module (byte mode, level M, versions 1 to
+    10, the mask of least penalty): a short text, the hotspot's Wi-Fi form with its escapes, one long enough for a
+    version's own bits (7 on), the most version 10 holds; and one byte more is refused."""
+    import thirdparty
+    src = {n: thirdparty.fetch(QRCODEGEN + n, d, f'qrcodegen-1.8.0/{n}') for n, d in QRCODEGEN_FILES.items()}
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (d/'ref.c').write_text(QR_REFERENCE)
+    subprocess.run(['cc', '-std=c99', '-O1', '-I', src['qrcodegen.h'].parent, d/'ref.c', src['qrcodegen.c'], '-o', d/'ref'],
+                   check=True, timeout=120)
+    texts = ['Q2', r'WIFI:T:WPA;S:Vamp Guest\;1;P:pass\:word\\x;;', 'WIFI:T:WPA;S:' + 'n' * 32 + ';P:' + 'p' * 63 + ';;',
+             'x' * 213]
+    ok = True
+    for t in texts:
+        mine = subprocess.run([str(engine), '--qr', t], capture_output=True, text=True, timeout=10)
+        ref = subprocess.run([str(d/'ref'), t], capture_output=True, text=True, timeout=10)
+        same = mine.returncode == 0 and ref.returncode == 0 and mine.stdout == ref.stdout
+        side = len(ref.stdout.split())
+        print(f'{"ok  " if same else "FAIL"} a QR code of {len(t)} bytes is the reference encoder\'s, {side} modules a side')
+        ok &= same
+    long = subprocess.run([str(engine), '--qr', 'x' * 214], capture_output=True, text=True, timeout=10)
+    refused = long.returncode != 0 and not long.stdout
+    print(f'{"ok  " if refused else "FAIL"} 214 bytes, more than version 10 holds, make no QR code')
+    return ok and refused
+
+
 def pages_listed(engine):
     """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
     walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
@@ -4164,6 +4212,8 @@ def main():
             d = folder(work, 1)
             good &= subprocess.run([str(engine), d/'fb', d/'fonts', d/'library.db'], timeout=60).returncode == 0
             good &= pages_listed(engine)
+        if not only or 'qr' in only:
+            good &= qr_codes(engine, work)
         if not only or 'scripts' in only:
             good &= scripts(binary, work)
         if not only or 'pages' in only:

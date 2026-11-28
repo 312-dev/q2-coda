@@ -407,6 +407,7 @@ By what is used most and coupled least. Each step ships behind the switch and is
 | `ui/page_edit.c`                               | a list's own order and choice of rows (`demo`'s order files) and Edit Library, its editor |
 | `ui/page_gallery.c`, `ui/page_depth.c`         | the examples; the panel's colour depth card                                         |
 | `ui/bluenoise.inc`, `ui/tools/bluenoise.py`    | the dither's noise table and what makes it                                          |
+| `ui/qr.c`                                      | a QR code of a text, held to a reference encoder's modules (test/ui.py qr)          |
 | `ui/pages.c`                                   | every page by name: what a route reopens, what the engine check snapshots           |
 | `ui/test_engine.c`                             | the toolkit's own checks                                                            |
 | `ui/Makefile`, `tools/ui.py`                   | the host and MIPS builds                                                            |

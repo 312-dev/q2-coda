@@ -522,6 +522,13 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < ui_pages_n; ++i) puts(ui_pages[i].name);
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "--qr")) { /* the text's modules, a row of 0s and 1s a line, for test/ui.py */
+        static unsigned char m[QR_MAX][QR_MAX];
+        int side = qr_encode(argv[2], m);
+        for (int y = 0; y < side; ++y, putchar('\n'))
+            for (int x = 0; x < side; ++x) putchar('0' + m[y][x]);
+        return !side;
+    }
     if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
     if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
     if (fb_open(argv[1], 6)) return fprintf(stderr, "cannot use %s\n", argv[1]), 2;
