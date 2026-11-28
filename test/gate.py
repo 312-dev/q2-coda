@@ -105,7 +105,14 @@ def gate(request, binary, tmp_path):
         'play': Service(root, 'play', 'Q2PLAY/1', {'now': 'now title=A artist=B album=C state=1 pos=3 len=10 volume=37 id=1',
                                                   'output': 'output dac', 'eq': 'eq on=0 mode=off'}),
     }
-    p = subprocess.Popen([str(binary), '--root', str(root)], stderr=subprocess.PIPE, text=True)
+    # the zone page's table (docs/sysd.md#the-clock), the image's own, which set timezone's range is read from
+    (root/'usr/share/vamp').mkdir(parents=True)
+    subprocess.run(['python3', str(ROOT/'tools/vampos.py'), 'zones', str(root/'usr/share/vamp/timezones')], check=True)
+    # runit's sv, a stand-in that logs its arguments (localsend)
+    sv = root/'sv'
+    sv.write_text(f'#!/bin/sh\necho "$@" >> {root}/sv.log\n')
+    sv.chmod(0o755)
+    p = subprocess.Popen([str(binary), '--root', str(root), '--sv', str(sv)], stderr=subprocess.PIPE, text=True)
     end = time.monotonic() + 5
     while not (root/'run/vamp/ui.ctl').exists() and time.monotonic() < end:
         time.sleep(0.02)
@@ -231,6 +238,80 @@ def test_the_controls_page_s_settings_are_written_as_the_payload_writes_them(gat
     assert until(lambda: '\nCLICKER=1\n' in config(root)), 'Speaker: CLICKER 1'
     send(ctl, 'set lock 0')
     assert until(lambda: '\nLOCKFLAG=0\n' in config(root)) and '\nLOCKMODE=2\n' in config(root), 'Off leaves the mode'
+
+
+def offered_accents():
+    """OLED_ACCENT's values the theme offers: the ACCENTS rows' count, then its colorSchemes accents in order
+    (assets/themes/oled/theme.xml: Blue 10, Arterial 11)"""
+    import re
+    import sys
+    sys.path.insert(0, str(ROOT/'tools'))
+    import theme
+    xml = (ROOT/'assets/themes/oled/theme.xml').read_text()
+    names = re.search(r'<colorSchemes accents="([^"]+)"', xml)[1].split()
+    return [len(theme.ACCENT_NAMES) + i for i in range(len(names))]
+
+
+def test_the_display_page_s_rest_is_written_where_its_readers_read_it(gate):
+    """Settings > Display's rows past Brightness, Light Mode and the rest (patch/nav/settings_display.c ringnav_display):
+    stock's Screen Off Time ([SYSSET] LIGHTTIME, its page's six rows 0 to 5), which q2sysd reads again within a second;
+    Smart Awake ([IPOD] KEEPLIT), Appearance's Accent (OLED_ACCENT, the theme's values), Battery (BATTERY, the theme's
+    icon 0 and percent 1) and Track Time (NPTIME), Enlarged Album Art ([PLAYSET] COVERMODE, stock's), and Cover Flow's
+    Fast Navigation and Position ([Q2POD] BIGLIBRARY, CFPOSITION), q2ui's to read"""
+    root, s, ctl = gate
+    blue, arterial = offered_accents()
+    send(ctl, 'set lighttime 3', 'set keeplit 0', f'set accent {blue}', 'set battery 1', 'set nptime 1', 'set covermode 1',
+         'set biglib 1', 'set cfposition 1',
+         'set lighttime 6', 'set lighttime -1', 'set keeplit 2', f'set accent {blue - 1}', f'set accent {arterial + 1}',
+         'set battery 2', 'set nptime 2', 'set covermode 2', 'set biglib 2', 'set cfposition 2')
+    assert until(lambda: '\nCFPOSITION=1\n' in config(root)), config(root)
+    time.sleep(0.3)
+    c = config(root)
+    for line in ('LIGHTTIME=3', 'KEEPLIT=0', f'OLED_ACCENT={blue}', 'BATTERY=1', 'NPTIME=1', 'COVERMODE=1', 'BIGLIBRARY=1',
+                 'CFPOSITION=1'):
+        assert f'\n{line}\n' in c, (line, c)
+    assert c.index('[SYSSET]') < c.index('LIGHTTIME=3') < c.index('[PLAYSET]') < c.index('COVERMODE=1') < c.index('[Q2POD]')
+    assert c.index('[Q2POD]') < c.index('BIGLIBRARY=1') and c.index('[IPOD]') < c.index('KEEPLIT=0')
+    for bad in ('LIGHTTIME=6', 'LIGHTTIME=-1', 'KEEPLIT=2', f'OLED_ACCENT={blue - 1}', f'OLED_ACCENT={arterial + 1}',
+                'BATTERY=2', 'NPTIME=2', 'COVERMODE=2', 'BIGLIBRARY=2', 'CFPOSITION=2'):
+        assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+    send(ctl, f'set accent {arterial}')
+    assert until(lambda: f'\nOLED_ACCENT={arterial}\n' in config(root))
+
+
+def test_date_and_time_is_written_where_q2sysd_and_q2netd_read_it(gate):
+    """General > Date & Time: stock's Set Time Automatically ([SYSSET] AUTOSYNCTIME, q2netd's), 24-Hour Time (TIME24H)
+    and Time Zone (TIMEZONE, the zone page's index, q2sysd's; within the image's table), and today's Automatic Time Zone
+    ([Q2POD] AUTOZONE), which a zone picked by hand turns off, as autozone.c autozone_off does"""
+    root, s, ctl = gate
+    zones = len((root/'usr/share/vamp/timezones').read_text().splitlines())
+    send(ctl, 'set autozone 1', 'set autotime 0', 'set clock24 1')
+    assert until(lambda: '\nTIME24H=1\n' in config(root) and '\nAUTOZONE=1\n' in config(root)), config(root)
+    send(ctl, 'set timezone 38', f'set timezone {zones}', 'set timezone -1', 'set autotime 2', 'set clock24 2', 'set autozone 2')
+    assert until(lambda: '\nTIMEZONE=38\n' in config(root)), config(root)
+    time.sleep(0.3)
+    c = config(root)
+    for line in ('AUTOSYNCTIME=0', 'TIME24H=1', 'TIMEZONE=38', 'AUTOZONE=0'):
+        assert f'\n{line}\n' in c, (line, c)
+    assert c.index('[SYSSET]') < c.index('TIMEZONE=38') < c.index('[PLAYSET]') and c.index('[Q2POD]') < c.index('AUTOZONE=0')
+    for bad in (f'TIMEZONE={zones}', 'TIMEZONE=-1', 'AUTOSYNCTIME=2', 'TIME24H=2', 'AUTOZONE=2'):
+        assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+    send(ctl, f'set timezone {zones - 1}')
+    assert until(lambda: f'\nTIMEZONE={zones - 1}\n' in config(root)), 'the table\'s last zone, UTC'
+
+
+def test_network_s_rows_are_dlna_s_switch_and_localsend_s_service(gate):
+    """General > Network (patch/smart_wifi.c ringnav_netservice_row): stock's DLNA switch ([SYSSET] DLNA, which q2dlnad
+    reads every 5 s) and Wi-Fi Transfer, today's LocalSend page, which starts q2send while it is open: the q2sendd
+    service up and down (docs/vamp-os-services.md#localsend)"""
+    root, s, ctl = gate
+    send(ctl, 'set dlna 1', 'set dlna 2', 'localsend 1')
+    assert until(lambda: (root/'sv.log').exists() and '\nDLNA=1\n' in config(root)), config(root)
+    send(ctl, 'localsend 0', 'localsend 2', 'set dlna 0')
+    assert until(lambda: '\nDLNA=0\n' in config(root))
+    time.sleep(0.3)
+    assert (root/'sv.log').read_text() == 'up /etc/sv/q2sendd\ndown /etc/sv/q2sendd\n'
+    assert '\nDLNA=2\n' not in config(root) and config(root).index('[SYSSET]') < config(root).index('DLNA=0') < config(root).index('[PLAYSET]')
 
 
 def peer(pid, name, created):
@@ -416,3 +497,29 @@ def test_a_click_takes_the_clicker_s_route(gate, tone, clicker, jack, out, play,
     time.sleep(1.0)
     assert [l for l in s['play'].asked() if l.startswith('click')] == play
     assert [l for l in s['sys'].asked() if l.startswith('click')] == sys_
+
+
+def test_folder_root_takes_a_top_level_card_folder_or_the_card(gate):
+    """Playback > Library > Folders' Folder Root ([Q2POD] FOLDERROOT, patch/nav/rows_settings.c root_next and root_dir):
+    a folder at the card's top that exists, not a dot-name, no '/', no space at either end, at most ROOT_MAX 200 bytes;
+    an empty name the card itself; anything else refused"""
+    root, s, ctl = gate
+    for d in ('Music', 'My Albums', '.hidden', ' Edge', 'Edge ', 'Music/Sub'):
+        (root/'mnt/mmc'/d).mkdir(parents=True, exist_ok=True)
+    (root/'mnt/mmc/song.flac').write_text('x')
+
+    def folder():
+        import re
+        m = re.search(r'\[Q2POD\][^\[]*?\nFOLDERROOT=([^\n]*)\n', config(root))
+        return m and m[1]
+    send(ctl, 'set folderroot My Albums')
+    assert until(lambda: folder() == 'My Albums'), config(root)
+    for i, bad in enumerate(('.hidden', ' Edge', 'Edge ', 'Music/Sub', 'song.flac', 'Nowhere', '..')):
+        send(ctl, f'set folderroot {bad}', f'set dlna {i % 2}')  # the switch after it: the line before it handled
+        assert until(lambda: f'\nDLNA={i % 2}\n' in config(root)) and folder() == 'My Albums', (bad, config(root))
+    send(ctl, 'set folderroot Music')
+    assert until(lambda: folder() == 'Music'), 'the refused ones wrote nothing in between'
+    send(ctl, 'set folderroot ')
+    assert until(lambda: folder() == ''), 'an empty name: the card'
+    send(ctl, 'set folderroot Music', 'set folderroot')
+    assert until(lambda: folder() == '') and config(root).count('FOLDERROOT=') == 1

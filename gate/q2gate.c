@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,7 +34,7 @@
 #define ROOM 2048        /* each list file at most (q2ui_gate.c Q2UI_WIFI_ROOM) */
 #define NETS 40
 
-static char root[256];
+static char root[256], sv_cmd[256] = "/usr/bin/sv"; /* runit's sv, --sv for the tests' stand-in */
 /* rel under --root, in one of four buffers in turn: the main thread's alone */
 static const char *path(const char *rel) {
     static char b[4][700];
@@ -178,6 +179,15 @@ static int ini_get(const char *section, const char *key, int fallback) {
  * docs/vamp-os.md#user-data): q2btd and q2playd write it too. 0 when written or already so. */
 static int ini_set(const char *section, const char *key, int v) {
     return q2ini_set_int(path("/mnt/data/config.ini"), section, key, v) < 0 ? -1 : 0;
+}
+/* the zone page's zones: the lines of the image's table, the one q2sysd reads an index against (docs/sysd.md#the-clock);
+ * 0 without it, so no index is taken */
+static int zones(void) {
+    FILE *f = fopen(path("/usr/share/vamp/timezones"), "r");
+    int n = 0, c, last = '\n';
+    while (f && (c = getc(f)) != EOF) n += c == '\n', last = c;
+    if (f) fclose(f);
+    return n + (last != '\n');
 }
 
 /* ---- the files ---- */
@@ -346,7 +356,43 @@ static int set(const char *name, int v) {
         snprintf(cmd, sizeof cmd, "brightness %d", v);
         return ask_ok(SYS, cmd, 3) | ini_set("SYSSET", "LIGHTNESS", v);
     }
+    /* Settings > Display's other rows (patch/nav/settings_display.c ringnav_display): stock's Screen Off Time, its
+     * page's six rows (systemset_lighttime_page_init's 0 to 5), which q2sysd reads again (docs/sysd.md#the-screen-off-
+     * time); Smart Awake, Appearance's Accent (the theme's own values, assets/themes/oled/theme.xml: after the ACCENTS
+     * rows, Blue 10 and Arterial 11), Battery (the theme offers icon 0 and percent 1) and Track Time, stock's Enlarged
+     * Album Art and Cover Flow's Fast Navigation and Position, all q2ui's to read */
+    if (!strcmp(name, "lighttime") && v >= 0 && v <= 5) return ini_set("SYSSET", "LIGHTTIME", v);
+    if (!strcmp(name, "keeplit") && v >= 0 && v <= 1) return ini_set("IPOD", "KEEPLIT", v);
+    if (!strcmp(name, "accent") && v >= 10 && v <= 11) return ini_set("IPOD", "OLED_ACCENT", v);
+    if (!strcmp(name, "battery") && v >= 0 && v <= 1) return ini_set("IPOD", "BATTERY", v);
+    if (!strcmp(name, "nptime") && v >= 0 && v <= 1) return ini_set("IPOD", "NPTIME", v);
+    if (!strcmp(name, "covermode") && v >= 0 && v <= 1) return ini_set("PLAYSET", "COVERMODE", v);
+    if (!strcmp(name, "biglib") && v >= 0 && v <= 1) return ini_set("Q2POD", "BIGLIBRARY", v);
+    if (!strcmp(name, "cfposition") && v >= 0 && v <= 1) return ini_set("Q2POD", "CFPOSITION", v);
+    /* General > Date & Time: stock's Set Time Automatically (q2netd's, docs/netd.md#network-time), 24-Hour Time and
+     * Time Zone, the zone page's index into the image's table (q2sysd's, docs/sysd.md#the-clock), and today's Automatic
+     * Time Zone, which a zone picked by hand turns off first, as patch/nav/rows_settings.c autozone_off does */
+    if (!strcmp(name, "autotime") && v >= 0 && v <= 1) return ini_set("SYSSET", "AUTOSYNCTIME", v);
+    if (!strcmp(name, "clock24") && v >= 0 && v <= 1) return ini_set("SYSSET", "TIME24H", v);
+    if (!strcmp(name, "autozone") && v >= 0 && v <= 1) return ini_set("Q2POD", "AUTOZONE", v);
+    if (!strcmp(name, "timezone") && v >= 0 && v < zones()) return ini_set("Q2POD", "AUTOZONE", 0) | ini_set("SYSSET", "TIMEZONE", v);
+    /* General > Network: stock's DLNA switch, which q2dlnad reads every 5 s (docs/dlnad.md#on-and-off) */
+    if (!strcmp(name, "dlna") && v >= 0 && v <= 1) return ini_set("SYSSET", "DLNA", v);
     return -1; /* eq: the EQ's state is q2player's file, not set from here yet */
+}
+
+/* "localsend 1|0": General > Network's Wi-Fi Transfer, today's LocalSend page, which starts q2send while it is open:
+ * the q2sendd service up as the page opens and down as it closes (docs/vamp-os-services.md#localsend), by runit's
+ * sv, which waits for nothing (no -w) */
+static int localsend(int on) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl(sv_cmd, sv_cmd, on ? "up" : "down", "/etc/sv/q2sendd", (char *)0);
+        _exit(127);
+    }
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
 }
 
 /* ---- Settings > Car Remote (patch/carremote_page.c, docs/gate.md#car-remote) ----
@@ -506,10 +552,27 @@ static int stream_hide(const char *key, int hide) {
     return q2ini_set(path("/mnt/data/config.ini"), "Q2POD", "STREAMHIDE", out) < 0 ? -1 : 0;
 }
 
+/* "set folderroot NAME": Playback > Library > Folders' Folder Root, [Q2POD] FOLDERROOT, as patch/nav/rows_settings.c
+ * offers it (root_next, root_dir): a folder at the card's top that is there, not a dot-name, with no '/' and no space
+ * at either end, at most ROOT_MAX bytes (stock's config.ini line could not keep more); "" the card itself. q2libd
+ * reads it back (Q2LIB/1 media kind=root). A pipe line is 80 bytes, so a name here is at most 64. */
+#define ROOT_MAX 200
+static int folder_root(const char *name) {
+    size_t n = strlen(name);
+    struct stat sb;
+    char rel[220];
+    if (n && (n > ROOT_MAX || name[0] == '.' || name[0] == ' ' || name[n - 1] == ' ' || strchr(name, '/'))) return -1;
+    snprintf(rel, sizeof rel, "/mnt/mmc/%s", name);
+    if (n && (stat(path(rel), &sb) || !S_ISDIR(sb.st_mode))) return -1;
+    return q2ini_set(path("/mnt/data/config.ini"), "Q2POD", "FOLDERROOT", name) < 0 ? -1 : 0;
+}
+
 static void line(char *l) {
     char word[16], mac[18], word40[41];
     int v;
-    if (sscanf(l, "set %15s %d", word, &v) == 2) {
+    if (!strcmp(l, "set folderroot") || !strncmp(l, "set folderroot ", 15)) {
+        if (folder_root(l[14] ? l + 15 : "")) say("set folderroot %s refused", l[14] ? l + 15 : "");
+    } else if (sscanf(l, "set %15s %d", word, &v) == 2) {
         if (set(word, v)) say("set %s %d refused", word, v);
     } else if (sscanf(l, "click %d", &v) == 1) {
         click(v != 0);
@@ -554,6 +617,8 @@ static void line(char *l) {
         name[k] = 0;
         snprintf(hex, sizeof hex, "%.16s", l + 10);
         if (car_rewrite(hex, name)) say("Car Remote: %s not renamed", hex);
+    } else if (sscanf(l, "localsend %d", &v) == 1 && (v == 0 || v == 1)) {
+        if (localsend(v)) say("localsend %d: sv failed", v);
     } else if (!strcmp(l, "screenoff")) {
         ask_ok(SYS, "screen off", 3);
     } else if (!strcmp(l, "wake")) {
@@ -644,7 +709,8 @@ static void on_term(int s) { (void)s, stopping = 1; }
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(root, sizeof root, "%s", argv[++i]);
-        else return fprintf(stderr, "usage: q2gate [--root DIR]\n"), 2;
+        else if (!strcmp(argv[i], "--sv") && i + 1 < argc) snprintf(sv_cmd, sizeof sv_cmd, "%s", argv[++i]);
+        else return fprintf(stderr, "usage: q2gate [--root DIR] [--sv PATH]\n"), 2;
     }
     signal(SIGPIPE, SIG_IGN), signal(SIGTERM, on_term), signal(SIGINT, on_term);
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);

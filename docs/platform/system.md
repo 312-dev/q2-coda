@@ -25,15 +25,17 @@
 | `find stop` | `ok`: the jingle stopped |
 | `click` | `ok`: one click of the internal buzzer, Key Tone's ([q2sysd: Key Tone](../sysd.md#key-tone)); `err click` while one sounds, while Find My Vamp's jingle plays, or with no buzzer driver |
 | `find state` | `find 1` while it plays, else `find 0` |
+| `about` | `about product=Vamp version=TEXT firmware=TEXT commit=TEXT card_total=BYTES card_free=BYTES data_total=BYTES data_free=BYTES`: General > About's system values, the image's release (`version` this build's, a beta's with its number; `firmware` the stock version its vendor set is checked against; `commit` the tree it was built from; `none` where the image does not say) and the room on the card and on `/mnt/data` (0 and 0 for a card not mounted) ([q2sysd: About](../sysd.md#about)); capability word `about` |
+| `reset settings`, `reset database`, `reset all` | `ok`, then the Q2 restarts: General > Reset Settings' Reset Settings Only, Reset Database and Full Factory Reset, today's (stock's) files removed once the services have stopped ([q2sysd: Reset](../sysd.md#reset)); another word `err reset`; capability word `reset` |
 | `heat cancel` | `ok`: the load warning's Cancel, for a UI that does not serve Q2UI/1's `ask` |
-| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `history at=SECONDS level=PERCENT rows=N` (a row of Battery History, `rows=1` a new history begun), `charge held dac` and `charge allowed dac` (USB DAC Charging off holding the charger while the Q2 is a USB DAC), `carmode off left=10` and `carmode cancelled` (In-Vehicle Mode: the car's power gone, the power off in 10 s unless it comes back: [q2sysd: In-Vehicle Mode](../sysd.md#in-vehicle-mode)), `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `power off` and `reboot` lines as they happen |
-| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch` |
+| `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `history at=SECONDS level=PERCENT rows=N` (a row of Battery History, `rows=1` a new history begun), `charge held dac` and `charge allowed dac` (USB DAC Charging off holding the charger while the Q2 is a USB DAC), `carmode off left=10` and `carmode cancelled` (In-Vehicle Mode: the car's power gone, the power off in 10 s unless it comes back: [q2sysd: In-Vehicle Mode](../sysd.md#in-vehicle-mode)), `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `charge wait` (Auto Power Off with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `reset KIND` (a reset asked for, the restart next), `power off` and `reboot` lines as they happen |
+| `caps` | `caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch` |
 
 ```conformance
 > Q2SYS/1
 < Q2SYS/1 ok
 > caps
-< caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch
+< caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch
 > screen
 < screen on
 > find state
@@ -90,6 +92,10 @@
 < ~ ok|err time
 > time set 12x
 < err time
+> about
+< ~ about product=Vamp version=\S+ firmware=\S+ commit=\S+ card_total=\d+ card_free=\d+ data_total=\d+ data_free=\d+
+> reset nothing
+< err reset
 > watch
 < ok
 > standby

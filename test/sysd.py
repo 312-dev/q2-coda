@@ -1911,3 +1911,93 @@ def test_with_the_mcu_not_up_a_click_is_silent(binary, tree, tools, pwm_shim):
     time.sleep(0.1)
     assert f.calls() == [], 'the driver refusing: no tone either'
     f.end()
+
+
+# ---- General > About and Reset (docs/sysd.md#about, #reset) ----
+
+def about_fields(line):
+    head, *words = line.split(' ')
+    assert head == 'about', line
+    return dict(w.split('=', 1) for w in words)
+
+
+def test_about_answers_the_release_and_the_room_on_the_card_and_data(run):
+    """About's system values: /etc/vamp-release's VERSION (encoded: a dev build's has spaces), FIRMWARE and VAMP_COMMIT,
+    and statvfs of /mnt/mmc while /proc/mounts has it and of /mnt/data; a key the file lacks, and the card unmounted,
+    read none and 0"""
+    root, _ = run
+    (root/'mnt/mmc').mkdir(parents=True, exist_ok=True), (root/'mnt/data').mkdir(parents=True, exist_ok=True)
+    put(root, '/etc/vamp-release', 'VAMP_COMMIT=4b1d2595\nQ2UI_COMMIT=9af5a6f5\nVERSION=1.8.2 beta 2\nFIRMWARE=V1.36\n')
+    put(root, '/proc/mounts', f'/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n')
+    got = about_fields(ask_sys(root, 'about'))
+    card, data = os.statvfs(root/'mnt/mmc'), os.statvfs(root/'mnt/data')
+    assert {k: got[k] for k in ('product', 'version', 'firmware', 'commit')} == {
+        'product': 'Vamp', 'version': '1.8.2%20beta%202', 'firmware': 'V1.36', 'commit': '4b1d2595'}, got
+    assert int(got['card_total']) == card.f_blocks * card.f_frsize and int(got['data_total']) == data.f_blocks * data.f_frsize
+    assert abs(int(got['card_free']) - card.f_bavail * card.f_frsize) < 1 << 26 and int(got['card_free']) > 0
+    assert abs(int(got['data_free']) - data.f_bavail * data.f_frsize) < 1 << 26 and int(got['data_free']) > 0
+    put(root, '/proc/mounts', '')
+    put(root, '/etc/vamp-release', 'VAMP_COMMIT=4b1d2595\n')
+    got = about_fields(ask_sys(root, 'about'))
+    assert (got['version'], got['firmware'], got['card_total'], got['card_free']) == ('none', 'none', '0', '0'), got
+    assert int(got['data_total']) > 0, '/mnt/data is always read'
+
+
+@pytest.mark.parametrize('run', [['--reboot', 'touch {root}/rebooted']], indirect=True)
+def test_reset_leaves_its_kind_for_rck_and_restarts(run):
+    """Q2SYS/1 reset settings|database|all: ok, the kind in /run/vamp/reset, reset KIND and reboot told, the restart;
+    any other word err reset and nothing kept"""
+    root, _ = run
+    assert ask_sys(root, 'reset everything') == 'err reset' and ask_sys(root, 'reset') == 'err reset'
+    time.sleep(0.3)
+    assert not (root/'run/vamp/reset').exists() and not (root/'rebooted').exists()
+    w = Watch(root)
+    assert ask_sys(root, 'reset database') == 'ok'
+    assert until_file(root, '/rebooted', '', 3), 'restarted'
+    assert read(root, '/run/vamp/reset') == 'database'
+    end = time.monotonic() + 2
+    while w.lines[-2:] != ['reset database', 'reboot'] and time.monotonic() < end:
+        time.sleep(0.05)
+    assert w.lines[-2:] == ['reset database', 'reboot'], w.lines
+
+
+SETTINGS_FILES = ['mnt/mmc/.sldp/ab0.jpg', 'mnt/data/musichistory', 'mnt/data/tidalhistory', 'mnt/data/memoryfile',
+                  'mnt/data/bluetooth/AA:BB/info', 'mnt/data/config.ini', 'mnt/data/wpa_supplicant.conf',
+                  'mnt/data/userequalizer', 'mnt/data/bta2dpfile', 'mnt/data/repeatinfo', 'mnt/data/service.ini']
+KEPT_FILES = ['mnt/mmc/Music/a.flac', 'mnt/mmc/.q2pod/q2-battery', 'mnt/mmc/.vamp/catalogue.db', 'mnt/data/vamp/library.db',
+              'mnt/data/q2-defaults', 'mnt/data/adb_keys', 'mnt/data/q2send/identity', 'mnt/data/config.ini.lock',
+              'mnt/data/coda-rc/peers']
+
+
+@pytest.mark.parametrize('kind', ['settings', 'database', 'all'])
+def test_reset_files_removes_what_stock_s_reset_removes_and_nothing_else(binary, tmp_path, kind):
+    """q2sysd reset-files KIND, rcK's once the services stopped: settings is init_usersetting's rm -rf list (the card's
+    .sldp covers, the histories, memoryfile, BlueZ's pairings, config.ini, the Wi-Fi networks, the EQ presets,
+    bta2dpfile, repeatinfo, service.ini), database init_database's database.db, all both; the card's music, VampOS's
+    own index, the ratings, keys and the defaults mark stay; the kind file goes"""
+    for rel in SETTINGS_FILES + ['mnt/data/database.db'] + KEPT_FILES + ['run/vamp/reset']:
+        put(tmp_path, rel, 'x')
+    r = subprocess.run([str(binary), '--root', str(tmp_path), 'reset-files', kind], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    gone = (SETTINGS_FILES if kind != 'database' else []) + (['mnt/data/database.db'] if kind != 'settings' else [])
+    for rel in SETTINGS_FILES + ['mnt/data/database.db']:
+        assert (tmp_path/rel).exists() == (rel not in gone), (kind, rel)
+    if kind != 'database':
+        assert not (tmp_path/'mnt/mmc/.sldp').exists() and not (tmp_path/'mnt/data/bluetooth').exists(), 'the folders whole'
+    for rel in KEPT_FILES:
+        assert (tmp_path/rel).exists(), (kind, rel)
+    assert not (tmp_path/'run/vamp/reset').exists()
+
+
+def test_reset_files_refuses_another_kind_and_removes_nothing(binary, tmp_path):
+    for rel in SETTINGS_FILES + ['mnt/data/database.db']:
+        put(tmp_path, rel, 'x')
+    r = subprocess.run([str(binary), '--root', str(tmp_path), 'reset-files', 'music'], capture_output=True, text=True)
+    assert r.returncode == 2 and all((tmp_path/rel).exists() for rel in SETTINGS_FILES + ['mnt/data/database.db'])
+
+
+def test_rck_runs_the_reset_after_the_services_stop_and_before_the_unmounts():
+    """the files go with nothing running to write one back, and while the card and /mnt/data are mounted"""
+    rck = (ROOT/'os/board/q2/overlay/etc/init.d/rcK').read_text()
+    stop, reset, umount = rck.index('force-stop /etc/sv/*'), rck.index('q2sysd reset-files'), rck.index('umount /mnt/mmc')
+    assert stop < reset < umount and '/run/vamp/reset' in rck[stop:umount]

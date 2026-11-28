@@ -9,6 +9,11 @@ if (umask 077 && dd if=/dev/urandom of=/mnt/data/vamp/random-seed.new bs=512 cou
 fi
 step "rcK: stopping the services"
 sv -w 5 force-stop /etc/sv/* > /dev/null 2>&1
+# General > Reset Settings (Q2SYS/1 reset, docs/sysd.md#reset): its files removed now, with no service left to write one
+# back and both file systems still mounted
+if [ -f /run/vamp/reset ]; then
+    /usr/bin/q2sysd reset-files "$(cat /run/vamp/reset)" 2>&1 | while read -r l; do step "rcK: $l"; done
+fi
 sync
 umount /mnt/mmc 2> /dev/null
 rm -f /run/vamp/keep

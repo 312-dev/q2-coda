@@ -28,4 +28,9 @@ done
 # index-to-zone table it reads, from tools/build.py's TIMEZONES
 ln -sfn /run/vamp/localtime "$t/etc/localtime"
 python3 "$VAMP_SRC/vamp/tools/vampos.py" zones "$t/usr/share/vamp/timezones"
+# The release, which Q2SYS/1 about reads (docs/sysd.md#about): the commits, tools/build.py's VERSION (with its beta) and
+# STOCK_VERSION, the stock firmware the vendor set is checked against
 printf 'VAMP_COMMIT=%s\nQ2UI_COMMIT=%s\n' "$(cat "$VAMP_SRC/vamp/COMMIT")" "$(cat "$VAMP_SRC/q2ui/COMMIT")" > "$t/etc/vamp-release"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import build
+print("VERSION=" + build.VERSION + (" beta %d" % build.BETA if build.BETA else "") + "\nFIRMWARE=" + build.STOCK_VERSION)' \
+    "$VAMP_SRC/vamp/tools" >> "$t/etc/vamp-release"
