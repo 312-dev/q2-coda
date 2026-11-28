@@ -444,7 +444,12 @@ enum {
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
     ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
+    /* a destructive row (Forget This Device): its words in Negative; selected, on the danger card's gray platter (Off,
+     * DANGER_SEL_L in Light) in Text Primary, so red never fills a row and the accent never marks danger
+     * (docs/oled-design.md#confirmation-card, #bluetooth) */
+    ROW_DANGER = 1 << 15,
 };
+#define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
     const char *title;
     const char *detail;    /* inline after the title, smaller and muted (a song's artist) */
@@ -556,6 +561,7 @@ ui_list *list_page_list(void *st);
  * its caption; slide: how far the rows a moved row passed are still from their places, together) */
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
+int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */

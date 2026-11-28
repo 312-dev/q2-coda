@@ -507,7 +507,8 @@ static int key_code(const char *name) {
                                      : atoi(name);
 }
 /* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | let NAME (a held key's release) | run MS | rest |
- * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
+ * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) |
+ * captions FILE (each row's caption, a line a row, empty for none) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
  * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
@@ -615,6 +616,8 @@ static int script(const char *path) {
             list_rows_dump(arg);
         } else if (sscanf(line, "layout %319s", arg) == 1) {
             list_layout_dump(arg);
+        } else if (sscanf(line, "captions %319s", arg) == 1) {
+            list_captions_dump(arg);
         } else if (sscanf(line, "record %255s", arg) == 1) {
             if (!strcmp(arg, "off"))
                 *record_dir = 0;

@@ -171,6 +171,7 @@ struct ui_list {
     run_t mq_run;
     int mq_row;
     rect_t focus_was; /* the focus layer's box as last marked */
+    int danger_sel;   /* the selected row is ROW_DANGER: the platter gray, what it covers in Text Primary */
     struct rowc rows_c[CACHE];
     wheel_accel_t accel;
     int playing_seen; /* the playing song's id as the rows were last marked (src.song), 0 none */
@@ -745,8 +746,9 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
     }
     int grey = r->flags & (ROW_GREY | ROW_DIM), accent = r->flags & (ROW_ACCENT | ROW_PLAYING);
     int lifted = focused && l->lifted && i == l->sel; /* on its card: the list's inks, the words in Inter Medium */
-    if (lifted) on = tok(TOK_PRIMARY);
-    uint32_t ink = focused ? on : grey ? tok(TOK_TERTIARY) : accent ? RGB_ACCENT : tok(TOK_PRIMARY);
+    int danger = r->flags & ROW_DANGER;
+    if (lifted || (focused && l->danger_sel)) on = tok(TOK_PRIMARY); /* on the danger platter's gray */
+    uint32_t ink = focused ? on : grey ? tok(TOK_TERTIARY) : accent ? RGB_ACCENT : danger ? tok(TOK_NEGATIVE) : tok(TOK_PRIMARY);
     uint32_t dim = focused ? on : tok(TOK_TERTIARY);
     uint32_t val = focused ? on : grey ? tok(TOK_TERTIARY) : tok(TOK_SECONDARY);
     if (r->icon)
@@ -868,13 +870,16 @@ static void list_draw_rows(ui_list *l, rect_t r) {
         return;
     }
     float pressed = clampf((float)-l->press.x / PRESS_SINK, 0, 1);
-    uint32_t blue = rgb_mix(RGB_ACCENT, RGB_ACCENT_PRESSED, pressed);
-    shadow_round((rectf_t){ bar.x + 2, bar.y + 3, bar.w - 4, bar.h }, SEL_R, 7, RGB_ACCENT,
-                 (0.30f + 0.25f * fabsf(share)) * (1 - pressed));
+    /* a destructive row's platter is the danger card's gray, with no accent's glow under it and no living cells */
+    int danger = l->danger_sel = (row_text_flags(l, l->sel) & ROW_DANGER) != 0;
+    uint32_t blue = danger ? (ui_light ? DANGER_SEL_L : RGB_OFF) : rgb_mix(RGB_ACCENT, RGB_ACCENT_PRESSED, pressed);
+    if (!danger)
+        shadow_round((rectf_t){ bar.x + 2, bar.y + 3, bar.w - 4, bar.h }, SEL_R, 7, RGB_ACCENT,
+                     (0.30f + 0.25f * fabsf(share)) * (1 - pressed));
     gleam_t gleam = { 0, -share * (float)l->row_h * 0.6f, bar.w * 0.45f, (float)l->row_h * 1.1f,
                       0.42f * clampf((fabsf(share) - 0.15f) / 0.85f, 0, 1), 0 };
     int w = (int)ceilf(bar.w), h = (int)ceilf(bar.h);
-    if (list_living && list_motion && live_takes(blue) && w <= CELLS_MAX_W && h <= CELLS_MAX_H) {
+    if (!danger && list_living && list_motion && live_takes(blue) && w <= CELLS_MAX_W && h <= CELLS_MAX_H) {
         if (w != live.w || h != live.h) cells_init(&live.mask, w, h), live.w = w, live.h = h, live.drawn = ~0ull;
         if ((uint64_t)live.clock != live.drawn) live.drawn = (uint64_t)live.clock, cells_step(&live.mask, live.drawn);
         unsigned bits = px_bits_rb << 8 | px_bits_g;
@@ -1275,6 +1280,16 @@ int list_rows_dump(const char *path) {
             fputc('\n', f);
         } else
             fprintf(f, "%s%s%s\n", r.title ? r.title : "", r.value ? "\t" : "", r.value ? r.value : "");
+    }
+    return fclose(f);
+}
+int list_captions_dump(const char *path) {
+    FILE *f = traced ? fopen(path, "w") : 0;
+    if (!f) return -1;
+    for (int i = 0; i < traced->n; ++i) {
+        ui_row r = { 0 };
+        get_row(traced, i, &r);
+        fprintf(f, "%s\n", r.caption ? r.caption : "");
     }
     return fclose(f);
 }
