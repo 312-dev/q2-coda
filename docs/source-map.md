@@ -294,7 +294,7 @@ Where this tree is headed (an `os/` Buildroot tree, services of our own in place
 
 | File | For | Enter at | Doc |
 | --- | --- | --- | --- |
-| `q2libd.c` | `q2libd`: the card's songs (tags through FFmpeg) into `/mnt/data/vamp/library.db`, the signed-in apps' catalogues into `/mnt/mmc/.vamp/catalogue.db`; Q2LIB/1 on `/run/vamp/lib.sock` from a thread | `main`, `scan_card`, `lib_command`, `add_file`, `import_app` | [libd](libd.md) |
+| `q2libd.c` | `q2libd`: the card's songs (tags through FFmpeg) into `/mnt/data/vamp/library.db`, the signed-in apps' catalogues into `/mnt/mmc/.vamp/catalogue.db`; Q2LIB/1 on `/run/vamp/lib.sock` from a thread, and `lyrics fetch`'s LRCLIB lookup (HTTPS through mbedTLS) from another | `main`, `scan_card`, `lib_command`, `add_file`, `import_app`, `lyrics_fetch`, `lrc_run` | [libd](libd.md) |
 | `Makefile` | Its build, for the image (`os/package/q2libd`) and this machine (`test/libd.py`) | | [libd](libd.md) |
 
 ## netd/: VampOS's network service

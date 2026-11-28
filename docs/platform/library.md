@@ -38,7 +38,7 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the library.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files; `lyrics fetch` alone writes to the card, a song's `.lrc` beside it, and asks the `library-write` permission too.
 
 **A song** is one line, the same for a card song and a server song:
 
@@ -64,7 +64,9 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `search TEXT [count=N]` | the songs whose title, artist, album artist or album holds TEXT (percent-encoded; case aside), in the order above, then `ok` |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics, a server song or an unknown id |
-| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second |
+| `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
+| `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
+| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
 
@@ -72,7 +74,19 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 
 Which line is current, and how far its words are lit, is the caller's, as today's `patch/lyrics.c` does it (`lyrics_publish` and the page's painter): the current line is the last whose `at` is at or before the playing position; the lit width is interpolated between word marks; the last word lights at 90 ms per letter, at least 800 ms, and is done by the next line's start.
 
-**Not served yet** (designed only): lyrics from the network. Today's manual "Download Cover & Lyrics" and "Get Album Lyrics" (`patch/onlinematch.c`) ask `https://lrclib.net/api/search?track_name=T&artist_name=A`, take the first result's `syncedLyrics` and save it beside the song as a UTF-8 `.lrc` with a byte-order mark, and a card app's `lyrics=1` asks the same of its server. Q2LIB/1 would carry them as `lyrics fetch ID` and `lyrics fetch album=AL [artist=AA]`, answered `ok` at once, the outcome a `watch` event `lyrics id=ID state=saved|none|offline|busy|unwritable` (a later `lyrics ID` then finds the sidecar). `q2libd` has no TLS client yet; `q2scrobd`'s mbedTLS client is the model.
+<a id="lyrics-from-the-network"></a>**Lyrics from the network** are fetched as today's manual "Download Cover & Lyrics" and "Get Album Lyrics" get them (`patch/onlinematch.c` is the reference): `q2libd` asks `https://lrclib.net/api/search?track_name=T&artist_name=A` (the song's title and artist, percent-encoded), takes the first result with `syncedLyrics`, its opening credit lines (`[00:00.50] Mix Engineer : Name`) cut, and saves it beside the song as its path with `.lrc` for its extension, UTF-8 with a byte-order mark, written to `.lrc.part` and renamed once whole, so a later `lyrics ID` finds it (`source=file`). When LRCLIB has none and taking the accents off the title or artist changes them (`ø` o, `ł` l, `æ` ae), it asks once more with those. A result with plain lyrics alone is none, as today. `lyrics fetch ID` replaces a sidecar already there (none found keeps it); the album form leaves a song with a `.lrc` or `.LRC` as it is. Fetches run one at a time, in the order asked. Each song's outcome is a `watch` line:
+
+```text
+lyrics id=ID state=saved|none|had|offline|busy|unwritable
+```
+
+`saved`: written; `none`: LRCLIB has no synced lyrics for it; `had`: the album form found a sidecar there; `offline`: no Wi-Fi link, or LRCLIB never answered (20 s at most a request); `busy`: LRCLIB answered without results (its 503 `ServerOverloaded`), three times 2 s apart; `unwritable`: the card refused the file. Wi-Fi is asked of [Q2NET/1](network.md) first: Smart Wi-Fi's radio off is woken and given 15 s to join, Wi-Fi off is `offline` at once, and the radio is held while LRCLIB is asked. An album stops early as Get Album Lyrics does, after two songs in a row unanswered (a song is asked once more after LRCLIB has answered for another) or at a card that cannot be written, and the songs not asked take that state; then a line ends it, with Get Album Lyrics' counts (`failed`: songs asked and never answered):
+
+```text
+lyrics album=AL artist=AA state=done|offline|unwritable saved=N none=N had=N failed=N
+```
+
+Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use), and a card app's `lyrics=1`, which asks the same of its own server.
 
 A command it does not know is `err command`; a filter or number it cannot read, `err argument`.
 
@@ -86,7 +100,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -196,6 +210,18 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > lyrics 99
 < err none
 > lyrics x
+< err argument
+> lyrics fetch 99
+< err none
+> lyrics fetch 1073741824
+< err none
+> lyrics fetch album=Nowhere
+< err none
+> lyrics fetch x
+< err argument
+> lyrics fetch
+< err argument
+> lyrics fetch album=First year=2001
 < err argument
 ```
 

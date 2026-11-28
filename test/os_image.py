@@ -613,7 +613,7 @@ def lib_check(fs):
         s.close()
     except OSError as e:
         return check(False, f'q2libd: Q2LIB/1 on /run/vamp/lib.sock ({e!r})')
-    check(out[:2] == ['Q2LIB/1 ok', 'caps songs song albums artists genres playlists playlist search art watch lyrics'] and
+    check(out[:2] == ['Q2LIB/1 ok', 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch'] and
           out[2].startswith('song id=1 title=song1 ') and out[2].endswith(' time=60 source=card'), f'q2libd: Q2LIB/1 answers on the image ({out})')
     check(lyrics == ['lyrics id=1 kind=line source=file lines=1', 'line at=1000 text=\u4f60\u597d words=', 'ok'],
           f'q2libd: a GB18030 .lrc answered as UTF-8 through the image\'s gconv ({lyrics})')
