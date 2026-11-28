@@ -3404,14 +3404,17 @@ def vamp_docs_drift(strict):
 class Service:
     """A stand-in for one of Vamp OS's services on its socket (docs/platform/README.md's common shape): the hello, an
     answer a line from answers (a command's first word, or the whole command, to its lines; 'ok' otherwise), and a
-    command's id lines taken after it when its last word is their count (play, queue). Every line kept in order."""
+    command's id lines taken after it when its last word is their count (play, queue). Every line kept in order.
+    hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
+    30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
+    held answer goes, at_release() (given) is called and what it returns kept in released."""
 
-    def __init__(self, path, proto, answers):
+    def __init__(self, path, proto, answers, hold=None, at_release=None):
         self.proto, self.answers, self.lines = proto, answers, []
+        self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
         self.s.listen(4)
-        import threading
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -3420,24 +3423,36 @@ class Service:
                 c, _ = self.s.accept()
             except OSError:
                 return
-            f = c.makefile('rb')
-            try:
-                for raw in f:
-                    line = raw.decode().rstrip('\n')
-                    self.lines.append(line)
-                    if len(self.lines) == 1 or line.startswith('Q2'):
-                        c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
-                        continue
-                    word = line.split(' ')[0]
-                    if word in ('play', 'queue'):
-                        for _ in range(int(line.split()[-1])):
-                            self.lines.append(f.readline().decode().rstrip('\n'))
-                    out = self.answers.get(line, self.answers.get(word, ['ok']))
-                    if out and isinstance(out[0], list):  # answers in turn, the last kept
-                        out = out.pop(0) if len(out) > 1 else out[0]
-                    c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
-            except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
-                pass
+            if self.hold:
+                threading.Thread(target=self.talk, args=(c,), daemon=True).start()
+            else:
+                self.talk(c)
+
+    def talk(self, c):
+        f = c.makefile('rb')
+        try:
+            for raw in f:
+                line = raw.decode().rstrip('\n')
+                self.lines.append(line)
+                if len(self.lines) == 1 or line.startswith('Q2'):
+                    c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
+                    continue
+                word = line.split(' ')[0]
+                if word in ('play', 'queue'):
+                    for _ in range(int(line.split()[-1])):
+                        self.lines.append(f.readline().decode().rstrip('\n'))
+                if line in self.hold:
+                    for _ in range(3000):
+                        if os.path.exists(self.hold[line]):
+                            break
+                        time.sleep(0.01)
+                    self.released.append(self.at_release() if self.at_release else None)
+                out = self.answers.get(line, self.answers.get(word, ['ok']))
+                if out and isinstance(out[0], list):  # answers in turn, the last kept
+                    out = out.pop(0) if len(out) > 1 else out[0]
+                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+        except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
+            pass
 
     def close(self):
         self.s.close()
@@ -6063,10 +6078,12 @@ def ns_keep(pictures, name):
             save_png(picture, out/f'{name}-{shot_name}.png')
 
 
-def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto')):
+def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto'), hold=None, seen=None):
     """Now Playing on Vamp OS (--page now) over a stand-in Q2PLAY/1 saying now, and a Q2LIB/1 given lib's answers (demo's
     now file says the same song, for --api demo): the trace, the pictures, the play socket's lines and the lib socket's
-    (each after the hello), and the run's folder."""
+    (each after the hello), and the run's folder. hold maps a Q2LIB/1 command to a file in the run's folder ('@go.txt'),
+    its answer held until the script makes it (Service's hold); seen, a list, is given the play socket's lines as each
+    held answer goes."""
     held = {}
 
     def start(d):
@@ -6074,7 +6091,9 @@ def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'aut
         got = {'caps': [NS_CAPS], 'now': [now], 'rating 0': ['err none']}
         got.update(answers or {})
         held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', got)
-        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {},
+                              {k: v.replace('@', str(d) + '/') for k, v in (hold or {}).items()},
+                              lambda: seen.append(held['play'].lines[1:]) if seen is not None else None)
     trace, pictures, _, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', *opts, queue=True,
                                            now=PLAY_FILE, before=start, code=None)
     play, lib_lines = held['play'].lines[1:], held['lib'].lines[1:]
@@ -6315,8 +6334,8 @@ def np_playlists(binary, work):
 def np_delete(binary, work):
     """Delete Song on Vamp OS (ui/page_now.c MORE_DELETE, today's confirm in patch/feedback.c, library.md's delete and
     playback.md's queue drop), over stand-ins only: last in More for a card song while Q2LIB/1's caps name delete and
-    Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete then a second Centre at once
-    sends exactly one delete 2 and, on its ok, one queue drop 2, never with file; err cue says "Can't delete a track
+    Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete, then the card opened and
+    confirmed again while the first delete is unanswered, sends exactly one delete 2 and, on its ok, one queue drop 2; err cue says "Can't delete a track
     from a CUE album" and drops nothing."""
     good = True
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
@@ -6334,11 +6353,19 @@ def np_delete(binary, work):
     good &= check('The card opens on Cancel: Centre at once sends no delete and no queue drop',
                   not [x for x in said if x.startswith('delete')] and not [x for x in play if x.startswith('queue')],
                   f'{said} {play}')
-    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'key centre', 'rest', 'api', 'rest'],
-                                 {'caps': [NP_CAPS]}, dict(lib))
-    good &= check('Delete, then a second Centre at once: exactly one delete 2 (no file) and one queue drop 2',
-                  [x for x in said if x.startswith('delete')] == ['delete 2'] and
-                  [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {play}')
+    # the first delete's answer held until the script says `told @go.txt`: meanwhile More > Delete Song is opened and
+    # confirmed again, which must send nothing (del.busy); the queue drop waits for the first answer
+    seen = []
+    again = ['down centre', 'hold centre', 'rest', 'run 50', 'rest', f'tick {len(names) - 1}', 'rest', 'run 1000',
+             'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest'] + again +
+                                 ['told @go.txt', 'api', 'rest'], {'caps': [NP_CAPS]}, dict(lib), hold={'delete 2': '@go.txt'},
+                                 seen=seen)
+    good &= check('Delete, then More > Delete Song > Delete again while the first is unanswered: exactly one delete 2 '
+                  '(no file), no queue drop before its answer, and one queue drop 2 after',
+                  [x for x in said if x.startswith('delete')] == ['delete 2'] and len(seen) == 1 and
+                  not [x for x in seen[0] if x.startswith('queue')] and
+                  [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {seen} {play}')
     _, _, play, said, d = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest', 'api', 'rest'],
                                  {'caps': [NP_CAPS]}, dict(lib, delete=['err cue']))
     stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
@@ -7152,6 +7179,8 @@ def main():
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
             good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+        if 'npdelete' in only:  # Delete Song alone ('npmore' runs it too)
+            good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
             good &= library_media_vamp(binary, work)
         if not only or 'api' in only:
