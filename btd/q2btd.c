@@ -1149,6 +1149,16 @@ static const char *state_word(void) {
     if (adapter.discovering) return "scanning";
     return "on";
 }
+/* The stream's bit rate where it is known, today's bt_kbps (patch/bt_detail.c): aptX and aptX HD fixed by the rate's
+ * family (44.1 kHz's or 48 kHz's); 0 for SBC and AAC, whose rate the headset negotiates and bluealsa does not report,
+ * and for LDAC, whose quality (bt_kbps's g_btcoding) VampOS's bluealsa leaves to its own default */
+static int kbps(const struct pcm *m) {
+    int k441 = m && m->rate % 8000;
+    if (!m || !m->rate) return 0;
+    if (!strcmp(m->codec, "aptX-HD")) return k441 ? 529 : 576;
+    if (!strcmp(m->codec, "aptX")) return k441 ? 352 : 384;
+    return 0;
+}
 static void status_line(char *out, size_t room) {
     struct dev *d = the_dev();
     struct pcm *m = the_pcm();
@@ -1156,8 +1166,9 @@ static void status_line(char *out, size_t room) {
     enc(name, sizeof name, d ? d->name : "");
     enc(alias, sizeof alias, adapter.have ? adapter.alias : "");
     /* alias last: a client that keeps the line in less room loses the name, not the fields before it */
-    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s relay=%d alias=%s",
-             adapter.powered, state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", d ? d->battery : -1,
+    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s rate=%d kbps=%d battery=%d output=%s relay=%d alias=%s",
+             adapter.powered, state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", m ? m->rate : 0, kbps(m),
+             d ? d->battery : -1,
              !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", relay, alias);
 }
 static void device_text(char *out, size_t room, const struct dev *d) {

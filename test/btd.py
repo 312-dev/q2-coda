@@ -770,6 +770,22 @@ def test_codec_chosen_is_asked_for_and_kept(q2):
     q.out.wait(lambda l: l == f'SelectCodec {BUDS} LDAC', start=n)
 
 
+def test_the_status_line_says_the_codecs_rate_and_bit_rate(q2):
+    """`rate=` (the PCM's) and `kbps=` beside `codec=`, today's bt_kbps (patch/bt_detail.c): aptX and aptX HD by the
+    rate's family, 0 where bluealsa does not say (SBC, AAC, and LDAC, whose quality VampOS's bluealsa leaves to its
+    default); both 0 with no headset"""
+    q = q2()
+    connected(q)
+    a = q.api()
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('48000', '0'), what='SBC at 48 kHz')
+    assert a.ask('codec aptX') == 'ok'
+    until(lambda: (a.status()['codec'], a.status()['kbps']) == ('aptX', '384'), what='aptX at 384 kbps')
+    assert a.ask('codec LDAC') == 'ok'
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('96000', '0'), what='LDAC at 96 kHz')
+    assert a.ask('disconnect') == 'ok'
+    until(lambda: (a.status()['rate'], a.status()['kbps']) == ('0', '0'), what='none')
+
+
 def test_battery(q2):
     q = q2()
     connected(q)

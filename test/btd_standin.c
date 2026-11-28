@@ -187,7 +187,7 @@ static void removed(DBusConnection *c, const char *p, const char *iface) {
     dbus_message_iter_close_container(&it, &a);
     dbus_connection_send(c, s, 0), dbus_message_unref(s);
 }
-/* PropertiesChanged of one property: 'b' a bool, 's' a string, 'v' the PCM's Volume, 'y' a byte */
+/* PropertiesChanged of one property: 'b' a bool, 's' a string, 'v' the PCM's Volume, 'u' a uint32, 'y' a byte */
 static void changed(DBusConnection *c, const char *p, const char *iface, const char *k, int t, const void *v) {
     DBusMessage *s = dbus_message_new_signal(p, "org.freedesktop.DBus.Properties", "PropertiesChanged");
     DBusMessageIter it, d, inv;
@@ -197,6 +197,7 @@ static void changed(DBusConnection *c, const char *p, const char *iface, const c
     if (t == 'b') entry_b(&d, k, *(const int *)v);
     else if (t == 's') entry_s(&d, k, v);
     else if (t == 'v') entry_vol(&d, *(const int *)v);
+    else if (t == 'u') entry(&d, k, "u", DBUS_TYPE_UINT32, v);
     else entry(&d, k, "y", DBUS_TYPE_BYTE, v);
     dbus_message_iter_close_container(&it, &d);
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
@@ -481,7 +482,9 @@ static DBusHandlerResult on_ba(DBusConnection *c, DBusMessage *m, void *data) {
         if (!strstr(have, want)) r = dbus_message_new_error(m, "org.bluealsa.Error.NotSupported", codec);
         else {
             snprintf(d->codec, sizeof d->codec, "%s", codec);
+            unsigned rate = !strcmp(d->codec, "LDAC") ? 96000 : 48000; /* as pcm_props gives it */
             changed(ba, d->pcm, "org.bluealsa.PCM1", "Codec", 's', d->codec);
+            changed(ba, d->pcm, "org.bluealsa.PCM1", "Rate", 'u', &rate);
             r = dbus_message_new_method_return(m);
         }
     } else if (!strcmp(iface, "org.freedesktop.DBus.Properties") && d && !strcmp(member, "Set")) {

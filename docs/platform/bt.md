@@ -4,7 +4,7 @@
 
 | Command | Answer |
 | --- | --- |
-| `status` | `status power=0\|1 state=absent\|off\|on\|scanning\|connecting\|connected device=ADDR name=... kind=KIND codec=CODEC battery=PERCENT output=dac\|bluetooth relay=0\|1 alias=...`; `device`, `name`, `kind` and `codec` are empty and `battery` -1 with no headset connected, `battery` -1 too while the headset has sent none. `absent` is no adapter (the radio not attached). `alias` is the adapter's Bluetooth name as phones see it (BlueZ's `Adapter1.Alias`), there with the radio off too, empty with no adapter; a rename is a `status` line to watchers. `relay` is Relay to Computer, on or off |
+| `status` | `status power=0\|1 state=absent\|off\|on\|scanning\|connecting\|connected device=ADDR name=... kind=KIND codec=CODEC rate=HZ kbps=N battery=PERCENT output=dac\|bluetooth relay=0\|1 alias=...`; `rate` is the stream's sample rate and `kbps` its bit rate where it is known (aptX and aptX HD, by the rate's family, as today's device page shows it), else 0 (SBC, AAC, LDAC); `device`, `name`, `kind` and `codec` are empty, `rate` and `kbps` 0 and `battery` -1 with no headset connected, `battery` -1 too while the headset has sent none. `absent` is no adapter (the radio not attached). `alias` is the adapter's Bluetooth name as phones see it (BlueZ's `Adapter1.Alias`), there with the radio off too, empty with no adapter; a rename is a `status` line to watchers. `relay` is Relay to Computer, on or off |
 | `power on`, `power off` | `ok` once BlueZ has it, `err power`, `err no adapter`; the choice is kept across boots |
 | `scan` | `ok` once discovery runs, `err power` with the radio off: 60 s of discovery, the Q2 discoverable for as long; each device heard is a `found` line to watchers |
 | `devices` | a `device addr=ADDR name=... kind=KIND paired=0\|1 connected=0\|1 battery=PERCENT limit=N curve=even\|gentle` line for each device BlueZ knows (the paired ones, and those a scan heard), and `ok`. `limit` is the device's Volume Limit, 0 to 100 on the Q2's volume scale, 100 No Limit; `curve` its Volume Curve |
@@ -34,7 +34,7 @@ The transcripts' stand-in (`test/btd.py`): an adapter named `Vamp`, a pair of he
 > caps
 < caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch
 > status
-< status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 output=bluetooth relay=0 alias=Vamp
+< status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC rate=48000 kbps=0 battery=80 output=bluetooth relay=0 alias=Vamp
 > devices
 < device addr=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones paired=1 connected=1 battery=80 limit=100 curve=even
 < ok
