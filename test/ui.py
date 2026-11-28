@@ -3679,6 +3679,14 @@ def strip_entry(binary, work):
     else:
         good &= check('The password picture was taken', False, sorted(pics))
 
+    # the character just typed shows in place of its dot, whatever frame the press falls on (odd or even us in)
+    peeks = []
+    for extra in ([], ['run 1']):
+        _, _, frames, _ = run('peek', TO_PASS + ['run 100'] + extra + ['key centre', 'run 100'])
+        peeks.append(frames[-1].get('peek') if frames else None)
+    good &= check("A password's character just typed shows for a second, on frames an odd and an even number of us in",
+                  peeks == [1, 1], peeks)
+
     # a password under 8 bytes is turned away, the strip staying open
     _, verbs, frames, text = run('short', TO_PASS + [
         'down prev', 'run 4000', 'up prev', 'key centre', 'key centre', 'key centre', 'key play', 'api', 'run 300', 'key return',
