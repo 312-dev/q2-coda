@@ -1,6 +1,6 @@
 # Library 1: the media library
 
-`q2libd`'s two databases ([q2libd](../libd.md)), read-only to everyone else: open them with SQLite's read-only flag, and read again when they change (each is written whole beside itself and renamed over it, so a reader never sees half a scan; a reader holding the old file open keeps reading the old one). One change is made in place: `servermeta`'s `local`, in one transaction, as an app's Stream Cache gains or loses a copy. The same library is asked over a socket too, [Q2LIB/1](#q2lib1-the-library-socket), for a program that would rather not read SQLite: songs, albums, artists, genres and playlists, search, a song's cover, and a word when the library changes.
+`q2libd`'s two databases ([q2libd](../libd.md)), read-only to everyone else: open them with SQLite's read-only flag, and read again when they change (each is written whole beside itself and renamed over it, so a reader never sees half a scan; a reader holding the old file open keeps reading the old one). Two changes are made in place, each in one transaction: `servermeta`'s `local`, as an app's Stream Cache gains or loses a copy, and a song's rows taken out of `library.db` by Q2LIB/1's `delete`. The same library is asked over a socket too, [Q2LIB/1](#q2lib1-the-library-socket), for a program that would rather not read SQLite: songs, albums, artists, genres and playlists, search, a song's cover, and a word when the library changes.
 
 | File | Tables |
 | --- | --- |
@@ -38,7 +38,7 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files; `lyrics fetch` alone writes to the card, a song's `.lrc` beside it, and asks the `library-write` permission too.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Three commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too).
 
 **A song** is one line, the same for a card song and a server song:
 
@@ -59,13 +59,16 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `albums [artist=A] [from=N] [count=N]` | `album name=AL artist=AA year=Y songs=N first=ID` a line, `first` its first song in the order above (for its cover, `art`), then `ok`; songs with no album are in none |
 | `artists [from=N] [count=N]` | `artist name=AA albums=N songs=N` a line, the album artist where a song has one (songs with neither are in none), then `ok` |
 | `genres [from=N] [count=N]` | `genre name=G songs=N` a line (songs with no genre are in none), then `ok` |
-| `playlists` | the card's playlists, `playlist id=N name=T songs=N`, then the servers', `playlist app=APP pid=P name=T songs=N`, then `ok` |
-| `playlist id=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
+| `playlists` | the card's playlists, `playlist id=N name=T songs=N`, then the Q2's own (today's firmware's, [The Q2's playlists](#the-q2s-playlists)), `playlist q2=N name=T songs=N` by name, then the servers', `playlist app=APP pid=P name=T songs=N`, then `ok` |
+| `playlist id=N`, `playlist q2=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
+| `playlist add q2=N ID`, `playlist add new ID` | song ID added to the Q2's playlist N, or to a new one, "New Playlist K" (K the Q2's playlists' count and one, or the first free after it), as today's Add to Playlist adds it: `added q2=N name=T`; `err had` when it is in the playlist already (today's "Already in T"), `err none` for no such song or playlist (or 100 playlists made), `err permission` without `library-write`, `err unwritable` when `database.db` cannot be written |
 | `search TEXT [count=N]` | the songs whose title, artist, album artist or album holds TEXT (percent-encoded; case aside), in the order above, then `ok` |
+| `about ID` | `about id=ID path=P format=F bits=N rate=N kbps=N size=N copy=P`, Now Playing More's About beside the song's `song` line (`patch/np_about.c` is the reference): `path` the file (a server song's row's name, **Paths** above), `format` its extension as it is (`flac`, `mp3`), `bits` and `rate` the bit depth and sample rate the scan read, `size` the file's bytes, `kbps` the average bit rate from the size and the length, and `copy` a server song's offline copy on the card, whose size it then is (empty: it streams); 0 for what is not known (a server song's depth and rate, the size of one with no copy, a CUE track's bit rate, its size being its file's). `err none` for no such song |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag\|server lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics or an unknown id; for a server song asked of its server, the answer when the server's comes ([below](#lyrics-from-a-server)), `err offline` when it never does |
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
 | `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
+| `delete ID [file]` | `ok`: Now Playing More's Delete Song, as today's ([q2libd: Delete Song](../libd.md#delete-song)): card song ID out of the library, and with `file` (the confirm's "Also delete source file") its file off the card first. `err none` for no such card song (a server song too), `err cue` for `file` on a CUE track (its file holds the other tracks), `err permission` without `library-write`, or without `music-files` for `file`, `err unwritable` when the file or `library.db` cannot be changed. The queue's side is [Q2PLAY/1](playback.md)'s `queue drop ID` |
 | `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
@@ -88,6 +91,8 @@ lyrics id=ID state=saved|none|had|offline|busy|unwritable
 lyrics album=AL artist=AA state=done|offline|unwritable saved=N none=N had=N failed=N
 ```
 
+<a id="the-q2s-playlists"></a>**The Q2's playlists** are today's firmware's, kept where it keeps them: stock's `/mnt/data/database.db` `playlist` table (`patch/playlists.c` is the reference), so a playlist made or filled on either firmware is the same playlist on the other. A header row each, `id` and `cd_num` its number (0 to 99), `filename` and `name` its name, the other text empty and the numbers 0; then its songs, each its song's row copied whole from `library.db`'s `songtable` or `catalogue.db`'s `servertable` under an id above every other row's (101 at least), `cd_num` the playlist's. A song is in a playlist once, by its path and its CUE span (stock's `checkPlayListExist`). `q2libd` reads the table as it is at each command (read-only, `stock` attached) and writes it only for `playlist add`, in one transaction. The card's M3U playlists (`id=N`) are read-only here, as on today's firmware, which only imports them.
+
 Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use).
 
 A command it does not know is `err command`; a filter or number it cannot read, `err argument`.
@@ -96,13 +101,13 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 
 ### Conformance
 
-`test/libd.py` runs `q2libd` on a stand-in card: `Music/Ann/First/01 Alpha.flac` (Alpha, Ann, album First, album artist Ann, 2001, track 1, a `cover.jpg` beside it), `Music/Bob/b.mp3` (Beta, Bob, album Second, track 7), `loose.wav` (no tags), each a second long; beside Alpha a sidecar `01 Alpha.lrc` (a tag line, one line with word stamps, one line with two line stamps), and Beta with an unsynced `lyrics` tag (an ID3 USLT frame); a card playlist `Road.m3u` (Beta, then Alpha); and the signed-in app `subsonic` (its `q2app` saying `lyrics=1`) with two songs (`Server<tab>Song` by Sam on Sam's Live, 1999, disc 1, track 3, 200 s, Rock; Other by Sue on B-Sides, track 1, 100 s, Pop) and its playlist `Mix` (the first), signed in to a stand-in server that has unsynced and synced lyrics for `Server<tab>Song` (Hello server at 1 s, Line two at 2.5 s) and none for Other. Each block is replayed on a connection of its own.
+`test/libd.py` runs `q2libd` on a stand-in card: `Music/Ann/First/01 Alpha.flac` (Alpha, Ann, album First, album artist Ann, 2001, track 1, a `cover.jpg` beside it), `Music/Bob/b.mp3` (Beta, Bob, album Second, track 7), `loose.wav` (no tags), each a second long; beside Alpha a sidecar `01 Alpha.lrc` (a tag line, one line with word stamps, one line with two line stamps), and Beta with an unsynced `lyrics` tag (an ID3 USLT frame); a card playlist `Road.m3u` (Beta, then Alpha); today's firmware's playlist Gym (Alpha) in stock's `database.db`; and the signed-in app `subsonic` (its `q2app` saying `lyrics=1`) with two songs (`Server<tab>Song` by Sam on Sam's Live, 1999, disc 1, track 3, 200 s, Rock; Other by Sue on B-Sides, track 1, 100 s, Pop) and its playlist `Mix` (the first), signed in to a stand-in server that has unsynced and synced lyrics for `Server<tab>Song` (Hello server at 1 s, Line two at 2.5 s) and none for Other. Each block is replayed on a connection of its own.
 
 ```conformance
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -176,7 +181,11 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < Q2LIB/1 ok
 > playlists
 < playlist id=1 name=Road songs=2
+< playlist q2=0 name=Gym songs=1
 < playlist app=subsonic pid=pl1 name=Mix songs=1
+< ok
+> playlist q2=0
+< song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < ok
 > playlist id=1
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
@@ -188,6 +197,65 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > playlist id=7
 < err none
 > watch
+< ok
+```
+
+About:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> about 1
+< ~ about id=1 path=/mnt/mmc/Music/Ann/First/01%20Alpha\.flac format=flac bits=16 rate=44100 kbps=\d+ size=\d+ copy=
+> about 1073741824
+< about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=
+> about 99
+< err none
+> about x
+< err argument
+```
+
+Delete Song, from the library alone, and with its file:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> delete 3
+< ok
+> song 3
+< err none
+> delete 2 file
+< ok
+> songs source=card
+< song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
+< ok
+> delete 99
+< err none
+> delete 1073741824
+< err none
+> delete 1 files
+< err argument
+```
+
+Add to Playlist, to today's Gym and to a New Playlist:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> playlist add q2=0 2
+< added q2=0 name=Gym
+> playlist add q2=0 2
+< err had
+> playlist add new 1
+< added q2=1 name=New%20Playlist%202
+> playlist add q2=5 1
+< err none
+> playlist add q2=0 99
+< err none
+> playlist add id=1 2
+< err argument
+> playlist q2=1
+< song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < ok
 ```
 

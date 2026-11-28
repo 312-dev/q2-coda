@@ -366,6 +366,24 @@ def test_conformance_library(binary, card):
 
 # ---- Q2LIB/1 (docs/platform/library.md#q2lib1-the-library-socket) ----
 
+STOCK_PLAYLIST = ('create table if not exists playlist(id integer primary key, filename varchar(512), fileurl varchar(1024),'
+                  ' album varchar(512), songer varchar(256), style varchar(128), name varchar(512), composer varchar(256),'
+                  ' albumsonger varchar(256), year integer, track integer, cd_num integer, time integer, time_end integer,'
+                  ' time_create integer, Initial integer, bitdepth integer, samprate integer)')
+
+
+def stock_playlist(root, n, name, urls):
+    """playlist n of today's firmware in stock's database.db, as patch/playlists.c ringnav_playlist_create makes its
+    header (id and cd_num n) and stock's batch add its songs (ids above 100, cd_num n; only fileurl matters here)"""
+    db = sqlite3.connect(root/'mnt/data/database.db')
+    db.execute(STOCK_PLAYLIST)
+    db.execute("insert into playlist values (?, ?, '', '', '', '', ?, '', '', 0, 0, ?, 0, 0, 0, 0, 0, 0)", (n, name, name, n))
+    for u in urls:
+        top = db.execute('select max(max(id), 100) from playlist').fetchone()[0]
+        db.execute('insert into playlist(id, fileurl, cd_num) values (?, ?, ?)', (top + 1, u, n))
+    db.commit()
+
+
 class Served:
     """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written;
     with certs, the app signed in to a stand-in Subsonic server (self.server) over HTTPS with the run's CA as the
@@ -377,6 +395,7 @@ class Served:
         d.mkdir(parents=True)
         (d/'Road.m3u').write_text('/mnt/mmc/Music/Bob/b.mp3\n../Music/Ann/First/01 Alpha.flac\n')
         catalogue(root, 'subsonic', [S1, S2, 'p\tpl1\tMix', 'i\tpl1\tsid1\t'])
+        stock_playlist(root, 0, 'Gym', ['/mnt/mmc/Music/Ann/First/01 Alpha.flac'])
         self.server = None
         if certs:
             (root/'etc').mkdir(parents=True, exist_ok=True)
@@ -443,6 +462,114 @@ def test_q2lib_lyrics_from_a_gb18030_sidecar_and_upper_case_one(served, card):
     got = lines(served.sock, 'Q2LIB/1', 'lyrics 3', want=5)
     assert got[1:] == ['lyrics id=3 kind=line source=file lines=2', 'line at=500 text=\u4e16\u754c words=',
                        'line at=1500 text=\u4f60\u597d words=', 'ok'], 'GB18030 as UTF-8 (sent as it is: the common shape encodes no high byte), in time order, from .LRC'
+
+
+def test_q2lib_playlist_add_writes_today_s_playlists_in_stock_s_form(served, card):
+    """Add to Playlist (patch/playlists.c pick_done): a song added to one of today's firmware's playlists, stock's
+    database.db playlist, as stock's batch add files it (its library row copied, an id above every other, the
+    playlist's cd_num), once; New Playlist making "New Playlist N" at the first free number, the header as
+    ringnav_playlist_create writes it; a server song's row from the catalogue"""
+    stock = card/'mnt/data/database.db'
+    got = lines(served.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add q2=0 2', 'playlist add new 3',
+                'playlist add q2=0 1073741824', 'playlist add q2=0 99', 'playlist add q2=7 2', 'playlist add id=1 2',
+                'playlist add q2=0', 'playlists', want=14)
+    assert got[1:9] == ['added q2=0 name=Gym', 'err had', 'added q2=1 name=New%20Playlist%202', 'added q2=0 name=Gym',
+                        'err none', 'err none', 'err argument', 'err argument'], got
+    assert got[9:] == ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=3',
+                       'playlist q2=1 name=New%20Playlist%202 songs=1', 'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok'], got
+    db = sqlite3.connect(stock)
+    lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
+    beta = lib.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
+                       " time_end, time_create, Initial, bitdepth, samprate from songtable where id = 2").fetchone()
+    assert db.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
+                      " time_end, time_create, Initial, bitdepth, samprate from playlist where id = 102").fetchone() == beta, \
+        "Beta's row copied whole, under the next id"
+    assert db.execute('select id, cd_num from playlist where id > 100 order by id').fetchall() == [
+        (101, 0), (102, 0), (103, 1), (104, 0)], 'ids above every other, each under its playlist'
+    assert db.execute('select * from playlist where id = 1').fetchone() == (
+        1, 'New Playlist 2', '', '', '', '', 'New Playlist 2', '', '', 0, 0, 1, 0, 0, 0, 0, 0, 0), "today's header"
+    assert db.execute('select fileurl, name from playlist where id = 104').fetchone() == (
+        '/mnt/mmc/.subsonic/cat/alb1/sid1.flac', 'Server\tSong'), "the server song's catalogue row"
+    assert [g.split(' title=')[1].split(' ')[0] for g in lines(served.sock, 'Q2LIB/1', 'playlist q2=0', want=5)[1:4]] == [
+        'Alpha', 'Beta', 'Server%09Song'], 'in the order added'
+
+
+def test_q2lib_playlist_add_needs_the_library_write_permission(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add new 2', want=3)[1:] == ['err permission'] * 2
+        assert sqlite3.connect(card/'mnt/data/database.db').execute('select count(*) from playlist').fetchone() == (2,)
+    finally:
+        s.stop()
+
+
+def test_q2lib_delete_takes_a_song_out_of_the_library_and_with_file_off_the_card(binary, card):
+    """Delete Song (stock's playermore_delete_song): the song's rows out of library.db in place; with "Also delete
+    source file" its file off the card too; a CUE track's file is its other tracks', so only its row goes"""
+    m = card/'mnt/mmc/Music/Live'
+    song(m/'live.flac', seconds=10)
+    (m/'live.cue').write_bytes(CUE.encode())
+    s = Served(binary, card)
+    try:
+        lib = card/'mnt/data/vamp/library.db'
+        ids = dict(sqlite3.connect(lib).execute('select name, id from songtable'))
+        two, loose, beta = ids['Two'], ids['loose'], ids['Beta']
+        got = lines(s.sock, 'Q2LIB/1', f'delete {loose}', f'song {loose}', f'delete {beta} file', f'song {beta}', 'delete 99',
+                    'delete 1073741824', 'delete 1 files', 'delete x', f'delete {two} file', f'delete {two}', want=11)
+        assert got[1:] == ['ok', 'err none', 'ok', 'err none', 'err none', 'err none', 'err argument', 'err argument',
+                           'err cue', 'ok'], got
+        assert (card/'mnt/mmc/loose.wav').exists(), 'the library alone: the file stays'
+        assert not (card/'mnt/mmc/Music/Bob/b.mp3').exists(), 'with file: off the card'
+        assert (m/'live.flac').exists(), "a CUE track's file stays"
+        db = sqlite3.connect(lib)
+        for table in ('songtable', 'vamp_files', 'vamp_cover'):
+            assert db.execute(f'select count(*) from {table} where id in (?, ?, ?)', (beta, loose, two)).fetchone() == (0,), table
+        assert db.execute("select count(*) from songtable where fileurl = '/mnt/mmc/Music/Live/live.flac'").fetchone() == (2,)
+    finally:
+        s.stop()
+
+
+def test_q2lib_delete_s_file_needs_music_files(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'music-files'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 2 file', 'delete 3', want=3)[1:] == ['err permission', 'ok']
+        assert (card/'mnt/mmc/Music/Bob/b.mp3').exists()
+    finally:
+        s.stop()
+
+
+def test_q2lib_delete_needs_library_write(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1', want=2)[1:] == ['err permission']
+    finally:
+        s.stop()
+
+
+def test_q2lib_about_gives_the_file_its_format_and_size_and_a_server_song_s_copy(served, card):
+    """About (patch/np_about.c): the path, the format, the depth and rate, the size and the average bit rate from it; a
+    server song's offline copy, by catalogue.avail, and that copy's size"""
+    alpha = card/'mnt/mmc/Music/Ann/First/01 Alpha.flac'
+    size = alpha.stat().st_size
+    got = lines(served.sock, 'Q2LIB/1', 'about 1', 'about 1073741824', want=3)
+    assert got[1] == (f'about id=1 path=/mnt/mmc/Music/Ann/First/01%20Alpha.flac format=flac bits=16 rate=44100'
+                      f' kbps={size * 8 // 1000} size={size} copy='), got
+    assert got[2] == 'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=', got
+    beta = card/'mnt/mmc/Music/Bob/b.mp3'
+    (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid1\t/mnt/mmc/Music/Bob/b.mp3\n')
+    end = time.monotonic() + 10
+    while time.monotonic() < end and 'copy=/' not in got[1]:
+        time.sleep(0.3)
+        got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
+    n = beta.stat().st_size
+    assert got[1] == (f'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0'
+                      f' kbps={n * 8 // 200 // 1000} size={n} copy=/mnt/mmc/Music/Bob/b.mp3'), got
 
 
 def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):

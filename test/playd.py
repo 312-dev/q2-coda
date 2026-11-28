@@ -469,7 +469,7 @@ def test_q2play1_free_text_is_percent_encoded_and_cannot_forge_a_field(run):
     pl.pump()
     a.say('now')
     line = a.line()
-    assert '\n' not in line and line.count(' state=') == 1 and line.count('=') == 12  # one per field
+    assert '\n' not in line and line.count(' state=') == 1 and line.count('=') == len(line.split(' ')) - 1  # one per field
     got = fields(line)
     assert (got['title'], got['artist'], got['album']) == ('Cut state=2 id=9 50%\nsecond line', 'A "B" C', 'x=y')
     assert (got['state'], got['id']) == ('1', '6')
@@ -1017,15 +1017,15 @@ def test_retry_asks_the_app_of_the_song_waited_for_while_its_server_is_down(run)
     answer(root, one, two)
     pl.pump(1.0)
     a.say('now')
-    assert re.search(r' wait=0 down=0$', a.line()), 'playing a song that is there: not waiting'
+    assert re.search(r' wait=0 down=0( |$)', a.line()), 'playing a song that is there: not waiting'
     a.say('next')
     assert a.line() == 'ok'
     pl.pump(0.5)
     a.say('now')
-    assert re.search(r' wait=1 down=0$', a.line()), 'waiting for the next song, its server up'
+    assert re.search(r' wait=1 down=0( |$)', a.line()), 'waiting for the next song, its server up'
     (root/'tmp/q2-navi.state').write_text('server=down\n')
     a.say('now')
-    assert re.search(r' wait=1 down=1$', a.line()), "... and the app's server down"
+    assert re.search(r' wait=1 down=1( |$)', a.line()), "... and the app's server down"
     a.say('retry')
     assert a.line() == 'ok'
     assert (root/'tmp/q2-navi.retry').read_text() == '1\n', "the app's retry file, as np_stream_retry writes it"
@@ -1034,7 +1034,7 @@ def test_retry_asks_the_app_of_the_song_waited_for_while_its_server_is_down(run)
     pl.pump(1.0)
     assert pl.songs()[-1] == ('set-songurl', two)
     a.say('now')
-    assert re.search(r' wait=0 down=1$', a.line()), 'it landed: no longer waiting'
+    assert re.search(r' wait=0 down=1( |$)', a.line()), 'it landed: no longer waiting'
     a.say('retry')
     assert a.line() == 'err retry'
     sock.close()
@@ -3787,3 +3787,174 @@ def test_a_scan_with_nothing_playing_or_a_bad_word_is_refused(run):
     pl.pump(0.5)
     assert wait_for_value(lambda: acks(root)[:2], [(2, 1), (1, 1)]), acks(root)
     assert scanned(pl) == []
+
+
+# ---- A-B Repeat (docs/playd.md#a-b-repeat) ----
+
+def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run):
+    """Now Playing's More > A-B Repeat (stock's g_repeatinfo, check_abrepeatmode): A and B set at the second playing,
+    in that order; each media-info past B seeks back to A; ab off, another song or a stop clears them; now tells them"""
+    root, pl = run
+    a = api(root)
+    a.say('ab a')
+    assert a.line() == 'err ab a', 'nothing loaded'
+    a.say('play 0 0 2')
+    a.say('1')
+    a.say('2')
+    assert a.line() == 'ok'
+    pl.info = '900000|44100|200|12|FLAC|16'
+    pl.pump(1.5)
+    a.say('now')
+    assert fields(a.line())['ab_a'] == '-1'
+    a.say('ab b')
+    assert a.line() == 'err ab b', 'B before A'
+    a.say('ab a')
+    assert a.line() == 'ok'
+    a.say('ab b')
+    assert a.line() == 'err ab b', 'B at A'
+    pl.info = '900000|44100|200|20|FLAC|16'
+    pl.pump(1.5)
+    a.say('ab b')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('12', '20')
+    pl.got.clear()
+    pl.info = '900000|44100|200|21|FLAC|16'
+    pl.pump(1.5)
+    assert ('mcl-seek', '12') in pl.got, f'past B: back to A, {pl.got}'
+    a.say('ab off')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('-1', '-1')
+    pl.got.clear()
+    pl.pump(1.5)
+    assert ('mcl-seek', '12') not in pl.got, 'cleared: no loop'
+    a.say('ab a 5')
+    assert a.line() == 'ok'
+    a.say('ab b 9')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('5', '9'), 'points named in seconds'
+    a.say('next')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['id'], f['ab_a'], f['ab_b']) == ('2', '-1', '-1'), "another song: the points were the last one's"
+    pl.pump(1.5)  # its length, from media-info
+    a.say('ab a 300')
+    assert a.line() == 'err ab a 300', 'past the length'
+
+
+# ---- Delete Song's queue half (docs/playd.md#delete-song) ----
+
+def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_next(run):
+    """Delete Song (stock's delete_playqueue_file): after q2libd takes the song out of the library, queue drop ID takes
+    each of its places out of the queue; the one playing is cut to the song after it, as an end plays it"""
+    root, pl = run
+    a = api(root)
+    a.say('play 1 0 4')
+    for i in (1, 2, 3, 2):
+        a.say(str(i))
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('queue drop 5')
+    assert a.line() == 'err queue drop 5', 'not in the queue'
+    a.say('queue drop 2')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/c%0x7dd.flac'), 'the one playing cut to the next'
+    a.say('now')
+    assert fields(a.line())['id'] == '3'
+    a.say('next')
+    assert a.line() == 'err next', "its second place gone too: Gamma is the last"
+    a.say('previous')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/a.flac'), 'Alpha before it, kept'
+    a.say('queue drop 1')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('queue drop 3')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('now')
+    f = fields(a.line())
+    assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'
+
+
+# ---- Now Playing while a server song loads (docs/playd.md#the-answer-as-it-grows, patch/np_stream.c) ----
+
+def test_now_tells_how_much_of_a_waited_for_song_has_come_and_why_its_server_fails(run):
+    """Now Playing's "7.0 of 20 MB" and "Server error 502" (patch/np_stream.c): while the queue waits for an app's
+    song, have and total are its .stream line's bytes; while q2player waits at the bytes a song has, the same for the
+    song playing; reason is the app's reach=down code in words, or unreachable for its server=down alone"""
+    root, pl = run
+    sock = catalogue(root)
+    a = api(root)
+    play_list(root, [SERVER + 1, SERVER + 2], 0)
+    assert wait_for(root/'tmp/q2-navi.catplay')
+    one, two = '/mnt/mmc/.navi/stream/a/hi/x/Cloud One [s1].flac', '/mnt/mmc/.navi/stream/a/hi/x/Cloud Two [s2].flac'
+    land(root, one)
+    answer(root, one, two)
+    pl.pump(1.0)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['have'], f['total'], f['reason']) == ('0', '0', ''), f
+    stream = root/'tmp/q2-navi.stream'
+    stream.write_text(f'#Q2STREAM/1\tseq=1\ndone\t4\t4\t1000\t{one}\nget\t7000000\t20000000\t300000\t{two}\n')
+    a.say('next')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['wait'], f['have'], f['total'], f['reason']) == ('1', '7000000', '20000000', ''), f
+    for state, why in (('reach=down 502\n', 'http-502'), ('reach=down none\n', 'no-answer'), ('reach=down dns\n', 'not-found'),
+                       ('server=down\n', 'unreachable'), ('reach=up\n', '')):
+        (root/'tmp/q2-navi.state').write_text(state)
+        a.say('now')
+        f = fields(a.line())
+        assert f['reason'] == why, (state, f)
+    land(root, two)
+    stream.write_text(f'#Q2STREAM/1\tseq=1\nget\t300000\t1000000\t300000\t{two}\n')
+    pl.pump(1.0)
+    assert pl.songs()[-1] == ('set-songurl', two)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['wait'], f['have'], f['total']) == ('0', '0', '0'), 'playing: q2player is not waiting'
+    (root/'tmp/q2player.wait').write_text(two + '\n')  # player/grow.c wait_mark: the song's card path
+    a.say('now')
+    f = fields(a.line())
+    assert (f['have'], f['total']) == ('300000', '1000000'), 'q2player waits at the bytes there are'
+    sock.close()
+
+
+# ---- what holds the player (docs/playd.md#sources-and-audio-focus, patch/seek.c seek_allowed) ----
+
+def test_now_says_which_source_holds_the_player(run):
+    """A held Next or Previous scans only the Library's own song (seek.c seek_allowed: no stream, radio or other player
+    owns the buttons); now's source says which holds the player, so the UI skips instead of sending a refused scan"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 1')
+    a.say('1')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('now')
+    assert fields(a.line())['source'] == '', 'the Library plays'
+    a.say('source http://192.168.1.20:8200/a.mp3')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == 'url'
+    a.say('scan 1')
+    assert a.line() == 'err scan 1', 'refused while it holds the player'
+    a.say('source pcm')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == 'pcm', "q2tuner's radio"
+    a.say('focus release')
+    assert a.line() == 'ok'
+    a.say('now')
+    assert fields(a.line())['source'] == ''
