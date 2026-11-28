@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: a card app's sleep timer (Podcasts' Sleep Timer) pauses playback at its time, or when the episode playing ends, as on today's Vamp; it was ignored.
   - VampOS: Settings > Playback's Play Mode, Memory Playback, Resume Songs, Mono Audio, Swap L/R, Max Volume and Default Volume are saved where today's Vamp keeps them and take effect at once: a lower Max Volume brings the volume down to it, and a new Play Mode reshuffles (or unshuffles) the queue playing. Turning Smart Crossfade on turns Gapless on with it, as on today's Vamp.
   - VampOS: nothing starts playing with no headphones, Bluetooth or car to play to, as on today's Vamp: Play, Next, Previous and a radio station show "Connect headphones or Bluetooth to play" instead, and music playing to the car pauses when the car stops taking it with nothing else connected.
   - VampOS: Delete Song with Shuffle on plays the song after it in the list, and Previous then goes back to the song before the deleted one, as on today's Vamp.

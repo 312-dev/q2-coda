@@ -506,7 +506,13 @@ static void ended_at(int error, int cue);
 static void ended(int error) { ended_at(error, 0); }
 /* cue: a CUE track's end, its file still playing (docs/playd.md#cue-tracks): the next song cuts it as set-nexturl does
  * a song changed by hand, and a queue's end stops it */
+static void sleep_ended(int error);
+static void ended_inner(int error, int cue);
 static void ended_at(int error, int cue) {
+    ended_inner(error, cue);
+    sleep_ended(error);
+}
+static void ended_inner(int error, int cue) {
     logf_("song %d %s", q.n && !q.paths ? q.ids[q.order[q.at]] : 0, error ? "did not play" : cue ? "ended (its CUE end)" : "ended");
     if (!error && !cue && !src.on && gapless_took()) return; /* the player plays the preloaded song on alone */
     gl.sent = 0;
@@ -4427,6 +4433,125 @@ static int listen_unix(const char *where, int type, int backlog) {
 static volatile sig_atomic_t stopping;
 static void on_term(int s) { (void)s, stopping = 1; }
 
+/* ---- an app's sleep timer (docs/playd.md#an-apps-sleep-timer) ----
+ * Today's Vamp's (addon.c sleep_read, sleep_check; docs/internals.md, "Sleep timers"): an app's /tmp/q2-<id>.sleep,
+ * written whole, holds "until <time>" (seconds since 1970, at most SLEEP_MAX_S away) or "end" (the song playing ends).
+ * q2playd keeps the timer, so it pauses what plays (the `pause` verb: the queue or a source) once the app has stopped
+ * too. A time is kept as the time left on the boot clock, which counts a suspend and does not move when the clock is
+ * set; one passed by SLEEP_LATE_S or more (slept through) is let go. "end" pauses when a song ends by itself, the next
+ * one started and paused at its start. Stopped for SLEEP_STOP_MS, nothing loaded, or a source playing lets it go.
+ * Done or let go, the file is removed, the app's sign that no timer runs; the app removes it to cancel. One timer:
+ * the latest asked, any app's, another's file removed. ponytail: Next pressed in a song's last SLEEP_END_S seconds
+ * does not count as its end (today's does, by the position it last saw); following the position at each Next would. */
+#define SLEEP_MAX_S (7 * 24 * 3600)
+#define SLEEP_LATE_S 60
+#define SLEEP_STOP_MS 3000
+#define SLEEP_APPS 16
+static struct {
+    struct { char id[64]; unsigned hash; } seen[SLEEP_APPS]; /* each file as last read */
+    char owner[64];                                          /* the app whose timer runs; "" none */
+    long long at;                                            /* the boot clock's second to pause at; 0 none */
+    int end;
+    unsigned long long stopped, looked;
+} sl;
+
+static long long boot_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_BOOTTIME, &t);
+    return (long long)t.tv_sec;
+}
+static void sleep_rel(char *out, size_t room, const char *id) { snprintf(out, room, "/tmp/q2-%s.sleep", id); }
+static void sleep_done(void) {
+    char rel[100];
+    if (*sl.owner) sleep_rel(rel, sizeof rel, sl.owner), unlink(path(rel));
+    for (int i = 0; i < SLEEP_APPS; ++i)
+        if (!strcmp(sl.seen[i].id, sl.owner)) sl.seen[i].hash = 0;
+    *sl.owner = 0, sl.at = 0, sl.end = 0, sl.stopped = 0;
+}
+static void sleep_pause(const char *why) {
+    logf_("an app's sleep timer (%s): %s", sl.owner, why);
+    command("pause", 0, 0);
+}
+
+/* a request read from app id's file (its text, NUL-ended) */
+static void sleep_take(const char *id, const char *req) {
+    if (*sl.owner && strcmp(sl.owner, id)) sleep_done(); /* another app's timer gives way, its file removed */
+    snprintf(sl.owner, sizeof sl.owner, "%s", id), sl.at = 0, sl.end = 0, sl.stopped = 0;
+    if (!strncmp(req, "end", 3)) {
+        sl.end = q.loaded && q.state != STOPPED && !src.on; /* the queue's song, playing or paused */
+        if (!sl.end) sleep_done();
+    } else if (!strncmp(req, "until ", 6)) {
+        long long at = 0, now = (long long)time(0);
+        const char *c = req + 6;
+        for (; *c >= '0' && *c <= '9' && c < req + 6 + 11; ++c) at = at * 10 + (*c - '0');
+        if (c == req + 6 || (*c && *c != '\n') || at - now > SLEEP_MAX_S) return sleep_done(); /* not a time this app could mean */
+        if (at <= now) { /* due; passed by SLEEP_LATE_S, a stale file: let go */
+            if (now - at < SLEEP_LATE_S) sleep_pause("due");
+            return sleep_done();
+        }
+        sl.at = boot_s() + (at - now);
+    } else
+        sleep_done();
+}
+
+/* each time round, at most every 250 ms: the files read, a timer due paused, an end waited for let go when nothing
+ * plays */
+static void sleep_poll(unsigned long long t) {
+    if (t < sl.looked + 250) return;
+    sl.looked = t;
+    DIR *d = opendir(path("/tmp"));
+    int owner_there = 0, there[SLEEP_APPS] = {0};
+    for (struct dirent *e; d && (e = readdir(d));) {
+        size_t n = strlen(e->d_name);
+        if (n <= 9 || n - 9 >= sizeof sl.owner || strncmp(e->d_name, "q2-", 3) || strcmp(e->d_name + n - 6, ".sleep")) continue;
+        char id[64], rel[100], b[64] = "";
+        memcpy(id, e->d_name + 3, n - 9), id[n - 9] = 0;
+        sleep_rel(rel, sizeof rel, id);
+        if (access(path(rel), F_OK)) continue; /* listed, but removed since (by sleep_done, a moment ago) */
+        read_small(path(rel), b, sizeof b);
+        unsigned h = 2166136261u;
+        for (const char *c = b; *c; ++c) h = (h ^ (unsigned char)*c) * 16777619u;
+        h |= 1;
+        int slot = -1, free_slot = -1;
+        for (int i = 0; i < SLEEP_APPS; ++i)
+            if (!strcmp(sl.seen[i].id, id)) slot = i;
+            else if (!sl.seen[i].hash && free_slot < 0) free_slot = i;
+        if (slot < 0 && (slot = free_slot) < 0) continue;
+        there[slot] = 1;
+        if (!strcmp(id, sl.owner)) owner_there = 1;
+        if (sl.seen[slot].hash == h && !strcmp(sl.seen[slot].id, id)) continue;
+        snprintf(sl.seen[slot].id, sizeof sl.seen[slot].id, "%s", id), sl.seen[slot].hash = h;
+        sleep_take(id, b);
+        if (!strcmp(id, sl.owner)) owner_there = 1;
+    }
+    if (d) closedir(d);
+    for (int i = 0; i < SLEEP_APPS; ++i)
+        if (!there[i]) sl.seen[i].hash = 0; /* gone: the same request again is a new one */
+    if (*sl.owner && !owner_there) { /* the app cancelled its own */
+        *sl.owner = 0, sl.at = 0, sl.end = 0;
+        return;
+    }
+    if (sl.at) {
+        long long late = boot_s() - sl.at;
+        if (late >= SLEEP_LATE_S) sleep_done(); /* the Q2 slept through it */
+        else if (late >= 0) sleep_pause("its time"), sleep_done();
+    } else if (sl.end) {
+        if (src.on) return sleep_done(); /* another player: nothing to wait for */
+        if (q.state == STOPPED || !q.loaded) {
+            if (!sl.stopped) sl.stopped = t | 1;
+            if (t >= sl.stopped + SLEEP_STOP_MS) sleep_done();
+        } else
+            sl.stopped = 0;
+    }
+}
+
+/* a song's end (ended_at): with "end" waiting, the next song, started, waits paused at its start */
+static void sleep_ended(int error) {
+    if (!sl.end || error || src.on) return;
+    if (q.state == PLAYING) sleep_pause("the song ended");
+    sleep_done();
+}
+
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(root, sizeof root, "%s", argv[++i]);
@@ -4492,6 +4617,7 @@ int main(int argc, char **argv) {
         m3u_poll();
         words_poll();
         settings_poll();
+        sleep_poll(now_ms());
         find_poll();
         dac_poll(now_ms());
         car_poll(now_ms());
