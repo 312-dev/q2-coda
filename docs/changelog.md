@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: holding Next or Previous on the car's steering wheel or iDrive now scans through the song, faster the longer it is held, as on today's Vamp; it was refused.
   - VampOS: a folder's Play Speed (1.25, 1.5 or 2 times, for audiobooks and podcasts) is now played by the new player, with the voice at its own pitch; it was saved but songs played at normal speed.
   - VampOS: lyrics saved in the Chinese GB18030 encoding show as text instead of garbled characters.
   - VampOS: each Bluetooth device's Volume Limit, as set in today's Vamp, now caps the volume whoever sets it (the wheel, the headset's buttons, Car Remote); it was ignored.

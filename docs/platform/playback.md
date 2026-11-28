@@ -10,6 +10,7 @@
 | `toggle`, `pause`, `resume` | `ok` |
 | `next`, `previous` | `ok`; `previous` more than 3 s into a song starts it again |
 | `seek S` | `ok`, to S seconds |
+| `scan D` | `ok`: a held Next (D 1) or Previous (D -1) scans the song, faster the longer it is held, as the Q2's own buttons do ([q2playd: Scan](../playd.md#scan)); the same word again within 2 s keeps it going, and D 0 is the release, the song playing on from where the scan reached. With no word for 2 s the release was lost and the scan stops. `err scan D` with nothing loaded, while a source plays, or for another D |
 | `volume V` | `ok` for 0 to 100 (capped at the Q2's Max Volume, saved), else `err volume V` |
 | `stop` | `ok`; nothing plays |
 | `retry` | `ok`: the app whose song the queue waits for (`wait=1`) tries it again now, told in its `/tmp/q2-<id>.retry` as today's Now Playing's Retry tells it. `err retry` with nothing waited for. Skip is `next`, which keeps waiting on that song as today's Next does |
@@ -30,7 +31,7 @@
 | `eq on`, `eq off` | `ok`: the EQ switch, Control Center's EQ circle ([q2playd: The EQ switch](../playd.md#the-eq-switch)). `on` plays the parametric EQ, or keeps an EQ already playing; `off` plays none. `err eq on` or `err eq off` when the state cannot be saved |
 | `speed` | `speed mode=M folder=F`: the song playing's play speed, M 0 normal, 1 1.25, 2 1.5 and 3 2 times; F 1 when its folder keeps it, 0 for a song with no folder (a stream). `speed mode=0 folder=0` with nothing playing |
 | `speed M` | `ok`: the song playing at M (0 to 3) from now on, and every song in its folder from their start, as today's Vamp keeps it ([q2playd: Speed](../playd.md#speed)); a song with no folder takes it for itself alone. `err speed M` for another M, with nothing playing, or when the folder's speed cannot be saved |
-| `caps` | `caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click eq queue mode speed retry` |
+| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry` |
 
 ## Ratings
 
@@ -85,7 +86,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > caps
-< caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click eq queue mode speed retry
+< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry
 > now
 < ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0
 > retry
@@ -119,6 +120,12 @@ The holder is told, by a line between answers, when it loses the player for any 
 < ok
 > seek 0
 < ok
+> scan 1
+< ok
+> scan 0
+< ok
+> scan 2
+< err scan 2
 > volume 30
 < ok
 > volume 101

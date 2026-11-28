@@ -510,6 +510,7 @@ static void ended_at(int error, int cue) {
 }
 
 static void listen_tick(int sec, int len), resume_tick(int sec, int len), gapless_tick(int sec, int len);
+static int scan_holds(void);
 
 static void player_message(const char *name, const char *arg) {
     if (!strcmp(name, "player-status")) {
@@ -532,7 +533,7 @@ static void player_message(const char *name, const char *arg) {
                 if (pos < 0) pos = 0;
             }
             if (len != q.len_s) q.len_s = len, ++q.seq;
-            if (pos * 1000 != q.pos_ms) q.pos_ms = pos * 1000, ++q.seq;
+            if (pos * 1000 != q.pos_ms && !scan_holds()) q.pos_ms = pos * 1000, ++q.seq;
             listen_tick(pos, len), resume_tick(pos, len);
             if (!q.cue_end) gapless_tick(pos, len); /* a preload would play only at the file's end, past the track's */
         }
@@ -3178,6 +3179,163 @@ static void words_poll(void) {
     xf.done = 1;
 }
 
+/* ---- the scan (docs/playd.md#scan) ----
+ * Car Audio's held Next or Previous, through Car Remote's FIFO (the shim's "scan 1|-1|0", coda_rc_shim.c), and
+ * Q2PLAY/1's scan: patch/seek.c's scan as seek_car starts it, with its plans and numbers. "scan 1" holds Next,
+ * "scan -1" Previous, from now, as a button held past seek.c's SEEK_HOLD_MS; the same word again within SEEK_CAR_LOST_MS keeps
+ * it going (the car's button is still down); "scan 0" is the release, the song playing on from where the scan
+ * reached. Each SEEK_CYCLE_MS a cycle (scan_tick, seek.c seek_tick) either lets q2player run the song at a speed
+ * ({mcl-scan\HUNDREDTHS}, player/stretch.c) or jumps it on by half the phase's speed in seconds (mcl-seek). */
+#define SEEK_CYCLE_MS 500       /* seek.c: one jump and the stretch heard after it */
+#define SEEK_CAR_LOST_MS 2000   /* seek.c: no word from the car for this long, the release was lost */
+#define SCAN_FILE "/tmp/q2scan" /* player/q2player.h: there while q2player can scan the song playing at speed */
+/* seek.c: 1, Previous steps back by stretches played forward; 0, it runs the song backward */
+#ifndef SEEK_REWIND_SNIPPETS
+#define SEEK_REWIND_SNIPPETS 1
+#endif
+
+/* seek.c seek_phase_t and seek_phases, the same rows: from `after` ms into the scan, `times` the song's speed overall;
+ * `play` the speed q2player runs at, in hundredths (below 0 backward, 0 its own); `jump` set where each cycle also
+ * seeks on by times / 2 seconds. */
+typedef struct {
+    unsigned short after;
+    signed char times;
+    short play;
+    unsigned char jump;
+} seek_phase_t;
+#define PHASES 5
+static const seek_phase_t seek_phases[][PHASES] = {
+    /* SEEK_PLAN_JUMPS: no stretch (q2player cannot stretch the song, or it is paused): 4, 8, 16 then 32 times */
+    { { 0, 4, 0, 1 }, { 3000, 8, 0, 1 }, { 6000, 16, 0, 1 }, { 10000, 32, 0, 1 }, { 10000, 32, 0, 1 } },
+    /* SEEK_PLAN_FORWARD: heard at 2, 4 and 8 times, then jumps heard at 4 */
+    { { 0, 2, 200, 0 }, { 2000, 4, 400, 0 }, { 4000, 8, 800, 0 }, { 6000, 16, 400, 1 }, { 10000, 32, 400, 1 } },
+    /* SEEK_PLAN_BACKWARD: the same, backward */
+    { { 0, 2, -200, 0 }, { 2000, 4, -400, 0 }, { 4000, 8, -800, 0 }, { 6000, 16, -400, 1 }, { 10000, 32, -400, 1 } },
+    /* SEEK_PLAN_SNIPPETS: steps back, each heard forward at twice the speed */
+    { { 0, 2, 200, 1 }, { 2000, 4, 200, 1 }, { 4000, 8, 200, 1 }, { 6000, 16, 200, 1 }, { 10000, 32, 200, 1 } },
+};
+enum { SEEK_PLAN_JUMPS, SEEK_PLAN_FORWARD, SEEK_PLAN_BACKWARD, SEEK_PLAN_SNIPPETS };
+
+/* dir: 1 Next held, -1 Previous, 0 no scan; at the scan's start, seen the car's last word, due the next cycle;
+ * scanning once the first cycle ran, on the song at queue place track of queue list; to the track second the scan has
+ * reached; edge set at the track's start or end, where it waits for the next song (Next) or the release (Previous);
+ * paused as the last cycle found the song; plan a row of seek_phases; sent the mcl-scan last sent (0: none, or the
+ * song's own speed); live while the phase is heard at speed without jumps. */
+static struct {
+    int dir, scanning, track, to, edge, paused, plan, sent, live;
+    unsigned list;
+    unsigned long long at, seen, due;
+} sk;
+
+static const seek_phase_t *seek_phase(int plan, unsigned long long ms) {
+    const seek_phase_t *p = seek_phases[plan];
+    for (int i = 1; i < PHASES; ++i)
+        if (ms >= seek_phases[plan][i].after) p = &seek_phases[plan][i];
+    return p;
+}
+
+/* seek.c seek_plan: heard at speed when the song plays and q2player can stretch it */
+static int seek_plan(int dir, int paused) {
+    if (paused || access(path(SCAN_FILE), F_OK)) return SEEK_PLAN_JUMPS;
+    return dir > 0 ? SEEK_PLAN_FORWARD : SEEK_REWIND_SNIPPETS ? SEEK_PLAN_SNIPPETS : SEEK_PLAN_BACKWARD;
+}
+
+/* q2player run at play hundredths of the song's speed, unless it already is (seek.c seek_send) */
+static void seek_send(int play) {
+    if (play == sk.sent) return;
+    char m[16];
+    snprintf(m, sizeof m, "%d", play);
+    player_send("mcl-scan", m);
+    sk.sent = play;
+}
+
+/* seek.c seek_target: a step one way from `to` within a track of `total` seconds; Next stops a second short of the end,
+ * where the track runs out as it would anyway, Previous at its start */
+static int seek_target(int to, int dir, int step, int total) {
+    to += dir * step;
+    if (total > 0 && to > total - 1) to = total - 1;
+    return to < 0 ? 0 : to;
+}
+
+static void scan_seek(int to) { /* the track's second `to`, in its file: past a CUE track's start */
+    char s[16];
+    snprintf(s, sizeof s, "%d", q.cue_start + to);
+    player_send("mcl-seek", s);
+}
+
+/* the now file's place held on a paused scan's target: the player's own second, unmoved, is not put back over it */
+static int scan_holds(void) { return sk.dir && sk.scanning && sk.paused; }
+
+static int scan_on(void) { return q.loaded && !src.on && (q.state == PLAYING || q.state == PAUSED); }
+
+/* seek.c seek_stop: q2player back at the song's own speed, playing on from what was heard; a paused song's one seek
+ * to the target (seek.c np_seek_bar phase 2, seek_position), so it stays paused and Play starts from there */
+static void scan_stop(void) {
+    seek_send(0);
+    if (sk.scanning && !sk.edge && sk.paused) scan_seek(sk.to);
+    sk.dir = sk.scanning = sk.edge = sk.live = 0;
+}
+
+/* One cycle (seek.c seek_tick): 1 while the scan goes on, 0 once it stopped. Heard at speed, q2player runs on its own
+ * and the target follows its second; a backward run at the track's start plays on from there. Otherwise one jump: the
+ * player sent to the target, playing on from it until the next; paused, only the now file's place moves and the
+ * release sends the seek. At an end the scan waits: Next for the following song, which the queue starts as at any
+ * song's end, Previous for the release. A scan that runs on into the next song goes on there from its second. */
+static int scan_tick(unsigned long long t) {
+    if (!sk.dir || t - sk.seen > SEEK_CAR_LOST_MS || !scan_on()) return scan_stop(), 0;
+    int dir = sk.dir, sec = q.pos_ms / 1000, total = q.len_s;
+    if (!sk.scanning || q.at != sk.track || q.list != sk.list) { /* the start, or the next song after an end */
+        if (sk.scanning && dir < 0) return 1;                   /* Previous waits at the start */
+        sk.scanning = 1, sk.edge = 0, sk.track = q.at, sk.list = q.list, sk.to = sec;
+        sk.paused = q.state == PAUSED;
+        sk.plan = seek_plan(dir, sk.paused);
+    }
+    if (sk.edge) return 1;
+    sk.paused = q.state == PAUSED;
+    if (sk.paused) sk.plan = SEEK_PLAN_JUMPS; /* paused mid-scan: nothing more is heard */
+    const seek_phase_t *p = seek_phase(sk.plan, t - sk.at);
+    seek_send(p->play);
+    if (!p->jump) {
+        sk.live = 1, sk.to = sec;
+        ask_status(); /* the player's second, fresh for the next cycle */
+        if (dir < 0 && sk.to == 0) seek_send(0), sk.edge = 1;
+        return 1;
+    }
+    sk.live = 0;
+    int to = seek_target(sk.to, dir, p->times / 2, total);
+    if (!sk.paused) scan_seek(to);
+    sk.to = to;
+    if (to * 1000 != q.pos_ms) q.pos_ms = to * 1000, ++q.seq; /* the now file on the target, as seek.c's bar */
+    if ((dir > 0 && total > 0 && to >= total - 1) || (dir < 0 && to == 0)) {
+        if (dir < 0) seek_send(0); /* playing on from the start at its own speed */
+        if (sk.paused) scan_seek(to);
+        sk.edge = 1;
+    }
+    return 1;
+}
+
+/* "scan D" (seek.c seek_car): 0 once taken, -1 with nothing to scan. The release, and a word for the other button
+ * while one scans, are answered 0 as the shim answers them. */
+static int scan_cmd(int dir) {
+    unsigned long long t = now_ms();
+    if (!dir) {
+        if (sk.dir) scan_stop();
+        return 0;
+    }
+    if (sk.dir) {
+        if (dir == sk.dir) sk.seen = t;
+        return 0;
+    }
+    if (!scan_on()) return -1;
+    sk.dir = dir, sk.at = sk.seen = t;
+    if (scan_tick(t)) sk.due = t + SEEK_CYCLE_MS;
+    return 0;
+}
+
+static void scan_poll(unsigned long long t) {
+    if (sk.dir && t >= sk.due && scan_tick(t)) sk.due = t + SEEK_CYCLE_MS;
+}
+
 static int command(const char *verb, const int *ids, int n_ids) {
     int a = 0, b = 0, c = 0;
     if (sscanf(verb, "play %d %d %d", &a, &b, &c) == 3) {
@@ -3233,6 +3391,7 @@ static int command(const char *verb, const int *ids, int n_ids) {
         q.pos_ms = a * 1000, ++q.seq;
         return 0;
     }
+    if (sscanf(verb, "scan %d", &a) == 1 && a >= -1 && a <= 1) return scan_cmd(a);
     if (sscanf(verb, "volume %d", &a) == 1 && a >= 0 && a <= 100) {
         if (a > volume_top()) a = volume_top(); /* Max Volume's cap, and a Bluetooth device's Volume Limit */
         if (a != q.volume) q.volume = a, ++q.seq, volume_dirty_at = now_ms() | 1, lim.pulled = 0; /* the owner's level now */
@@ -3661,7 +3820,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click eq queue mode speed retry");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -3935,6 +4094,10 @@ int main(int argc, char **argv) {
             if (wait < 0 || w < wait) wait = w;
         }
         if ((cp.on || mq.on) && (wait < 0 || wait > 200)) wait = 200;
+        if (sk.dir) { /* the scan's next cycle */
+            int w = (int)(sk.due > t ? sk.due - t : 0);
+            if (wait < 0 || w < wait) wait = w;
+        }
         if (rc.on) wait = 0; /* the ratings' copy: a page each time round */
         int beat = air.t ? CAST_BEAT_MS : CAST_LOOK_MS; /* AirPlay's tap: its beat, or the look for it */
         if (wait < 0 || wait > beat) wait = beat;
@@ -3973,6 +4136,7 @@ int main(int argc, char **argv) {
             if (cl[i].fd >= 0 && p[5 + i].fd == cl[i].fd && p[5 + i].revents) client_read(&cl[i]);
         if (src.on && cl[src.holder].fd < 0) source_release(src.holder);
         t = now_ms();
+        scan_poll(t);
         if (q.loaded && t >= polled + POLL_MS) ask_status(), polled = t;
         if (volume_dirty_at && t >= volume_dirty_at + VOLUME_SAVE_MS) volume_save(), volume_dirty_at = 0;
         plays_flush(t);
