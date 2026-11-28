@@ -7105,6 +7105,90 @@ def folders_vamp(binary, work):
     return good
 
 
+def set_walk(binary, work, path, lib, ini, then=(), api=True):
+    """lib_walk with q2ui's settings pipe (--ctl) and a config.ini of the text ini: Home, then the rows named by path
+    opened in turn, each found by its label, then the lines then; the last page's rows, Q2LIB/1's lines, what went
+    down the pipe and the stats. api False: today's Vamp, no services."""
+    cfg = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
+
+    def start(d):
+        cfg.write_text(ini)
+        if not api:
+            return
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: (v if callable(v) else list(v)) for k, v in lib.items()})
+    lines = ['api', 'rest'] if api else ['rest']
+    opts = ('--page', 'home', '--config', cfg) + (('--api-dir', '@vamp', '--api', 'auto') if api else ())
+    for name in list(path) + [None]:
+        held = {}
+        tail = list(then) if name is None else []
+        _, _, stats, (_, _, d), said = script(binary, work, 20, lines + (['api', 'rest'] if api else ['rest']) + tail + ['rows @rows.txt'],
+                                              *opts, queue=True, ctl=True, before=start, code=None)
+        out = {'rows': (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else [], 'said': said, 'stats': stats,
+               'lib': held['lib'].lines[1:] if held else []}
+        for svc in held.values():
+            svc.close()
+        titles = [r.split('\t')[0] for r in out['rows']]
+        if name is None or name not in titles:
+            out['missing'] = name
+            return out
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre'] + (['api', 'rest'] if api else ['rest'])
+    return out
+
+
+def folder_root_vamp(binary, work):
+    """Settings > Playback > Library > Folders > Folder Root on Vamp OS, today's folder_root_row (patch/nav/
+    rows_settings.c root_next, docs/internals.md#folder-root): Playback's Library row second, after EQ, as today's;
+    Folder Root's value the saved folder ([Q2POD] FOLDERROOT) or Card; Centre steps to the card's next top-level folder
+    after it, case aside, from Q2LIB/1's folder /mnt/mmc (dot-folders, an edge space and names the gate's pipe cannot
+    carry left out), Card after the last, sent down q2ui's pipe as q2gate's set folderroot NAME (docs/gate.md), the row
+    showing it at once; no card is Card, as today's; a failed listing toasts and sends nothing. On today's Vamp
+    Playback is as before."""
+    good = True
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout if vamp_page('system') else ''
+    if gate:
+        good &= check("gate.md at the pin has Folder Root's words: set folderroot NAME, and bare for the card",
+                      '`set folderroot NAME`, `set folderroot`' in gate, '')
+    top = [folder_line('folder', f'/mnt/mmc/{n}') for n in ('Zed', 'alpha', 'Beta', '.dot', ' lead', 'trail ', 'x' * 70)]
+    lib = {'caps': [LIB_CAPS], 'folder': folder_answer({'/mnt/mmc': top + [folder_line('m3u', '/mnt/mmc/Aaa.m3u'),
+                                                                          folder_song(1, 'Song', 1, 60)]})}
+    to = ['Settings', 'Playback']
+    rows = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    value = lambda out: [(r.split('\t') + [''])[1] for r in out['rows']][:1]  # noqa: E731
+    out = set_walk(binary, work, to, lib, '')
+    good &= check("On Vamp OS Playback's rows are EQ, Library (today's second row), Gapless, Smart Crossfade, Sleep Timer and "
+                  "More Playback Settings", rows(out) == ['EQ', 'Library', 'Gapless', 'Smart Crossfade', 'Sleep Timer',
+                                                          'More Playback Settings'], rows(out))
+    out = set_walk(binary, work, to + ['Library'], lib, '')
+    good &= check("... Library's row on Vamp OS is Folders", rows(out) == ['Folders'], rows(out))
+    for ini, was, sent, now in (('[Q2POD]\nFOLDERROOT=Beta\n', 'Beta', 'set folderroot Zed', 'Zed'),
+                                ('[Q2POD]\nFOLDERROOT=Zed\n', 'Zed', 'set folderroot', 'Card'),
+                                ('[IPOD]\nLIGHT=0\n', 'Card', 'set folderroot alpha', 'alpha'),
+                                ('[Q2POD]\nFOLDERROOT=Gone\n', 'Gone', 'set folderroot Zed', 'Zed')):
+        out = set_walk(binary, work, to + ['Library', 'Folders'], lib, ini)
+        good &= check(f'Folder Root reads {was} with FOLDERROOT {ini.split("=")[1].strip() if "FOLDERROOT" in ini else "unset"}',
+                      rows(out) == ['Folder Root'] and value(out) == [was], str(out['rows']))
+        out = set_walk(binary, work, to + ['Library', 'Folders'], lib, ini, then=['key centre', 'api', 'rest'])
+        good &= check(f'... Centre asks the card\'s folders and sends "{sent}" down the pipe, the row reading {now}',
+                      out['said'] == [sent] and 'folder /mnt/mmc from=0 count=500' in out['lib'] and value(out) == [now],
+                      f"{out['said']} {out['lib'][-1:]} {out['rows']}")
+    out = set_walk(binary, work, to + ['Library', 'Folders'], dict(lib, folder=folder_answer({})), '[Q2POD]\nFOLDERROOT=Beta\n',
+                   then=['key centre', 'api', 'rest'])
+    good &= check('With no card (err none) Centre sets Card, as today\'s', out['said'] == ['set folderroot'] and value(out) == ['Card'],
+                  f"{out['said']} {out['rows']}")
+    out = set_walk(binary, work, to + ['Library', 'Folders'], dict(lib, folder=lambda line: ['err permission']),
+                   '[Q2POD]\nFOLDERROOT=Beta\n', then=['key centre', 'api', 'rest'])
+    good &= check('A failed listing toasts "Can\'t open the folder", sends nothing and the row stays',
+                  out['said'] == [] and value(out) == ['Beta'] and out['stats'].get('toast_text') == "Can't open the folder",
+                  f"{out['said']} {out['rows']} {out['stats'].get('toast_text')}")
+    out = set_walk(binary, work, to, lib, '', api=False)
+    good &= check("On today's Vamp Playback is as before: no Library row (demo's Playback page has it)",
+                  rows(out) == ['EQ', 'Gapless', 'Smart Crossfade', 'Sleep Timer', 'More Playback Settings'], rows(out))
+    return good
+
+
 def media_lib():  # Q2LIB/1's media and the two folders it names
     return {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok'],
             'folder': folder_answer({'/mnt/mmc/podcasts': [folder_line('folder', '/mnt/mmc/podcasts/Show One'),
@@ -8296,6 +8380,8 @@ def main():
             good &= media_folders_vamp(binary, work)
         if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
             good &= folders_vamp(binary, work)
+        if not only or 'folderroot' in only:  # Settings > Playback > Library > Folders > Folder Root on Vamp OS
+            good &= folder_root_vamp(binary, work)
         if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
             good &= years_vamp(binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays

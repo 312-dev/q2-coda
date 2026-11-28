@@ -38,10 +38,11 @@ int config_wheel_pct(void) { return wheel_pct; }
 #define CONFIG_MAX 65536 /* room for the file; a longer one is read to here */
 static char text[CONFIG_MAX + 1];
 static int text_there;
-/* [section] key=value's number; def when the file, the section or the key is not there. The file is read again at
- * each call but while a frame is drawn, when its text as last read is used: a page's draw reads no file (config.ini is
- * on the flash, mounted sync), and a draw shows the settings as the frame's step saw them. */
-int config_int(const char *section, const char *key, int def) {
+/* [section] key=value's text, its spaces at either end trimmed, into out (room bytes, cut to fit): 1 when there, the
+ * last such line's. The file is read again at each call but while a frame is drawn, when its text as last read is used:
+ * a page's draw reads no file (config.ini is on the flash, mounted sync), and a draw shows the settings as the frame's
+ * step saw them. */
+int config_text(const char *section, const char *key, char *out, size_t room) {
     if (!ui_painting) {
         FILE *f = fopen(config_file, "r");
         size_t n = f ? fread(text, 1, CONFIG_MAX, f) : 0;
@@ -49,7 +50,7 @@ int config_int(const char *section, const char *key, int def) {
         if (f) fclose(f);
     }
     char line[256];
-    int in = 0, v = def;
+    int in = 0, found = 0;
     size_t k = strlen(key);
     for (const char *at = text; text_there && *at;) {
         size_t len = strcspn(at, "\n");
@@ -61,10 +62,20 @@ int config_int(const char *section, const char *key, int def) {
             in = end && (size_t)(end - s - 1) == strlen(section) && !strncasecmp(s + 1, section, strlen(section));
         } else if (in && !strncasecmp(s, key, k) && (s[k] == '=' || s[k] == ' ')) {
             char *eq = strchr(s, '=');
-            if (eq) v = atoi(eq + 1);
+            if (!eq) continue;
+            char *v = eq + 1 + strspn(eq + 1, " \t");
+            size_t n = strlen(v);
+            while (n && strchr(" \t\r", v[n - 1])) --n;
+            if (room) snprintf(out, room, "%.*s", (int)n, v);
+            found = 1;
         }
     }
-    return v;
+    return found;
+}
+/* [section] key=value's number; def when the file, the section or the key is not there (config_text's rules) */
+int config_int(const char *section, const char *key, int def) {
+    char v[32];
+    return config_text(section, key, v, sizeof v) ? atoi(v) : def;
 }
 
 /* Light Mode as the setting and the hour have it; a change draws everything again */

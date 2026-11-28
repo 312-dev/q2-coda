@@ -508,6 +508,7 @@ extern const char *config_file;
 extern const char *library_order_file; /* demo's Edit Library order (ui/page_library.c) */
 extern int config_light_forced, config_motion_forced; /* --light, --reduce-motion */
 int config_int(const char *section, const char *key, int def);
+int config_text(const char *section, const char *key, char *out, size_t room); /* its text, trimmed; 1 there */
 void config_open(void);      /* read it, and again whenever it is written */
 void config_read(void);
 void config_light_now(void); /* Light Mode's Auto at this hour */
@@ -750,6 +751,7 @@ int player_send(const char *verb);                           /* toggle, next, pr
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
+int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
