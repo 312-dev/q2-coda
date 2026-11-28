@@ -63,12 +63,14 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `playlist id=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
 | `search TEXT [count=N]` | the songs whose title, artist, album artist or album holds TEXT (percent-encoded; case aside), in the order above, then `ok` |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
-| `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics, a server song or an unknown id |
+| `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag\|server lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics or an unknown id; for a server song asked of its server, the answer when the server's comes ([below](#lyrics-from-a-server)), `err offline` when it never does |
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
 | `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
 | `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
-**Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
+**Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
+
+<a id="lyrics-from-a-server"></a>**A server song's lyrics** are its offline copy's own (the copy's sidecar, else its tags, `source` saying which), else its server's, as today's firmware has the song's app ask (`source=server`): only for an app whose `q2app` says `lyrics=1`, signed in with a sign-in `q2libd` can use ([q2libd: Lyrics from a server](../libd.md#lyrics-from-a-server)). OpenSubsonic's `getLyricsBySongId` when the server has it, its synced lyrics before its unsynced ones, else Subsonic's `getLyrics` by artist and title; the lines are those of the `.lrc` today's app would write from that answer, so `kind` is `line` or `plain`. The server is asked when `lyrics ID` is: the answer comes on the same connection once the server's does (20 s at most a request), and that connection's later commands are answered after it, in order; other connections are not held up. Ask it on a connection of its own, as `q2ui` does, when other answers must not wait. `err offline`: no Wi-Fi link, as `lyrics fetch` judges it ([Lyrics from the network](#lyrics-from-the-network)), or the server never answered; `err none`: it has none, refused, or the app is not one to ask. Nothing is written to the card.
 
 `kind` is `plain` when the text has no time stamps (every `at` is `-1`, the lines in the text's order), `line` when its lines are timed (`[mm:ss.xx]`, which may stand more than once before a line: the line is listed once for each, in time order, and lines under one stamp, as a translation is, keep the file's order with the same `at`), and `word` when any line also has enhanced-LRC word stamps (`<mm:ss.xx>` inside it). `at` is the line's start in milliseconds. `words` is empty (`words=`) for a line with no word marks; otherwise each mark is its time in milliseconds and the byte offset in the line's text (the percent-decoded UTF-8, stamps removed) where that word starts. Only a line with exactly one line stamp keeps its word marks. Tag lines such as `[ar:Ann]` and `[offset:0]` are dropped, not applied; blank lines are dropped, and spaces at a line's ends.
 
@@ -86,7 +88,7 @@ lyrics id=ID state=saved|none|had|offline|busy|unwritable
 lyrics album=AL artist=AA state=done|offline|unwritable saved=N none=N had=N failed=N
 ```
 
-Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use), and a card app's `lyrics=1`, which asks the same of its own server.
+Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use).
 
 A command it does not know is `err command`; a filter or number it cannot read, `err argument`.
 
@@ -94,7 +96,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 
 ### Conformance
 
-`test/libd.py` runs `q2libd` on a stand-in card: `Music/Ann/First/01 Alpha.flac` (Alpha, Ann, album First, album artist Ann, 2001, track 1, a `cover.jpg` beside it), `Music/Bob/b.mp3` (Beta, Bob, album Second, track 7), `loose.wav` (no tags), each a second long; beside Alpha a sidecar `01 Alpha.lrc` (a tag line, one line with word stamps, one line with two line stamps), and Beta with an unsynced `lyrics` tag (an ID3 USLT frame); a card playlist `Road.m3u` (Beta, then Alpha); and the signed-in app `subsonic` with two songs (`Server<tab>Song` by Sam on Sam's Live, 1999, disc 1, track 3, 200 s, Rock; Other by Sue on B-Sides, track 1, 100 s, Pop) and its playlist `Mix` (the first). Each block is replayed on a connection of its own.
+`test/libd.py` runs `q2libd` on a stand-in card: `Music/Ann/First/01 Alpha.flac` (Alpha, Ann, album First, album artist Ann, 2001, track 1, a `cover.jpg` beside it), `Music/Bob/b.mp3` (Beta, Bob, album Second, track 7), `loose.wav` (no tags), each a second long; beside Alpha a sidecar `01 Alpha.lrc` (a tag line, one line with word stamps, one line with two line stamps), and Beta with an unsynced `lyrics` tag (an ID3 USLT frame); a card playlist `Road.m3u` (Beta, then Alpha); and the signed-in app `subsonic` (its `q2app` saying `lyrics=1`) with two songs (`Server<tab>Song` by Sam on Sam's Live, 1999, disc 1, track 3, 200 s, Rock; Other by Sue on B-Sides, track 1, 100 s, Pop) and its playlist `Mix` (the first), signed in to a stand-in server that has unsynced and synced lyrics for `Server<tab>Song` (Hello server at 1 s, Line two at 2.5 s) and none for Other. Each block is replayed on a connection of its own.
 
 ```conformance
 > Q2LIB/1
@@ -206,6 +208,11 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > lyrics 3
 < err none
 > lyrics 1073741824
+< lyrics id=1073741824 kind=line source=server lines=2
+< line at=1000 text=Hello%20server words=
+< line at=2500 text=Line%20two words=
+< ok
+> lyrics 1073741825
 < err none
 > lyrics 99
 < err none

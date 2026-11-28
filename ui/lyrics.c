@@ -1,7 +1,8 @@
 /* A song's lyrics from the library, Q2LIB/1's `lyrics ID` on lib.sock (docs/platform/library.md#q2lib1-the-library-socket
- * on feat/vamp-os-base): a header `lyrics id=ID kind=word|line|plain source=file|tag lines=N`, a `line at=MS text=T
- * words=MS:BYTE,...` each in time order, then `ok`; `err none` for a song with none. Asked on a connection of its own
- * when a page wants another song's, read as it comes (ui_watch), so the loop never waits on q2libd.
+ * on feat/vamp-os-base): a header `lyrics id=ID kind=word|line|plain source=file|tag|server lines=N`, a `line at=MS
+ * text=T words=MS:BYTE,...` each in time order, then `ok`; `err none` for a song with none (`err offline` for a server
+ * song whose server never answered). Asked on a connection of its own when a page wants another song's, read as it
+ * comes (ui_watch), so the loop never waits on q2libd, nor on a server q2libd asks for a server song's.
  *
  * The text is taken as strict UTF-8: each ill-formed sequence (a GB18030 file q2libd could not convert arrives as its
  * raw bytes) becomes one U+FFFD, the maximal subpart rule of Unicode's chapter 3 (as browsers decode), never bytes read

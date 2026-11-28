@@ -28,7 +28,9 @@
  * a song's lyrics (its .lrc beside it, else its tags) at the moment it is asked, parsed as patch/lyrics.c parses them
  * (docs/libd.md#lyrics). `lyrics fetch`, for callers with the library-write permission too, asks LRCLIB for a song's
  * or an album's lyrics on a thread of its own and saves them beside each song, as patch/onlinematch.c does
- * (docs/libd.md#lyrics-from-lrclib); --lrclib names another search URL, for test/libd.py. */
+ * (docs/libd.md#lyrics-from-lrclib); --lrclib names another search URL, for test/libd.py. `lyrics ID` for a server song
+ * with no offline copy's lyrics asks its app's server on a thread of its own, as q2-subsonic asks it today, the asking
+ * connection's answer waiting for it (docs/libd.md#lyrics-from-a-server). */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
@@ -47,16 +49,19 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
+#include <mbedtls/md5.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
@@ -904,7 +909,9 @@ static int scan_catalogue(void) {
 #define PAGE_DEFAULT 100
 #define PAGE_MAX 500
 
-static struct lclient { int fd, hello, watch; size_t n; char in[513]; } lc[LIB_CLIENTS];
+/* pending: its lyrics ID waits for a server (srv_run), and nothing more is read from it until it is answered; gen tells a
+ * connection from a later one in the same slot */
+static struct lclient { int fd, hello, watch, pending; unsigned gen; size_t n; char in[513]; } lc[LIB_CLIENTS];
 static char lib_db[600], cat_db[600], lib_passwd[600], lib_group[600], lib_sock[600], lib_ca[600], lib_net[600];
 
 static void lenc(char *out, size_t room, const char *in) { /* Vamp API 1's percent-encoding (docs/platform/README.md) */
@@ -1229,10 +1236,10 @@ static char *ly_tag(const char *file, const char *url) {
     return t;
 }
 
-/* lyrics ID's answer (docs/platform/library.md#q2lib1-the-library-socket): the sidecar's lines, else the tag's */
-static void lyrics_say(struct lclient *c, long long id, const char *url) {
+/* the lyrics of the song at url (a card path): its sidecar's lines (.lrc, then .LRC), else its tag's, parsed into *tp
+ * (the text the lines point into), *lp and *mp for the caller to free, *source which answered; how many lines, 0 none */
+static int ly_read(const char *url, char **tp, struct lyline **lp, struct lymark **mp, const char **source) {
     char side[800], *text = 0, *dot;
-    const char *source = "file";
     struct lyline *l = 0;
     struct lymark *m = 0;
     int n = 0;
@@ -1246,11 +1253,11 @@ static void lyrics_say(struct lclient *c, long long id, const char *url) {
             if ((size_t)(dot - side) + 5 > sizeof side) continue;
             strcpy(dot, i ? ".LRC" : ".lrc");
             text = ly_file(side);
-            source = "file";
+            *source = "file";
         } else {
             snprintf(side, sizeof side, "%s%s", root, url);
             text = ly_tag(side, url);
-            source = "tag";
+            *source = "tag";
         }
         if (!text || (n = ly_parse(text, &l, &m)) <= 0) {
             n = 0;
@@ -1263,26 +1270,39 @@ static void lyrics_say(struct lclient *c, long long id, const char *url) {
             n = k;
         }
     }
-    if (n <= 0) {
-        lsay(c, "err none");
-    } else {
-        unsigned marks = 0;
-        size_t room = 64;
-        for (int i = 0; i < n; ++i) marks += l[i].n, room += 3 * strlen(l[i].text) + 40 + 24 * (size_t)l[i].n;
-        lsay(c, "lyrics id=%lld kind=%s source=%s lines=%d", id, marks ? "word" : l[0].time == LYRIC_NO_TIME ? "plain" : "line", source, n);
-        char *b = malloc(room);
-        for (int i = 0; b && i < n && c->fd >= 0; ++i) {
-            size_t j = (size_t)sprintf(b, "line at=%d text=", l[i].time);
-            lenc(b + j, room - j, l[i].text);
-            j += strlen(b + j);
-            j += (size_t)sprintf(b + j, " words=");
-            for (unsigned w = 0; w < l[i].n; ++w) j += (size_t)sprintf(b + j, "%s%d:%u", w ? "," : "", m[l[i].first + w].ms, m[l[i].first + w].at);
-            b[j++] = '\n';
-            lsend(c, b, (int)j);
-        }
-        free(b);
-        lsay(c, "ok");
+    *tp = text, *lp = l, *mp = m;
+    return n;
+}
+
+/* lyrics ID's answer (docs/platform/library.md#q2lib1-the-library-socket) for n lines (none: err none) */
+static void ly_say(struct lclient *c, long long id, const char *source, const struct lyline *l, const struct lymark *m, int n) {
+    if (n <= 0) return lsay(c, "err none");
+    unsigned marks = 0;
+    size_t room = 64;
+    for (int i = 0; i < n; ++i) marks += l[i].n, room += 3 * strlen(l[i].text) + 40 + 24 * (size_t)l[i].n;
+    lsay(c, "lyrics id=%lld kind=%s source=%s lines=%d", id, marks ? "word" : l[0].time == LYRIC_NO_TIME ? "plain" : "line", source, n);
+    char *b = malloc(room);
+    for (int i = 0; b && i < n && c->fd >= 0; ++i) {
+        size_t j = (size_t)sprintf(b, "line at=%d text=", l[i].time);
+        lenc(b + j, room - j, l[i].text);
+        j += strlen(b + j);
+        j += (size_t)sprintf(b + j, " words=");
+        for (unsigned w = 0; w < l[i].n; ++w) j += (size_t)sprintf(b + j, "%s%d:%u", w ? "," : "", m[l[i].first + w].ms, m[l[i].first + w].at);
+        b[j++] = '\n';
+        lsend(c, b, (int)j);
     }
+    free(b);
+    lsay(c, "ok");
+}
+
+/* a card song's lyrics ID: its sidecar's lines, else its tag's */
+static void lyrics_say(struct lclient *c, long long id, const char *url) {
+    char *text;
+    struct lyline *l;
+    struct lymark *m;
+    const char *source = "file";
+    int n = ly_read(url, &text, &l, &m, &source);
+    ly_say(c, id, source, l, m, n);
     free(text), free(l), free(m);
 }
 
@@ -1482,13 +1502,16 @@ static long lrc_unchunk(char *b, size_t n) {
     }
 }
 
-/* url's answer (https:// only) over TLS verified against the image's CA file: its body, NUL-ended, under LRCLIB_MAX
- * bytes, to free; 0 when no whole answer came (no link, TLS refused, LRC_TOTAL_S passed, too big), as
- * onlinematch.c get() fails a transfer. Any HTTP status is an answer: LRCLIB's 503 is told by its body. */
+/* url's answer, over TLS verified against the image's CA file for https:// (plain http:// is a server app's on a
+ * private address, srv_base): its body, NUL-ended, under LRCLIB_MAX bytes, to free; 0 when no whole answer came (no
+ * link, TLS refused, LRC_TOTAL_S passed, too big), as onlinematch.c get() fails a transfer. Any HTTP status is an
+ * answer: LRCLIB's 503 is told by its body. */
 static char *lrc_get(const char *url) {
-    char host[256], port[8] = "443", where[6400];
-    const char *h = url + 8, *slash, *colon;
-    if (strncmp(url, "https://", 8)) return 0;
+    int tls = !strncmp(url, "https://", 8);
+    char host[256], port[8], where[6400];
+    const char *h = url + (tls ? 8 : 7), *slash, *colon;
+    if (!tls && strncmp(url, "http://", 7)) return 0;
+    snprintf(port, sizeof port, "%s", tls ? "443" : "80");
     if (!(slash = strchr(h, '/'))) slash = h + strlen(h);
     colon = memchr(h, ':', (size_t)(slash - h));
     snprintf(host, sizeof host, "%.*s", (int)((colon ? colon : slash) - h), h);
@@ -1507,30 +1530,34 @@ static char *lrc_get(const char *url) {
     char req[6800], *all = malloc(room + 1), *body = 0;
     int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s%s%s\r\nUser-Agent: " LRC_UA "\r\nAccept: application/json\r\n"
                      "Connection: close\r\n\r\n", where, host, colon ? ":" : "", colon ? port : "");
-    int ok = all && n > 0 && n < (int)sizeof req && !mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"q2libd", 6) &&
-             mbedtls_x509_crt_parse_file(&ca, lib_ca) >= 0 &&
-             !mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-    if (ok) {
+    int ok = all && n > 0 && n < (int)sizeof req &&
+             (!tls || (!mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"q2libd", 6) &&
+                       mbedtls_x509_crt_parse_file(&ca, lib_ca) >= 0 &&
+                       !mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)));
+    if (ok && tls) {
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
         mbedtls_ssl_conf_ca_chain(&conf, &ca, 0);
         mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
-        ok = !mbedtls_ssl_setup(&ssl, &conf) && !mbedtls_ssl_set_hostname(&ssl, host) && (io.fd = lrc_tcp(host, port, io.until)) >= 0;
+        ok = !mbedtls_ssl_setup(&ssl, &conf) && !mbedtls_ssl_set_hostname(&ssl, host);
     }
-    if (ok) {
+    if (ok) ok = (io.fd = lrc_tcp(host, port, io.until)) >= 0;
+    if (ok && tls) {
         mbedtls_ssl_set_bio(&ssl, &io, lrc_send, lrc_recv, 0);
         int r;
         while ((r = mbedtls_ssl_handshake(&ssl)) == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
         }
         if (r) say("lyrics: %s: TLS refused (-0x%x)", host, (unsigned)-r), ok = 0;
     }
-    for (int off = 0; ok && off < n;) {
-        int w = mbedtls_ssl_write(&ssl, (const unsigned char *)req + off, (size_t)(n - off));
+    for (int off = 0; ok && off < n;) { /* plain http's send and recv answer as mbedTLS's do */
+        const unsigned char *b = (const unsigned char *)req + off;
+        int w = tls ? mbedtls_ssl_write(&ssl, b, (size_t)(n - off)) : lrc_send(&io, b, (size_t)(n - off));
         if (w > 0) off += w;
         else if (w != MBEDTLS_ERR_SSL_WANT_WRITE) ok = 0;
     }
     int r = 0;
-    while (ok && got < room && ((r = mbedtls_ssl_read(&ssl, (unsigned char *)all + got, room - got)) > 0 || r == MBEDTLS_ERR_SSL_WANT_READ ||
-                                r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET))
+    while (ok && got < room &&
+           ((r = tls ? mbedtls_ssl_read(&ssl, (unsigned char *)all + got, room - got) : lrc_recv(&io, (unsigned char *)all + got, room - got)) > 0 ||
+            r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET))
         if (r > 0) got += (size_t)r;
     /* the whole answer: the server closed, or its length or last chunk says so (checked below) */
     if (ok && (got == room || r == MBEDTLS_ERR_SSL_TIMEOUT)) ok = 0;
@@ -1547,7 +1574,7 @@ static char *lrc_get(const char *url) {
             if (len < 0 || len >= LRCLIB_MAX) ok = 0;
             else if ((body = malloc((size_t)len + 1))) memcpy(body, b, (size_t)len), body[len] = 0;
         }
-        mbedtls_ssl_close_notify(&ssl);
+        if (tls) mbedtls_ssl_close_notify(&ssl);
     }
     if (io.fd >= 0) close(io.fd);
     free(all);
@@ -1940,6 +1967,348 @@ static void lyrics_fetch(struct lclient *c, sqlite3 *d, char *rest) {
     lsay(c, "ok");
 }
 
+/* ---- lyrics from a server app: lyrics ID for a server song (docs/libd.md#lyrics-from-a-server) ----
+ * What today's firmware has the song's app ask its server (q2-subsonic's lyrics.go, docs/internals.md#server-lyrics),
+ * asked by q2libd itself with the app's sign-in, for an app whose q2app says lyrics=1: OpenSubsonic's
+ * getLyricsBySongId when the server lists the songLyrics extension (learned once per server and user in q2libd's run),
+ * its synced lyrics before its unsynced ones, else Subsonic's getLyrics by the song's artist and title. The answer is
+ * made the LRC q2-subsonic writes beside the song (lrcText) and parsed as a sidecar is, so it gives the lines that
+ * .lrc would. One thread asks, a song at a time; the asking connection's answer waits, nothing more read from it
+ * meanwhile, while every other connection is answered. */
+#define SRV_CLIENT "q2-subsonic" /* the c= today's requests carry, so the server sees the client it knows */
+enum { SRV_LYRICS, SRV_NONE, SRV_OFFLINE };
+enum { SRV_CALLS_SONG = 1, SRV_CALLS_PLAIN };
+struct srv_job { struct srv_job *next; int slot, state; unsigned gen; long long id; char *app, *sid, *title, *artist, *text; };
+static struct { pthread_mutex_t mu; pthread_cond_t cv; struct srv_job *head, *tail, *done; int up; } sq = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0};
+
+/* the object at p's first member named name (case aside): where its value starts, or 0 */
+static const char *js_find(const char *p, const char *name) {
+    char *key = 0;
+    js_ws(&p);
+    if (*p != '{') return 0;
+    ++p, js_ws(&p);
+    while (*p == '"' && js_string(&p, &key)) {
+        int match = !strcasecmp(key, name);
+        free(key), key = 0;
+        js_ws(&p);
+        if (*p++ != ':') return 0;
+        js_ws(&p);
+        if (match) return p;
+        if (!js_value(&p, 1)) return 0;
+        js_ws(&p);
+        if (*p == ',') ++p, js_ws(&p);
+    }
+    return 0;
+}
+
+/* *p inside an array (just past its '[' or an item): the next item's start, *p past it; 0 after the last */
+static const char *js_item(const char **p) {
+    js_ws(p);
+    if (**p == ',') ++*p, js_ws(p);
+    const char *item = *p;
+    return **p && **p != ']' && js_value(p, 1) ? item : 0;
+}
+
+/* a small file whole, NUL-ended, to free; 0 for none or one past max bytes */
+static char *srv_file(const char *file, size_t max) {
+    FILE *f = fopen(file, "rb");
+    char *b = f ? malloc(max + 1) : 0;
+    size_t n = b ? fread(b, 1, max + 1, f) : 0;
+    if (f) fclose(f);
+    if (b && n <= max) return b[n] = 0, b;
+    return free(b), (char *)0;
+}
+
+/* whether app's q2app says lyrics=1: its card folder's, else the copy the firmware carries (patch/addon.c BUNDLED) */
+static int srv_lyrics_app(const char *app) {
+    char f[800], *t;
+    snprintf(f, sizeof f, "%s/mnt/mmc/.%s/q2app", root, app);
+    if (!(t = srv_file(f, 4096))) snprintf(f, sizeof f, "%s/usr/lib/q2apps/%s/q2app", root, app), t = srv_file(f, 4096);
+    int yes = 0;
+    for (char *l = t; l && *l;) {
+        if (!strncmp(l, "lyrics=", 7)) yes = atoi(l + 7) == 1;
+        l += strcspn(l, "\n");
+        if (*l) ++l;
+    }
+    free(t);
+    return yes;
+}
+
+/* s, a server's address, with spaces and trailing slashes off in place, when it may carry a sign-in as q2-subsonic's
+ * secure() judges it: https://, or http:// to a private IPv4 address (RFC 1918; a name is not one, whatever it resolves
+ * to); 0 when not */
+static int srv_base(char *s) {
+    size_t k = strlen(s);
+    while (k && (s[k - 1] == '/' || isspace((unsigned char)s[k - 1]))) s[--k] = 0;
+    size_t lead = strspn(s, " \t\r\n");
+    memmove(s, s + lead, k - lead + 1);
+    if (!strncmp(s, "https://", 8)) return s[8] && s[8] != '/' && s[8] != ':';
+    if (strncmp(s, "http://", 7)) return 0;
+    char host[64];
+    struct in_addr a;
+    size_t h = strcspn(s + 7, ":/?#");
+    if (!h || h >= sizeof host) return 0;
+    memcpy(host, s + 7, h), host[h] = 0;
+    if (inet_pton(AF_INET, host, &a) != 1) return 0;
+    unsigned ip = ntohl(a.s_addr);
+    return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
+}
+
+/* s appended to b (n bytes) at *at, percent-encoded but for letters, digits and -._~ when enc; 0 if it does not fit */
+static int srv_put(char *b, size_t n, size_t *at, const char *s, int enc) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        int keep = !enc || (*p >= '0' && *p <= '9') || ((*p | 32) >= 'a' && (*p | 32) <= 'z') || *p == '-' || *p == '.' || *p == '_' || *p == '~';
+        if (*at + (keep ? 1 : 3) >= n) return 0;
+        if (keep) b[(*at)++] = (char)*p;
+        else b[(*at)++] = '%', b[(*at)++] = hex[*p >> 4], b[(*at)++] = hex[*p & 15];
+    }
+    b[*at] = 0;
+    return 1;
+}
+
+/* the app's sign-in, as q2-subsonic keeps it (its internal/creds: JSON of Server, User, and Password or an OpenSubsonic
+ * APIKey) */
+struct srv_sign { char *server, *user, *password, *key; };
+
+/* one call of the server's API (/rest/op), with up to two arguments, signed in as q2-subsonic's auth() signs (the key,
+ * else a token: the MD5 of the password and a new salt), or not when anon (a public call): the answer's body as
+ * lrc_get gives it, 0 when no answer came */
+static char *srv_call(const struct srv_sign *g, int anon, const char *op, const char *k1, const char *v1, const char *k2, const char *v2) {
+    char url[8192], salt[13], token[33];
+    size_t at = 0;
+    int ok = srv_put(url, sizeof url, &at, g->server, 0) && srv_put(url, sizeof url, &at, "/rest/", 0) && srv_put(url, sizeof url, &at, op, 0) &&
+             srv_put(url, sizeof url, &at, "?", 0);
+    if (ok && !anon && g->key) {
+        ok = srv_put(url, sizeof url, &at, "apiKey=", 0) && srv_put(url, sizeof url, &at, g->key, 1) && srv_put(url, sizeof url, &at, "&", 0);
+    } else if (ok && !anon) {
+        unsigned char r[6], sum[16];
+        char *mix = 0;
+        if (getrandom(r, sizeof r, 0) != (ssize_t)sizeof r) return 0;
+        for (int i = 0; i < 6; ++i) sprintf(salt + 2 * i, "%02x", r[i]);
+        if (asprintf(&mix, "%s%s", g->password ? g->password : "", salt) < 0) return 0;
+        ok = !mbedtls_md5((const unsigned char *)mix, strlen(mix), sum);
+        free(mix);
+        for (int i = 0; i < 16; ++i) sprintf(token + 2 * i, "%02x", sum[i]);
+        ok = ok && srv_put(url, sizeof url, &at, "u=", 0) && srv_put(url, sizeof url, &at, g->user, 1) && srv_put(url, sizeof url, &at, "&t=", 0) &&
+             srv_put(url, sizeof url, &at, token, 0) && srv_put(url, sizeof url, &at, "&s=", 0) && srv_put(url, sizeof url, &at, salt, 0) &&
+             srv_put(url, sizeof url, &at, "&", 0);
+    }
+    /* v: token auth's version (a higher one makes Airsonic refuse every request, as q2-subsonic notes) */
+    ok = ok && srv_put(url, sizeof url, &at, "v=1.13.0&c=" SRV_CLIENT "&f=json", 0);
+    for (int i = 0; ok && i < 2; ++i) {
+        const char *k = i ? k2 : k1, *v = i ? v2 : v1;
+        if (k) ok = srv_put(url, sizeof url, &at, "&", 0) && srv_put(url, sizeof url, &at, k, 0) && srv_put(url, sizeof url, &at, "=", 0) &&
+                    srv_put(url, sizeof url, &at, v, 1);
+    }
+    return ok ? lrc_get(url) : 0;
+}
+
+/* body's subsonic-response when its status is ok, else 0 (an error, or an answer that is none) */
+static const char *srv_ok(const char *body) {
+    const char *r = js_find(body, "subsonic-response");
+    char *status = r ? js_member(r, "status") : 0;
+    int ok = status && !strcmp(status, "ok");
+    free(status);
+    return ok ? r : 0;
+}
+
+/* the server's lyrics calls, as q2-subsonic's lyricsCalls learns them: SRV_CALLS_SONG when getOpenSubsonicExtensions
+ * lists songLyrics, SRV_CALLS_PLAIN when it does not or the server has no such call; 0 when it never answered */
+static int srv_calls(const struct srv_sign *g) {
+    char *b = srv_call(g, 1, "getOpenSubsonicExtensions", 0, 0, 0, 0);
+    const char *r = b ? srv_ok(b) : 0, *a = r ? js_find(r, "openSubsonicExtensions") : 0, *q = a && *a == '[' ? a + 1 : 0;
+    int calls = b ? SRV_CALLS_PLAIN : 0;
+    for (const char *item; q && (item = js_item(&q));) {
+        char *name = js_member(item, "name");
+        if (name && !strcmp(name, "songLyrics")) calls = SRV_CALLS_SONG;
+        free(name);
+    }
+    free(b);
+    return calls;
+}
+
+/* text's lines, each less a trailing \r, onto f; joined by spaces when join (a synced line's own line breaks) */
+static void srv_lines(FILE *f, const char *text, int join) {
+    for (const char *s = text; *s;) {
+        size_t k = strcspn(s, "\n");
+        size_t e = k;
+        while (e && s[e - 1] == '\r') --e;
+        fwrite(s, 1, e, f);
+        s += k;
+        if (*s) ++s, fputc(join ? ' ' : '\n', f);
+    }
+    if (!join) fputc('\n', f);
+}
+
+/* getLyricsBySongId's answer r as LRC, as q2-subsonic's LyricsBySongID picks and lrcText writes: the first of
+ * structuredLyrics with lines, a synced one before any unsynced; synced, "[mm:ss.xx]" before each line, its start less
+ * the offset (never below 0); unsynced, a line a line. 0 for none */
+static char *srv_structured(const char *r) {
+    const char *list = js_find(r, "lyricsList"), *a = list ? js_find(list, "structuredLyrics") : 0, *q = a && *a == '[' ? a + 1 : 0, *pick = 0;
+    int synced = 0;
+    for (const char *item; q && (item = js_item(&q));) {
+        const char *line = js_find(item, "line"), *s = js_find(item, "synced"), *l = line && *line == '[' ? line + 1 : 0;
+        int sync = s && !strncmp(s, "true", 4);
+        if (l && js_item(&l) && (!pick || (sync && !synced))) pick = item, synced = sync;
+    }
+    if (!pick) return 0;
+    const char *o = js_find(pick, "offset"), *line = js_find(pick, "line"), *l = line + 1;
+    long long offset = o ? strtoll(o, 0, 10) : 0;
+    char *out = 0;
+    size_t n = 0;
+    FILE *f = open_memstream(&out, &n);
+    if (!f) return 0;
+    for (const char *item; (item = js_item(&l));) {
+        const char *st = js_find(item, "start");
+        char *v = js_member(item, "value");
+        long long ms = (st ? strtoll(st, 0, 10) : 0) - offset;
+        if (synced) {
+            if (ms < 0) ms = 0;
+            fprintf(f, "[%02lld:%02lld.%02lld]", ms / 60000, ms / 1000 % 60, ms % 1000 / 10);
+        }
+        srv_lines(f, v ? v : "", synced);
+        if (synced) fputc('\n', f);
+        free(v);
+    }
+    fclose(f);
+    return out;
+}
+
+/* a server song's lyrics from its app's server: j->state, and j->text (LRC) for SRV_LYRICS */
+static void srv_run(struct srv_job *j) {
+    static struct { char *who; int calls; } known[CAT_APPS]; /* each server and user's calls; this thread's own */
+    char f[800], hold[32], *c = 0, *who = 0, *b = 0;
+    struct srv_sign g = {0};
+    j->state = SRV_NONE;
+    snprintf(f, sizeof f, "%s/mnt/mmc/.%s/credentials", root, j->app);
+    if (srv_lyrics_app(j->app) && (c = srv_file(f, 16384)))
+        g.server = js_member(c, "Server"), g.user = js_member(c, "User"), g.password = js_member(c, "Password"), g.key = js_member(c, "APIKey");
+    free(c);
+    if (g.key && !*g.key) free(g.key), g.key = 0;
+    if (!g.server || !g.user || !*g.user || !srv_base(g.server)) {
+        if (g.server) say("lyrics: %s: no sign-in to ask its server with", j->app);
+    } else if (!lrc_link()) {
+        j->state = SRV_OFFLINE;
+    } else if (asprintf(&who, "%s\t%s\t%s", j->app, g.server, g.user) >= 0) {
+        int k = 0;
+        while (k < CAT_APPS && known[k].who && strcmp(known[k].who, who)) ++k;
+        if (k == CAT_APPS) k = 0, free(known[0].who), known[0].who = 0; /* a fifth sign-in takes the first's place */
+        int calls = known[k].who ? known[k].calls : 0;
+        snprintf(hold, sizeof hold, "hold %d", LRC_HOLD_S);
+        lrc_net(hold, f, sizeof f); /* none without q2netd */
+        if (!calls && (calls = srv_calls(&g))) {
+            if (!known[k].who) known[k].who = who, who = 0;
+            known[k].calls = calls;
+        }
+        if (calls == SRV_CALLS_SONG) b = srv_call(&g, 0, "getLyricsBySongId", "id", j->sid, 0, 0);
+        else if (calls) b = srv_call(&g, 0, "getLyrics", "artist", j->artist, "title", j->title);
+        const char *r = b ? srv_ok(b) : 0, *lyr = r && calls == SRV_CALLS_PLAIN ? js_find(r, "lyrics") : 0;
+        char *v = lyr ? js_member(lyr, "value") : 0;
+        if (!b) j->state = SRV_OFFLINE;
+        else if (calls == SRV_CALLS_SONG && r) j->text = srv_structured(r);
+        else if (v && v[strspn(v, " \t\r\n")]) {
+            size_t n = 0;
+            FILE *t = open_memstream(&j->text, &n);
+            if (t) srv_lines(t, v, 0), fclose(t);
+        }
+        if (j->text) j->state = SRV_LYRICS;
+        free(v), free(b);
+    }
+    free(who), free(g.server), free(g.user), free(g.password), free(g.key);
+}
+
+static void srv_free(struct srv_job *j) {
+    if (j) free(j->app), free(j->sid), free(j->title), free(j->artist), free(j->text);
+    free(j);
+}
+
+static void *srv_worker(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&sq.mu);
+        while (!sq.head) pthread_cond_wait(&sq.cv, &sq.mu);
+        struct srv_job *j = sq.head;
+        if (!(sq.head = j->next)) sq.tail = 0;
+        pthread_mutex_unlock(&sq.mu);
+        srv_run(j);
+        pthread_mutex_lock(&sq.mu);
+        j->next = sq.done, sq.done = j;
+        pthread_mutex_unlock(&sq.mu);
+        if (lq.wake[1] >= 0 && write(lq.wake[1], "", 1) < 0) { /* the pipe full: a wake is already waiting */
+        }
+    }
+    return 0;
+}
+
+static void lib_lines(struct lclient *c);
+
+/* each answer the worker has, to the connection that asked, if it is still there; then what it sent meanwhile */
+static void srv_drain(void) {
+    pthread_mutex_lock(&sq.mu);
+    struct srv_job *j = sq.done;
+    sq.done = 0;
+    pthread_mutex_unlock(&sq.mu);
+    for (struct srv_job *next; j; j = next) {
+        struct lclient *c = &lc[j->slot];
+        next = j->next;
+        if (c->fd >= 0 && c->pending && c->gen == j->gen) {
+            char *text = j->state == SRV_LYRICS ? ly_text(j->text, strlen(j->text) < LYRIC_MAX ? strlen(j->text) : LYRIC_MAX) : 0;
+            struct lyline *l = 0;
+            struct lymark *m = 0;
+            int n = text ? ly_parse(text, &l, &m) : 0;
+            if (n > 0 && l[0].time == LYRIC_NO_TIME) { /* as a plain sidecar's: its tag lines are no lyrics */
+                int k = 0;
+                for (int i = 0; i < n; ++i)
+                    if (!ly_idtag(l[i].text)) l[k++] = l[i];
+                n = k;
+            }
+            c->pending = 0;
+            if (j->state == SRV_OFFLINE) lsay(c, "err offline");
+            else ly_say(c, j->id, "server", l, m, n);
+            free(text), free(l), free(m);
+            lib_lines(c);
+        }
+        srv_free(j);
+    }
+}
+
+/* lyrics ID for a server song: its offline copy's own (sidecar or tag) at once, as today's firmware finds the .lrc
+ * q2-subsonic wrote beside it; else asked of its server on the worker, the connection's answer waiting for it */
+static void lyrics_server(struct lclient *c, sqlite3 *d, long long id) {
+    sqlite3_stmt *st = 0;
+    struct srv_job *j = 0;
+    if (sqlite3_prepare_v2(d, "select t.name, t.songer, m.app, m.sid, m.local from cat.servertable t join cat.servermeta m on m.id = t.id"
+                              " where t.id = ?", -1, &st, 0) != SQLITE_OK)
+        return lsay(c, "err library");
+    sqlite3_bind_int64(st, 1, id);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        char *text = 0;
+        struct lyline *l = 0;
+        struct lymark *m = 0;
+        const char *source = "file";
+        int n = *col(st, 4) ? ly_read(col(st, 4), &text, &l, &m, &source) : 0;
+        if (n > 0) ly_say(c, id, source, l, m, n);
+        else if (sq.up && plain(col(st, 2)) && *col(st, 3) && (j = calloc(1, sizeof *j)) &&
+                 (j->app = strdup(col(st, 2))) && (j->sid = strdup(col(st, 3))) && (j->title = strdup(col(st, 0))) && (j->artist = strdup(col(st, 1)))) {
+            j->slot = (int)(c - lc), j->gen = c->gen, j->id = id;
+            pthread_mutex_lock(&sq.mu);
+            if (sq.tail) sq.tail->next = j;
+            else sq.head = j;
+            sq.tail = j, j = 0;
+            pthread_cond_signal(&sq.cv);
+            pthread_mutex_unlock(&sq.mu);
+            c->pending = 1; /* answered by srv_drain */
+        } else lsay(c, "err none");
+        free(text), free(l), free(m);
+    } else {
+        lsay(c, "err none");
+    }
+    srv_free(j);
+    sqlite3_finalize(st);
+}
+
 static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
@@ -2108,8 +2477,9 @@ static void lib_command(struct lclient *c, char *line) {
             sqlite3_bind_int64(st, 1, id);
             if (sqlite3_step(st) == SQLITE_ROW) snprintf(url, sizeof url, "%s", col(st, 0));
         }
+        sqlite3_finalize(st), st = 0;
         if (*url) lyrics_say(c, id, url);
-        else lsay(c, "err none");
+        else lyrics_server(c, d, id);
     } else if (!strcmp(line, "art")) {
         if (sqlite3_prepare_v2(d, "select c.file from main.vamp_cover c join main.songtable t on t.id = c.id where c.id = ?"
                                   " and coalesce(c.file, '') != ''", -1, &st, 0) == SQLITE_OK) {
@@ -2150,8 +2520,13 @@ static void lib_read(struct lclient *c) {
         return;
     }
     c->n += (size_t)got;
+    lib_lines(c);
+}
+
+/* the whole lines c has sent, each answered in turn; none while its answer waits for a server (srv_drain goes on) */
+static void lib_lines(struct lclient *c) {
     char *p = c->in, *nl;
-    while (c->fd >= 0 && (nl = memchr(p, '\n', c->n - (size_t)(p - c->in)))) {
+    while (c->fd >= 0 && !c->pending && (nl = memchr(p, '\n', c->n - (size_t)(p - c->in)))) {
         *nl = 0;
         if (nl > p && nl[-1] == '\r') nl[-1] = 0;
         lib_line(c, p);
@@ -2160,7 +2535,7 @@ static void lib_read(struct lclient *c) {
     if (c->fd < 0) return;
     c->n -= (size_t)(p - c->in);
     memmove(c->in, p, c->n);
-    if (c->n >= sizeof c->in - 1) close(c->fd), c->fd = -1; /* a line past 512 bytes */
+    if (!c->pending && c->n >= sizeof c->in - 1) close(c->fd), c->fd = -1; /* a line past 512 bytes */
 }
 
 struct fstamp { ino_t ino; long long size, sec, nsec; };
@@ -2172,13 +2547,14 @@ static struct fstamp stamp_of(const char *p) {
 
 static void *lib_serve(void *arg) {
     int lfd = *(int *)arg;
+    unsigned gens = 0;
     struct fstamp seen[2] = {stamp_of(lib_db), stamp_of(cat_db)};
     for (int i = 0; i < LIB_CLIENTS; ++i) lc[i].fd = -1;
     for (;;) {
         struct pollfd p[2 + LIB_CLIENTS];
         p[0] = (struct pollfd){.fd = lfd, .events = POLLIN};
-        for (int i = 0; i < LIB_CLIENTS; ++i) p[1 + i] = (struct pollfd){.fd = lc[i].fd, .events = POLLIN};
-        p[1 + LIB_CLIENTS] = (struct pollfd){.fd = lq.wake[0], .events = POLLIN}; /* a lyrics fetch's outcome */
+        for (int i = 0; i < LIB_CLIENTS; ++i) p[1 + i] = (struct pollfd){.fd = lc[i].pending ? -1 : lc[i].fd, .events = POLLIN};
+        p[1 + LIB_CLIENTS] = (struct pollfd){.fd = lq.wake[0], .events = POLLIN}; /* a lyrics fetch's outcome, a server's lyrics */
         poll(p, 2 + LIB_CLIENTS, 1000);
         if (p[0].revents & POLLIN) {
             int fd = accept4(lfd, 0, 0, SOCK_CLOEXEC), i = 0;
@@ -2187,12 +2563,12 @@ static void *lib_serve(void *arg) {
             else if (fd >= 0) {
                 struct timeval tv = {2, 0};
                 setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-                lc[i] = (struct lclient){.fd = fd};
+                lc[i] = (struct lclient){.fd = fd, .gen = ++gens};
             }
         }
         for (int i = 0; i < LIB_CLIENTS; ++i)
             if (lc[i].fd >= 0 && p[1 + i].fd == lc[i].fd && p[1 + i].revents) lib_read(&lc[i]);
-        if (p[1 + LIB_CLIENTS].revents) lrc_drain();
+        if (p[1 + LIB_CLIENTS].revents) lrc_drain(), srv_drain();
         const char *files[2] = {lib_db, cat_db}, *names[2] = {"library", "catalogue"};
         for (int f = 0; f < 2; ++f) { /* written again: a new file renamed over it, or changed in place */
             struct fstamp now = stamp_of(files[f]);
@@ -2232,6 +2608,8 @@ static void lib_start(void) {
         for (int i = 0; i < 2; ++i) fcntl(lq.wake[i], F_SETFL, O_NONBLOCK), fcntl(lq.wake[i], F_SETFD, FD_CLOEXEC);
     if (lq.wake[0] >= 0 && pthread_create(&t, 0, lrc_worker, 0)) say("lyrics fetch: no thread"), close(lq.wake[0]), lq.wake[0] = -1;
     else if (lq.wake[0] >= 0) pthread_detach(t);
+    if (lq.wake[0] >= 0 && !pthread_create(&t, 0, srv_worker, 0)) pthread_detach(t), sq.up = 1; /* a server's lyrics */
+    else say("server lyrics: no thread");
     if (pthread_create(&t, 0, lib_serve, &lfd)) say("Q2LIB/1: no thread");
     else pthread_detach(t);
     pthread_sigmask(SIG_SETMASK, &old, 0);

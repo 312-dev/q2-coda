@@ -367,14 +367,25 @@ def test_conformance_library(binary, card):
 # ---- Q2LIB/1 (docs/platform/library.md#q2lib1-the-library-socket) ----
 
 class Served:
-    """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written"""
-    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=()):
+    """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written;
+    with certs, the app signed in to a stand-in Subsonic server (self.server) over HTTPS with the run's CA as the
+    image's CA file"""
+    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None):
         m = root/'mnt/mmc'
         picture(m/'Music/Ann/First/cover.jpg', 'blue')
         d = m/'_explaylist_data'
         d.mkdir(parents=True)
         (d/'Road.m3u').write_text('/mnt/mmc/Music/Bob/b.mp3\n../Music/Ann/First/01 Alpha.flac\n')
         catalogue(root, 'subsonic', [S1, S2, 'p\tpl1\tMix', 'i\tpl1\tsid1\t'])
+        self.server = None
+        if certs:
+            (root/'etc').mkdir(parents=True, exist_ok=True)
+            (root/'etc/scrobble-ca.pem').write_bytes((certs/'ca.pem').read_bytes())
+            self.server = Subsonic(certs)
+            self.server.lyrics['sid1'] = [{'synced': False, 'line': [{'value': 'Not this'}]},
+                                          {'synced': True, 'offset': 0, 'line': [{'start': 1000, 'value': 'Hello server'},
+                                                                                 {'start': 2500, 'value': 'Line two'}]}]
+            sign_in(root, self.server.url)
         (root/'proc').mkdir()
         (root/'proc/mounts').write_text('/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n')
         conformance.accounts(root, perms)
@@ -391,8 +402,8 @@ class Served:
 
 
 @pytest.fixture
-def served(binary, card):
-    s = Served(binary, card)
+def served(binary, card, certs):
+    s = Served(binary, card, certs=certs)
     yield s
     s.stop()
 
@@ -628,12 +639,10 @@ class Watch:
 def lyric_net(binary, card, certs):
     """start(...): q2libd served on the stand-in card with LRCLIB's stand-in as --lrclib and the run's CA as the image's
     CA file; returns (served, lrclib)"""
-    (card/'etc').mkdir(parents=True, exist_ok=True)
-    (card/'etc/scrobble-ca.pem').write_bytes((certs/'ca.pem').read_bytes())
     lrc, started = Lrclib(certs), []
 
     def start(url=None, **kw):
-        s = Served(binary, card, args=['--lrclib', url or lrc.url], **kw)
+        s = Served(binary, card, args=['--lrclib', url or lrc.url], certs=certs, **kw)
         started.append(s)
         return s, lrc
     yield start
@@ -789,3 +798,203 @@ def test_lyrics_fetch_needs_the_library_write_permission(lyric_net, card):
         'refused, the connection kept for reading'
     time.sleep(0.5)
     assert lrc.got == []
+
+
+# ---- lyrics ID for a server song: its app's server (docs/libd.md#lyrics-from-a-server) ----
+# A stand-in Subsonic server over HTTPS with the run's CA, its account, songs and lyrics all made up; never a real one.
+
+import hashlib  # noqa: E402
+
+PASSWORD = 'made-up-pass'
+Q2APP = 'name=Subsonic\ncatalogue=1\nlyrics=1\n'
+
+
+def sign_in(root, server, app='subsonic', q2app=Q2APP, **creds):
+    """the app signed in as q2-subsonic keeps it (its internal/creds: JSON of Server, User and Password or APIKey), its
+    q2app on the card"""
+    d = root/'mnt/mmc'/f'.{app}'
+    (d/'credentials').write_text(json.dumps(creds or {'Server': server, 'User': 'sam', 'Password': PASSWORD}))
+    (d/'q2app').write_text(q2app)
+
+
+class Subsonic:
+    """A Subsonic server's /rest/ calls under /music, on a local port (HTTPS with certs, else plain http on host): each
+    request's call and query kept in self.got. getOpenSubsonicExtensions lists self.ext (None: a plain Subsonic server
+    that has no such call, 404); getLyricsBySongId answers self.lyrics[id] (structuredLyrics), [] for none, after
+    self.delay seconds; getLyrics answers self.plain[(artist, title)]. A request whose sign-in is not sam's token or
+    self.key is refused, status failed, code 40."""
+    def __init__(self, certs=None, host='127.0.0.1'):
+        self.got, self.ext, self.lyrics, self.plain, self.delay, self.key = [], ['songLyrics'], {}, {}, 0, 'made-up-key'
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query, keep_blank_values=True).items()}
+                call = u.path.removeprefix('/music/rest/')
+                outer.got.append((u.path, call, q))
+                signed = (q.get('apiKey') == outer.key and 'u' not in q) or (
+                    q.get('u') == 'sam' and q.get('t') == hashlib.md5((PASSWORD + q.get('s', '')).encode()).hexdigest())
+                code, r = 200, {'status': 'ok', 'version': '1.16.1'}
+                if call == 'getOpenSubsonicExtensions' and outer.ext is not None:
+                    r['openSubsonicExtensions'] = [{'name': n, 'versions': [1]} for n in outer.ext]
+                elif call == 'getOpenSubsonicExtensions' or not u.path.startswith('/music/rest/'):
+                    code, r = 404, None
+                elif not signed:
+                    r = {'status': 'failed', 'version': '1.16.1', 'error': {'code': 40, 'message': 'Wrong username or password'}}
+                elif call == 'getLyricsBySongId':
+                    time.sleep(outer.delay)
+                    r['lyricsList'] = {'structuredLyrics': outer.lyrics.get(q.get('id'), [])}
+                elif call == 'getLyrics':
+                    text = outer.plain.get((q.get('artist'), q.get('title')))
+                    r['lyrics'] = {'artist': q.get('artist'), 'title': q.get('title'), 'value': text} if text else {}
+                else:
+                    r = {'status': 'failed', 'version': '1.16.1', 'error': {'code': 70, 'message': 'Not found'}}
+                data = json.dumps({'subsonic-response': r}).encode() if r else b'404 page not found'
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.wfile.write(data)
+                self.close_connection = True
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer((host, 0), H)
+        if certs:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certs/'leaf.pem', certs/'leaf.key')
+            self.srv.socket = ctx.wrap_socket(self.srv.socket, server_side=True)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        port = self.srv.server_address[1]
+        self.url = f'https://localhost:{port}/music/' if certs else f'http://{host}:{port}/music/'
+
+    def calls(self):
+        return [g[1] for g in self.got]
+
+
+SERVER_SONG, OTHER_SONG = 0x40000000, 0x40000001
+
+
+def test_server_lyrics_synced_over_unsynced_with_its_offset(served, card):
+    """docs/libd.md#lyrics-from-a-server: OpenSubsonic's getLyricsBySongId, its synced lyrics before its unsynced ones,
+    the offset taken off each start as q2-subsonic writes its .lrc ([mm:ss.xx]), a line's own line break a space"""
+    s = served.server
+    net = Net(card)
+    s.lyrics['sid1'] = [{'synced': False, 'line': [{'value': 'Plain first'}]},
+                        {'synced': True, 'offset': 200, 'line': [{'start': 1000, 'value': 'One'}, {'start': 2505, 'value': 'Two\r\nhalves'},
+                                                                 {'start': 100, 'value': 'Before'}]}]
+    want = [f'lyrics id={SERVER_SONG} kind=line source=server lines=3', 'line at=0 text=Before words=',
+            'line at=800 text=One words=', 'line at=2300 text=Two%20halves words=', 'ok']
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=6)[1:] == want
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=6)[1:] == want, 'asked again, the same'
+    assert s.calls() == ['getOpenSubsonicExtensions', 'getLyricsBySongId', 'getLyricsBySongId'], 'its calls learned once'
+    ext, ask = s.got[0][2], s.got[1][2]
+    assert not {'u', 't', 's', 'apiKey'} & set(ext), 'the extensions asked with no sign-in, as a public call'
+    assert ask['id'] == 'sid1' and ask['u'] == 'sam' and ask['v'] == '1.13.0' and ask['c'] == 'q2-subsonic' and ask['f'] == 'json'
+    assert ask['t'] == hashlib.md5((PASSWORD + ask['s']).encode()).hexdigest() and ask['s'] != s.got[2][2]['s'], 'a token, a new salt each time'
+    assert PASSWORD not in json.dumps(s.got), 'the password itself never sent'
+    assert any(g.startswith('hold ') for g in net.got), 'Wi-Fi held while it asks'
+
+
+def test_server_lyrics_from_a_plain_subsonic_server_s_getlyrics(served, card):
+    s = served.server
+    s.ext = None
+    s.plain[('Sam', 'Server\tSong')] = 'First line\r\nSecond line\n\n'
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=5)[1:] == [
+        f'lyrics id={SERVER_SONG} kind=plain source=server lines=2', 'line at=-1 text=First%20line words=',
+        'line at=-1 text=Second%20line words=', 'ok']
+    assert s.calls() == ['getOpenSubsonicExtensions', 'getLyrics'] and s.got[1][2]['artist'] == 'Sam'
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none', 'none for the other song'
+
+
+def test_server_lyrics_with_an_api_key(served, card):
+    s = served.server
+    sign_in(card, s.url, Server=s.url, User='sam', APIKey=s.key)
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == f'lyrics id={SERVER_SONG} kind=line source=server lines=2'
+    ask = s.got[-1][2]
+    assert ask['apiKey'] == s.key and not {'u', 't', 's'} & set(ask), 'the key alone (u must not go with it)'
+
+
+def test_server_lyrics_none(served, card):
+    """err none: the server has none, the app has no lyrics=1, a sign-in that is not one, a server at plain http:// that
+    is no private address; none of the last three asks anything"""
+    s = served.server
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none'
+    assert s.calls() == ['getOpenSubsonicExtensions', 'getLyricsBySongId']
+    plain = Subsonic()
+    for q2app, creds in [('name=Subsonic\ncatalogue=1\n', {}), (Q2APP, {'Server': s.url}),
+                         (Q2APP, {'Server': plain.url, 'User': 'sam', 'Password': PASSWORD})]:
+        sign_in(card, s.url, q2app=q2app, **creds)
+        assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err none', (q2app, creds)
+    assert len(s.got) == 2 and plain.got == []
+
+
+def test_server_lyrics_from_a_private_address_over_plain_http(binary, card, certs):
+    """q2-subsonic's rule: plain http:// only to a private IPv4 address (RFC 1918)"""
+    import ipaddress
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        ip = ''
+    if not ip or not ipaddress.ip_address(ip).is_private or ipaddress.ip_address(ip).is_loopback:
+        pytest.skip('this machine has no private IPv4 address of its own to serve on')
+    served = Served(binary, card, certs=certs)
+    try:
+        plain = Subsonic(host=ip)
+        plain.lyrics['sid1'] = [{'synced': True, 'line': [{'start': 1000, 'value': 'Near'}]}]
+        sign_in(card, plain.url)
+        assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=3)[1:] == [
+            f'lyrics id={SERVER_SONG} kind=line source=server lines=1', 'line at=1000 text=Near words=']
+    finally:
+        served.stop()
+
+
+def test_server_lyrics_offline(served, card):
+    s = served.server
+    net = Net(card, state='off', smart=0)
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err offline', 'Wi-Fi off'
+    assert s.got == [] and 'wake' not in net.got
+    net.state = 'connected'
+    sign_in(card, 'https://localhost:1/music')
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err offline', 'the server unreachable'
+
+
+def test_server_lyrics_keep_the_socket_answering(served, card):
+    """the server asked on a thread of its own: another connection answered meanwhile, and the asking connection's next
+    command after its lyrics, in order"""
+    s = served.server
+    s.delay = 3
+    a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    a.connect(str(served.sock))
+    a.settimeout(15)
+    f = a.makefile('rw')
+    f.write(f'Q2LIB/1\nlyrics {SERVER_SONG}\nsong 2\n')
+    f.flush()
+    assert f.readline().strip() == 'Q2LIB/1 ok'
+    time.sleep(0.5)
+    t = time.monotonic()
+    assert lines(served.sock, 'Q2LIB/1', 'song 1', want=2)[1].startswith('song id=1 title=Alpha ')
+    assert time.monotonic() - t < 0.5, 'another connection waited for the server'
+    got = [f.readline().strip() for _ in range(5)]
+    a.close()
+    assert got[0] == f'lyrics id={SERVER_SONG} kind=line source=server lines=2' and got[3] == 'ok'
+    assert got[4].startswith('song id=2 title=Beta '), 'the next command answered after the lyrics'
+
+
+def test_server_lyrics_an_offline_copy_s_own_first(served, card):
+    """a server song with an offline copy on the card (servermeta's local) answers from the copy's sidecar, as today's
+    firmware finds the .lrc q2-subsonic wrote beside it, and asks the server nothing"""
+    copy = card/'mnt/mmc/.subsonic/stream/sid1.flac'
+    song(copy)
+    copy.with_suffix('.lrc').write_text('[00:03.00]From the copy\n')
+    (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid1\t/mnt/mmc/.subsonic/stream/sid1.flac\n')
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not any(r[0] == SERVER_SONG and r[3] for r in meta(card)):
+        time.sleep(0.2)
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=4)[1:] == [
+        f'lyrics id={SERVER_SONG} kind=line source=file lines=1', 'line at=3000 text=From%20the%20copy words=', 'ok']
+    assert served.server.got == []
