@@ -1257,13 +1257,13 @@ def playback(binary, work, home):
     return good
 
 
-CONTROLS_ROWS = ['Wheel Sensitivity\t50%', 'Hold Return\tRecent', 'Clicker\tBoth', 'Buttons Lock', 'Wake\tAny Button']
+CONTROLS_ROWS = ['Wheel Sensitivity\t50%', 'Clicker\tBoth', 'Buttons Lock', 'Wake\tAny Button']
 
 
 def controls(binary, work):
     """Settings > Controls on Vamp OS, q2ui's own (ui/page_controls.c), as today's payload's (patch/nav/settings_display.c
-    ringnav_display, DISPLAY_CONTROLS), in its order: Wheel Sensitivity, an inline slider in tens; Hold Return, shown at
-    its Off and changing nothing (q2ui's Return held opens Control Center); the Clicker, Key Tone's row; Buttons Lock,
+    ringnav_display, DISPLAY_CONTROLS), in its order: Wheel Sensitivity, an inline slider in tens; Hold Return hidden (q2ui's
+    Return held opens Control Center, and VampOS's pipe has no word for it); the Clicker, Key Tone's row; Buttons Lock,
     its Off and On page; and Wake, with today's captions. Each choice goes down q2ui's pipe as VampOS's docs/gate.md
     (The pipe) words it (set wheel, set clicker, set lock, set wake) and shows at once. Today's Vamp opens demo's page.
     q2ui's wheel ticks by Wheel Sensitivity on both systems, as the payload's (patch/playback.c wheel_apply)."""
@@ -1312,8 +1312,8 @@ def controls(binary, work):
                   'Wheel Sensitivity: 50%; no Clicker with Key Tone on: Both), nothing asked of demo, no toast',
                   dumped(d, 'rows.txt') == CONTROLS_ROWS and not (d/'ask').exists() and not stats.get('toast_text') and not said,
                   f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
-    good &= check("Hold Return's and Wake's captions are today's (patch/settings_pages.c pod_caption), the others have none",
-                  dumped(d, 'caps.txt') == ['', 'What holding Return opens: Now Playing or Home', '', '',
+    good &= check("Wake's caption is today's (patch/settings_pages.c pod_caption), the others have none",
+                  dumped(d, 'caps.txt') == ['', '', '',
                                             'Any Button: every button wakes it. Double Press: Center twice'], str(dumped(d, 'caps.txt')))
 
     _, _, d, said = run(lead + to('Wheel Sensitivity', CONTROLS_ROWS) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50',
@@ -1328,22 +1328,21 @@ def controls(binary, work):
     _, _, d, _ = run(lead + ['rows @rows.txt'], config=base + 'WHEELSENSITIVITY=55\n')
     good &= check('A WHEELSENSITIVITY off its tens reads 50%, as the payload\'s wheel_pct', dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t50%'],
                   str(dumped(d, 'rows.txt')[:1]))
-    _, stats, d, said = run(lead + to('Hold Return', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @rows.txt'])
-    good &= check('Hold Return pressed sends nothing and stays Recent, the page still Controls',
-                  not said and dumped(d, 'rows.txt') == CONTROLS_ROWS and not stats.get('toast_text'), f"{said} {dumped(d, 'rows.txt')}")
+    good &= check('On Vamp OS Controls has no Hold Return row (hidden: Return held opens Control Center, the pipe has no word)',
+                  not any(r.startswith('Hold Return') for r in dumped(d, 'rows.txt')), str(dumped(d, 'rows.txt')))
     _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @a.txt', 'key centre', 'run 100', 'rows @b.txt'])
-    shown = [(dumped(d, f) + ['', '', ''])[2] for f in ('a.txt', 'b.txt')]
+    shown = [next((r for r in dumped(d, f) if r.startswith('Clicker\t')), '') for f in ('a.txt', 'b.txt')]
     good &= check("the Clicker steps Both to Off and on to Speaker before q2gate has written it, as patch/clicker.c's cycle",
                   said == ['set clicker 0', 'set clicker 1'] and shown == ['Clicker\tOff', 'Clicker\tSpeaker'], f'{said} {shown}')
     _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['rows @rows.txt'], config=base + '[IPOD]\nCLICKER=2\n')
-    good &= check('Key Tone on with CLICKER 2 reads Headphones', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tHeadphones',
+    good &= check('Key Tone on with CLICKER 2 reads Headphones', [r for r in dumped(d, 'rows.txt') if r.startswith('Clicker\t')] == ['Clicker\tHeadphones'],
                   str(dumped(d, 'rows.txt')))
     _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1', 'KEYTONE=0') + '[IPOD]\nCLICKER=1\n')
-    good &= check('Key Tone off reads Off whatever CLICKER says', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff',
+    good &= check('Key Tone off reads Off whatever CLICKER says', [r for r in dumped(d, 'rows.txt') if r.startswith('Clicker\t')] == ['Clicker\tOff'],
                   str(dumped(d, 'rows.txt')))
     _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1\n', ''))
     good &= check('No Key Tone in config.ini reads Off (gate.md: a file without the key is silent)',
-                  (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff', str(dumped(d, 'rows.txt')))
+                  [r for r in dumped(d, 'rows.txt') if r.startswith('Clicker\t')] == ['Clicker\tOff'], str(dumped(d, 'rows.txt')))
     trace, _, d, said = run(lead + to('Buttons Lock', CONTROLS_ROWS) + ['key centre', 'rest'], config=base.replace('LOCKFLAG=0', 'LOCKFLAG=1'))
     opened = [(t['sel'], t['checked']) for t in trace if 'checked' in t]
     good &= check('With LOCKFLAG 1 Buttons Lock opens on On, ticked', opened[-1:] == [(1, 1)] and not said, f'{opened[-1:]} {said}')

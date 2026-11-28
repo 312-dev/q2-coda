@@ -5,9 +5,8 @@
  *    config_wheel_pct): an inline slider, ten a tick, where the payload opens its slider page
  *    (docs/oled-design.md#inline-sliders). q2ui's wheel ticks by it (input.c), as the payload's does
  *    (patch/playback.c wheel_apply).
- *  - Hold Return, the payload's Recent or Home (HOLDRETURN). q2ui's Return held opens Control Center
- *    (main.c), so the setting never fires here: the row shows its Off, Recent, with its caption, and
- *    Centre changes nothing (VampOS's pipe has no word for it).
+ *  - The payload's Hold Return (HOLDRETURN) is hidden: q2ui's Return held opens Control Center (main.c),
+ *    so the setting would never fire, and VampOS's pipe has no word for it.
  *  - The Clicker, Key Tone's row (patch/clicker.c): Off ([SYSSET] KEYTONE not 1), else [IPOD] CLICKER's
  *    Speaker (1), Headphones (2) or Both (0, and any other value), Centre stepping Off, Speaker,
  *    Headphones, Both. q2gate sounds the click by these keys (ui/player.c player_click).
@@ -25,16 +24,15 @@
 
 #include "q2ui.h"
 
-enum { C_WHEEL, C_HOLD, C_CLICKER, C_LOCK, C_WAKE, C_ROWS };
+enum { C_WHEEL, C_CLICKER, C_LOCK, C_WAKE, C_ROWS };
 enum { CLICK_OFF, CLICK_SPEAKER, CLICK_HEADPHONES, CLICK_BOTH }; /* the Clicker's values, in its cycle's order */
-static int want[C_ROWS] = { -1, -1, -1, -1, -1 };               /* a choice made here, until the file has it */
+static int want[C_ROWS] = { -1, -1, -1, -1 };                   /* a choice made here, until the file has it */
 static char pct[8];
 
 static int now(int i) {
     if (i == C_WHEEL) return config_wheel_pct();
     if (i == C_LOCK) return config_int("SYSSET", "LOCKFLAG", 0) != 0;
     if (i == C_WAKE) return !wake_any();
-    if (i == C_HOLD) return 0;
     if (config_int("SYSSET", "KEYTONE", 0) != 1) return CLICK_OFF; /* gate.md's Key Tone: anything but 1 is silent */
     int c = config_int("IPOD", "CLICKER", 0); /* clicker.c: 1 Speaker, 2 Headphones, else Both */
     return c == 1 ? CLICK_SPEAKER : c == 2 ? CLICK_HEADPHONES : CLICK_BOTH;
@@ -45,7 +43,7 @@ static int value(int i) {
     return want[i] >= 0 ? want[i] : v;
 }
 static int choose(int i, int v) {
-    static const char *const verb[] = { "wheel", 0, "clicker", "lock", "wake" };
+    static const char *const verb[] = { "wheel", "clicker", "lock", "wake" };
     if (!verb[i] || v == value(i) || player_set(verb[i], v)) return -1;
     want[i] = v;
     list_rows_changed();
@@ -93,9 +91,6 @@ static void row(void *ctx, int i, ui_row *out) {
         snprintf(pct, sizeof pct, "%d%%", p);
         out->title = "Wheel Sensitivity", out->value = pct, out->flags = ROW_SLIDER;
         out->level = (float)(p - WHEEL_PCT_MIN) / (WHEEL_PCT_MAX - WHEEL_PCT_MIN);
-    } else if (i == C_HOLD) { /* patch/nav/rows_settings.c pod_text, settings_pages.c pod_caption's POD_HOLD_HOME */
-        out->title = "Hold Return", out->value = "Recent";
-        out->caption = "What holding Return opens: Now Playing or Home";
     } else if (i == C_CLICKER) {
         int v = value(C_CLICKER);
         out->title = "Clicker", out->value = clicker[v >= 0 && v <= CLICK_BOTH ? v : CLICK_BOTH];
@@ -108,7 +103,7 @@ static void row(void *ctx, int i, ui_row *out) {
 }
 static void chosen(void *ctx, int i) {
     (void)ctx;
-    if (i == C_WHEEL || i == C_HOLD) return; /* Centre grabs the slider (list.c); Hold Return has no word */
+    if (i == C_WHEEL) return; /* Centre grabs the slider (list.c) */
     if (i == C_LOCK)
         buttons_lock_push();
     else
