@@ -2114,13 +2114,13 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
                              *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
-                !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete");
+                !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -2151,7 +2151,7 @@ static void lib_command(struct lclient *c, char *line) {
     char q[1500], *end;
     long long id = 0;
     char text[600] = "";
-    if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics")) {
+    if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "about")) {
         id = strtoll(rest, &end, 10);
         if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
     } else if (!strcmp(line, "search")) {
@@ -2311,6 +2311,33 @@ static void lib_command(struct lclient *c, char *line) {
         }
         if (*url) lyrics_say(c, id, url);
         else lsay(c, "err none");
+    } else if (!strcmp(line, "about")) {
+        /* Now Playing More's About (patch/np_about.c): what the song line has not, the file's path, its format by its
+         * extension, the bit depth and rate the scan read, its size and the average bit rate from them (0 unknown: a CUE
+         * track, whose size is its file's), and for a server song the offline copy it plays from, if any */
+        int server = id >= 0x40000000;
+        if (sqlite3_prepare_v2(d, server ? "select t.fileurl, t.bitdepth, t.samprate, t.time, m.local, 0, 0 from cat.servertable t"
+                                           " left join cat.servermeta m on m.id = t.id where t.id = ?"
+                                         : "select t.fileurl, t.bitdepth, t.samprate, max(t.time_end - t.time, 0), '',"
+                                           " (select f.size from main.vamp_files f where f.id = t.id order by f.fileurl limit 1),"
+                                           " exists (select 1 from main.vamp_files f where f.id = t.id and f.fileurl != t.fileurl)"
+                                           " from main.songtable t where t.id = ?", -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, id);
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                char u[1200], copy[1200], ext[40] = "", full[1400];
+                const char *url = col(st, 0), *dot = strrchr(url, '.'), *local = col(st, 4);
+                long long size = sqlite3_column_int64(st, 5);
+                int len = sqlite3_column_int(st, 3), cue = sqlite3_column_int(st, 6);
+                struct stat sb;
+                if (dot && !strchr(dot, '/')) lenc(ext, sizeof ext, dot + 1);
+                if (server && *local) snprintf(full, sizeof full, "%s%s", root, local), size = stat(full, &sb) ? 0 : (long long)sb.st_size;
+                lenc(u, sizeof u, url), lenc(copy, sizeof copy, local);
+                lsay(c, "about id=%lld path=%s format=%s bits=%d rate=%d kbps=%lld size=%lld copy=%s", id, u, ext,
+                     sqlite3_column_int(st, 1), sqlite3_column_int(st, 2), !cue && len > 0 ? size * 8 / len / 1000 : 0, size, copy);
+            } else {
+                lsay(c, "err none");
+            }
+        }
     } else if (!strcmp(line, "art")) {
         if (sqlite3_prepare_v2(d, "select c.file from main.vamp_cover c join main.songtable t on t.id = c.id where c.id = ?"
                                   " and coalesce(c.file, '') != ''", -1, &st, 0) == SQLITE_OK) {

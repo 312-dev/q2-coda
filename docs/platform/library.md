@@ -63,6 +63,7 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `playlist id=N`, `playlist q2=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
 | `playlist add q2=N ID`, `playlist add new ID` | song ID added to the Q2's playlist N, or to a new one, "New Playlist K" (K the Q2's playlists' count and one, or the first free after it), as today's Add to Playlist adds it: `added q2=N name=T`; `err had` when it is in the playlist already (today's "Already in T"), `err none` for no such song or playlist (or 100 playlists made), `err permission` without `library-write`, `err unwritable` when `database.db` cannot be written |
 | `search TEXT [count=N]` | the songs whose title, artist, album artist or album holds TEXT (percent-encoded; case aside), in the order above, then `ok` |
+| `about ID` | `about id=ID path=P format=F bits=N rate=N kbps=N size=N copy=P`, Now Playing More's About beside the song's `song` line (`patch/np_about.c` is the reference): `path` the file (a server song's row's name, **Paths** above), `format` its extension as it is (`flac`, `mp3`), `bits` and `rate` the bit depth and sample rate the scan read, `size` the file's bytes, `kbps` the average bit rate from the size and the length, and `copy` a server song's offline copy on the card, whose size it then is (empty: it streams); 0 for what is not known (a server song's depth and rate, the size of one with no copy, a CUE track's bit rate, its size being its file's). `err none` for no such song |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics, a server song or an unknown id |
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
@@ -104,7 +105,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -195,6 +196,21 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < err none
 > watch
 < ok
+```
+
+About:
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> about 1
+< ~ about id=1 path=/mnt/mmc/Music/Ann/First/01%20Alpha\.flac format=flac bits=16 rate=44100 kbps=\d+ size=\d+ copy=
+> about 1073741824
+< about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=
+> about 99
+< err none
+> about x
+< err argument
 ```
 
 Delete Song, from the library alone, and with its file:

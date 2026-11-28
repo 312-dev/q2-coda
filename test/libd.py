@@ -539,6 +539,26 @@ def test_q2lib_delete_needs_library_write(binary, card):
         s.stop()
 
 
+def test_q2lib_about_gives_the_file_its_format_and_size_and_a_server_song_s_copy(served, card):
+    """About (patch/np_about.c): the path, the format, the depth and rate, the size and the average bit rate from it; a
+    server song's offline copy, by catalogue.avail, and that copy's size"""
+    alpha = card/'mnt/mmc/Music/Ann/First/01 Alpha.flac'
+    size = alpha.stat().st_size
+    got = lines(served.sock, 'Q2LIB/1', 'about 1', 'about 1073741824', want=3)
+    assert got[1] == (f'about id=1 path=/mnt/mmc/Music/Ann/First/01%20Alpha.flac format=flac bits=16 rate=44100'
+                      f' kbps={size * 8 // 1000} size={size} copy='), got
+    assert got[2] == 'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=', got
+    beta = card/'mnt/mmc/Music/Bob/b.mp3'
+    (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid1\t/mnt/mmc/Music/Bob/b.mp3\n')
+    end = time.monotonic() + 10
+    while time.monotonic() < end and 'copy=/' not in got[1]:
+        time.sleep(0.3)
+        got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
+    n = beta.stat().st_size
+    assert got[1] == (f'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0'
+                      f' kbps={n * 8 // 200 // 1000} size={n} copy=/mnt/mmc/Music/Bob/b.mp3'), got
+
+
 def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):
     s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library'])
     try:
