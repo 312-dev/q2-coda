@@ -176,6 +176,8 @@ rect_t card_bounds(rectf_t r); /* everything a card in r can touch at any push a
 /* ---- text.c ---- */
 enum { FACE_REGULAR, FACE_MEDIUM, FACE_FALLBACK, FACES };
 int text_open(const char *regular, const char *medium, const char *fallback);
+void text_readahead(void);        /* the fallback face read into the page cache on a thread of its own */
+int text_fallback_resident(void); /* its pages in memory, percent; -1 with none */
 extern int text_whole; /* 1: advances rounded to whole pixels, as AWTK lays text out (a comparison) */
 typedef struct {
     uint16_t n;    /* glyphs */

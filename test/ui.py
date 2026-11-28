@@ -2749,6 +2749,41 @@ def live_minute(binary, work):
         os.close(r.queue)
 
 
+def fallback_readahead(binary, work):
+    """The fallback face (default.ttf) read into the page cache on a thread of its own after the first frame
+    (ui/text.c text_readahead): the first glyph a list takes from it no longer waits on the flash (the cold drag after a
+    boot, docs/ui-rewrite.md). Its faces are on a disk here, not tmpfs, where every page is in memory always, and
+    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment,
+    none of it with no read-ahead. The first frame's time is printed for the before and after."""
+    disk = pathlib.Path.home()/'.cache/q2-pytest'
+    disk.mkdir(parents=True, exist_ok=True)
+    fonts = pathlib.Path(tempfile.mkdtemp(dir=disk))
+    try:
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'default.ttf')  # a stand-in: its size is what counts
+        fd = os.open(fonts/'default.ttf', os.O_RDONLY)
+        os.fsync(fd)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+        r = Run(binary, work, 30, '--fonts', fonts)
+        try:
+            first = r.rest()
+            time.sleep(1.0)
+            r.ticks(1)  # a move so the stats are written again, at the next rest
+            s = r.rest()
+        finally:
+            r.proc.kill()
+            r.proc.wait(timeout=5)
+            os.close(r.queue)
+        print(f"     first frame {first['first_frame_ms']} ms; fallback face resident {first.get('fallback_resident')} % at the "
+              f"first rest, {s.get('fallback_resident')} % a few seconds in")
+        return check('the fallback face is read into memory after the first frame, all of it, off the UI thread',
+                     s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+    finally:
+        shutil.rmtree(fonts)
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -3913,6 +3948,7 @@ def main():
             good &= stats_default(binary, work)
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
+            good &= fallback_readahead(binary, work)
             good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
@@ -3967,6 +4003,8 @@ def main():
             good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
+        if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
+            good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
         if 'danger' in only:  # the danger card alone ('pages' runs it too)
