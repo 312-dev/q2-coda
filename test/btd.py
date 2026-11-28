@@ -617,6 +617,7 @@ def test_the_gentle_volume_curve_both_ways(q2):
         q.tell(f'hvol {BUDS} {level}')
         q.play.got.wait(lambda l, v=volume: l == f'volume {v}', start=n)
         q.play.push(volume=volume)  # q2playd follows: the level it gives is the headset's own, not written back
+        time.sleep(0.3)  # taken before the next level: q2playd's line and the headset's come on different sockets
     time.sleep(0.8)
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, "the headset's own level was written back to it"
 
