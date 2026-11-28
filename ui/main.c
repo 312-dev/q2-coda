@@ -346,6 +346,11 @@ static void then_open(void) {
 }
 
 void ui_demo_page(const char *name) {
+    /* Vamp OS has no demo to open it: ending would only have runsv start q2ui again on the same page */
+    if (api_vamp) {
+        notice_toast("Not on VampOS yet");
+        return;
+    }
     FILE *f = fopen(opt.ask, "w");
     if (!f) return;
     fprintf(f, "%s\n", name);

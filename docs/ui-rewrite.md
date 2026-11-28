@@ -329,6 +329,8 @@ Kept short on purpose, and each with what removes it, so q2ui can move to a base
 < err version
 ```
 
+**A page of `demo`'s on Vamp OS.** A row whose page is still `demo`'s (`ui_demo_page`) ends q2ui with code 3 on today's Vamp, for the gate to open the page. Vamp OS has no `demo`, so there it shows the toast "Not on VampOS yet" and stays on its page. Every such page q2ui names is in one table, `ui/pages.c` `ui_demo_missing`; `test/ui.py` `vampmissing` fails on a name left out of it, and checks that Settings > Battery and Home's Games toast and keep q2ui running. A page leaves the table when it becomes q2ui's own.
+
 ## Cutover
 
 Two switches, both of a kind the firmware already has.
