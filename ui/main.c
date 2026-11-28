@@ -233,6 +233,12 @@ static void write_stats(void) {
     for (const char *c = now_get()->title; *c && tn + 1 < sizeof title; ++c)
         if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) title[tn++] = *c;
     title[tn] = 0;
+    /* the top page's trace line as it stands (a device check reads Now Playing's vol_shown or a list's sel from it
+     * between inputs, where input_log holds only what was true at each input); its words and numbers have no quote */
+    char trace[256];
+    if (ui_trace(trace, sizeof trace) < 0) *trace = 0;
+    for (char *c = trace; *c; ++c)
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '_';
     double frames = s->frames ? (double)s->frames : 1;
     fprintf(f,
             "{\"rows\": %d, \"open_ms\": %u, \"first_frame_ms\": %u, \"frames\": %u, \"ticks\": %u,\n"
@@ -250,7 +256,7 @@ static void write_stats(void) {
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
             "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
             " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
-            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\",\n %s%s%s",
+            " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
             (double)s->show_ns / frames / 1e3, (double)s->draw_max_ns / 1e3, (unsigned)(s->px / frames), s->drawn_px,
             (double)s->work_us / frames, (unsigned long long)s->work_max_us, s->over_budget, s->cpu_over, s->dropped,
@@ -264,7 +270,7 @@ static void write_stats(void) {
             text_stats.glyphs, text_stats.bytes,
             text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
-            now_get()->hearts, now_get()->liked, title, notices,
+            now_get()->hearts, now_get()->liked, title, trace, notices,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
     /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
     static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };

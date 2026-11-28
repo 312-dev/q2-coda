@@ -635,6 +635,10 @@ def pages(binary, work):
     trace, _, stats, _ = script(binary, work, 60, ['rest', 'tick 2', 'rest', 'key centre', 'rest', 'key return', 'rest'], queue=True)
     good &= check('Return from that Now Playing is the list again on the same row', stats['top'] != 'now' and trace[-1]['sel'] == 3,
                   f"{stats['top']} {trace[-1]['sel']}")
+    # the stats file carries the top page's trace line as it stands, for a device check between inputs
+    live = dict(w.split('=', 1) for w in stats.get('trace', '').split() if '=' in w)
+    good &= check("The stats file's trace is the top page's line as it rests (the list's sel=3)", live.get('sel') == '3',
+                  stats.get('trace'))
     good &= control_center_sheet(binary, work, home)
     good &= control_center_touch(binary, work, home)
     # a row whose page is demo's: the page is named for demo and q2ui ends with the code that says so
