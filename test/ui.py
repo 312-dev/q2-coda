@@ -6550,6 +6550,9 @@ def search_page(binary, work):
 
 CF_TOP_Y = 71  # the centre cover's top on the screen: the frame under the status row (58) and the shelf's top (13)
 CF_FOLLOW_TAU = 0.081  # docs/internals.md#coverflow-step's follow, seconds
+# the caption's lines' ink rows: the album's 27 px line centred in its 32 px box at the frame's 58 + text_y 173, the
+# artist's 22 px line in its 28 px box artist_y 27 under (assets/themes/oled/theme.xml coverflow.caption, offsets.inc CF_*)
+CF_NAME_ROWS, CF_ARTIST_ROWS = (233, 258), (262, 284)
 TO_COVERFLOW = ['api', 'rest', 'tick 4', 'rest', 'key centre', 'api', 'rest']  # Home's fifth row with nothing playing
 
 
@@ -6587,7 +6590,9 @@ def cover_flow(binary, work):
     """Cover Flow, q2ui's own (ui/page_coverflow.c, docs/ui-rewrite.md#cover-flow-plan), step 1: on Vamp OS Home's Cover
     Flow row opening it (off Vamp OS still asking demo for coverflow_page); the shelf, the centre cover its texture
     pixel for pixel at rest between its neighbours mirrored; a tick moving the covers by the follow (an 81 ms time
-    constant, exactly its curve) and a tick mid-run carrying the speed on; Centre opening the album's songs as the
+    constant, exactly its curve) and a tick mid-run carrying the speed on; the caption naming the centre album over its
+    artist, a long name the house marquee; the thumb (step 2): the wheel's own travel, 36 ticks a turn, the lists'
+    momentum, the arch at speed, a turn back and a lift landing on a whole album; Centre opening the album's songs as the
     Library's Albums row does, Return going back; covers made on Vamp OS from Q2LIB/1's `art` written into the shared
     cache as today's payload reads them, never over a file there; and a held spin turning only the shelf's band, with
     no frame dropped or late by q2ui's own stats. Pictures to $Q2UI_PAGES/coverflow when set."""
@@ -6601,11 +6606,14 @@ def cover_flow(binary, work):
     key = [art_key(first[i], albums[i]) for i in range(len(albums))]
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
 
-    def run(name, lines, art, vamp=True, cover=None, page='home'):
+    def run(name, lines, art, vamp=True, cover=None, page='home', longer=''):
         held = {}
 
         def start(d):
             held['d'] = d
+            if longer:  # every album's name made longer, its order kept
+                with sqlite3.connect(d/'library.db') as db:
+                    db.execute('update songtable set album = album || ?', (longer,))
             if not vamp:
                 return
             (d/'vamp').mkdir()
@@ -6654,6 +6662,32 @@ def cover_flow(binary, work):
                   t and pics.get('next') and t.rgb != p.rgb and t.rgb != pics['next'].rgb and pics['next'].at(187, 151) == colours[1],
                   pics['next'].at(187, 151) if pics.get('next') else None)
 
+    # the caption (patch/coverflow.c titles): the centre album's name over its artist under the covers, centred, named
+    # again as the covers pass an album
+    def inked(pic, y0, y1, least=90):
+        return [(x, y) for y in range(y0, y1) for x in range(W) if pic and max(pic.at(x, y)) >= least]
+    name0, artist0, name2 = inked(p, *CF_NAME_ROWS), inked(p, *CF_ARTIST_ROWS), inked(pics.get('next'), *CF_NAME_ROWS)
+    whitest = max((max(p.at(x, y)) for x, y in name0), default=0), max((max(p.at(x, y)) for x, y in artist0), default=0)
+    good &= check("At rest the caption names the centre album over its artist, centred under the covers: the album in "
+                  "Text Primary, the artist quieter",
+                  bool(name0) and bool(artist0) and abs((min(x for x, _ in name0) + max(x for x, _ in name0)) / 2 - 187.5) <= 3
+                  and abs((min(x for x, _ in artist0) + max(x for x, _ in artist0)) / 2 - 187.5) <= 3
+                  and whitest[0] >= 240 and 90 <= whitest[1] < 220 and fr[0].get('named') == 0,
+                  (len(name0), len(artist0), whitest, fr[0].get('named') if fr else None))
+    good &= check("... named again as the covers move: each frame names the album nearest the middle, the next album's "
+                  "name another", bool(fr) and all(f.get('named') == round(f['pos']) % f['albums'] for f in fr)
+                  and set(name2) != set(name0) and bool(name2),
+                  [(f['pos'], f.get('named')) for f in fr if f.get('named') != round(f['pos']) % f['albums']][:3])
+    _, pics, _, _, _, _, _ = run('marquee', TO_COVERFLOW + ['tick 1', 'run 300', 'shot @held.ppm', 'run 500', 'shot @still.ppm',
+                                                            'run 1500', 'shot @ran.ppm'], art,
+                                 longer=' and a name that goes on well past the width of the box')
+    held, still, ran = (inked(pics.get(k), *CF_NAME_ROWS) for k in ('held', 'still', 'ran'))
+    good &= check("A name wider than its box is the house marquee: held at the box's left edge for 1.5 s from being named, "
+                  "then running, never drawn outside the box",
+                  bool(held) and held == still and set(ran) != set(held) and 36 <= min(x for x, _ in held) <= 40
+                  and all(36 <= x < 339 for x, _ in held + ran),
+                  (min((x for x, _ in held), default=None), max((x for x, _ in ran), default=None), held == still))
+
     # the follow: one tick from rest, the position frame by frame on 1 - (1 + t / tau) e^(-t / tau), never past the goal
     fr, _, _, _, _, _, _ = run('follow', TO_COVERFLOW + ['tick 1', 'run 900'], art)
     moving = [f for f in fr if f['goal'] == 1]
@@ -6671,6 +6705,38 @@ def cover_flow(binary, work):
                   bool(steps) and min(steps) >= 0 and steps[at - 1] >= steps[at - 2] and pos[-1] == 2 and max(pos) <= 2,
                   [round(s, 3) for s in steps[max(0, at - 3):at + 2]])
 
+    # the thumb (patch/coverflow_thumb.c, docs/internals.md#coverflow-thumb): the wheel's own travel, 36 ticks a turn at
+    # Wheel Sensitivity's 50%, an album a tick while slow, the lists' momentum as a spin goes on, the arch at speed
+    crawl = ['wheel 6 1', 'run 150'] * 10  # 60 units, each 6 a pause past WA_RUN_MS: no run, an album a tick
+    fr, _, _, _, _, _, _ = run('crawl', TO_COVERFLOW + crawl + ['wheel lift', 'rest'], art)
+    good &= check("A slow thumb moves the covers an album each tick of its travel, 36 ticks a turn: 60 units less the one "
+                  "of shake is 10 albums, landed on and named", bool(fr) and fr[-1].get('goal') == 10 and fr[-1]['pos'] == 10
+                  and fr[-1].get('named') == 10 and fr[-1].get('thumb') == 0,
+                  (fr[-1].get('goal'), fr[-1]['pos'], fr[-1].get('named'), fr[-1].get('thumb')) if fr else None)
+    fr, pics, _, _, _, _, _ = run('spin', TO_COVERFLOW + ['wheel 45 8', 'shot @arch.ppm', 'wheel lift', 'rest', 'shot @landed.ppm'], art)
+    spun = [f for f in fr if f.get('thumb')]
+    ticks = (45 * 8 - 1) * 36 * 50 // 10000
+    good &= check("A fast thumb gains the lists' momentum: more than an album a tick once the spin has gone on, at most "
+                  "eight, and the covers land on a whole album", bool(spun) and ticks * 1.3 < fr[-1].get('goal', 0) <= 8 * ticks
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']), (ticks, fr[-1].get('goal') if fr else None))
+    good &= check("... the caption naming the album the wheel has got to, ahead of the covers, never behind them",
+                  bool(spun) and all(f['named'] == round(f['goal']) % f['albums'] for f in spun if abs(f['vel']) < 4)
+                  and all((f['named'] - round(f['pos'])) % f['albums'] <= f['albums'] // 2 for f in spun)
+                  and any((f['named'] - round(f['pos'])) % f['albums'] >= 2 for f in spun),
+                  [(f['pos'], f['goal'], f['named']) for f in spun[-3:]])
+    a = pics.get('arch')
+    good &= check("... and at speed the covers arch: formed fully, the middle cover pushed back to the side covers' depth, "
+                  "then gone as they land, the landing the shelf at rest to the byte",
+                  bool(spun) and max(f['arch'] for f in spun) > .9 and fr[-1]['arch'] == 0 and a
+                  and a.at(187, CF_TOP_Y + 2) == (0, 0, 0) and pics.get('landed') and max(pics['landed'].at(187, CF_TOP_Y + 2)) > 0,
+                  (max((f['arch'] for f in spun), default=None), a.at(187, CF_TOP_Y + 2) if a else None))
+    fr, _, _, _, _, _, _ = run('back', TO_COVERFLOW + ['wheel 30 8', 'wheel 1 -3', 'wheel lift', 'rest'], art)
+    turn = next((i for i, f in enumerate(fr) if f.get('dir') == -1), None)
+    good &= check("Turning back drops what the wheel had queued past half an album of the covers, and they come to rest "
+                  "on a whole album", turn is not None and fr[turn]['goal'] <= fr[turn]['pos'] + .5
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']),
+                  (fr[turn]['pos'], fr[turn]['goal'], fr[-1]['goal']) if turn is not None else None)
+
     # Centre: the album's songs, as the Library's Albums row opens them; Return goes back
     _, _, stats, rows, _, _, _ = run('centre', TO_COVERFLOW + ['tick 2', 'rest', 'key centre', 'rest', 'rows @songs.txt', 'key return',
                                                             'rest', 'key return', 'rest'], art)
@@ -6679,6 +6745,31 @@ def cover_flow(binary, work):
     good &= check("Centre opens the centre album's songs, those the Library's Albums row opens; Return twice is Home again",
                   rows.get('songs') and rows.get('songs') == lib_rows.get('songs') and stats.get('top') == 'home',
                   (rows.get('songs', [])[:2], lib_rows.get('songs', [])[:2], stats.get('top')))
+
+    # touch (patch/coverflow.c touch, docs/internals.md#coverflow-touch): a drag moves the covers with the finger, 90 px
+    # an album; a release glides on at its speed; a tap brings a side cover to the middle or opens the middle one
+    fr, _, _, _, _, _, _ = run('drag', TO_COVERFLOW + ['touch 300 150', 'move 290 150', 'move 200 150', 'move 110 150',
+                                                       'run 100', 'lift', 'rest'], art)
+    held = [f['pos'] for f in fr if f.get('touch')]
+    good &= check('A drag moves the covers with the finger from where it passed the slop, an album each 90 px, and a '
+                  'finger at rest before it lifts throws nothing', set(held) == {0.0, 1.0, 2.0} and fr[-1]['pos'] == 2
+                  and fr[-1].get('named') == 2, (sorted(set(held)), fr[-1]['pos'] if fr else None))
+    fr, _, _, _, _, _, _ = run('flick', TO_COVERFLOW + ['swipe 300 150 120 150 200', 'rest'], art)
+    after = [f['pos'] for f in fr if not f.get('touch') and f['pos'] > 0]
+    # 165 px dragged past the slop at 900 px/s: 1.83 albums under the finger, then 10 albums a second for 400 ms
+    good &= check('... a flick glides on past the finger at its speed, never back against it, to a whole album',
+                  bool(after) and fr[-1]['pos'] == round(fr[-1]['pos']) >= after[0] + 3 and all(b >= a for a, b in zip(after, after[1:])),
+                  (after[:1], fr[-1]['pos'] if fr else None))
+    _, _, stats, rows2, _, _, _ = run('tap', TO_COVERFLOW + ['touch 300 150', 'lift', 'rest', 'touch 300 150', 'lift', 'rest',
+                                                            'touch 187 150', 'lift', 'rest', 'rows @songs.txt'], art)
+    good &= check("A tap on a side cover brings it to the middle, one on the middle cover opens its songs, as Centre does",
+                  rows2.get('songs') and rows2.get('songs') == rows.get('songs'), (rows2.get('songs', [])[:1], rows.get('songs', [])[:1]))
+    fr, _, _, _, _, _, _ = run('catch', TO_COVERFLOW + ['tick 4', 'run 50', 'touch 187 150', 'run 300', 'lift', 'rest'], art)
+    caught = [f['pos'] for f in fr if f.get('touch')]
+    at = caught[0] if caught else None
+    good &= check('A touch catches the moving covers where they are, held there while it stays, and its lift settles them '
+                  'on the nearest album', at is not None and 0 < at < 3 and set(caught) == {at}
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(at), (sorted(set(caught))[:3], fr[-1]['pos'] if fr else None))
 
     # covers made on Vamp OS: album 0 has the payload's empty "no art" marker, album 1 a cover of its own; album 2 none
     art = pathlib.Path(tempfile.mkdtemp(dir=work))
