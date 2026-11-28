@@ -1315,12 +1315,17 @@ int main(int argc, char **argv) {
 
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    if (strlen(path("/run/vamp/bt.sock")) >= sizeof a.sun_path) return say("--root too long"), 2;
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/bt.sock"));
+    /* The socket is made under a second name, listened on and made 0600, then renamed into place: a client that sees
+     * bt.sock can connect at once, and it is never there bound but not listening, or open to all */
+    char sock[sizeof a.sun_path];
+    if (strlen(path("/run/vamp/bt.sock.new")) >= sizeof a.sun_path) return say("--root too long"), 2;
+    snprintf(sock, sizeof sock, "%s", path("/run/vamp/bt.sock"));
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/bt.sock.new"));
     unlink(a.sun_path);
     api = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (api < 0 || bind(api, (struct sockaddr *)&a, sizeof a) || listen(api, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
     chmod(a.sun_path, 0600);
+    if (rename(a.sun_path, sock)) say("%s: %s", sock, strerror(errno));
     say("start: power %s, last device %s, codec %s", power_wanted ? "on" : "off", last[0] ? last : "none", codec_choice);
     int dfd = -1;
     dbus_connection_get_unix_fd(bus, &dfd);
