@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): Control Center's Brightness and Volume sliders glide to each level when you turn the wheel on them, as they already did under your finger, instead of jumping a step at each click.
   - New UI (preview): on Now Playing, while the volume bar shows after you turn the wheel, you can drag it with your finger or tap it to set the level, as on Control Center's volume slider; it stays up while your finger is on it.
   - New UI (preview): on Now Playing the volume bar glides to each new level as you turn the wheel, as the classic volume bar and Control Center's sliders do, instead of jumping a step at each click.
   - New UI (preview): on VampOS, swipe left on Now Playing for the song's lyrics, large, the line being sung centred and lit word by word (or line by line); turn the wheel to read ahead. Lyrics saved in a Chinese encoding show a replacement mark instead of garbled letters until VampOS converts them.

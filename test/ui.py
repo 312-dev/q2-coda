@@ -1918,6 +1918,21 @@ def vol_level_at(x):
     return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
 
 
+def cc_slider_motion(binary, work):
+    """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
+    fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
+    0.01 fell under spring_step's rest test (0.01) on the first frame and landed. Measured from the trace's fill1."""
+    told = cc_told(work)
+    lines = ['rest', 'hold return', 'rest', 'tick 1', 'run 50', 'tick 7', 'run 50', 'key centre', 'run 200'] + \
+        ['tick 1', 'run 150'] * 4
+    trace, _, _, (sent, _, _) = script(binary, work, 60, lines, '--page', 'home', '--told', told, queue=True)
+    fills = [t['fill1'] for t in trace if 'fill1' in t]
+    steps = [b - a for a, b in zip(fills, fills[1:]) if b != a]
+    return check("Control Center's Volume, grabbed, eases each wheel tick over several frames, none more than three quarters "
+                 'of the step', len(sent) >= 3 and len(steps) > 2 * len(sent) and max(steps or [99]) < 7.5,
+                 f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
+
+
 def volume_bar_touch(binary, work):
     """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
     control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
@@ -3861,6 +3876,7 @@ def main():
             good &= wheel_volume(binary, work)
             good &= volume_bar_motion(binary, work)
             good &= volume_bar_touch(binary, work)
+            good &= cc_slider_motion(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
