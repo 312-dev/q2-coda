@@ -569,6 +569,7 @@ ui_list *list_page_list(void *st);
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
 int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
+int list_subs_dump(const char *path);     /* ... their second lines, a line each, empty for none (subs FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */
@@ -888,6 +889,11 @@ int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
+/* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
+enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
+void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+/* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
+void years_push(void);
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
@@ -904,6 +910,8 @@ extern const ui_named ui_pages[];
 extern const unsigned ui_pages_n;
 extern const char *const ui_demo_missing[]; /* demo's pages q2ui names and has not got (pages.c) */
 extern const unsigned ui_demo_missing_n;
+extern const char *const ui_demo_today[]; /* demo's pages q2ui opens on today's Vamp alone: Vamp OS has q2ui's own */
+extern const unsigned ui_demo_today_n;
 int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

@@ -726,10 +726,23 @@ def vamp_missing(binary, work):
     for c in sorted((ROOT/'ui').glob('*.c')):
         named |= set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', c.read_text()))
     table = (ROOT/'ui'/'pages.c').read_text()
-    listed = set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split('ui_demo_missing[]', 1)[1].split('};', 1)[0])) \
-        if 'ui_demo_missing[]' in table else set()
-    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table", named and named <= listed,
-                  str(sorted(named - listed)))
+    of = lambda name: set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split(name + '[]', 1)[1].split('};', 1)[0])) \
+        if name + '[]' in table else set()  # noqa: E731
+    listed, today = of('ui_demo_missing'), of('ui_demo_today')
+    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table or its ui_demo_today, never both",
+                  named and named <= listed | today and not listed & today, str(sorted(named - listed - today) + sorted(listed & today)))
+    # ui_demo_today's pages: on Vamp OS the row that names one opens q2ui's own page, no toast (each one is tried here)
+    opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
+             'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
+             'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
+    good &= check('Each page in ui_demo_today has its Vamp OS run here', today == set(opens), str(sorted(today ^ set(opens))))
+    for name, (path, lib) in sorted(opens.items()):
+        if name not in today:
+            continue
+        out = lib_walk(binary, work, path, lib)
+        good &= check(f'On Vamp OS the row naming {name} opens q2ui\'s own page: no toast, the page left Home',
+                      not out['stats'].get('toast_text') and out['stats'].get('top') != 'home' and bool(out['rows']),
+                      f"{out['stats'].get('toast_text')} {out['stats'].get('top')}")
 
     def svc(d):
         (d/'vamp').mkdir()
@@ -4980,7 +4993,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -6199,7 +6212,7 @@ def np_more(binary, work):
 # Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
-           'like album click eq queue mode speed retry ab')
+           'like album click eq queue mode speed retry ab plays rated')
 
 
 def np_now(**over):
@@ -6551,6 +6564,307 @@ def library_media_vamp(binary, work):
     return good
 
 
+def lib_walk(binary, work, path, lib, then=(), icons=()):
+    """lib_home's walk (Vamp OS's Home, then the rows named by path opened in turn, each found by its label), then the
+    script lines then: the last page's rows, layout and second lines, Q2LIB/1's lines, Q2PLAY/1's and the stats. icons: the theme's
+    glyphs (oled_NAME_w.png) put in the icons folder, so a row's leading glyph takes its room."""
+    def start(d):
+        (d/'vamp').mkdir()
+        for name in icons:
+            png(d/f'oled_{name}_w.png', 20, 20, (255, 255, 255))
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: (v if callable(v) else list(v)) for k, v in lib.items()})
+    lines = ['api', 'rest']
+    for name in list(path) + [None]:
+        held = {}
+        tail = list(then) if name is None else []
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest'] + tail + ['rows @rows.txt', 'layout @layout.txt', 'subs @subs.txt'],
+                                    '--page', 'home', '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        read = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
+        out = {'rows': read('rows.txt'), 'subs': read('subs.txt'), 'layout': [r.split('\t') for r in read('layout.txt')], 'lib': held['lib'].lines[1:],
+               'play': held['play'].lines, 'stats': json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}}
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in out['rows']]
+        if name is None or name not in titles:
+            out['missing'] = name
+            return out
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return out
+
+
+def folder_answer(tree):
+    """A stand-in Q2LIB/1's `folder PATH [from=N] [count=N]` over tree (a decoded card path to its lines, library.md's
+    folder, m3u and song lines in stock's order), as library.md says: from= and count= page them; a path not in tree
+    is err none; one off the card, or with a name that is empty or starts with '.', err argument"""
+    def answer(line):
+        words = line.split(' ')
+        path = urllib.parse.unquote(words[1]) if len(words) > 1 else ''
+        opts = dict(w.split('=', 1) for w in words[2:] if '=' in w)
+        if not (path == '/mnt/mmc' or path.startswith('/mnt/mmc/')) or any(not p or p.startswith('.') for p in path.split('/')[3:]):
+            return ['err argument']
+        if path not in tree:
+            return ['err none']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return tree[path][at:at + n] + ['ok']
+    return answer
+
+
+def m3u_answer(lists):
+    """A stand-in Q2LIB/1's `m3u PATH [from=N] [count=N]` over lists (a decoded playlist path to its song lines), as
+    library.md says: paged as folder's; a path not in lists is err none; one off the card, through a '.' name, or not
+    an .m3u or .m3u8, err argument"""
+    def answer(line):
+        words = line.split(' ')
+        path = urllib.parse.unquote(words[1]) if len(words) > 1 else ''
+        opts = dict(w.split('=', 1) for w in words[2:] if '=' in w)
+        if not path.startswith('/mnt/mmc/') or any(not p or p.startswith('.') for p in path.split('/')[3:]) \
+                or not path.lower().endswith(('.m3u', '.m3u8')):
+            return ['err argument']
+        if path not in lists:
+            return ['err none']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return lists[path][at:at + n] + ['ok']
+    return answer
+
+
+def folder_song(i, title, track, sec):
+    return (f'song id={i} title={urllib.parse.quote(title, safe="")} artist=Ann albumartist= album=First genre= composer= '
+            f'year=0 track={track} disc=0 time={sec} source=card')
+
+
+def folder_line(kind, path):
+    q = lambda v: urllib.parse.quote(v, safe='/')  # noqa: E731
+    return f'{kind} name={q(path.rsplit("/", 1)[1])} path={q(path)}'
+
+
+FOLDER_TREE = {  # a made-up card, in stock's Folder view order: folders, then M3U playlists, then songs
+    '/mnt/mmc': [folder_line('folder', '/mnt/mmc/Alpha Band'), folder_line('folder', '/mnt/mmc/Beta'),
+                 folder_line('folder', '/mnt/mmc/Long'), folder_line('folder', '/etc'),  # a path q2libd refuses
+                 folder_line('m3u', '/mnt/mmc/Gone.m3u'), folder_line('m3u', '/mnt/mmc/.hidden/Bad.m3u'),
+                 folder_line('m3u', '/mnt/mmc/Road Trip.m3u'), folder_song(3, 'Loose', 0, 65)],
+    '/mnt/mmc/Alpha Band': [folder_song(1, 'Opening', 1, 200), folder_song(2, 'Second Song', 2, 3725)],
+    '/mnt/mmc/Beta': [],
+    '/mnt/mmc/Long': [folder_song(1000 + k, f'Track {k:03d}', k + 1, 120) for k in range(450)],
+}
+
+M3U_LISTS = {'/mnt/mmc/Road Trip.m3u': [folder_song(2, 'Second Song', 2, 3725), folder_song(1, 'Opening', 1, 200)]}
+
+
+def folders_vamp(binary, work):
+    """Home's Folders on Vamp OS (ui/page_folder.c): q2ui's own Folder view over Q2LIB/1's folder at the card's root,
+    as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
+    playlists after the folder glyph with a chevron, songs by title with their track number's column and length
+    (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
+    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. A long folder is read 200 rows at a
+    time; an empty folder is No Folders, a card with no root No SD Card, a refused path a toast."""
+    good = True
+    page = vamp_page('library')
+    if page:
+        block = page.split("Folder view of the stand-in card's", 1)[1].split('```conformance', 1)[1].split('```', 1)[0]
+        asks = []  # each folder command of the transcript and the lines answering it
+        for line in block.strip().splitlines():
+            if line.startswith('> '):
+                asks.append((line[2:], []))
+            elif line.startswith('< ') and asks:
+                asks[-1][1].append(line[2:])
+        asks = [(t, out) for t, out in asks if t.startswith('folder ')]
+        doc_tree = {urllib.parse.unquote(t.split(' ')[1]): out[:-1] for t, out in asks if out[-1:] == ['ok']}
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        doc_song = next((o for _, out in asks for o in out if o.startswith('song ')), '')
+        good &= check("The folder stand-in answers library.md's Folder view transcript (folder and song lines, err none, "
+                      "err argument) and its song lines have the doc's fields in order",
+                      bool(asks) and all(folder_answer(doc_tree)(t) == out for t, out in asks)
+                      and keys(doc_song) == keys(folder_song(1, 'a', 1, 1))
+                      and all(keys(o) == ['folder', 'name', 'path'] for _, out in asks for o in out if o.startswith('folder '))
+                      and 'folder' in LIB_CAPS.split(), str(asks))
+    else:
+        print('  (no pinned Vamp OS docs here: the folder stand-in is not checked against library.md)')
+    if page:
+        block = page.split("and an M3U that is not there", 1)[1].split('```conformance', 1)[1].split('```', 1)[0]
+        lines = [line for line in block.strip().splitlines() if line[:2] in ('> ', '< ')]
+        m3us = [(lines[i][2:], lines[i + 1][2:]) for i in range(len(lines) - 1) if lines[i].startswith('> m3u ')]
+        good &= check("The m3u stand-in answers library.md's (err none for no such file, err argument for a folder) and "
+                      "caps name m3u", bool(m3us) and all(m3u_answer({})(t) == [o] for t, o in m3us) and 'm3u' in LIB_CAPS.split(),
+                      str(m3us))
+    lib = {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE), 'm3u': m3u_answer(M3U_LISTS)}
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    root = ['Alpha Band', 'Beta', 'Long', 'etc', 'Gone.m3u', 'Bad.m3u', 'Road Trip.m3u', 'Loose']
+
+    out = lib_walk(binary, work, ['Folders'], lib, icons=['folder'])
+    lay = {r[0]: r for r in out['layout']}
+    good &= check("Home's Folders asks Q2LIB/1 for the card's root, 200 rows at most, and lists its folders, then its M3U, "
+                  "then its songs, in the service's order", titles(out) == root and out['lib'][-1:] == ['folder /mnt/mmc from=0 count=200'],
+                  f"{titles(out)} {out['lib']}")
+    good &= check("... a folder's and the M3U's names after the folder glyph (x 54), a song's in the track number's place "
+                  "(x 50) with its length", all(float(lay[str(i)][1].split()[0]) == 54.0 for i in range(7))
+                  and float(lay['7'][1].split()[0]) == 50.0 and lay['7'][-1] == '1:05', str(out['layout']))
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, icons=['folder'])
+    lay = {r[0]: r for r in out['layout']}
+    good &= check("Centre on a folder opens it (its path percent-encoded): its songs by title, each length as Now Playing's",
+                  titles(out) == ['Opening', 'Second Song'] and 'folder /mnt/mmc/Alpha%20Band from=0 count=200' in out['lib']
+                  and [lay[k][-1] for k in ('0', '1')] == ['3:20', '1:02:05'], f"{titles(out)} {out['lib'][-1:]} {out['layout']}")
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band', 'Second Song'], lib)
+    at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+    good &= check("Centre on a song plays the folder's songs from it (Q2PLAY/1 play 1 0 2 with their ids) and opens Now Playing",
+                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '1', '2'] and out['stats'].get('top') == 'now',
+                  f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest'])
+    back = titles(out)
+    out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest', 'key return', 'rest'])
+    good &= check('Return climbs to the folder above, and from the root leaves for Home', back == root
+                  and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    out = lib_walk(binary, work, ['Folders', 'Beta'], lib)
+    good &= check('An empty folder is one greyed row, No Folders', titles(out) == ['No Folders'], titles(out))
+    out = lib_walk(binary, work, ['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer({})})
+    good &= check('With no card (err none for its root) the page says No SD Card', titles(out) == ['No SD Card'], titles(out))
+    out = lib_walk(binary, work, ['Folders', 'Road Trip.m3u'], lib)
+    good &= check("Centre on an M3U opens its songs in the file's order (Q2LIB/1 m3u, its path percent-encoded), drawn as "
+                  "a folder's songs", titles(out) == ['Second Song', 'Opening']
+                  and 'm3u /mnt/mmc/Road%20Trip.m3u from=0 count=200' in out['lib'], f"{titles(out)} {out['lib'][-1:]}")
+    out = lib_walk(binary, work, ['Folders', 'Road Trip.m3u', 'Opening'], lib)
+    at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+    good &= check("... and Centre on one of them plays the playlist from it (play 1 0 2 with its ids in its order)",
+                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '2', '1'] and out['stats'].get('top') == 'now',
+                  f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    no_m3u = dict(lib, caps=[LIB_CAPS.replace(' m3u', '')])
+    for row, toast, over in (('etc', "Can't open the folder", lib), ('Gone.m3u', "Can't open the playlist", lib),
+                             ('Bad.m3u', "Can't open the playlist", lib), ('Road Trip.m3u', 'Not on VampOS yet', no_m3u)):
+        out = lib_walk(binary, work, ['Folders', row], over)
+        good &= check(f'Centre on {row} toasts "{toast}" (err none, err argument, or no m3u in caps) and the folder stays',
+                      titles(out) == root
+                      and out['stats'].get('toast_text') == toast, f"{titles(out)} {out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Folders', 'Long'], lib)
+    asked = [x for x in out['lib'] if x.startswith('folder /mnt/mmc/Long')]
+    good &= check('A long folder is read 200 rows at a time, each next part asked once a whole one has come: all 450 rows',
+                  asked == [f'folder /mnt/mmc/Long from={k} count=200' for k in (0, 200, 400)] and len(out['rows']) == 450
+                  and titles(out)[449] == 'Track 449', f"{asked} {len(out['rows'])}")
+    return good
+
+
+def media_lib():  # Q2LIB/1's media and the two folders it names
+    return {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok'],
+            'folder': folder_answer({'/mnt/mmc/podcasts': [folder_line('folder', '/mnt/mmc/podcasts/Show One'),
+                                                           folder_song(4, 'Episode 1', 1, 1800)],
+                                     '/mnt/mmc/AUDIOBOOKS': [folder_song(5, 'Chapter 1', 1, 3600)]})}
+
+
+def media_folders_vamp(binary, work):
+    """The Library's Podcasts and Audiobooks on Vamp OS open their folder in q2ui's Folder view (ui/page_folder.c), as
+    today's media_click opens Folder view at it: Q2LIB/1's folder on the path media named; Return goes back to the
+    Library; a folder gone since (err none) toasts "No Podcasts folder on the card", as today's."""
+    good = True
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    for row, path, want in (('Podcasts', '/mnt/mmc/podcasts', ['Show One', 'Episode 1']),
+                            ('Audiobooks', '/mnt/mmc/AUDIOBOOKS', ['Chapter 1'])):
+        out = lib_walk(binary, work, ['Library', row], media_lib())
+        good &= check(f"Centre on {row} opens Folder view at the folder media named ({path}): its rows",
+                      titles(out) == want and f'folder {path} from=0 count=200' in out['lib'], f"{titles(out)} {out['lib'][-2:]}")
+        out = lib_walk(binary, work, ['Library', row], media_lib(), then=['key return', 'rest'])
+        good &= check(f'... Return from it goes back to the Library', row in titles(out) and 'Songs' in titles(out), titles(out))
+        gone = dict(media_lib(), folder=folder_answer({}))
+        out = lib_walk(binary, work, ['Library', row], gone)
+        toast = f'No {row} folder on the card'
+        good &= check(f'... with the folder gone since (err none) it toasts "{toast}" and the Library stays',
+                      out['stats'].get('toast_text') == toast and row in titles(out), f"{out['stats'].get('toast_text')} {titles(out)}")
+    return good
+
+
+def decade_answer(decades, albums):
+    """A stand-in Q2LIB/1's `decades` and `albums decade=D [from=N] [count=N]` (library.md): decades the lines given;
+    albums decade=D a decade's album lines, paged, err argument for a D that is not a whole decade"""
+    def answer(line):
+        if line == 'decades':
+            return decades + ['ok']
+        opts = dict(w.split('=', 1) for w in line.split(' ')[1:] if '=' in w)
+        if 'decade' not in opts:
+            return ['ok']
+        d = int(opts['decade'])
+        if d % 10:
+            return ['err argument']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return albums.get(d, [])[at:at + n] + ['ok']
+    return answer
+
+
+def years_vamp(binary, work):
+    """Library > Years on Vamp OS (ui/page_years.c), today's era_menu and era_open_decade over Q2LIB/1's decades and
+    albums decade=D: a row a decade titled as era_name titles it ("60s", "90s", "2000s") with its album count under it;
+    No Dated Albums Yet; a decade's Play All (its album count), Shuffle ("Every song, shuffled"), then its albums with
+    "Artist \u2022 Year" under each; Centre on an album opens its songs, Play All plays the albums' songs in the page's
+    order, Shuffle shuffles them in the library's order; "Years unavailable" for a failed answer, "Album not found"
+    for an album q2ui has not got. A decade's albums are read 200 at a time."""
+    good = True
+    page = vamp_page('library')
+    q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
+    db = pathlib.Path(tempfile.mkdtemp(dir=work))/'library.db'
+    fixture.make(20, db)  # the library lib_walk's q2ui reads (script's folder(work, 20))
+    with sqlite3.connect(db) as c:
+        songs = c.execute('select id, name, album, albumsonger from songtable order by id').fetchall()
+    album = lambda s, year: f'album name={q(s[2])} artist={q(s[3])} year={year} songs=1 first={s[0]}'  # noqa: E731
+    if page:
+        said = lib_doc_said()
+        doc = [x for x in said if x.startswith(('decade ', 'album name=Live'))]
+        good &= check("The decades stand-in's lines are library.md's: decade year= albums=, err argument for 1995",
+                      decade_answer([x for x in said if x.startswith('decade ')], {})('albums decade=1995') == ['err argument']
+                      and all(x.split(' ')[0] in ('decade', 'album') for x in doc) and 'decade year=1990 albums=1' in said
+                      and 'decades' in LIB_CAPS.split(), str(doc))
+    else:
+        print('  (no pinned Vamp OS docs here: the decades stand-in is not checked against library.md)')
+    nineties = [album(songs[0], 1994), album(songs[1], 1997).replace(f'artist={q(songs[1][3])}', 'artist=')]
+    many = [album(songs[2 + k % 3], 2000 + k % 10) for k in range(450)]
+    lib = {'caps': [LIB_CAPS], 'decades': ['decade year=1960 albums=1', 'decade year=1990 albums=2', 'decade year=2000 albums=450'],
+           'albums': None}
+    lib['albums'] = decade_answer(lib['decades'], {1960: [album(songs[3], 1969)], 1990: nineties, 2000: many})
+    lib['decades'] = lib['albums']
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+
+    out = lib_walk(binary, work, ['Library', 'Years'], lib)
+    good &= check('Years asks Q2LIB/1 decades and lists each decade oldest first as today\'s titles them, its count under it',
+                  titles(out) == ['60s', '90s', '2000s'] and out['subs'] == ['1 album', '2 albums', '450 albums']
+                  and 'decades' in out['lib'], f"{titles(out)} {out['subs']}")
+    out = lib_walk(binary, work, ['Library', 'Years'], dict(lib, decades=['ok']))
+    good &= check('No decade: one greyed row, No Dated Albums Yet, "Albums need a year tag" under it',
+                  titles(out) == ['No Dated Albums Yet'] and out['subs'] == ['Albums need a year tag'], f"{titles(out)} {out['subs']}")
+    out = lib_walk(binary, work, ['Library', 'Years'], dict(lib, decades=['err permission']))
+    good &= check('A failed decades toasts "Years unavailable" and the Library stays',
+                  out['stats'].get('toast_text') == 'Years unavailable' and 'Years' in titles(out), f"{out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Library', 'Years', '90s'], lib)
+    good &= check("A decade asks albums decade=1990, 200 at most: Play All, Shuffle, then its albums, each with "
+                  "\"Artist \u2022 Year\" under it (the year alone with no artist)",
+                  titles(out) == ['Play All', 'Shuffle', songs[0][2], songs[1][2]]
+                  and out['subs'] == ['2 albums', 'Every song, shuffled', f'{songs[0][3]} \u2022 1994', '1997']
+                  and 'albums decade=1990 from=0 count=200' in out['lib'], f"{titles(out)} {out['subs']} {out['lib'][-1:]}")
+    out = lib_walk(binary, work, ['Library', 'Years', '2000s'], lib)
+    asked = [x for x in out['lib'] if x.startswith('albums decade=2000')]
+    good &= check('A decade of 450 albums is read 200 at a time: all 450 rows after Play All and Shuffle',
+                  asked == [f'albums decade=2000 from={k} count=200' for k in (0, 200, 400)] and len(out['rows']) == 452
+                  and out['subs'][0] == '450 albums', f"{asked} {len(out['rows'])}")
+    out = lib_walk(binary, work, ['Library', 'Years', '90s', songs[1][2]], lib)
+    good &= check("Centre on an album opens its songs: the Library's own page of the album its first song is in",
+                  songs[1][1] in titles(out) and out['stats'].get('top') != 'now', f"{titles(out)}")
+    for row, shuffle in (('Play All', 0), ('Shuffle', 1)):
+        out = lib_walk(binary, work, ['Library', 'Years', '90s', row], lib)
+        at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+        ids = out['play'][at[0] + 1:at[0] + 3] if at else []
+        want = [str(songs[0][0]), str(songs[1][0])]
+        good &= check(f"{row} plays the decade's songs from the first (play 0 {shuffle} 2), "
+                      + ('in the page\'s order' if not shuffle else 'shuffled by the player'),
+                      len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 2' and (ids == want if not shuffle else sorted(ids) == sorted(want))
+                      and out['stats'].get('top') == 'now', f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    gone = dict(lib, albums=decade_answer(lib['decades'], {1990: [album((99999, 'x', 'Nowhere', 'Nobody'), 1990)]}))
+    gone['decades'] = lib['decades']
+    out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Nowhere'], gone)
+    good &= check('Centre on an album q2ui has not got toasts "Album not found" and the decade stays',
+                  out['stats'].get('toast_text') == 'Album not found' and 'Play All' in titles(out), f"{out['stats'].get('toast_text')}")
+    bad = dict(lib, albums=lambda line: ['err argument'])
+    out = lib_walk(binary, work, ['Library', 'Years', '90s'], bad)
+    good &= check('A failed albums decade=D toasts "Years unavailable" and opens no page: the decades stay',
+                  out['stats'].get('toast_text') == 'Years unavailable' and titles(out) == ['60s', '90s', '2000s'],
+                  f"{out['stats'].get('toast_text')} {titles(out)}")
+    return good
+
+
 def np_loading(binary, work):
     """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
     reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
@@ -6892,7 +7206,7 @@ def radio_follow(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
@@ -7451,6 +7765,11 @@ def main():
             good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
             good &= library_media_vamp(binary, work)
+            good &= media_folders_vamp(binary, work)
+        if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
+            good &= folders_vamp(binary, work)
+        if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
+            good &= years_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

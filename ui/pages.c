@@ -77,16 +77,26 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 
 /* demo's pages that q2ui's rows name (ui_demo_page) and q2ui has no page of its own for yet. On today's Vamp each
  * opens through the gate; on Vamp OS, which has no demo, a row naming one toasts and stays (ui/main.c ui_demo_page).
- * Every such name in ui/*.c is here: test/ui.py vampmissing fails on one left out. A page that becomes q2ui's own
- * leaves this table as its row stops naming demo's. */
+ * Every such name in ui/*.c is here or in ui_demo_today below: test/ui.py vampmissing fails on one left out. A page
+ * that becomes q2ui's own on Vamp OS moves to ui_demo_today while today's Vamp still opens demo's, and leaves both
+ * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
-    "audiobooks_page", "carremote_page", "controls_page", "coverflow_page", "era_page", "folder_page", "games_page",
-    "mostplayed_page", "playermore_page", "podcasts_page", "ratings_page", "searchstrip_page", "stream_page",
+    "carremote_page", "controls_page", "coverflow_page", "games_page",
+    "mostplayed_page", "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
+/* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
+ * vampmissing opens each there and sees no toast) */
+const char *const ui_demo_today[] = {
+    "folder_page",     /* Home's Folders: page_folder.c */
+    "podcasts_page",   /* the Library's Podcasts and Audiobooks: page_folder.c at media's folder */
+    "audiobooks_page",
+    "era_page", /* the Library's Years: page_years.c */
+};
+const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 
 /* the part of a name before its first '.': a page's kind */
 static size_t kind_len(const char *name) { return strcspn(name, "."); }

@@ -1,6 +1,6 @@
 /* Short asks of Q2LIB/1 on lib.sock (docs/platform/library.md#q2lib1-the-library-socket on feat/vamp-os-base) that a
  * page's action waits on: Now Playing More's Add to Playlist (`playlists`, `playlist add`) and About (`song`,
- * `about`), the Library's playlists of the Q2's own. Each ask is a connection of its own, as ui/lyrics.c's and
+ * `about`), the Library's playlists of the Q2's own, Folder view's folders and playlists (`folder`, `m3u`, page_folder.c), Years' decades and albums (`decades`, `albums decade=D`, page_years.c). Each ask is a connection of its own, as ui/lyrics.c's and
  * page_search.c's are, read as its lines come (ui_watch), so nothing waits on the service: each line after the hello's
  * answer goes to the asker's reader, which says when the answer is whole, and the connection is closed. A connection
  * that fails or ends before that tells the reader a null line once. Caps are asked once, the first time a word is
@@ -21,7 +21,7 @@ static struct ask {
     int on, fd, hello; /* hello: the hello's answer has come */
     lib_reader read;
     void *ctx;
-    char buf[2048];
+    char buf[8192]; /* a line: a folder's row holds a card path of up to 1 KB, percent-encoded twice over */
     size_t len;
 } asks[ASKS];
 
@@ -46,7 +46,7 @@ static void readable(void) {
     for (int i = 0; i < ASKS; ++i) {
         struct ask *k = &asks[i];
         while (k->on) {
-            if (k->len == sizeof k->buf) k->len = 0; /* a line past 2 KB: none of these answers' is, so it is dropped */
+            if (k->len == sizeof k->buf) k->len = 0; /* a line past 8 KB: none of these answers' is, so it is dropped */
             ssize_t r = recv(k->fd, k->buf + k->len, sizeof k->buf - k->len, MSG_DONTWAIT);
             if (r < 0 && errno == EINTR) continue;
             if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
@@ -79,7 +79,7 @@ int lib_ask(const char *cmd, lib_reader read, void *ctx) {
     struct ask *k = 0;
     for (int i = 0; i < ASKS && !k; ++i)
         if (!asks[i].on) k = &asks[i];
-    char text[600];
+    char text[3400]; /* a folder's path, percent-encoded, is the longest word asked */
     int n = snprintf(text, sizeof text, "Q2LIB/1\n%s\n", cmd);
     int s = k && api_vamp && n > 0 && (size_t)n < sizeof text ? dial() : -1;
     if (s < 0 || send(s, text, (size_t)n, MSG_NOSIGNAL) != n) {
