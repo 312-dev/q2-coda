@@ -649,6 +649,8 @@ const char *api_net_status(void);     /* Q2NET/1's last status line, "" with non
 int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
 int api_net_ask(const char *verb, char *out, size_t room, unsigned ms); /* ... its ok or err waited for up to ms into out ("" none) */
 void api_pct(const char *s, char *out, size_t room); /* free text percent-encoded as the services take it */
+const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
+int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
@@ -774,6 +776,13 @@ void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
 int bluetooth_curve_push(void);  /* that page's Volume Curve picker; 0 with no device's page */
+/* ---- page_radio.c: Radio over Q2RADIO/1 (docs/platform/radio.md), Home's Radio row on Vamp OS ---- */
+extern const ui_page page_radio;
+void radio_push(void);
+void radio_list_push(void); /* its stations list, over it */
+/* a Q2RADIO/1 line (ui/api.c): 's' status ("" the service gone), 't' a station, 'v' stations' end, 'l' a list event,
+ * 'k' seek's answer, 'z' place's */
+void radio_said(char kind, const char *line);
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */

@@ -28,6 +28,11 @@
  * networks' `network` lines handed on as they come (wifi_net_line), and each answer's ok or err with what it answers
  * (wifi_net_answer); a password's `add` is waited for (api_net_ask), so its err is the letter strip's toast.
  *
+ * Q2RADIO/1 (q2tuner, radio.sock: docs/platform/radio.md on feat/vamp-os-base) is the Radio page's (ui/page_radio.c):
+ * its status lines (an answer or a watch's), `stations`' station lines and their end, the `list` events, `seek`'s
+ * `tuned` and `place`'s answer, each handed on as it comes (radio_said). It is connected at the start and then only
+ * when the page speaks to it, not every second as the status row's services are: nothing but the page reads it.
+ *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
 #include <errno.h>
@@ -58,13 +63,15 @@ typedef struct {
     void (*line)(char *line);
 } service;
 
-static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line);
+static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line),
+    radio_line(char *line);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
                net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line },
-               guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line };
-static service *const services[] = { &play, &sys, &bt, &net, &guest };
+               guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line },
+               radio = { .proto = "Q2RADIO/1", .sock = "radio.sock", .fd = -1, .line = radio_line };
+static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio };
 #define SERVICES (int)(sizeof services / sizeof *services)
 
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
@@ -133,6 +140,25 @@ static int bt_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return bt_owing && bt_owed[0] == 's';
     return strncmp(line, "device ", 7) && strncmp(line, "found ", 6) && strncmp(line, "pair-request ", 13);
 }
+/* Q2RADIO/1's last status line, and its commands whose answers have not come, oldest first, as guest_owed: 's' status,
+ * 'v' stations (its station lines, then ok or err none), 'k' seek (tuned, or err none), 'z' place, anything else 'o' */
+static char radio_status[sizeof radio.buf];
+static char radio_owed[32];
+static int radio_owing;
+static void radio_owe(char kind) {
+    if (radio_owing < (int)sizeof radio_owed) radio_owed[radio_owing++] = kind;
+}
+static char radio_paid(void) {
+    char head = radio_owing ? radio_owed[0] : 0;
+    if (radio_owing) memmove(radio_owed, radio_owed + 1, (size_t)--radio_owing);
+    return head;
+}
+/* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
+ * watch's status line */
+static int radio_answers(const char *line) {
+    if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
+    return strncmp(line, "station ", 8) && strncmp(line, "list ", 5);
+}
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
 
 /* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection; speed,
@@ -177,6 +203,7 @@ static void drop(service *s) {
     if (s == &bt) *bt_status = 0, bt_owing = 0, bt_api_line('s', "");
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
+    if (s == &radio) *radio_status = 0, radio_owing = 0, radio_said('s', "");
     if (s != &play) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
@@ -198,6 +225,12 @@ static int command(service *s, const char *cmd) {
     if (s == &guest) guest_owe(!strcmp(cmd, "trusted") ? 't' : !strcmp(cmd, "status") ? 's' : 'o');
     if (s == &net) net_owe(!strcmp(cmd, "status") ? 's' : !strcmp(cmd, "scan") ? 'a' : !strcmp(cmd, "networks") ? 'n' : 'o');
     if (s == &bt) bt_owe(bt_kind(cmd));
+    if (s == &radio)
+        radio_owe(!strcmp(cmd, "status")        ? 's'
+                  : !strcmp(cmd, "stations")    ? 'v'
+                  : !strncmp(cmd, "seek ", 5)   ? 'k'
+                  : !strncmp(cmd, "place ", 6) ? 'z'
+                                                : 'o');
     return 0;
 }
 /* the lines that have come, each handed to the service's reader; 0 while the connection holds */
@@ -219,7 +252,8 @@ static int take(service *s) {
             /* an answer, not an event: a now line counts only for a `now` asked; a Trusted Guest's line is one of
              * `trusted`'s, whose answer is its closing ok */
             if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
-                strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)) && (s != &bt || bt_answers(line)))
+                strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)) &&
+                (s != &bt || bt_answers(line)) && (s != &radio || radio_answers(line)))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -231,6 +265,7 @@ static void sys_ready(void) { take(&sys); }
 static void bt_ready(void) { take(&bt); }
 static void net_ready(void) { take(&net); }
 static void guest_ready(void) { take(&guest); }
+static void radio_ready(void) { take(&radio); }
 
 /* connected, the hello, caps and the first state answered (within 500 ms), then `watch` asked; 0 done */
 static int connect_to(service *s) {
@@ -253,6 +288,7 @@ static int connect_to(service *s) {
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
+    if (s == &radio) radio_owing = 0, radio_owe('o'), radio_owe('o'), radio_owe('s');
     s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
@@ -262,7 +298,12 @@ static int connect_to(service *s) {
         fprintf(stderr, "q2ui: %s/%s did not answer %s\n", api_dir, s->sock, s->proto);
         return drop(s), -1;
     }
-    ui_watch(s->fd, s == &play ? play_ready : s == &sys ? sys_ready : s == &bt ? bt_ready : s == &net ? net_ready : guest_ready);
+    ui_watch(s->fd, s == &play    ? play_ready
+                    : s == &sys   ? sys_ready
+                    : s == &bt    ? bt_ready
+                    : s == &net   ? net_ready
+                    : s == &guest ? guest_ready
+                                  : radio_ready);
     command(s, "watch");
     if (s == &guest) command(s, "trusted");
     if (s != &play) status_told_changed();
@@ -389,6 +430,28 @@ static void guest_line(char *line) {
     }
 }
 
+/* Q2RADIO/1 (docs/platform/radio.md): each line to the Radio page as it comes, by what it answers: 's' a status line,
+ * 't' a station line, 'v' the end of `stations` (ok, or err none before the first list), 'l' a list event, 'k' seek's
+ * answer (tuned freq=F, or err none), 'z' place's (ok, or err zip) */
+static void radio_line(char *line) {
+    char owed = radio_owing ? radio_owed[0] : 0;
+    if (!strncmp(line, "status ", 7)) {
+        if (owed == 's') radio_paid();
+        snprintf(radio_status, sizeof radio_status, "%s", line);
+        radio_said('s', line);
+    } else if (!strncmp(line, "station ", 8))
+        radio_said('t', line);
+    else if (!strncmp(line, "list ", 5))
+        radio_said('l', line);
+    else if (!strncmp(line, "tuned ", 6))
+        radio_said(radio_paid() == 'k' ? 'k' : 'o', line);
+    else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2RADIO/1 ", 10)) {
+        char kind = radio_paid();
+        if (kind == 'v' || kind == 'k' || kind == 'z') radio_said(kind, line);
+        common(&radio, line);
+    }
+}
+
 /* The status row's and Control Center's states (ui/status.c read_told), in the file's form demo and q2gate write
  * (docs/gate.md, The files): from the services' last lines and config.ini, by q2gate's rules (gate/q2gate.c tick,
  * on feat/vamp-os-base). A slot no service knows yet says what q2gate says: none or 0. 1 when composed. */
@@ -396,8 +459,8 @@ int api_told(char *out, size_t room) {
     static const char *const picks[] = { "Automatic", "Charge Only", "Transfer Files", "USB Audio", "USB Debugging", "Ask Every Time" };
     char state[24] = "", kind[24] = "", output[24] = "", netstate[24] = "";
     if (!api_vamp) return 0;
-    for (int i = 1; i < SERVICES; ++i)
-        if (services[i]->fd < 0) connect_to(services[i]);
+    for (int i = 1; i < SERVICES; ++i) /* the radio's is the Radio page's to connect (api_radio_send) */
+        if (services[i]->fd < 0 && services[i] != &radio) connect_to(services[i]);
     int jack = num(sys_jack, "po", 0) == 1 || num(sys_jack, "bal", 0) == 1;
     api_field(bt_status, "output", output, sizeof output);
     int wired = jack && strcmp(output, "bluetooth"), bton = num(bt_status, "power", 0) == 1;
@@ -495,6 +558,14 @@ void api_pct(const char *s, char *out, size_t room) {
             n += (size_t)snprintf(out + n, room - n, "%%%02X", c);
     }
     if (room) out[n] = 0;
+}
+
+/* Q2RADIO/1's last status line ("" with none: read from the line held, so a draw may ask), and a command to it
+ * (connected first if it is not; 0 sent) */
+const char *api_radio_status(void) { return radio_status; }
+int api_radio_send(const char *verb) {
+    if (!api_vamp || (radio.fd < 0 && connect_to(&radio))) return -1;
+    return command(&radio, verb);
 }
 
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */

@@ -19,8 +19,9 @@
  *    press lights the screen and keeps these keys through the quiet after a wake (side_dark_keep).
  *
  * The pages that keep them: the letter strip (ui/strip.c: Previous and Next move its cursor, Play/Pause submits),
- * the guest's Now Playing (ui/guest.c: the three go to the guest's phone) and a list's editor (ui/page_edit.c:
- * Play/Pause shows or hides a row). They are named here (keeps), as a page's event handler returns nothing.
+ * the guest's Now Playing (ui/guest.c: the three go to the guest's phone), a list's editor (ui/page_edit.c:
+ * Play/Pause shows or hides a row) and Radio (ui/page_radio.c: Play/Pause pauses the tuner, Previous and Next seek or
+ * move the ZIP entry's digit; its stations list keeps them too). They are named here (keeps), as a page's event handler returns nothing.
  *
  * On today's Vamp demo acts on these keys itself: its gate (patch/q2ui_gate.c q2ui_input) hands q2ui the wheel,
  * Centre, Return and touch, and keeps Play/Pause (but while the editor asks for it, "playkey 1") and the side
@@ -61,7 +62,8 @@ static int side_key(int key) { return key == KEY_UI_PLAY || key == KEY_UI_NEXT |
 /* the page on top keeps key for itself */
 static int keeps(int key) {
     const char *top = ui_top_name();
-    return !strcmp(top, "strip") || !strcmp(top, "guestnp") || (key == KEY_UI_PLAY && !strcmp(top, "edit"));
+    return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
+           (key == KEY_UI_PLAY && !strcmp(top, "edit"));
 }
 
 int side_takes(int key) { return api_vamp && side_key(key) && !keeps(key); }
