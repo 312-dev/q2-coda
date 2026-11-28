@@ -3577,6 +3577,36 @@ TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'r
 TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']
 
 
+def strip_run(binary, work, name, lines, answers=None, options=()):
+    """A script on Guest Play's settings with its services answering (answers over the usual ones): the pictures (also
+    to $Q2UI_PAGES/strip as NAME-PIC.png when set), the Q2GUEST/1 verbs sent, the strip's trace lines (each a dict,
+    its frame's time t in microseconds among them) and the whole trace."""
+    held = {}
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def start(d):
+        (d/'vamp').mkdir()
+        got = {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
+        got.update(answers or {})
+        held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+        held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
+                                                                                      'kind= codec= battery=-1 output=dac']})
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+        held['d'] = d
+    _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
+                        code=None)[:3]
+    for k in ('guest', 'bt', 'play'):
+        held[k].close()
+    if keep:
+        (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
+        for pic in pics:
+            save_png(pics[pic], pathlib.Path(keep)/'strip'/f'{name}-{pic}.png')
+    text = (held['d']/'trace').read_text()
+    frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split())} for f in text.splitlines() if ' strip=' in f]
+    verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+    return pics, verbs, frames, text
+
+
 def strip_entry(binary, work):
     """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
     Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
@@ -3586,31 +3616,9 @@ def strip_entry(binary, work):
     the most bytes, a password's dots, taps and a drag on the strip, a tap in the text, the key pop and the cursor's blink.
     Pictures to $Q2UI_PAGES/strip when set."""
     good = True
-    keep = os.environ.get('Q2UI_PAGES')
 
     def run(name, lines, answers=None):
-        held = {}
-
-        def start(d):
-            (d/'vamp').mkdir()
-            got = {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
-            got.update(answers or {})
-            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
-            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
-                                                                                          'kind= codec= battery=-1 output=dac']})
-            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
-            held['d'] = d
-        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start, code=None)[:3]
-        for k in ('guest', 'bt', 'play'):
-            held[k].close()
-        if keep:
-            (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
-            for pic in pics:
-                save_png(pics[pic], pathlib.Path(keep)/'strip'/f'{name}-{pic}.png')
-        text = (held['d']/'trace').read_text()
-        frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines() if ' strip=' in f]
-        verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
-        return pics, verbs, frames, text
+        return strip_run(binary, work, name, lines, answers)
 
     # a word by the wheel and Centre: Previous held erases "Test Q2" to "Te" (five erases in 2.1 s, the gaps 500, 425,
     # 361 and 306 ms; even gaps of 500 make four), Previous puts the cursor after T, Centre types a there; Next, three
@@ -3816,6 +3824,205 @@ def wifi_net(binary, work):
     accent = lit and any(lit.at(x, y) == ACCENT for y in range(44, 302, 2) for x in range(42, 333, 3))
     good &= check("On the danger card the lit row, Forget Network, is the gray platter, never the accent",
                   len(grey) >= 28 and not accent, f'{len(grey)} gray rows, accent {accent}')
+    return good
+
+
+def strip_first(frames, test, start=0):
+    """The index of the first frame from start that passes test, else None."""
+    return next((i for i in range(start or 0, len(frames)) if test(frames[i])), None)
+
+
+PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
+
+
+def strip_touch(binary, work):
+    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
+    grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
+    once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
+    that end is in view. On Guest Play's Name, a double tap selects a word (the accent behind it, a handle at either end)
+    and a triple tap the text; typing replaces it, Previous held deletes it, Previous and Next collapse it; a drag on
+    from the double tap or on a handle moves an end. Return held shows its card at 200 ms and closes the page at 600 ms,
+    never Control Center; let go sooner it is a press. A swipe right from the left edge shuts the open strip. Times are
+    q2ui's own, the trace's t. Pictures to $Q2UI_PAGES/strip when set."""
+    good = True
+
+    # held still at x 120: the cursor there, the loupe 250 ms on and grown 100 ms later; the lift leaves the cursor
+    pics, _, frames, _ = strip_run(binary, work, 'loupe', TO_PASS + ['run 600', 'touch 120 128', 'run 400', 'shot @loupe.ppm', 'lift',
+                                                                     'run 100', 'shot @after.ppm'])
+    press = strip_first(frames, lambda f: f['cur'] != PASS_LEN)
+    shown = strip_first(frames, lambda f: f['loupe'] >= 0, press)
+    if press is None or shown is None:
+        good &= check('A finger held in the text moved the cursor and showed the loupe', False, frames[-1:])
+    else:
+        at, whole = frames[press]['cur'], strip_first(frames, lambda f: f['loupe'] == 100, shown)
+        dt = (frames[shown]['t'] - frames[press]['t']) / 1000
+        grow = [f['loupe'] for f in frames[shown:(whole or shown) + 1]]
+        good &= check('A finger held still in the text puts the cursor at the press and shows the loupe 250 ms on',
+                      0 < at < PASS_LEN and 250 <= dt < 267 and all(f['cur'] == at for f in frames[press:]), f'cur {at}, {dt} ms')
+        good &= check('The loupe grows in from half its size over 100 ms, a step each frame',
+                      whole is not None and grow[0] == 0 and grow == sorted(set(grow)) and
+                      100 <= (frames[whole]['t'] - frames[shown]['t']) / 1000 < 117, grow)
+        good &= check('The lift takes the loupe away and leaves the cursor', frames[-1]['loupe'] == -1 and frames[-1]['cur'] == at,
+                      frames[-1:])
+    up, gone = pics.get('loupe'), pics.get('after')
+    if up and gone:
+        line = [x for x in range(W) if up.at(x, LOUPE_TOP) == LOUPE_LINE]
+        lens = sum(up.at(x, LOUPE_TOP + 2) == RAISED for x in line) >= len(line) - 3  # the zoomed cursor's 3 px reach that high
+        ink = sum(1 for y in range(LOUPE_TOP + 6, LOUPE_TOP + 40) for x in line if up.at(x, y)[0] > 150)
+        good &= check("The loupe's lens is drawn over the status row, its #6E6E6E line and raised ground, the text large in it, "
+                      'and gone after the lift', len(line) >= 70 and lens and ink > 60 and
+                      not any(gone.at(x, LOUPE_TOP) == LOUPE_LINE for x in range(W)), f'{len(line)} px of line, lens {lens}, ink {ink}')
+    else:
+        good &= check("The loupe's pictures were taken", False, sorted(pics))
+
+    # a drag: the loupe at once, the cursor following the finger right
+    _, _, frames, _ = strip_run(binary, work, 'drag', TO_PASS + ['run 600', 'touch 100 128', 'move 112 128', 'move 160 128',
+                                                                 'move 220 128', 'lift', 'run 100'])
+    press = strip_first(frames, lambda f: f['cur'] != PASS_LEN)
+    curs = [f['cur'] for f in frames[press:]] if press is not None else []
+    good &= check('A drag in the text shows the loupe at once and the cursor follows the finger; the lift leaves it',
+                  bool(curs) and frames[press]['loupe'] == -1 and frames[press + 1]['loupe'] >= 0 and curs == sorted(curs)
+                  and curs[-1] >= curs[0] + 4 and frames[-1]['loupe'] == -1, curs)
+
+    # Reduce Motion: whole at once
+    _, _, frames, _ = strip_run(binary, work, 'still', TO_PASS + ['run 600', 'touch 120 128', 'run 400', 'lift'],
+                                options=('--reduce-motion',))
+    shown = strip_first(frames, lambda f: f['loupe'] >= 0)
+    good &= check('Under Reduce Motion the loupe shows whole at once', shown is not None and frames[shown]['loupe'] == 100,
+                  frames[shown:shown + 1] if shown is not None else frames[-1:])
+
+    # the nudge: 26 more characters cut the field's left; held at x 58 the cursor steps left every 150 ms, the text
+    # scrolling under it, until the start is in view, when it goes to the finger's boundary
+    _, _, frames, _ = strip_run(binary, work, 'nudge', TO_PASS + ['key centre'] * 26 + ['run 1100', 'touch 62 128', 'run 300',
+                                                                                       'move 58 128', 'run 3000', 'lift'])
+    start = strip_first(frames, lambda f: f['nudge'] == -1)
+    steps = [frames[i]['t'] / 1000 for i in range(start or 0, len(frames)) if start is not None and frames[i]['nudge'] == -1
+             and frames[i]['cur'] != frames[i - 1]['cur']]
+    gaps = [b - a for a, b in zip(steps, steps[1:])]
+    end = frames[-1]
+    good &= check('Held at an edge that cuts the text, the finger nudges the cursor a character every 150 ms, the text '
+                  'scrolling, until the start is in view',
+                  start is not None and frames[start - 1]['scroll'] > 0 and len(gaps) >= 4 and all(133 < g < 167 for g in gaps)
+                  and 145 <= sum(gaps) / len(gaps) <= 155 and end['scroll'] == 0 and end['nudge'] == 0 and end['cur'] == 0,
+                  f'gaps {gaps}, end {end}')
+
+    # selecting, on Guest Play's Name, "Test Q2" right-aligned in its box (y 90 to 122): a double tap on Test selects it
+    # (the accent behind it, a handle at either end) and Centre's a replaces it
+    tap = lambda x: [f'touch {x} {NAME_Y}', 'lift']
+    pics, verbs, frames, _ = strip_run(binary, work, 'select', TO_NAME + ['run 600', 'shot @none.ppm'] + tap(291) + ['run 100'] + tap(291)
+                                       + ['run 600', 'shot @word.ppm', 'key centre', 'key play', 'api', 'rest'])
+    word = strip_first(frames, lambda f: f['mark'] >= 0)
+    good &= check('A double tap selects the word there; typing replaces it: name a%20Q2 sent',
+                  word is not None and (frames[word]['mark'], frames[word]['cur']) == (0, 4) and verbs == ['name a%20Q2'],
+                  f'{frames[word:word + 1] if word is not None else None} {verbs}')
+    none, sel = pics.get('none'), pics.get('word')
+    if none and sel:
+        lit = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if p.at(x, y)[0] > p.at(x, y)[1] + 40)
+        near = lambda p, ys: sum(1 for y in ys for x in range(262, 352) if all(abs(a - b) <= 12 for a, b in zip(p.at(x, y), ACCENT)))
+        # the dots ride the box's 2 px accent line (y 90 and 120): seen past it, above and below
+        band, lines, over, under = range(NAME_Y - 8, NAME_Y + 9), range(95, 118), range(86, 89), range(123, 125)
+        good &= check("The selection is the accent behind the word, a handle's line at either end, its dot over the start "
+                      'and under the end', lit(sel, band) > 80 and lit(none, band) == 0 and near(sel, lines) >= 30
+                      and near(none, lines) == 0 and near(sel, over) >= 2 and near(sel, under) >= 2
+                      and near(none, over) == near(none, under) == 0,
+                      f'{lit(sel, band)} lit ({lit(none, band)} before), lines {near(sel, lines)}, dots {near(sel, over)} {near(sel, under)}')
+    else:
+        good &= check("The selection's pictures were taken", False, sorted(pics))
+
+    # a triple tap selects the text; Previous held deletes it (and erases nothing more by 500 ms): name a sent
+    _, verbs, frames, _ = strip_run(binary, work, 'all', TO_NAME + ['run 600'] + tap(291) * 3 + [
+        'run 400', 'down prev', 'run 500', 'up prev', 'key centre', 'key play', 'api', 'rest'])
+    whole = strip_first(frames, lambda f: f['mark'] == 0 and f['cur'] == 7)
+    good &= check('A triple tap selects all of the text; Previous held deletes it, and typing goes in its place: name a sent',
+                  whole is not None and verbs == ['name a'], verbs)
+
+    # Next collapses a selection to its end, Previous to its start: then a typed at the start
+    _, verbs, frames, _ = strip_run(binary, work, 'collapse', TO_NAME + ['run 600'] + tap(291) * 2 + ['run 400', 'key next', 'run 100']
+                                    + tap(291) * 2 + ['run 400', 'key prev', 'key centre', 'key play', 'api', 'rest'])
+    ends = [(f['mark'], f['cur']) for f in frames]
+    nexted = strip_first(frames, lambda f: f['mark'] == -1 and f['cur'] == 4, strip_first(frames, lambda f: f['mark'] >= 0))
+    good &= check('Next puts the cursor at a selection\'s end and Previous at its start: name aTest%20Q2 sent',
+                  nexted is not None and verbs == ['name aTest%20Q2'], f'{verbs} {sorted(set(ends))}')
+
+    # a drag on from a double tap on Q2 keeps the word and takes the end on the finger's side to the text's start; a
+    # press on that end's handle then drags it right; Centre's a replaces what is left selected
+    _, verbs, frames, _ = strip_run(binary, work, 'handle', TO_NAME + ['run 600'] + tap(335) + ['run 100', f'touch 335 {NAME_Y}',
+                                    f'move 300 {NAME_Y}', f'move 276 {NAME_Y}', 'lift', 'run 400', f'touch 276 {NAME_Y}', f'move 287 {NAME_Y}',
+                                    f'move 297 {NAME_Y}', 'lift', 'run 100', 'key centre', 'key play', 'api', 'rest'])
+    dragged = strip_first(frames, lambda f: (f['mark'], f['cur']) == (7, 0))
+    last = frames[-1] if frames else {}
+    held = next((f for f in reversed(frames) if f['mark'] == 7 and f['cur'] > 0), None)
+    good &= check("A drag on from a double tap keeps the word and moves the end on the finger's side; a handle drags its end; "
+                  'typing replaces what is selected', dragged is not None and held is not None and 0 < held['cur'] < 5
+                  and verbs == ['name ' + 'Test Q2'[:held['cur']] + 'a'], f'{verbs} {held} {last}')
+
+    # Return held: Previous first marks the frame before Return goes down; the card 200 ms into the hold, its ring filling
+    # a step each frame, and the page closed at 600 ms with nothing sent; the hold's own IN_KEY_HOLD after it opens no
+    # Control Center on the settings under
+    pics, verbs, frames, text = strip_run(binary, work, 'hold', TO_NAME + ['key prev', 'down return', 'run 300', 'shot @hold.ppm',
+                                                                           'run 400', 'hold return', 'run 300', 'api', 'rest'])
+    prev = strip_first(frames, lambda f: f['cur'] == 6)
+    shown = strip_first(frames, lambda f: f['held'] >= 0)
+    if prev is None or shown is None:
+        good &= check('Return held showed its card', False, frames[-1:])
+    else:
+        down = frames[prev]['t'] + 16667
+        ring = [f['held'] for f in frames[shown:]]
+        good &= check('Return held shows its card 200 ms into the hold, the ring filling a step each frame, and closes the page '
+                      'at 600 ms with nothing sent', 200 <= (frames[shown]['t'] - down) / 1000 < 217 and ring == sorted(set(ring))
+                      and ring[0] < 10 and ring[-1] > 90 and 583 <= (frames[-1]['t'] - down) / 1000 < 600 and not verbs,
+                      f"{(frames[shown]['t'] - down) / 1000} ms, ring {ring[:3]}..{ring[-2:]}, closed {(frames[-1]['t'] - down) / 1000} ms, {verbs}")
+        good &= check("... back on the settings, the hold's own IN_KEY_HOLD opening no Control Center there",
+                      'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, text.splitlines()[-1][:80])
+    card = pics.get('hold')
+    if card:
+        near = lambda xy, rgb, d=14: all(abs(a - b) <= d for a, b in zip(card.at(*xy), rgb))
+        white = sum(1 for y in range(182, 201) for x in range(90, 286) if min(card.at(x, y)) > 200)
+        dim = card.at(305, 271)  # the return key's accent under the scrim, left of its check
+        good &= check("The hold's card: the screen dimmed (the return key's accent too), the #1C1C1E card, the accent arc a quarter "
+                      'round from the top, the #3A3A3C track still empty at the foot, its line in white',
+                      near((80, 160), RAISED, 2) and near((203, 127), ACCENT, 40) and near((188, 165), OFF, 6) and white > 60
+                      and 70 <= dim[0] <= 95, f'{card.at(80, 160)} {card.at(203, 127)} {card.at(188, 165)} {white} {dim}')
+    else:
+        good &= check("The hold's picture was taken", False, sorted(pics))
+
+    # let go at 300 ms: the card goes and the release is Return's press, the strip shut, the page kept; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'letgo', TO_NAME + ['down return', 'run 300', 'up return', 'run 100', 'key return',
+                                                                         'api', 'rest'])
+    card = strip_first(frames, lambda f: f['held'] >= 0)
+    after = strip_first(frames, lambda f: f['held'] == -1, card)
+    good &= check('Let go before 600 ms, the card goes and the release shuts the strip, the page kept; Return then leaves',
+                  card is not None and after is not None and frames[after]['strip'] == 0 and len(frames) > after + 3
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, f'{frames[after:after + 1]} {verbs}')
+
+    # a press of Return shuts the strip whatever frame it falls on: a frame's time is odd or even by turns (16667 us)
+    kept = []
+    for extra in ([], ['run 1']):
+        _, verbs, frames, text = strip_run(binary, work, 'press', TO_NAME + extra + ['key return', 'run 100'])
+        kept.append(' strip=0 ' in text.splitlines()[-1] and not verbs)
+    good &= check('A press of Return shuts the strip and keeps the page, on frames an odd and an even number of us in', kept == [True, True],
+                  kept)
+
+    # a hold whose press the strip never saw leaves at once
+    _, verbs, frames, text = strip_run(binary, work, 'unseen', TO_NAME + ['hold return', 'run 300', 'api', 'rest'])
+    good &= check("A Return hold whose press the strip never saw closes its page at once, not Control Center",
+                  'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text and not verbs, text.splitlines()[-1][:80])
+
+    # the edge swipe: a drag right from x 60, and one down from the edge, leave the strip open; one right from the edge
+    # shuts it as Return does (the ticks then move nothing); a second, on the shut strip, does nothing; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'swipe', TO_NAME + [
+        'swipe 60 170 180 170 200', 'run 100', 'swipe 6 140 26 230 200', 'run 100', 'swipe 6 170 120 170 200', 'run 100', 'tick 2',
+        'run 100', 'swipe 6 170 120 170 200', 'run 100', 'key return', 'api', 'rest'])
+    shut = strip_first(frames, lambda f: f['strip'] == 0)
+    after = frames[shut:] if shut is not None else []
+    swipes = (shut or 0) > 30 and all(f['strip'] for f in frames[:shut])
+    good &= check('A swipe right from the left edge shuts the open strip, the page kept, the ticks moving nothing after; a drag '
+                  'from further in, or down from the edge, does not; a second swipe on the shut strip does nothing, and Return '
+                  'leaves with nothing sent', swipes and len(after) > 30 and all(f['strip'] == 0 and f['stop'] == 1 for f in after)
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text,
+                  f'shut at {shut} of {len(frames)}, {verbs}, {text.splitlines()[-1][:60]}')
     return good
 
 
@@ -5160,6 +5367,8 @@ def main():
             good &= strip_entry(binary, work)
         if not only or 'wifinet' in only:
             good &= wifi_net(binary, work)
+        if not only or 'striptouch' in only:
+            good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
