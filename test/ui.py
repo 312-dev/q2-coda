@@ -735,7 +735,7 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page'}  # their Vamp OS runs are their groups'
+    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page'}  # their Vamp OS runs are their groups'
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -7360,6 +7360,154 @@ def most_played_vamp(binary, work):
     return good
 
 
+def ratings_vamp(binary, work):
+    """Library > Ratings on Vamp OS (ui/page_ratings.c), today's ratings_menu, rated_open and rated_albums
+    (patch/ratings.c) over Q2PLAY/1's rated (docs/platform/playback.md): the menu's Top Rated, Loved, Albums, All
+    Rated and Disliked; a list's rows in rated's order titled from the library, the song's stars as five glyphs on
+    the second line (filled to its count, none for a liked song with no stars) before "· Artist" (a space alone with
+    no artist), a song the library lacks left out, a server song away=1 dimmed with Centre "Not available offline",
+    Centre on another playing the list from it; No Rated Songs Yet and No Loved Songs Yet with VampOS's own captions;
+    err rated toasting "Ratings unavailable"; Albums the rated albums on q2ui's Cover Flow, in rated albums' order,
+    "No rated albums yet" with none; without rated in caps, or on today's Vamp, demo's ratings_page."""
+    good = True
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID
+    page = vamp_page('playback')
+    if page:
+        said = [line[2:] for line in page.splitlines() if line.startswith('< ')]
+        doc = next((x for x in said if x.startswith('rated id=')), '')
+        keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
+        good &= check("The rated stand-in's lines are playback.md's: rated id= stars= liked=, err rated for a bad range, "
+                      "album first= hearts= for rated albums, and rated in caps",
+                      keys(doc) == ['rated', 'id', 'stars', 'liked'] and 'err rated stars=0-5' in said
+                      and '`album first=ID hearts=N`' in page and ' rated ' in NP_CAPS + ' ', doc)
+    cat = pathlib.Path(tempfile.mkdtemp(dir=work))/'catalogue.db'
+    with sqlite3.connect(cat) as db:
+        db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
+                   'style, time_create integer)')
+        db.execute("insert into servertable values (?, 'Server Song', 'Sam', 'Live', 1, 'http://server/0', 200, 0, '', 0)", (server,))
+    names, held = {}, {}
+    top = ['rated id=3 stars=5 liked=0', f'rated id={server} stars=4 liked=1', 'rated id=7 stars=4 liked=0',
+           'rated id=999999 stars=4 liked=0', 'ok']
+    answers = {'rated stars=4-5': top, 'rated liked=1': [f'rated id={server} stars=4 liked=1', 'rated id=5 stars=0 liked=1', 'ok'],
+               'rated stars=1-5': ['ok'], 'rated stars=1-1': ['err rated stars=1-1'],
+               'rated albums': ['album first=7 hearts=5', 'album first=999999 hearts=3', 'album first=3 hearts=2', 'ok']}
+
+    def start(over, caps):
+        def svc(d):
+            (d/'vamp').mkdir()
+            png(d/'oled_rate_on_w.png', 14, 14, (255, 255, 255))  # a filled star inked whole, an outlined one clear: a cell's ink says which
+            png_band(d/'oled_rate_off_w.png', 14, 14, 0)
+            with sqlite3.connect(d/'library.db') as db:
+                db.execute("update songtable set songer = '' where id = 7")
+                names.update({i: (t, a, al) for i, t, a, al in db.execute('select id, name, songer, album from songtable where id in (3, 5, 7)')})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_IDLE], **answers, **over},
+                                   threads=True)
+            line = (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 track=1 '
+                    f'disc=1 time=200 source=subsonic away=1')
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], f'song {server}': [line]})
+        return svc
+
+    def run(lines, over=None, caps=NP_CAPS, api=True, code=0):
+        held.clear()
+        opts = ('--api-dir', '@vamp', '--catalogue', cat) if api else ('--catalogue', cat)
+        try:
+            trace, pics, stats, (_, _, d) = script(binary, work, 60, lines, '--page', 'home', *opts, code=code, queue=True,
+                                                   before=start(over or {}, caps))
+            return trace, pics, stats, d, list(held['play'].lines) if held else []
+        finally:
+            for x in held.values():
+                x.close()
+
+    dumped = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    to = lambda label, rows: [f'tick {[r.split(chr(9))[0] for r in rows].index(label)}', 'rest']  # noqa: E731
+    lead = ['api', 'rest']
+    try:
+        _, _, _, d, _ = run(lead + ['rows @home.txt'])
+        lead += to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, _, d, _ = run(lead + ['rows @lib.txt'])
+        lead += to('Ratings', dumped(d, 'lib.txt')) + ['key centre', 'api', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Library > Ratings is reached by its rows' titles", False, str(e))
+    menu = ['Top Rated', 'Loved', 'Albums', 'All Rated', 'Disliked']
+    _, _, stats, d, _ = run(lead + ['rows @rows.txt'])
+    good &= check("Ratings is q2ui's own: Top Rated, Loved, Albums, All Rated, Disliked, as today's ratings_menu, no toast",
+                  [r.split('\t')[0] for r in dumped(d, 'rows.txt')] == menu and not stats.get('toast_text'),
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+    into = lambda row: lead + [f'tick {menu.index(row)}', 'rest', 'key centre', 'api', 'rest']  # noqa: E731
+
+    trace, pics, stats, d, said = run(into('Top Rated') + ['rows @rows.txt', 'subs @subs.txt', 'layout @lay.txt', 'tick 2', 'rest', 'shot @a.ppm'])
+    stars = [t.get('stars') for t in trace if 'stars' in t]
+    dim = [t.get('dim') for t in trace if 'dim' in t]
+    good &= check('Top Rated asks Q2PLAY/1 rated stars=4-5: its rows in its order titled from the library, a song the library '
+                  'lacks left out, "· Artist" under each (a space alone with no artist), the stars 5, 4, 4',
+                  'rated stars=4-5' in said and dumped(d, 'rows.txt') == [names[3][0], 'Server Song', names[7][0]]
+                  and dumped(d, 'subs.txt') == [f'· {names[3][1]}', '· Sam', ' '] and stars[-1:] == [544],  # the trace's digits, a star count a row
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')} {stars[-1:]}")
+    good &= check('... the server row Q2LIB/1 says away=1 dimmed, the card rows not', dim[-1:] == [2], str(dim[-1:]))
+    x0 = float(dumped(d, 'lay.txt')[0].split('\t')[1].split()[0]) if dumped(d, 'lay.txt') else 0
+    four = {'rated stars=4-5': ['rated id=3 stars=4 liked=0'] + top[1:]}
+    _, pics4, _, _, _ = run(into('Top Rated') + ['tick 2', 'rest', 'shot @a.ppm'], four)
+    a, b = pics.get('a'), pics4.get('a')
+    diff = [(x, y) for y in range(H) for x in range(W) if a and b and a.at(x, y) != b.at(x, y)]
+    xs = sorted({x for x, _ in diff})
+    good &= check("The stars are drawn on the second line from the title's x, 14 px glyphs 2 px apart: a first row of 5 stars "
+                  "and one of 4 differ only in the fifth star's cell (x 64 to 78 past the title's)",
+                  bool(diff) and xs[0] >= x0 + 64 - 1 and xs[-1] <= x0 + 78 + 1, f'{x0} {xs[:1]} {xs[-1:]}')
+    trace, _, stats, d, said = run(into('Top Rated') + ['tick 1', 'rest', 'key centre', 'run 200'])
+    good &= check('Centre on the dimmed row toasts "Not available offline" and plays nothing',
+                  stats.get('toast_text') == 'Not available offline' and not any(x.startswith('play ') for x in said),
+                  f"{stats.get('toast_text')!r} {said}")
+    _, _, stats, d, said = run(into('Top Rated') + ['tick 2', 'rest', 'key centre', 'run 200'])
+    played = said[said.index('play 2 0 3'):][:4] if 'play 2 0 3' in said else said
+    good &= check('Centre on a song plays the list from it (play 2 0 3, the ids in its order) and opens Now Playing',
+                  played == ['play 2 0 3', '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
+    trace, _, _, d, said = run(into('Loved') + ['rows @rows.txt'])
+    stars = [t.get('stars') for t in trace if 'stars' in t]
+    good &= check('Loved asks rated liked=1: a liked song with no stars has none drawn',
+                  'rated liked=1' in said and dumped(d, 'rows.txt') == ['Server Song', names[5][0]] and stars[-1:] == [40],
+                  f"{dumped(d, 'rows.txt')} {stars[-1:]}")
+    for row, ask, over, title, sub in (('All Rated', 'rated stars=1-5', {}, 'No Rated Songs Yet', 'Your rated songs show up here'),
+                                       ('Loved', 'rated liked=1', {'rated liked=1': ['ok']}, 'No Loved Songs Yet',
+                                        'Your loved songs show up here')):
+        _, _, _, d, said = run(into(row) + ['rows @rows.txt', 'subs @subs.txt'], over)
+        good &= check(f'{row} with nothing ({ask}): one greyed row, {title}, "{sub}" under it',
+                      ask in said and dumped(d, 'rows.txt') == [title] and dumped(d, 'subs.txt') == [sub],
+                      f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')}")
+    _, _, stats, d, said = run(into('Disliked') + ['rows @rows.txt'])
+    good &= check('Disliked asks rated stars=1-1; its err rated toasts "Ratings unavailable" and the menu stays',
+                  'rated stars=1-1' in said and stats.get('toast_text') == 'Ratings unavailable'
+                  and [r.split('\t')[0] for r in dumped(d, 'rows.txt')] == menu, f"{stats.get('toast_text')!r}")
+    trace, _, stats, d, said = run(into('Albums'))
+    cf = [t for t in trace if 'albums' in t]
+    good &= check("Albums asks rated albums and opens Cover Flow on the rated albums alone (an album the library lacks left out)",
+                  'rated albums' in said and stats.get('top') == 'coverflow' and bool(cf) and cf[-1]['albums'] == 2,
+                  f"{stats.get('top')} {cf[-1:]}")
+    opened = []
+    for ticks in (0, 1):
+        _, _, _, d, _ = run(into('Albums') + ([f'tick {ticks}', 'rest'] if ticks else []) + ['key centre', 'rest', 'rows @rows.txt'])
+        opened.append([r.split('\t')[0] for r in dumped(d, 'rows.txt')])
+    good &= check("... in rated albums' order: the centre opens the first's songs (song 7's album), the next cover the second's (song 3's)",
+                  names[7][2] != names[3][2] and names[7][0] in opened[0] and names[3][0] not in opened[0]
+                  and names[3][0] in opened[1], str(opened))
+    _, _, stats, d, _ = run(into('Albums') + ['rows @rows.txt'], {'rated albums': ['ok']})
+    good &= check('Albums with none rated toasts "No rated albums yet" and the menu stays',
+                  stats.get('toast_text') == 'No rated albums yet' and stats.get('top') != 'coverflow', f"{stats.get('toast_text')!r}")
+    _, _, stats, d, said = run(lead + ['rows @rows.txt'], caps=NP_CAPS.replace(' rated', ''))
+    good &= check("Without rated in Q2PLAY/1's caps the row is demo's page, as before: Not on VampOS yet, nothing asked",
+                  stats.get('toast_text') == 'Not on VampOS yet' and not [x for x in said if x.startswith('rated')],
+                  f"{stats.get('toast_text')!r} {said}")
+    try:
+        _, _, _, d, _ = run(['rest', 'rows @home.txt'], api=False)
+        today = ['rest'] + to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, _, d, _ = run(today + ['rows @lib.txt'], api=False)
+        _, _, _, d, _ = run(today + to('Ratings', dumped(d, 'lib.txt')) + ['key centre', 'rest'], api=False, code=3)
+        asked = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    except (RuntimeError, ValueError) as e:
+        asked = str(e)
+    good &= check("On today's Vamp Ratings is still demo's page (ask ratings_page, exit 3)", asked == 'ratings_page', repr(asked))
+    return good
+
+
 def years_vamp(binary, work):
     """Library > Years on Vamp OS (ui/page_years.c), today's era_menu and era_open_decade over Q2LIB/1's decades and
     albums decade=D: a row a decade titled as era_name titles it ("60s", "90s", "2000s") with its album count under it;
@@ -8385,6 +8533,8 @@ def main():
             good &= folders_vamp(binary, work)
         if not only or 'folderroot' in only:  # Settings > Playback > Library > Folders > Folder Root on Vamp OS
             good &= folder_root_vamp(binary, work)
+        if not only or 'ratings' in only:  # Library > Ratings on Vamp OS over Q2PLAY/1's rated
+            good &= ratings_vamp(binary, work)
         if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
             good &= years_vamp(binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays
