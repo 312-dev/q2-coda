@@ -5456,8 +5456,22 @@ def side_keys(binary, work):
                                                 'down prev', 'run 700', 'key next', 'run 200', 'hold prev', 'let prev'])
     good &= check('The other button pressed while one is down is dropped whole, before the hold and during a scan',
                   verbs == ['next', 'scan -1', 'scan 0'], verbs)
-    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'])
-    good &= check('Play/Pause held toggles once, at its release', verbs == ['toggle'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'], '--page', 'home')
+    good &= check('Play/Pause held on Home toggles once, at its release', verbs == ['toggle'], verbs)
+    # the payload's Play/Pause held on a song's row opens its hold menu at KEY_HOLD_MS (patch/nav/hold_menu.c
+    # ringnav_keylong, qm_hold) and the release plays nothing; on Songs' Shuffle row, no song's, it toggles
+    hold_play = ['down play', 'run 760', 'hold play', 'run 100', 'let play', 'rest']
+    verbs, _, side, top, _ = side_run(binary, work, ['tick 1', 'rest'] + hold_play, '--page', 'songs')
+    menu_at = [t for t, w in side if w == 'hold menu']
+    down = [t for t, w in side if w == 'down play']
+    good &= check("Play/Pause held on a song's row opens its hold menu 700-717 ms after the press (q2ui's clock), "
+                  'its release toggling nothing', top == 'menu' and verbs == [] and menu_at and down and
+                  700 <= menu_at[0] - down[0] < 717, f'{top} {verbs} {side}')
+    verbs, _, _, top, _ = side_run(binary, work, ['down play', 'run 400', 'up play', 'rest'], '--page', 'songs')
+    good &= check("let go before 700 ms on a song's row it toggles", verbs == ['toggle'] and top != 'menu', f'{top} {verbs}')
+    verbs, _, _, top, _ = side_run(binary, work, ['tick -5', 'rest'] + hold_play, '--page', 'songs')
+    good &= check("held on Songs' Shuffle row (no song's) it toggles at the release", verbs == ['toggle'] and top != 'menu',
+                  f'{top} {verbs}')
     gs = []
 
     def guest(d):  # Guest Play's Name opens the strip (strip_entry's services)

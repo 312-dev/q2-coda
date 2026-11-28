@@ -492,6 +492,7 @@ typedef struct ui_list ui_list;
 /* A picture a row was given (ui_row.art) may have changed or been freed: every list asks its rows
  * with art again before it draws them. Whoever owns the pictures calls it (ui/art.c). */
 void list_pictures_changed(void);
+int list_song_hold(int go); /* the top list's selection is a song's row with a hold: with go, held (list.c) */
 void list_rows_changed(void); /* any row's words or marks may have changed: every row is asked again, a switch slides,
                                  and the rows are counted again */
 void control_push(void);      /* Control Center (page_control.c), dropped from the top */

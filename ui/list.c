@@ -1430,6 +1430,18 @@ struct list_page_st {
     ui_list *list;
     char name[48];
 };
+
+/* The top page's selected row, when it is a list's and that row a song's with a hold (ui_source.song, .held): with go,
+ * held as Centre held holds it (a song's hold menu). 1 when it is (and with go, was held). */
+int list_song_hold(int go) {
+    if (strcmp(ui_top_name(), "list")) return 0;
+    struct list_page_st *p = ui_top();
+    ui_list *l = p ? p->list : 0;
+    if (!l || !l->src.held || !l->src.song || l->sel < 0 || l->sel >= l->n || !l->src.song(l->src.ctx, l->sel)) return 0;
+    if (go) l->src.held(l->src.ctx, l->sel);
+    return 1;
+}
+
 static void *lp_open(void *arg) {
     struct list_page_st *s = calloc(1, sizeof *s);
     const ui_source *src = arg;
