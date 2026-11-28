@@ -645,9 +645,11 @@ const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with n
 const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */
 const char *api_bt_status(void);      /* Q2BT/1's last status line, "" with none */
 int api_bt_send(const char *verb);    /* a command to Q2BT/1; 0 sent, its answer to bt_api_line */
+int api_bt_has(const char *w);        /* the word w among Q2BT/1's caps (a verb it serves); 0 while not connected */
 /* Q2BT/1's lines for Settings > Bluetooth (page_bluetooth.c): 's' a status line ("" the service gone), 'd' one of
- * `devices`' device lines, 'e' their end (ok or err), 'f' a scan's found line, else an answer (ok or err) to a verb of
- * that kind: 'p' pair, 'c' connect, 'x' disconnect, 'g' forget, 'w' power, 'n' scan (api.c bt_kind) */
+ * `devices`' device lines, 'e' their end (ok or err), 'u' a watch's device line outside a `devices` answer, 'f' a
+ * scan's found line, else an answer (ok or err) to a verb of that kind: 'p' pair, 'c' connect, 'x' disconnect,
+ * 'g' forget, 'w' power, 'n' scan, 'a' alias, 'r' rename, 'y' relay, 'l' limit, 'v' curve (api.c bt_kind) */
 void bt_api_line(char kind, const char *line);
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
@@ -829,6 +831,8 @@ typedef struct {
     const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+#define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
+int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
 int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search (docs/platform/library.md) ---- */

@@ -33,7 +33,7 @@ import tempfile
 import time
 import urllib.parse
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT =pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'tools'))
 sys.path.insert(0, str(ROOT/'ui/tools'))
 import fixture  # noqa: E402
@@ -118,6 +118,14 @@ class Picture:
 NOW = 'seq=3\nstate=1\npos=14000\nlen=180\nid=5\nvolume=40\nsource=library\ntitle=A Made-Up Song\nartist=Its Artist\nalbum=Its Album\n'
 
 
+def trace_value(v):
+    """A trace field's value: a number, or as written when it is text (a device page's head=, percent-encoded)"""
+    try:
+        return float(v)
+    except ValueError:
+        return v
+
+
 def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None):
     """q2ui run over a script; the trace (a dict a frame), the pictures it saved by name, and the stats. now is what
     plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
@@ -155,7 +163,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
         if 'sel=' not in line:
             continue
         row = dict(part.split('=') for part in line.split())
-        trace.append({k: float(v) for k, v in row.items()})
+        trace.append({k: trace_value(v) for k, v in row.items()})
     pictures = {p.stem: Picture(p) for p in d.glob('*.ppm')}
     stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
     if fifo is None:
@@ -3759,9 +3767,23 @@ BTD_DEV_ROWS = ['Battery\t70%', 'Disconnect', 'Volume Limit\tNo Limit', 'Volume 
                 'Forget This Device']
 # today's file (patch/bt_vol_limit.c): the car's limit and curve, and the headphones' limit in lower case
 BTD_LIMITS = 'AA:BB:CC:DD:EE:12 40\naa:bb:cc:dd:ee:11 50\nAA:BB:CC:DD:EE:12 gentle\n'
-# VampOS's caption (ui/page_bluetooth.c RELAY_CAPTION): q2btd keeps whichever device connected last, relay or not, so
-# today's warning about a headset not reconnecting at startup is not true there
-BTD_RELAY_CAPTION = "Lets a computer receive the Q2's sound."
+# Relay to Computer's caption (ui/page_bluetooth.c RELAY_CAPTION): q2btd holds the device paged at startup while the
+# relay is on, as today's payload holds its saved link (patch/bt_relay.c), so today's warning is true on VampOS too
+BTD_RELAY_CAPTION = ("Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect at "
+                     "startup until you turn this off and connect it again.")
+# a Q2BT/1 without the words for names, the relay and the limits (the page's fallbacks: Name and Rename grayed, the
+# relay not changed here, the limits in today's file), and one with them (docs/platform/bt.md on feat/vamp-os-btverbs)
+BTD_CAPS_OLD = 'caps status power scan devices pair connect disconnect forget codec watch'
+BTV_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
+# that service's lines: the status line with rate=, kbps= and relay=, and the devices with their limit= and curve=
+BTV_STATUS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones '
+              'codec=aptX-HD rate=48000 kbps=576 battery=70 output=bluetooth relay=0 alias=Fixture%20Vamp')
+BTV_PHONES = ('device addr=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones paired=1 connected=1 battery=70 '
+              'limit=60 curve=gentle')
+BTV_DEVICES = ['device addr=AA:BB:CC:DD:EE:13 name=Fixture%20Speaker kind=speaker paired=0 connected=0 battery=-1 '
+               'limit=100 curve=even', BTV_PHONES,
+               'device addr=AA:BB:CC:DD:EE:12 name=Fixture%20Car kind=car paired=1 connected=0 battery=-1 limit=100 '
+               'curve=even', 'ok']
 # paired devices of the kinds the main fixtures lack, each in sight on the page: rows 3 to 6
 BTD_KINDS = ['device addr=AA:BB:CC:DD:EE:21 name=Fixture%20Headset kind=headset paired=1 connected=0 battery=-1',
              'device addr=AA:BB:CC:DD:EE:22 name=Fixture%20Phone kind=phone paired=1 connected=0 battery=-1',
@@ -3778,19 +3800,26 @@ def bt_device(binary, work):
     Volume Curve (its picker, Gentle a line of the file), Rename (grayed) and Forget This Device on the danger card
     (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Also each
     device row's kind glyph, the device page's head (the path and the codec line), Forget's danger inks in both halves
-    and Relay to Computer's VampOS caption. Pictures to $Q2UI_PAGES/bluetooth when set."""
+    and Relay to Computer's caption. Those runs speak as a Q2BT/1 without the later words (BTD_CAPS_OLD); then with them
+    (BTV_CAPS): the limit and curve read from the device line and sent as `limit ADDR N` and `curve ADDR even|gentle`,
+    today's file never touched, Forget setting them back first; the codec line with rate= and kbps=; Name and Rename on
+    the letter strip (`alias NAME`, `rename ADDR NAME`, today's name rule first, the service's err its toast, the status
+    line's alias= and a watch's device line taken over the rows); Relay to Computer sending `relay on|off`, following
+    relay=. Pictures to $Q2UI_PAGES/bluetooth when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
     to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
 
-    def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0):
+    def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0, caps=BTD_CAPS_OLD,
+            answers=None):
         held = {}
 
         def start(d):
             (d/'vamp').mkdir()
             bt_glyphs(d)
-            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [status], 'devices': devices,
-                                                               'watch': ['ok', BTD_FOUND]})
+            said = {'caps': [caps], 'status': [status], 'devices': devices, 'watch': ['ok', BTD_FOUND]}
+            said.update(answers or {})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', said)
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             if limits is not None:
                 (d/'btlimits').write_text(limits)
@@ -3908,7 +3937,7 @@ def bt_device(binary, work):
                   "selected, and Centre says it can't be changed on VampOS",
                   relay[-1:] and relay[-1]['relay'] == '1' and float(relay[-1].get('cap', 0)) > 0
                   and stats.get('toast_text') == "Can't change this on VampOS yet", f"{relay[-1:]} {stats.get('toast_text')}")
-    good &= check("Relay to Computer's caption on VampOS is VampOS's own (q2btd keeps the last device connected, relay or not)",
+    good &= check("Relay to Computer's caption is today's whole: a headset paired while it is on won't reconnect at startup",
                   rows.get('caps', [None])[-1:] == [BTD_RELAY_CAPTION], rows.get('caps', [None])[-1:])
 
     # the other kinds: a headset leads with the headphones' glyph and a phone with the phone's, as the payload's
@@ -3925,6 +3954,96 @@ def bt_device(binary, work):
     head = bt_head(pics['dev']) if 'dev' in pics else None
     good &= check("Connected with codec= empty, the head has its path and no codec line",
                   head is not None and head['path'] is not None and head['codec'] is None, head)
+
+    # With Q2BT/1's alias, rename, relay, limit and curve (BTV_CAPS). The rows: the switch, Name (now chosen, not
+    # passed), My Devices, the phones, the car, Other Devices, the speaker, the keys, Relay to Computer
+    def heads(frames):
+        return [urllib.parse.unquote(f['head']) for f in frames if 'head' in f]
+    to_phones = to_bt + ['tick 2', 'rest', 'key centre', 'rest']  # the phones' page, on Disconnect
+
+    # the limit and curve read from the device line and sent as verbs; today's file, there with another limit, never
+    # read or written
+    kept = 'aa:bb:cc:dd:ee:11 50\n'
+    rows, pics, verbs, frames, stats, left = run('verbs', to_phones + [
+        'rows @dev.txt', 'tick 1', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'key centre', 'rest',
+        'rows @limit.txt', 'tick 1', 'rest', 'key centre', 'rest', 'rows @curve.txt', 'tick -1', 'rest', 'key centre', 'rest',
+        'key return', 'rest', 'rows @after.txt'], status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS, limits=kept)
+    curve = [f for f in frames if 'checked' in f]
+    good &= check("With limit and curve in caps, a device's page reads its Volume Limit (60) and Curve (Gentle) from its "
+                  "device line, not today's file (50)", 'Volume Limit\t60' in rows.get('dev', [])
+                  and 'Volume Curve\tGentle' in rows.get('dev', []) and curve[:1] and curve[0]['checked'] == '1', rows.get('dev'))
+    good &= check("Two ticks down send limit ADDR 59 and 58, and Even picked sends curve ADDR even, the page reading 58 and Even",
+                  verbs == ['scan', 'limit AA:BB:CC:DD:EE:11 59', 'limit AA:BB:CC:DD:EE:11 58', 'curve AA:BB:CC:DD:EE:11 even']
+                  and 'Volume Limit\t58' in rows.get('limit', []) and 'Volume Curve\tEven' in rows.get('after', []),
+                  f"{verbs} {rows.get('limit')} {rows.get('after')}")
+    good &= check("... and today's limits file is left as it was", left == kept, repr(left))
+    good &= check("The codec line has the rate and the bit rate the status line gives: aptX HD · 48 kHz · 576 kbps",
+                  heads(frames)[:1] == ['aptX HD · 48 kHz · 576 kbps'], heads(frames)[:1])
+
+    # kbps 0 (SBC, AAC, LDAC for now): the rate alone
+    frames = run('aac', to_phones, status=BTV_STATUS.replace('codec=aptX-HD rate=48000 kbps=576', 'codec=AAC rate=44100 kbps=0'),
+                 devices=BTV_DEVICES, caps=BTV_CAPS)[3]
+    good &= check("With kbps=0 the codec line has no bit rate: AAC · 44.1 kHz", heads(frames)[:1] == ['AAC · 44.1 kHz'],
+                  heads(frames)[:1])
+
+    # Forget: the limit and curve set back first by the verbs (no file), then forget
+    rows, pics, verbs, frames, stats, left = run('vforget', to_phones + [
+        'tick 4', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest'],
+        status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS)
+    good &= check("Forget with the verbs sends limit ADDR 100 and curve ADDR even, then forget ADDR, and creates no limits file",
+                  verbs == ['scan', 'limit AA:BB:CC:DD:EE:11 100', 'curve AA:BB:CC:DD:EE:11 even', 'forget AA:BB:CC:DD:EE:11']
+                  and left is None, f'{verbs} {left!r}')
+
+    # Name: the letter strip, alias NAME sent, the new alias= of the status line that follows on the row
+    renamed = BTV_STATUS.replace('alias=Fixture%20Vamp', 'alias=Fixture%20Vampa')
+    to_name = to_bt + ['tick 1', 'rest', 'rows @bt.txt', 'key centre', 'run 100', 'key centre', 'key play', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('name', to_name + ['rows @named.txt'], status=BTV_STATUS, devices=BTV_DEVICES,
+                                                 caps=BTV_CAPS, answers={'alias': ['ok', renamed]})
+    good &= check("With alias in caps, Name is chosen (not passed) and opens the strip: a typed sends alias Fixture%20Vampa, "
+                  "Renamed, and the status line's new alias= is the row's",
+                  rows.get('bt', [None, None])[1] == 'Name\tFixture Vamp' and verbs == ['scan', 'alias Fixture%20Vampa']
+                  and stats.get('toast_text') == 'Renamed' and rows.get('named', [None, None])[1] == 'Name\tFixture Vampa',
+                  f"{verbs} {stats.get('toast_text')} {rows.get('named', [])[:2]}")
+    rows, pics, verbs, frames, stats, left = run('nameerr', to_name + ['rows @named.txt'], status=BTV_STATUS,
+                                                 devices=BTV_DEVICES, caps=BTV_CAPS, answers={'alias': ['err alias']})
+    good &= check("err alias is shown: Can't rename it now, the row keeping its name",
+                  verbs == ['scan', 'alias Fixture%20Vampa'] and stats.get('toast_text') == "Can't rename it now"
+                  and rows.get('named', [None, None])[1] == 'Name\tFixture Vamp', f"{verbs} {stats.get('toast_text')}")
+    rows, pics, verbs, frames, stats, left = run('badname', to_name, status=BTV_STATUS.replace('Fixture%20Vamp', 'Fixture%22Vamp'),
+                                                 devices=BTV_DEVICES, caps=BTV_CAPS)
+    good &= check("A name today's Vamp would not take (a double quote) is turned away on the strip, nothing sent",
+                  verbs == ['scan'] and stats.get('toast_text') == "Can't use that name", f"{verbs} {stats.get('toast_text')}")
+
+    # Rename: rename ADDR NAME, and the device line that follows (outside a devices answer) updates its row
+    to_rename = to_phones + ['tick 3', 'rest', 'key centre', 'run 100', 'key centre', 'key play', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('rename', to_rename + ['rows @renamed.txt', 'key return', 'rest', 'rows @back.txt'],
+                                                 status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'rename': ['ok', BTV_PHONES.replace('Phones', 'Phonesa')]})
+    good &= check("With rename in caps, Rename opens the strip and sends rename ADDR NAME; the device line after it renames "
+                  "the device's page and its row", verbs == ['scan', 'rename AA:BB:CC:DD:EE:11 Fixture%20Phonesa']
+                  and stats.get('toast_text') == 'Renamed' and 'Rename\tFixture Phonesa' in rows.get('renamed', [])
+                  and 'Fixture Phonesa\tConnected' in rows.get('back', []),
+                  f"{verbs} {stats.get('toast_text')} {rows.get('renamed')} {rows.get('back')}")
+    rows, pics, verbs, frames, stats, left = run('renameerr', to_rename, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'rename': ['err name']})
+    good &= check("err name from the service is shown: Can't use that name",
+                  stats.get('toast_text') == "Can't use that name", stats.get('toast_text'))
+
+    # Relay to Computer: relay on sent, the switch following the status line's relay=; err relay shown, the switch back
+    to_relay = to_bt + ['tick 6', 'rest', 'captions @caps.txt', 'key centre', 'api', 'rest']
+    rows, pics, verbs, frames, stats, left = run('vrelay', to_relay, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'relay': ['ok', BTV_STATUS.replace('relay=0', 'relay=1')]})
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("With relay in caps, Relay to Computer sends relay on, no toast, and is on as the status line's relay=1 says",
+                  verbs == ['scan', 'relay on'] and stats.get('toast_text') != "Can't change this on VampOS yet"
+                  and relay[-1:] and relay[-1]['relay'] == '1' and rows.get('caps', [None])[-1:] == [BTD_RELAY_CAPTION],
+                  f"{verbs} {stats.get('toast_text')} {relay[-1:]} {rows.get('caps', [None])[-1:]}")
+    rows, pics, verbs, frames, stats, left = run('vrelayerr', to_relay, status=BTV_STATUS, devices=BTV_DEVICES, caps=BTV_CAPS,
+                                                 answers={'relay': ['err relay']}, relay=1)
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("err relay is shown (Couldn't Change) and the switch stays as the status line says (relay=0, over "
+                  "config.ini's 1)", verbs == ['scan', 'relay on'] and stats.get('toast_text') == "Couldn't Change"
+                  and relay[-1:] and relay[-1]['relay'] == '0', f"{verbs} {stats.get('toast_text')} {relay[-1:]}")
     return good
 
 

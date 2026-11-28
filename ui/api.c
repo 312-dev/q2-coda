@@ -14,8 +14,8 @@
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
  * Q2's own Bluetooth name (alias=, api_bt_alias), the name Guest Play's pages show when Guest Play has none. Q2BT/1's lines are
  * also Settings > Bluetooth's (ui/page_bluetooth.c bt_api_line): every status line, `devices`' device lines and their
- * closing ok (asked by the page at each change of the status line), a scan's `found` lines, and each other answer with the verb it
- * answers. Q2SYS/1's `screen` and its
+ * closing ok (asked by the page at each change of the status line), a watch's device line for a device that changed, a
+ * scan's `found` lines, and each other answer with the verb it answers. Q2SYS/1's `screen` and its
  * `screen on`/`screen off` events say whether the screen is dark (api_screen_dark, for ui/ui.c ui_dark): the Q2 has
  * no backlight device to read, q2sysd lights it through stock's PWM. Centre is the power key (116 on md-gpio-keys):
  * q2sysd lights a dark screen at its release and powers off at a 3 s hold, and leaves a lit press to q2ui; any other
@@ -128,12 +128,14 @@ static char bt_paid(void) {
     return head;
 }
 /* a Q2BT/1 command's kind by its first word: 's' status, 'd' devices, 'p' pair, 'c' connect, 'x' disconnect, 'g' forget,
- * 'w' power, 'n' scan, 'o' any other */
+ * 'w' power, 'n' scan, 'a' alias, 'r' rename, 'y' relay, 'l' limit, 'v' curve, 'o' any other */
 static char bt_kind(const char *cmd) {
-    static const char *const words[] = { "status", "devices", "pair", "connect", "disconnect", "forget", "power", "scan" };
+    static const char *const words[] = { "status", "devices", "pair",   "connect", "disconnect", "forget", "power",
+                                         "scan",   "alias",   "rename", "relay",   "limit",      "curve" };
+    static const char kinds[] = "sdpcxgwnarylv";
     size_t n = strcspn(cmd, " ");
-    for (int i = 0; i < 8; ++i)
-        if (strlen(words[i]) == n && !strncmp(cmd, words[i], n)) return "sdpcxgwn"[i];
+    for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
+        if (strlen(words[i]) == n && !strncmp(cmd, words[i], n)) return kinds[i];
     return 'o';
 }
 /* whether a Q2BT/1 line answers a command (and so counts for api_wait): not a device line of `devices` (its ok does),
@@ -369,7 +371,8 @@ static void sys_line(char *line) {
     status_told_changed();
 }
 /* Q2BT/1 (docs/platform/bt.md): its status line kept (an answer or a watch's alike) and handed on with `devices`'
- * lines and a scan's `found` ones; each answer to the page with the verb it answers ('e' for the end of `devices`) */
+ * lines, a watch's `device` line for a paired device that changed ('u') and a scan's `found` ones; each answer to the
+ * page with the verb it answers ('e' for the end of `devices`) */
 static void bt_line(char *line) {
     char owed = bt_owing ? bt_owed[0] : 0;
     if (!strncmp(line, "status ", 7)) {
@@ -377,8 +380,8 @@ static void bt_line(char *line) {
         snprintf(bt_status, sizeof bt_status, "%s", line);
         status_told_changed();
         bt_api_line('s', line);
-    } else if (!strncmp(line, "device ", 7) && owed == 'd')
-        bt_api_line('d', line);
+    } else if (!strncmp(line, "device ", 7))
+        bt_api_line(owed == 'd' ? 'd' : 'u', line); /* outside a `devices` answer, a watch's: that device's line changed */
     else if (!strncmp(line, "found ", 6))
         bt_api_line('f', line);
     else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2BT/1 ", 7)) {
@@ -518,6 +521,14 @@ const char *api_bt_status(void) { return bt_status; } /* read from the line held
 int api_bt_send(const char *verb) {
     if (!api_vamp || (bt.fd < 0 && connect_to(&bt))) return -1;
     return command(&bt, verb);
+}
+/* the word w among Q2BT/1's caps: a verb it serves (`alias`, `rename`, `relay`, `limit` and `curve` came after the
+ * first words). Read from the caps held, none while not connected, so a page's draw may ask */
+int api_bt_has(const char *w) {
+    char word[40];
+    if (!api_vamp) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(bt.caps, word) != 0;
 }
 const char *api_guest_status(void) {
     if (api_vamp && guest.fd < 0) connect_to(&guest);

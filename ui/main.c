@@ -38,7 +38,8 @@
  * row reads the battery and Wi-Fi, --told the file demo says the rest of its states in
  * (ui/status.c), --networks and --bt-devices the ones it lists Wi-Fi's networks and Bluetooth's devices in
  * (ui/page_wifi.c, ui/page_bluetooth.c), --bt-limits today's file of the Bluetooth devices' Volume Limits and
- * Curves, which Settings > Bluetooth sets on VampOS (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
+ * Curves, which Settings > Bluetooth sets on VampOS when Q2BT/1 has no `limit` and `curve` words
+ * (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
  * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures and the Library looks on for its Podcasts and Audiobooks folders
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
@@ -493,7 +494,7 @@ static void script_frame(const input_t *in, int n) {
     ui_clock_fake(fake_us);
     int shown = ui_frame(in, n);
     if (trace) {
-        char line[320];
+        char line[320]; /* a page's own fields after the list's: a device page's head= is percent-encoded text */
         ui_trace(line, sizeof line);
         fprintf(trace, "t=%llu shown=%d %s\n", (unsigned long long)fake_us, shown, line);
         if (notice_trace(line, sizeof line)) fprintf(trace, "t=%llu %s\n", (unsigned long long)fake_us, line);
