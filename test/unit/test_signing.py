@@ -108,6 +108,16 @@ def test_the_private_key_is_never_on_disk_or_on_the_command_line(tmp_path, monke
     assert args[args.index('-inkey') + 1].startswith('/dev/fd/') and not any('PRIVATE' in a for a in args)
 
 
+def test_an_openssl_that_cannot_start_leaks_neither_end_of_the_key_pipe(monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError(2, 'No such file or directory', 'openssl')
+    monkeypatch.setattr(subprocess, 'Popen', missing)
+    before = sorted(os.listdir('/proc/self/fd'))
+    with pytest.raises(FileNotFoundError):
+        signing._openssl('pkey', '-in', '{key}', key='not a key')
+    assert sorted(os.listdir('/proc/self/fd')) == before
+
+
 def test_a_verify_against_something_not_an_ed25519_key_is_refused(tmp_path):
     (tmp_path/'p').write_text('nope')
     with pytest.raises(ValueError):
