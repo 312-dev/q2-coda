@@ -592,9 +592,25 @@ def test_headset_buttons_and_track_display(q2):
         q.out.wait(lambda l, b=button: l == f'button {b}: ok')
         q.play.got.wait(lambda l, v=verb: l == v, start=n)
     q.play.push(title='Gamma', state=1)
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Gamma')
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Gamma position=3000000')
     q.play.push(title='Delta', state=1)  # the next song, still playing: the title alone changed
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Delta')
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Delta position=3000000')
+
+
+def test_a_pause_is_no_new_song_to_the_car(q2):
+    """BlueZ 5.88 takes each Metadata it is sent as a new track (profiles/audio/media.c parse_player_metadata: its
+    position back to 0, AVRCP's TRACK_CHANGED to the car): a pause or a resume of the same song sends PlaybackStatus and
+    Position, no Metadata"""
+    q = q2()
+    connected(q)
+    q.out.wait(lambda l: l == 'player registered /vamp/q2btd/player')
+    q.play.push(title='Alpha', state=1)
+    q.out.wait(lambda l: l.startswith('player-changed status=Playing title=Alpha position=3000000'))
+    for state, word in ((2, 'Paused'), (1, 'Playing')):
+        m = len(q.out.lines)
+        q.play.push(title='Alpha', state=state)
+        _, line = q.out.wait(lambda l, w=word: l.startswith(f'player-changed status={w}'), start=m)
+        assert line == f'player-changed status={word} position=3000000', line
 
 
 # ---- Guest Play (docs/btd.md#a-guest-playing): the car's track display and keys are the guest's phone's ----
@@ -619,7 +635,7 @@ def owner_playing(q):
     q.out.wait(lambda l: l == 'player registered /vamp/q2btd/player')
     q.guest.got.wait(lambda l: l == 'status')
     q.play.push(title='Alpha', state=1)
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha')
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha position=3000000')
     assert player(q) == OWNER
 
 
@@ -630,7 +646,7 @@ def test_a_phone_guest_is_what_the_car_shows_and_its_keys_go_to_the_phone(q2):
     owner_playing(q)
     m = len(q.out.lines)
     q.guest.push(guest_line(**GUEST_SONG))
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns position=42000000', start=m)
     assert player(q) == GUESTS
     n, g = len(q.play.got.lines), len(q.guest.got.lines)
     for button, key in (('Next', 'next'), ('Previous', 'prev'), ('PlayPause', 'toggle'), ('Pause', 'pause'), ('Play', 'play'),
@@ -646,11 +662,11 @@ def test_a_phone_guest_is_what_the_car_shows_and_its_keys_go_to_the_phone(q2):
     assert player(q) == dict(GUESTS, status='Paused', position='44000000')
     m = len(q.out.lines)
     q.guest.push(guest_line(**dict(GUEST_SONG, title='Salt%20Road', track='4', duration='180000', position='0')))
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Salt Road', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Salt Road position=0', start=m)
     m = len(q.out.lines)
     q.guest.push('event what=left name=Fixture%20Phone')
     q.guest.push(GUEST_IDLE)
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha position=3000000', start=m)
     assert player(q) == OWNER
     g = len(q.guest.got.lines)
     q.tell('button Next')
@@ -678,13 +694,13 @@ def test_the_guest_service_gone_and_back(q2):
     owner_playing(q)
     m = len(q.out.lines)
     q.guest.push(guest_line(**GUEST_SONG))
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns position=42000000', start=m)
     m = len(q.out.lines)
     q.guest.drop()
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Alpha position=3000000', start=m)
     m = len(q.out.lines)
     until(lambda: len(q.guest.got.has('Q2GUEST/1')) >= 2, timeout=8, what='connected again')
-    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns', start=m)
+    q.out.wait(lambda l: l == 'player-changed status=Playing title=Paper Lanterns position=42000000', start=m)
     assert player(q) == GUESTS
 
 

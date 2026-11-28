@@ -536,8 +536,12 @@ static void play_line(const char *line) {
     np_field(line, "id", v, sizeof v), np.id = atoi(v);
     np.have = 1, ++np.seq;
     if (!old_have || old_vol != np.volume) vol_sync();
-    /* while a guest's song is the player's, the owner's (paused by q2ui meanwhile) is not told */
-    if (!gp.on && (!old_have || old_state != np.state || strcmp(old_title, np.title))) player_changed(PC_STATUS | PC_META);
+    /* While a guest's song is the player's, the owner's (paused by q2ui meanwhile) is not told. Metadata goes only with a
+     * new song: BlueZ takes each Metadata as a new track (its position back to 0, AVRCP's TRACK_CHANGED to the car), so
+     * a pause or a resume is PlaybackStatus and Position alone. Position follows Metadata, which zeroes BlueZ's clock. */
+    if (gp.on) return;
+    if (!old_have || strcmp(old_title, np.title)) player_changed(PC_STATUS | PC_META | PC_POS);
+    else if (old_state != np.state) player_changed(PC_STATUS | PC_POS);
 }
 static void play_read(void) {
     ssize_t got = recv(play_fd, play_in + play_n, sizeof play_in - 1 - play_n, 0);

@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: pausing or resuming no longer tells the car or headset a new song has started, so its display keeps the song's elapsed time instead of going back to 0:00.
   - VampOS: a Bluetooth headset you set to the Gentle Volume Curve in today's Vamp gets its volume on that curve, both from the wheel and from its own buttons; it was always Even.
   - VampOS: while a friend plays from their phone through Guest Play, your car or headset shows their song, and its play, pause and skip buttons control their phone; it showed your paused song and its buttons worked your music.
   - VampOS: holding Next or Previous on the car's steering wheel or iDrive now scans through the song, faster the longer it is held, as on today's Vamp; it was refused.

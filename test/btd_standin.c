@@ -314,6 +314,11 @@ static DBusHandlerResult on_bz(DBusConnection *c, DBusMessage *m, void *data) {
                 dbus_message_iter_next(&e);
                 dbus_message_iter_recurse(&e, &v);
                 if (!strcmp(k, "PlaybackStatus")) dbus_message_iter_get_basic(&v, &s), snprintf(line + strlen(line), sizeof line - strlen(line), " status=%s", s);
+                if (!strcmp(k, "Position")) {
+                    dbus_int64_t x;
+                    dbus_message_iter_get_basic(&v, &x);
+                    snprintf(line + strlen(line), sizeof line - strlen(line), " position=%lld", (long long)x);
+                }
                 if (!strcmp(k, "Metadata"))
                     for (dbus_message_iter_recurse(&v, &md); dbus_message_iter_get_arg_type(&md) == DBUS_TYPE_DICT_ENTRY; dbus_message_iter_next(&md)) {
                         dbus_message_iter_recurse(&md, &me);
