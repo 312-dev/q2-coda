@@ -3632,3 +3632,136 @@ def test_a_get_line_under_3_s_old_is_not_stale_across_a_second_s_turn(run):
     pl.pump(0.5)
     assert pl.songs() == [('set-songurl', S1)], 'a get line 2.1 to 2.6 s old still waits'
     sock.close()
+
+
+# ---- Car Audio's held Next and Previous (docs/playd.md#scan): patch/seek.c's scan, from the FIFO's "scan D" ----
+
+def scanned(pl):
+    """what the scan sent the player: mcl-scan's hundredths as ('scan', n), mcl-seek's file seconds as ('seek', s)"""
+    return [(n[4:], int(a)) for n, a in pl.got if n in ('mcl-scan', 'mcl-seek')]
+
+
+def scan_start(root, pl, pos, length=200, stretch=False, ids=(1, 2)):
+    """a song playing at pos of length s (a status poll read), then the scan's plan chosen as seek.c seek_plan chooses:
+    heard at speed while q2player's SCAN_FILE says it can stretch the song"""
+    if stretch:
+        (root/'tmp/q2scan').write_text('')
+    play_list(root, list(ids), 0)
+    pl.info = f'900000|44100|{length}|{pos}|FLAC|16'
+    pl.pump(1.5)
+    pl.got.clear()
+
+
+def hold(root, pl, d, secs, renew=1.0):
+    """seek_car's car: "scan D", and the word again every renew s (its button still down) for secs"""
+    fifo(root, f'scan {d}')
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        pl.pump(min(renew, end - time.monotonic()))
+        if time.monotonic() < end:
+            fifo(root, f'scan {d}')
+
+
+def test_a_held_next_jumps_on_as_the_stock_player_s_scan_does_and_the_release_stops_it(run):
+    """seek.c SEEK_PLAN_JUMPS, no SCAN_FILE: a jump each SEEK_CYCLE_MS of half the phase's speed, 2 s until 3 s held,
+    then 4 (seek_step), from the second playing; no mcl-scan; answered 0; the release sends nothing more"""
+    root, pl = run
+    scan_start(root, pl, 50)
+    hold(root, pl, 1, 3.7)
+    assert acks(root)[0] == (1, 0), acks(root)
+    fifo(root, 'scan 0')
+    pl.pump(1.2)
+    got = scanned(pl)
+    assert all(k == 'seek' for k, _ in got), got
+    to = [s for _, s in got]
+    steps = [b - a for a, b in zip([50] + to, to)]
+    assert steps[:7] == [2] * 6 + [4] and set(steps[7:]) <= {4}, steps
+    assert len(to) in (8, 9), 'a jump each 500 ms for 3.7 s, none after the release'
+    assert acks(root)[0] == (1, 0)
+
+
+def test_a_held_previous_steps_back_and_stops_at_the_track_s_start(run):
+    """seek_target: Previous stops at 0 and waits there for the release, sending nothing more"""
+    root, pl = run
+    scan_start(root, pl, 5)
+    hold(root, pl, -1, 2.2)
+    fifo(root, 'scan 0')
+    pl.pump(0.5)
+    assert scanned(pl) == [('seek', 3), ('seek', 1), ('seek', 0)], scanned(pl)
+
+
+@pytest.mark.parametrize('prepare', [cue_rows])
+def test_a_held_next_stops_a_second_short_of_a_cue_track_s_end_in_its_file(run):
+    """seek_target's total - 1 is the track's, and the seek is the track's place in its file (+ its CUE start): track
+    Two is 4 to 7 s of live.flac, so 1 s in a jump of 2 stops at its second 2, the file's 6, and the scan waits"""
+    root, pl = run
+    scan_start(root, pl, 5, length=10, ids=(51, 52))
+    hold(root, pl, 1, 1.6)
+    assert scanned(pl) == [('seek', 6)], scanned(pl)
+
+
+def test_a_held_next_with_q2player_stretching_runs_at_2_4_8_times_then_jumps_heard_at_4(run):
+    """SEEK_PLAN_FORWARD: mcl-scan 200 at once, 400 from 2 s, 800 from 4 s, no seek while heard at speed; from 6 s 400
+    with a jump of 8 s a cycle from the second the player reports; the release sends mcl-scan 0 and no seek"""
+    root, pl = run
+    scan_start(root, pl, 50, stretch=True)
+    hold(root, pl, 1, 6.8)
+    fifo(root, 'scan 0')
+    pl.pump(0.8)
+    got = scanned(pl)
+    assert got[:4] == [('scan', 200), ('scan', 400), ('scan', 800), ('scan', 400)], got
+    assert got[4:] == [('seek', 58), ('seek', 66), ('scan', 0)], got
+
+
+def test_a_held_previous_with_q2player_stretching_steps_back_heard_forward_at_twice(run):
+    """SEEK_PLAN_SNIPPETS (SEEK_REWIND_SNIPPETS 1): mcl-scan 200 at once and a jump back of 1 s a cycle; at 0
+    mcl-scan 0 and the track plays on from its start"""
+    root, pl = run
+    scan_start(root, pl, 2, stretch=True)
+    hold(root, pl, -1, 2.0)
+    assert scanned(pl) == [('scan', 200), ('seek', 1), ('seek', 0), ('scan', 0)], scanned(pl)
+
+
+def test_a_scan_whose_word_stops_for_2_s_ends_as_a_lost_release(run):
+    """SEEK_CAR_LOST_MS: no word from the car for 2 s and the release was lost: the scan stops at the next cycle"""
+    root, pl = run
+    scan_start(root, pl, 50, stretch=True)
+    fifo(root, 'scan 1')
+    pl.pump(1.9)
+    assert scanned(pl) == [('scan', 200)], 'still held at 1.9 s'
+    pl.pump(0.8)
+    assert scanned(pl) == [('scan', 200), ('scan', 0)], scanned(pl)
+    pl.pump(1.0)
+    assert scanned(pl) == [('scan', 200), ('scan', 0)], 'nothing after'
+
+
+def test_a_paused_scan_moves_only_the_now_file_s_place_and_the_release_seeks_once(run):
+    """seek.c: paused, nothing is sent while held and only the bar moves (the now file's pos, not put back by the
+    player's own second meanwhile); the release (np_seek_bar phase 2, seek_position) sends the one seek to the
+    target, and the song stays paused"""
+    root, pl = run
+    scan_start(root, pl, 50, stretch=True)
+    fifo(root, 'pause')
+    pl.pump(0.3)
+    pl.got.clear()
+    fifo(root, 'scan 1')
+    seen, end = [], time.monotonic() + 1.3
+    while time.monotonic() < end:
+        pl.pump(0.1)  # answers the status polls with the player's own 50 s
+        seen.append(int(now(root, 0)['pos']))
+    fifo(root, 'scan 0')
+    pl.pump(0.5)
+    assert scanned(pl)[:-1] == [] and 'mcl-play' not in pl.names(), pl.got
+    to = scanned(pl)[-1]
+    moved = [p for p in seen if p != 50000]
+    assert moved and moved == sorted(moved) and seen[seen.index(moved[0]):] == moved, f'the bar never back to 50: {seen}'
+    assert to[0] == 'seek' and to[1] in (56, 58) and to[1] * 1000 >= moved[-1], (to, seen)
+    assert now(root)['state'] == '2'
+
+
+def test_a_scan_with_nothing_playing_or_a_bad_word_is_refused(run):
+    root, pl = run
+    fifo(root, 'scan 1', 'scan 2')
+    pl.pump(0.5)
+    assert wait_for_value(lambda: acks(root)[:2], [(2, 1), (1, 1)]), acks(root)
+    assert scanned(pl) == []
