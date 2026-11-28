@@ -347,6 +347,10 @@ int ui_frame(const input_t *in, int n) {
         if (in[i].type == IN_TICK) ++ui_stats.ticks;
         /* every press clicks as it goes down, as stock's keys do (on_wm_keydown) */
         if (in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_CENTRE || in[i].value == KEY_UI_RETURN)) ui_click(1);
+        if (side_event(&in[i])) { /* Play/Pause, Previous and Next on Vamp OS, on every page, the card's too */
+            input_logged(&in[i], 's');
+            continue;
+        }
         if (notice_event(&in[i])) { /* a question on the card takes every input while it asks (notice.c) */
             input_logged(&in[i], 'n');
             continue;
@@ -362,6 +366,7 @@ int ui_frame(const input_t *in, int n) {
         if (depth) input_logged(&in[i], 'g');
     }
     if (!depth || quit) return 0;
+    side_step();
     status_step();
     notice_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
@@ -416,7 +421,8 @@ int ui_frame(const input_t *in, int n) {
 
 /* Whether the screen is dark: demo, or q2sysd on Vamp OS, turns the light off after its idle time and
  * on at the next press, which is then a wake and nothing else (docs/internals.md#screen-off-and-wake).
- * q2ui reads the same keys, so it drops what arrives while the light is off. The Q2 has no
+ * q2ui reads the same keys, so it drops what arrives while the light is off, but for Vamp OS's
+ * side keys, which act dark (sidekeys.c, ui_run). The Q2 has no
  * backlight class device (its light is stock's PWM on /dev/jz_pwm), so the word is the light's
  * owner's: Q2SYS/1's screen events on Vamp OS (ui/api.c), demo's dark= in its status file
  * (patch/q2ui_gate.c tell). Where neither says, a backlight device's bl_power and brightness; none
@@ -535,17 +541,20 @@ int ui_run(void) {
         int got = input_read(in, 64);
         /* the press that wakes the screen is only that, its release included. demo lights it at a
          * key itself (patch/nav/input.c); q2sysd only at the power key, so on Vamp OS q2ui asks for
-         * it at any other key's press (not the wheel's tick nor a touch, as demo's wake_key) */
+         * it at any other key's press (not the wheel's tick nor a touch, as demo's wake_key). There
+         * Play/Pause, Previous and Next are q2ui's and act dark as the payload's do (sidekeys.c):
+         * kept through the quiet, and lighting the screen only under Wake: Any Button */
         static uint64_t quiet_until, last_input;
         if (got && (dark || ui_dark())) {
             quiet_until = mono_us() + 400000;
             for (int i = 0; i < got && api_vamp; ++i)
-                if (in[i].type == IN_KEY_DOWN && in[i].value != 116) { /* KEY_POWER: q2sysd's */
+                if (in[i].type == IN_KEY_DOWN && in[i].value != 116 && /* KEY_POWER: q2sysd's */
+                    (!side_takes(in[i].value) || side_wakes())) {
                     api_sys_send("screen on");
                     break;
                 }
         }
-        if (got && mono_us() < quiet_until) got = 0;
+        if (got && mono_us() < quiet_until) got = side_dark_keep(in, got);
         /* a panel set up again on waking is back at 16 bits a pixel (panel.c): told again when the
          * screen was dark, and at the first input after a pause long enough for it to have been */
         if (got && (quiet_until > last_input || mono_us() - last_input > WAKE_PAUSE_US)) panel_24bit();

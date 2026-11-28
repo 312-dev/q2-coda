@@ -4892,6 +4892,159 @@ def qr_codes(engine, work):
     return ok and refused
 
 
+KEY_PLAY, KEY_NEXT, KEY_PREV = 108, 163, 165  # ui/q2ui.h KEY_UI_*: md-gpio-keys' Play/Pause, Next, Previous
+SIDE_CAPS = PLAY_CAPS + ' scan'  # Q2PLAY/1's caps with its scan (docs/platform/playback.md on feat/vamp-os-base)
+SIDE_VERBS = ('toggle', 'next', 'previous', 'scan')
+
+
+def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None):
+    """A script over Vamp OS's Q2PLAY/1 stand-in (with --api demo it is there and must hear nothing) with what plays
+    in `state` (1 playing, 2 paused, 0 nothing): the transport verbs it heard, the lines down demo's queue, the side
+    keys' trace ((ms, "down KEY" or "sent VERB") at q2ui's own clock, ui/sidekeys.c side_said), the top page and,
+    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['extra'] = extra(d) if extra else []
+        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}')],
+                                                                'rating 0': ['rating id=2 stars=3 liked=1']})
+    out = script(binary, work, 40, ['api', 'rest'] + lines + ['api', 'rest'], '--api-dir', '@vamp', *options, queue=True,
+                 ctl=clicks, clicks=True, now=PLAY_FILE.replace('state=1', f'state={state}'), before=start)
+    stats, (fifo, _, d) = out[2], out[3]
+    svc = held['svc']
+    verbs = [x for x in svc.lines if x.split(' ')[0] in SIDE_VERBS]
+    for x in [svc] + held['extra']:
+        x.close()
+    side = [(int(x.split()[0][2:]) / 1000, x.split(' side ', 1)[1]) for x in (d/'trace').read_text().splitlines() if ' side ' in x]
+    return verbs, [f.split(' ', 1)[1] for f in fifo], side, stats.get('top'), (out[4] if clicks else [])
+
+
+def side_keys(binary, work):
+    """Play/Pause, Previous and Next on Vamp OS (ui/sidekeys.c, the payload's patch/seek.c and stock's skips): a press
+    sends one verb at its release, a hold of the skips past 500 ms (SEEK_HOLD_MS) scans with `scan 1|-1` again within
+    2 s while held and `scan 0` at the release, the other button meanwhile dropped; a page that keeps the keys keeps
+    them; and with --api demo (today's Vamp, where demo's gate keeps these keys) q2ui sends nothing anywhere."""
+    good = True
+    taps = ['key next', 'api', 'key prev', 'api', 'key play', 'api']
+    verbs, fifo, side, _, clicks = side_run(binary, work, taps, clicks=True)
+    good &= check('On Vamp OS a press of Next, Previous and Play/Pause sends Q2PLAY/1 next, previous and toggle, one each, '
+                  'nothing down demo\'s queue, and each clicks once', verbs == ['next', 'previous', 'toggle'] and fifo == []
+                  and clicks == ['click 1'] * 3, f'{verbs} {fifo} {clicks}')
+    verbs, fifo, side, _, clicks = side_run(binary, work, taps + ['down next', 'run 600', 'hold next', 'run 400', 'let next'],
+                                            '--api', 'demo', clicks=True)
+    good &= check('With --api demo (demo running) the same presses and a hold send nothing: no Q2PLAY/1 word, nothing down '
+                  'the queue, no click (demo clicks its own keys)', verbs == [] and fifo == [] and side == [] and clicks == [],
+                  f'{verbs} {fifo} {side} {clicks}')
+    for key, word in (('next', 'scan 1'), ('prev', 'scan -1')):
+        hold = [f'down {key}', 'run 600', f'hold {key}', 'run 2600', f'let {key}']
+        verbs, fifo, side, _, _ = side_run(binary, work, hold)
+        down = [t for t, w in side if w.startswith('down ')]
+        scans = [t for t, w in side if w == f'sent {word}']
+        gaps = [b - a for a, b in zip(scans, scans[1:])]
+        good &= check(f'{key} held 3.2 s scans: {word} {SIDE_HOLD_FROM}-{SIDE_HOLD_FROM + 17} ms after the press (q2ui\'s clock), '
+                      'again under 2 s apart while held, and scan 0 once at the release; no skip',
+                      len(down) == 1 and scans and SIDE_HOLD_FROM <= scans[0] - down[0] < SIDE_HOLD_FROM + 17 and gaps and
+                      all(g < 2000 for g in gaps) and verbs == [word] * len(scans) + ['scan 0'] and fifo == [],
+                      f'{verbs} {fifo} down {down} scans {scans}')
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 480', 'up next'])
+    good &= check('Next let go 480 ms after its press skips and scans nothing', verbs == ['next'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=2)
+    good &= check('Paused, a held Next scans (the song stays paused: the service\'s)', verbs == ['scan 1', 'scan 0'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=0)
+    good &= check('With nothing loaded a held Next is no scan: its release skips', verbs == ['next'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 100', 'key prev', 'run 200', 'up next',
+                                                'down prev', 'run 700', 'key next', 'run 200', 'hold prev', 'let prev'])
+    good &= check('The other button pressed while one is down is dropped whole, before the hold and during a scan',
+                  verbs == ['next', 'scan -1', 'scan 0'], verbs)
+    verbs, _, _, _, _ = side_run(binary, work, ['down play', 'run 600', 'hold play', 'run 300', 'let play'])
+    good &= check('Play/Pause held toggles once, at its release', verbs == ['toggle'], verbs)
+    gs = []
+
+    def guest(d):  # Guest Play's Name opens the strip (strip_entry's services)
+        gs[:] = [Service(d/'vamp/guest.sock', 'Q2GUEST/1', {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE], 'watch': ['ok'],
+                                                            'trusted': [SAM, 'ok'], 'name': ['err name']}),
+                Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= kind= '
+                                                                                   'codec= battery=-1 output=dac']})]
+        return gs
+    verbs, fifo, _, top, _ = side_run(binary, work, TO_NAME + ['key next', 'key prev', 'down prev', 'run 900', 'up prev', 'key play', 'api'],
+                                      '--page', 'home', extra=guest)
+    names = [x for x in gs[0].lines if x.startswith('name ')]
+    good &= check('On the letter strip, which keeps the three keys, none sends a transport verb: Play/Pause submits the name',
+                  verbs == [] and fifo == [] and len(names) == 1, f'{top} {verbs} {fifo} {names}')
+    verbs, fifo, _, top, _ = side_run(binary, work, ['down centre', 'hold centre', 'rest'] + taps, '--page', 'home')
+    good &= check('In Edit Home Play/Pause is the editor\'s; Next and Previous still skip', top == 'edit' and
+                  verbs == ['next', 'previous'], f'{top} {verbs}')
+    return good
+
+
+SIDE_HOLD_FROM = 500  # ui/sidekeys.c SIDE_HOLD_MS, patch/seek.c SEEK_HOLD_MS
+
+
+def side_keys_dark(binary, work):
+    """The side keys with Q2SYS/1 saying the screen is off (docs/internals.md#wake, the payload's wake_key and
+    keylock_holds): under Wake: Any Button a press lights the screen (one `screen on`) and acts, a hold scanning; under
+    Double Press it acts and asks nothing; Buttons Lock on drops it whole and asks nothing."""
+    good = True
+    d = folder(work, 40)
+    (d/'input').mkdir()
+    for k in (0, 1, 2, 3):
+        os.mkfifo(d/'input'/f'event{k}')
+    os.mkfifo(d/'cmdq')
+    (d/'vamp').mkdir()
+    (d/'now').write_text(PLAY_FILE)
+    sys_svc = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                       'screen': ['screen off']})  # `screen on` answered ok: it stays dark
+    play = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW], 'rating 0': ['rating id=2 stars=3 liked=1']})
+    r = Run(binary, work, 40, '--api-dir', d/'vamp', '--api', 'auto', at=d)
+
+    def heard(since, want=None, wait=4.0):
+        """The transport verbs and screen ons since the counts `since`, once want(verbs) holds (or wait runs out), and
+        half a second more for a second send to show."""
+        end = time.time() + wait
+        def now():
+            return ([x for x in play.lines if x.split(' ')[0] in SIDE_VERBS][since[0]:],
+                    [x for x in sys_svc.lines if x == 'screen on'][since[1]:])
+        while want and not want(now()[0]) and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        return now()
+
+    def counts():
+        return (len([x for x in play.lines if x.split(' ')[0] in SIDE_VERBS]), len([x for x in sys_svc.lines if x == 'screen on']))
+    try:
+        r.rest()
+        at = counts()
+        r.key(KEY_NEXT)
+        verbs, ons = heard(at, lambda v: v)
+        good &= check('Dark, Wake: Any Button: Next lights the screen (screen on once) and skips (next once)',
+                      verbs == ['next'] and ons == ['screen on'], f'{verbs} {ons}')
+        at = counts()
+        r.hold(KEY_NEXT, 1.3)
+        verbs, ons = heard(at, lambda v: 'scan 0' in v)
+        good &= check('Dark, Any Button: Next held 1.3 s lights the screen and scans: scan 1 then scan 0, no skip',
+                      verbs[:1] == ['scan 1'] and verbs[-1:] == ['scan 0'] and set(verbs) == {'scan 1', 'scan 0'} and ons == ['screen on'],
+                      f'{verbs} {ons}')
+        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[Q2POD]\nWAKEDOUBLE=1\n')
+        at = counts()
+        r.key(KEY_PREV)
+        r.key(KEY_PLAY)
+        verbs, ons = heard(at, lambda v: len(v) >= 2)
+        good &= check('Dark, Wake: Double Press: Previous and Play/Pause act and ask for no screen on',
+                      verbs == ['previous', 'toggle'] and ons == [], f'{verbs} {ons}')
+        (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
+        at = counts()
+        r.key(KEY_NEXT)
+        r.key(KEY_PLAY)
+        r.hold(KEY_PREV, 0.9)
+        verbs, ons = heard(at, wait=0.5)
+        good &= check('Dark, Buttons Lock on: Next, Play/Pause and Previous held do nothing and ask for no screen on',
+                      verbs == [] and ons == [], f'{verbs} {ons}')
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue), sys_svc.close(), play.close()
+    return good
+
+
 def pages_listed(engine):
     """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
     walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
@@ -5024,6 +5177,8 @@ def main():
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'sidekeys' in only:
+            good &= side_keys(binary, work) & side_keys_dark(binary, work)
         if not only or 'notices' in only:
             good &= notices(binary, work)
         if not only or 'genres' in only:

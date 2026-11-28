@@ -209,8 +209,9 @@ struct text_stats {
 extern struct text_stats text_stats;
 
 /* ---- input.c ---- */
-/* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen */
-enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
+/* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen. IN_KEY_LET: a key let go after its
+ * IN_KEY_HOLD, which is no IN_KEY_UP (a press), for what times a hold itself (a side key's scan, sidekeys.c) */
+enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
 enum {
     KEY_UI_CENTRE = 116,
     KEY_UI_RETURN = 103,
@@ -672,6 +673,14 @@ int player_set(const char *name, int value); /* a setting of demo's, down q2ui's
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */
+
+/* ---- sidekeys.c: Play/Pause, Previous and Next, q2ui's on Vamp OS (api_vamp), demo's otherwise ---- */
+int side_takes(int key);              /* key is a side key q2ui acts on now (not demo's, nor the top page's own) */
+int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
+void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
+int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
+int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
+extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
 
 /* ---- page_edit.c: a list's own order and choice of rows (demo's Edit Library file), and its editor ---- */
 #define ORDER_MAX 64 /* the file's bytes, its letters and marks and a NUL: patch/library_edit.c LR_MAX */
