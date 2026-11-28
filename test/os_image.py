@@ -5,6 +5,9 @@
 
 BUILD is a `tools/vampos.py build --out` folder. Without --zip only the image and the tree are checked:
   - the pins: os/package's versions and hashes are tools/player.py's, tools/thirdparty.py's and tools/ui.py's (at HEAD, where ui/ is);
+  - every path in the image (not its folders) is in BUILD/contents.tsv, which `build` writes: what each package
+    installed in that build, the overlay's files and what Buildroot's target-finalize and os/board/q2's scripts make
+    (tools/vampos.py's contents()); a file an earlier build left fails it;
   - the image fits mtd2, holds no /vendor and no file whose SHA-256 the vendor manifest lists (nothing of
     Shanling's), nothing that formats flash, and /module_driver and /firmware point into /vendor;
   - every ELF file is stock's ABI: MIPS32R2 little-endian o32, NaN 2008, hard float with a 64-bit FPU,
@@ -30,7 +33,7 @@ must be left alone.
 --perturb breaks one thing in the unpacked copy, to show the check that should catch it goes red: `stock-file`
 (a vendor file inside the base image), `abi` (one program's NaN bit cleared), `order` (rcS says it is done
 before the modules), `module` (the framebuffer's insmod dropped from the copy's module script), `adb-open` (the
-Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
+Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation), `drop-source` (q2ui's package taken out of contents.tsv: its files unaccounted for). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
 """
 import argparse
 import hashlib
@@ -153,6 +156,16 @@ def check_image(build, fs, manifest, perturb=None):
     image = build/'vampos.squashfs'
     size = image.stat().st_size
     check(size <= vamp_os.ROOTFS_ROOM, f'image is {size:,} bytes, within mtd2\'s {vamp_os.ROOTFS_ROOM:,}')
+    # Every path the tree accounts for (tools/vampos.py's contents(), at build time): anything else was left by an earlier
+    # build or made by something nothing names. drop-source takes q2ui's package out of the list, whose files must show.
+    listed = build/vamp_os.CONTENTS
+    accounted = vamp_os.read_contents(listed) if listed.is_file() else {}
+    if perturb == 'drop-source':
+        accounted = {p: by for p, by in accounted.items() if by != 'q2ui'}
+    extra = vamp_os.unaccounted(image, accounted) if accounted else []
+    check(listed.is_file() and not extra,
+          f'every path in the image is a package\'s install, the overlay\'s or a build script\'s ({listed.name})'
+          + (f': {len(extra)} not: {", ".join(extra[:8])}' if extra else '' if listed.is_file() else ': none, a build from before it'))
     check(not (fs/'vendor').exists(), 'no /vendor in the base image')
     rcs = (fs/'etc/init.d/rcS').read_text()
     check((fs/'usr/bin/q2splash').is_file() and elf_facts(fs/'usr/bin/q2splash') is not None and os.access(fs/'usr/bin/q2splash', os.X_OK)
@@ -1061,7 +1074,7 @@ def main():
     ap.add_argument('--qemu', type=pathlib.Path)
     ap.add_argument('--keep', type=pathlib.Path)
     ap.add_argument('--no-boot', action='store_true')
-    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait'])
+    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait', 'drop-source'])
     ap.add_argument('--card-boot', action='store_true', help='boot as patch/q2vampos.sh starts it: /mnt/data mounted, modules loaded')
     ap.add_argument('--no-outer-adbd', action='store_true', help='with --card-boot: today\'s Vamp has no adbd running')
     a = ap.parse_args()

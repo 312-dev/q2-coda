@@ -3,6 +3,7 @@
 # /module_driver and /firmware are the paths Shanling's module scripts, the Wi-Fi driver and rtk_hciattach
 # name; they point into /vendor, which is not in this image: tools/vampos.py compose appends it, from the
 # user's own stock firmware (docs/vamp-os-base.md#the-vendor-set).
+# Each path made here is in tools/vampos.py's MADE_OUTSIDE_PACKAGES, the image's contents check (test/os_image.py).
 set -e
 t=$1
 test ! -e "$t/vendor"
