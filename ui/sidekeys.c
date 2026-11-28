@@ -66,7 +66,9 @@ int side_takes(int key) { return api_vamp && side_key(key) && !keeps(key); }
 /* Buttons Lock holds the side buttons dark: patch/keylock.c locked, for a mode keylock_boot has not made 2 yet */
 static int locked(void) { return config_int("SYSSET", "LOCKFLAG", 0) != 0 && config_int("SYSSET", "LOCKMODE", 3) != 1; }
 
-int side_wakes(void) { return !config_int("Q2POD", "WAKEDOUBLE", 0) && !locked(); }
+/* Under Double Press the payload's wake_gate (patch/nav/input.c) drops a dark Return whole: it neither wakes nor acts */
+int wake_any(void) { return !config_int("Q2POD", "WAKEDOUBLE", 0); }
+int side_wakes(void) { return wake_any() && !locked(); }
 
 int side_dark_keep(input_t *in, int n) {
     int kept = 0;

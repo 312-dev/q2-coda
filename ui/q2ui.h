@@ -688,6 +688,7 @@ int side_takes(int key);              /* key is a side key q2ui acts on now (not
 int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
 void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
 int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
+int wake_any(void);                   /* Wake: Any Button ([Q2POD] WAKEDOUBLE 0): a dark Return lights the screen */
 int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
 extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
 

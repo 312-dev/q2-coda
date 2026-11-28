@@ -5330,7 +5330,7 @@ SIDE_HOLD_FROM = 500  # ui/sidekeys.c SIDE_HOLD_MS, patch/seek.c SEEK_HOLD_MS
 def side_keys_dark(binary, work):
     """The side keys with Q2SYS/1 saying the screen is off (docs/internals.md#wake, the payload's wake_key and
     keylock_holds): under Wake: Any Button a press lights the screen (one `screen on`) and acts, a hold scanning; under
-    Double Press it acts and asks nothing; Buttons Lock on drops it whole and asks nothing."""
+    Double Press it acts and asks nothing, and Return does nothing; Buttons Lock on drops it whole and asks nothing."""
     good = True
     d = folder(work, 40)
     (d/'input').mkdir()
@@ -5378,6 +5378,12 @@ def side_keys_dark(binary, work):
         verbs, ons = heard(at, lambda v: len(v) >= 2)
         good &= check('Dark, Wake: Double Press: Previous and Play/Pause act and ask for no screen on',
                       verbs == ['previous', 'toggle'] and ons == [], f'{verbs} {ons}')
+        at = counts()
+        r.key(KEY_RETURN)
+        verbs, ons = heard(at, wait=0.5)
+        # the payload's wake_gate (patch/nav/input.c) drops a dark Return under Double Press: it never wakes
+        good &= check('Dark, Wake: Double Press: Return does nothing and asks for no screen on',
+                      verbs == [] and ons == [], f'{verbs} {ons}')
         (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n[SYSSET]\nLOCKFLAG=1\nLOCKMODE=2\n')
         at = counts()
         r.key(KEY_NEXT)

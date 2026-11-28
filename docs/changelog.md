@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS under Wake: Double Press, Return pressed with the screen off no longer lights it, as on today's Vamp.
   - New UI (preview): typing a password on the letter strip, the character just typed shows for a second every time; about half the time it turned into a dot at once.
   - New UI (preview): on VampOS, holding Center on Now Playing opens the new UI's own More: Speed, showing the song's play speed and opening a picker of 1x, 1.25x, 1.5x and 2x (the song's folder keeps it, as before), and for a song on the card Get Lyrics and Get Album Lyrics. The old More's other rows (A-B Repeat, Add to Up Next, Add to Playlist, Delete Song, AirPlay, About) are not there yet.
   - New UI (preview): on VampOS, Now Playing turns a spinner in the times row while a server song is on its way, and when the server can't be reached it says so beside it; after 10 seconds it shows Retry and Skip under the bar, as the old menus do. Press Center or tap Retry to try again, tap Skip to go on to the next song; the wheel stays the volume. The new UI can't yet show how many MB have come or the server's own error.
