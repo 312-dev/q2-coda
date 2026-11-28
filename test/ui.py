@@ -170,7 +170,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
 class Run:
     """One live q2ui over a library of n songs, with its panel file, inputs and stats in a folder of its own."""
 
-    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None):
+    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None, finger=True):
         self.dir = at or folder(work, n)
         if not at:
             (self.dir/'input').mkdir()
@@ -189,9 +189,10 @@ class Run:
         self.touch = open(self.dir/'input/event2', 'wb', buffering=0)
         self.x = 100
         time.sleep(0.4)  # q2ui drops what was pressed before it had the screen: the finger comes down once it runs
-        self.wheel.write(event(EV_ABS, ABS_X, self.x) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) +
-                         event(EV_SYN, 0, 0))
-        time.sleep(0.1)
+        if finger:  # without it the wheel is as q2ui found it (abs_seeded)
+            self.wheel.write(event(EV_ABS, ABS_X, self.x) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) +
+                             event(EV_SYN, 0, 0))
+            time.sleep(0.1)
 
     def ticks(self, n, gap=0.16):
         """n ticks down (up when negative), far enough apart that none accelerates (patch/wheel_accel.h WA_RUN_MS)."""
@@ -1990,6 +1991,79 @@ def volume_unknown(binary, work):
                  f'no file {missing}, no volume line {silent}')
     later = sent_of(quiet, ['tick 1', 'run 200', 'plays @known', 'run 50', 'tick 1', 'run 200'])
     return good & check('once the file says the level a tick is a step from it', later == ['volume 41'], str(later))
+
+
+ABS_SHIM = r"""#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <linux/input.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+/* EVIOCGABS answered for a FIFO standing in for an evdev device: Q2_ABS is "eventN:CODE:VALUE,...", the value the
+ * kernel holds for that axis; every other request goes to the real ioctl */
+int ioctl(int fd, unsigned long req, ...) {
+    va_list ap;
+    va_start(ap, req);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    static int (*real)(int, unsigned long, ...);
+    if (!real) real = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
+    const char *seeds = getenv("Q2_ABS");
+    if (seeds && (req & ~0x3fUL) == (EVIOCGABS(0) & ~0x3fUL)) {
+        char link[64], path[256], dev[32];
+        int code = (int)(req & 0x3f), at, value, n;
+        snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+        ssize_t len = readlink(link, path, sizeof path - 1);
+        if (len > 0) {
+            path[len] = 0;
+            const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+            for (const char *s = seeds; sscanf(s, "%31[^:]:%d:%d%n", dev, &at, &value, &n) == 3; s += n + 1) {
+                if (!strcmp(dev, base) && at == code) {
+                    memset(arg, 0, sizeof(struct input_absinfo));
+                    ((struct input_absinfo *)arg)->value = value;
+                    return 0;
+                }
+                if (s[n] != ',') break;
+            }
+        }
+    }
+    return real(fd, req, arg);
+}
+"""
+
+
+def abs_seeded(binary, work):
+    """The input core sends an ABS value only when it changes, so after q2ui restarts, a finger's first sample at an
+    axis's last value carries none of it (on a Q2, 2026-11-28: a touch on Now Playing's volume bar read y 319 for a
+    whole drag, and the first wheel turn after a restart came in as three fast ticks the wrong way, the volume 39 to
+    10). q2ui takes each axis's value from the device when it opens it (EVIOCGABS), here a preloaded ioctl's."""
+    shim, src = pathlib.Path(work)/'absseed.so', pathlib.Path(work)/'absseed.c'
+    src.write_text(ABS_SHIM)
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', shim, src, '-ldl'], check=True)
+    env = {**os.environ, 'LD_PRELOAD': str(shim), 'Q2_ABS': 'event3:0:100,event2:0:88,event2:1:150'}
+    r = Run(binary, work, 20, env=env, finger=False)
+    try:
+        # the wheel: down at 100 (no ABS_X, unchanged), then 44 units clockwise: one tick down
+        r.wheel.write(event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) + event(EV_SYN, 0, 0))
+        for x in (89, 78, 67, 56):
+            time.sleep(0.02)
+            r.wheel.write(event(EV_ABS, ABS_X, x) + event(EV_SYN, 0, 0))
+        r.wheel.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_KEY, BTN_TOUCH, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.3)
+        # the panel: a tap at upright (200, 231), its ABS_X (319 - 231 = 88) unchanged and so not sent
+        r.touch.write(event(EV_ABS, ABS_Y, 200) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_SYN, 0, 0))
+        time.sleep(0.05)
+        r.touch.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_SYN, 0, 0))
+        log = r.rest().get('input_log', [])
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue)
+    ticks = [e for e in log if e.startswith('t ')]
+    downs = [e.split()[1] for e in log if e.startswith('d ')]
+    return check('after a restart, an axis a sample leaves out is the device\'s own value, not 0: a turn from where the '
+                 'wheel was is one tick, a tap whose y was unchanged lands at (200, 231)',
+                 len(ticks) == 1 and downs == ['200,231'], f'{len(ticks)} ticks, downs {downs}')
 
 
 def volume_bar_touch(binary, work):
@@ -4277,6 +4351,8 @@ def main():
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
             good &= volume_bar_cap(binary, work)
+        if not only or 'absseed' in only:
+            good &= abs_seeded(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:

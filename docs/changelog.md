@@ -2,6 +2,7 @@
 
 - **Unreleased (q2-coda)**:
   - New UI (preview): on Now Playing the volume bar stays 3 seconds after the last turn, as the old volume window did, so there is time to reach the screen and drag it.
+  - New UI (preview): the first wheel turn or touch after the new UI restarts no longer goes astray: a turn could jump the volume down by about 30 (39 to 10 once) and a touch could land at the bottom of the screen.
   - New UI (preview): turning the wheel on Now Playing before the player has said the current volume (just after a restart, or while Car Remote restarts) no longer sets the volume near silence; the turn is ignored until the level is known.
   - New UI (preview): the first fast scroll through a list after the Q2 starts no longer stutters while it loads the letters for names in other alphabets from storage; they are read in the background once the first screen is up.
   - New UI (preview): on VampOS, Guest Play works in the new UI: a friend's phone asking to play shows the question with its pairing code and the 30-second countdown, the guest's song gets its own Now Playing (Home's first row reads Guest Play meanwhile), your music pauses while they play and resumes when they leave, and each guest arriving or leaving is told in a short message.
