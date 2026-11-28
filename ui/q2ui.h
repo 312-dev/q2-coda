@@ -610,6 +610,7 @@ typedef struct {
     int have, total;
     char reason[16];
     int ab_a, ab_b; /* A-B Repeat's points in seconds, -1 for one not set (Q2PLAY/1's ab_a, ab_b) */
+    char speaker[64]; /* the AirPlay speaker playing (Q2PLAY/1's speaker=), "" with none */
     uint64_t read_us; /* when this was read: the position is that old */
 } ui_now;
 void now_open(void);              /* watch for changes; a change wakes the loop */
@@ -704,6 +705,15 @@ void lyrics_fetch(int id);          /* Get Lyrics: card song id's from LRCLIB, t
 void lyrics_fetch_album(const char *album); /* Get Album Lyrics: every card song's of the album, summed up in a toast */
 int lyrics_fetching(void);          /* the fetches whose outcome has not come */
 int lyrics_line_at(const lyrics_t *l, int ms);
+
+/* ---- libask.c: short asks of Q2LIB/1, each on a connection of its own, read as the lines come ---- */
+/* a reader of an ask's answer: each line after the hello's (0 once when the connection failed or ended first); 1 when
+ * the answer is whole, which closes the connection */
+typedef int (*lib_reader)(void *ctx, const char *line);
+int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0 asked, -1 not (the reader not told) */
+int lib_asking(void);                                     /* asks whose answers have not ended */
+void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
+int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
 int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */

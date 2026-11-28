@@ -6132,21 +6132,25 @@ def np_more(binary, work):
     song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
     speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
-    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+    _, _, _, _, d = ns_run(binary, work, song, held + ['rows @more.txt'], {k: list(v) for k, v in speed.items()})  # answers are used up
+    more = (d/'more.txt').read_text().splitlines() if (d/'more.txt').exists() else []
+    at = [r.split('\t')[0] for r in more].index('Speed') if any(r.startswith('Speed') for r in more) else 0
+    lines = held + [f'tick {at}', 'rest', 'run 1000', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
                     'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
     _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
     ns_keep(pics, 'speed')
     rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
-    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
-    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
-                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
-                  str(more))
+    pick, after = rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More in today\'s order: Get Lyrics, Get Album Lyrics, Look up Album, Look up '
+                  'Artist, then Speed at its answer\'s value',
+                  [r.split('\t')[0] for r in more] == ['Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'Speed']
+                  and more[-1:] == ['Speed\t1.25x'], str(more))
     good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
     verbs = [v for v in play if v.split(' ')[0] == 'speed']
     good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
                   verbs == ['speed', 'speed 2', 'speed'], str(verbs))
-    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
-    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[-1:] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['key centre', 'rest', 'api'], speed,
                              {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
     good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
     _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
@@ -6182,6 +6186,45 @@ def np_doc_keys():
     keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
     return check("The Q2PLAY/1 stand-in's caps and now line are playback.md's, the now fields in its order",
                  NP_CAPS in said and keys(doc_now) == keys(np_now()), (keys(doc_now), keys(np_now())))
+
+
+def np_more_rows(binary, work):
+    """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
+    while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
+    Repeat while caps name ab, Speed. AB Repeat's Centre sends ab a, then ab b, then ab off, each opening More again
+    on it with the points now's answer says (Off, "A 0:12", "0:12 to 0:40"); Look up Album opens the song's album."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    caps = {'caps': [NP_CAPS], 'speed': ['speed mode=0 folder=1']}
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    _, _, _, _, d = ns_run(binary, work, np_now(speaker='Kitchen'), held + ['rows @more.txt'], caps)
+    more = rows(d, 'more.txt')
+    names = [r.split('\t')[0] for r in more]
+    good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
+                  'Look up Album, Look up Artist, AB Repeat (Off), Speed',
+                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
+                  and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat\tOff' in more, str(more))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('... no AirPlay row with no speaker, no AB Repeat without ab in caps', 'AirPlay' not in names and
+                  'AB Repeat' not in names and 'Speed' in names, str(names))
+    ab = names_ab = None
+    at = ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed'].index('AB Repeat') - 1
+    steps = {'ab a': ['ok', np_now(ab_a=12)], 'ab b': ['ok', np_now(ab_a=12, ab_b=40)], 'ab off': ['ok', np_now()]}
+    lines = held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @a.txt', 'key centre', 'rest',
+                    'api', 'run 50', 'rest', 'rows @b.txt', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @off.txt']
+    _, _, play, _, d = ns_run(binary, work, np_now(), lines, dict(caps, **steps))
+    ab = [v for v in play if v.startswith('ab')]
+    names_ab = [next((r for r in rows(d, f) if r.startswith('AB Repeat')), '') for f in ('a.txt', 'b.txt', 'off.txt')]
+    good &= check('AB Repeat\'s Centre sends ab a, ab b, ab off in turn, More opening again on it with the points the answer '
+                  'says', ab == ['ab a', 'ab b', 'ab off'] and
+                  names_ab == ['AB Repeat\tA 0:12', 'AB Repeat\t0:12 to 0:40', 'AB Repeat\tOff'], f'{ab} {names_ab}')
+    at = names.index('Look up Album')
+    trace, _, _, _, d = ns_run(binary, work, np_now(), held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest',
+                                                                  'rows @album.txt'], {'caps': [NS_CAPS]})
+    good &= check('Look up Album opens a page of the song\'s album (its rows the album\'s songs)', bool(rows(d, 'album.txt'))
+                  and rows(d, 'album.txt') != rows(d, 'more.txt'), str(rows(d, 'album.txt')[:3]))
+    return good
 
 
 def np_loading(binary, work):
@@ -6878,7 +6921,7 @@ def main():
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
-            good &= np_loading(binary, work)
+            good &= np_loading(binary, work) & np_more_rows(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
