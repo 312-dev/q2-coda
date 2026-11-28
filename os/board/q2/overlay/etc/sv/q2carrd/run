@@ -1,10 +1,12 @@
 #!/bin/sh
 # q2carrd (docs/carrd.md): Car Remote, the coda-rc daemon run while [Q2POD] CARREMOTE is 1, its pairing card asked
-# over Q2UI/1, a car's cover app started over Q2PKG/1 and the radio held over Q2NET/1. On a card boot today's Vamp's
-# own demo runs its coda-rc outside the image (TCP 7720, the LE channel): this one waits and looks again every minute.
+# over Q2UI/1, a car's cover app started over Q2PKG/1 and the radio held over Q2NET/1. A card boot's hand-off stops
+# today's Vamp's demo, and with it its coda-rc (seen on the owner's Q2, card4: no demo, no coda-rc, nothing on 7720), so
+# Car Remote is this one's there too; while anything else listens on TCP 7720 (0x1E28, state 0A in /proc/net/tcp), a
+# coda-rc outside the image, it waits and looks again every minute rather than run a second.
 . /usr/libexec/vamp/log
 exec 2>&1
-if [ -e /run/vamp/card-boot ]; then
+if grep -q '^ *[0-9]*: [0-9A-F]*:1E28 [0-9A-F]*:0000 0A ' /proc/net/tcp 2>/dev/null; then
     exec sleep 60
 fi
 step "q2carrd: start"

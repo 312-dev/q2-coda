@@ -30,7 +30,7 @@ must be left alone.
 --perturb breaks one thing in the unpacked copy, to show the check that should catch it goes red: `stock-file`
 (a vendor file inside the base image), `abi` (one program's NaN bit cleared), `order` (rcS says it is done
 before the modules), `module` (the framebuffer's insmod dropped from the copy's module script), `adb-open` (the
-Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script not waiting on a card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
+Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
 """
 import argparse
 import hashlib
@@ -801,9 +801,9 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
         (fs/'etc/sv/q2pkgd/run').write_text('#!/bin/sh\nexec sleep 3600\n')
     if perturb == 'carrd-off':  # no q2carrd: Car Remote never starts
         (fs/'etc/sv/q2carrd/run').write_text('#!/bin/sh\nexec sleep 3600\n')
-    if perturb == 'carrd-card':  # q2carrd's run script not waiting on a card boot: two coda-rcs on one Q2
+    if perturb == 'carrd-card':  # q2carrd's run script waiting on any card boot: no Car Remote in a card boot
         r = fs/'etc/sv/q2carrd/run'
-        r.write_text(r.read_text().replace('if [ -e /run/vamp/card-boot ]; then', 'if false; then'))
+        r.write_text(r.read_text().replace("if grep -q '^ *[0-9]*: [0-9A-F]*:1E28", "if [ -e /run/vamp/card-boot ] || grep -q '^ *[0-9]*: [0-9A-F]*:1E28"))
     if perturb == 'adb-off':  # no Wi-Fi adbd at all
         (fs/'etc/sv/adb-wifi/run').write_text('#!/bin/sh\nexec sleep 3600\n')
     if perturb == 'module':
@@ -925,8 +925,12 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
             check(got == 'heat off', f"q2sysd: no heat of its own on a card boot, today's Vamp's q2guard's ({got})")
             light_check(fb)
             accent_check(fb)
-            time.sleep(3)  # q2carrd's run script, had it not waited, would have started coda-rc by now (config.ini: on)
-            check(not adb_open(7720), "card boot: Car Remote is today's Vamp's (nothing of the image's on 7720)")
+            # the hand-off stops today's Vamp's demo and its coda-rc, so nothing holds 7720 and the image's Car Remote
+            # runs (config.ini: on)
+            end = time.monotonic() + 15
+            while time.monotonic() < end and not adb_open(7720):
+                time.sleep(0.5)
+            check(adb_open(7720), "card boot: the image's Car Remote on 7720, as nothing of today's Vamp's holds it")
             if not outer_adbd:
                 adb_checks(fs, emu/'data/adb_keys')
         if proc.poll() is None:
