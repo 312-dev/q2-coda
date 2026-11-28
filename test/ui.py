@@ -3901,6 +3901,24 @@ def lyrics_tap(binary, work):
                  seeks == ['seek 3'] and [t.get('scroll') for t in trace if t.get('lines') == 4][:1] == [scroll], f'{seeks} {trace[-1:]}')
 
 
+def lyrics_server(binary, work):
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
+    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
+                            '--page', 'lyrics', queue=True, before=start)
+    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+    for svc in held.values():
+        svc.close()
+    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
+                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
+
 
 def api_checks(runs, sent, mode):
     good = True
@@ -4788,6 +4806,7 @@ def main():
             good &= lyrics_page(binary, work)
             good &= lyrics_fetch(binary, work)
             good &= lyrics_tap(binary, work)
+            good &= lyrics_server(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
             good &= live_stats(binary, work)

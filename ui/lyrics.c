@@ -171,7 +171,12 @@ const lyrics_t *lyrics_for(int id) {
     if (fd >= 0) ui_unwatch(fd), close(fd), fd = -1, len = 0;
     reset(id, LYR_NONE);
     ++seq;
-    if (!api_vamp || id <= 0) return &cur;
+    /* A server song's are not asked: Q2LIB/1 answers `err none` for one, so the page says No Lyrics, as today's
+     * does while the song's app has not answered. ponytail: today's payload reads the .lrc a card app leaves for
+     * its streamed track and asks the app for a song's (patch/lyrics.c ringnav_lyric and lyrics_ask_poll, a q2app's
+     * lyrics=1, docs/internals.md#server-lyrics); Q2LIB/1 has no word for either (library.md: "Not served: ... a
+     * card app's lyrics=1"), and a `lyrics ID` that answered for a server song would lift it. */
+    if (!api_vamp || id <= 0 || id >= LIB_SERVER_ID) return &cur;
     char path[300], ask[64];
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     snprintf(path, sizeof path, "%s/lib.sock", api_dir);
