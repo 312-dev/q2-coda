@@ -2741,6 +2741,82 @@ def wav_frames(path, nbytes):
     return (nbytes - at) // 4
 
 
+def test_pcm_fifo_plays_as_a_song(player, songs, tmp):
+    """q2playd's `source pcm` (docs/playd.md#a-pcm-source): the song is a FIFO a holder (q2tuner's receiver) writes as a
+    WAV of no stated length, 48 kHz 16-bit stereo; what it writes is what plays, sample for sample, and its close ends
+    the song"""
+    out = tmp/'pcm-fifo'
+    out.mkdir(parents=True, exist_ok=True)
+    fifo = out/'play.pcm'
+    os.mkfifo(fifo)
+    body = array.array('h', (int(9000 * math.sin(i / 7.0)) * (1 if i % 2 else -1) for i in range(2 * 48000 * 3))).tobytes()
+    head = b'RIFF\xff\xff\xff\xffWAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 2, 48000, 192000, 4, 16) + b'data\xff\xff\xff\xff'
+
+    def write():
+        fd = os.open(fifo, os.O_RDWR)  # as q2tuner opens it: the player's open never waits, its read ends at the close
+        os.write(fd, head)
+        for at in range(0, len(body), 19200):
+            os.write(fd, body[at:at + 19200])
+        time.sleep(0.5)
+        os.close(fd)
+    threading.Thread(target=write, daemon=True).start()
+    boot = [(0.0, '{mcl-dsdmode\\0}'), (0.0, '{mcl-replaygain\\0}'), (0.1, '{mcl-setoutputway\\0}'), (0.1, '{mcl-setvol\\60}')]
+    s = fakedemo.Session(out)
+    s.music = songs
+    s.wait_exits = 1
+    s.run(boot + [(1.0, fakedemo.song('set-songurl', str(fifo))), (8.0, None)], fakedemo.launch_host(player, str(songs)))
+    pcm = sorted((out/'pcm').glob('*.raw'))
+    assert [p.name for p in pcm] == ['0000_48000_2_s16.raw'], [p.name for p in pcm]
+    got = pcm[0].read_bytes()
+    assert first_difference(got, body) is None, f'{len(got) // 4} frames, written {len(body) // 4}, first difference {first_difference(got, body)}'
+    assert events(s) == ['{player-status\\exit}'], events(s)
+    return f'{len(body) // 4} frames as written'
+
+
+def test_decode_gives_48k_stereo_and_the_stream_s_titles(player, songs, tmp):
+    """`q2player --decode URL` (player/decode.c, q2tuner's decoder for a station): an ICY stream (its metadata every
+    16000 bytes, a StreamTitle that changes) as 48 kHz 16-bit stereo on stdout, each new title a StreamTitle: line"""
+    import http.server
+    mp3 = tmp/'icy.mp3'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=6', '-ac', '1',
+                    '-c:a', 'libmp3lame', '-b:a', '128k', str(mp3)], check=True)
+    audio, metaint = mp3.read_bytes(), 16000
+
+    def block(title):
+        m = f"StreamTitle='{title}';".encode()
+        m += b'\0' * (-len(m) % 16)
+        return bytes([len(m) // 16]) + m
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            icy = self.headers.get('Icy-MetaData') == '1'
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/mpeg')
+            if icy:
+                self.send_header('icy-metaint', str(metaint))
+            self.end_headers()
+            for k, at in enumerate(range(0, len(audio), metaint)):
+                self.wfile.write(audio[at:at + metaint])
+                if icy and at + metaint < len(audio):
+                    self.wfile.write(block('Ann - Alpha' if k < 2 else 'Bea - Beta') if k in (0, 2) else b'\0')
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = subprocess.run([player, '--decode', f'http://127.0.0.1:{srv.server_address[1]}/live'], capture_output=True, timeout=60)
+    finally:
+        srv.shutdown()
+    frames = len(r.stdout) // 4
+    titles = [l for l in r.stderr.decode().splitlines() if l.startswith('StreamTitle:')]
+    assert r.returncode == 0 and abs(frames - 6 * 48000) < 4800, f'exit {r.returncode}, {frames} frames: {r.stderr[-300:]}'
+    left = array.array('h', r.stdout[:len(r.stdout) // 4 * 4])[::2]
+    assert left == array.array('h', r.stdout[:len(r.stdout) // 4 * 4])[1::2] and max(left) > 2000, f"the mono tone on both channels, peak {max(left)}"
+    assert titles == ['StreamTitle: Ann - Alpha', 'StreamTitle: Bea - Beta'], titles
+    return f'{frames} frames, {len(titles)} titles'
+
+
 def test_http_whole(player, songs, tmp):
     """A FLAC over HTTP with demo's cache -1 (3072 KB), and a WAV with 2048 KB: each its reference decode, one PCM."""
     a = check_exact(player, songs, tmp, 'http-whole', ['a1.flac'], 's16le', '0000_44100_2_s16.raw')
