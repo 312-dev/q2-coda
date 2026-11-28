@@ -1024,6 +1024,24 @@ static int grow_ready(const char *e) {
     return ready;
 }
 
+/* Now Playing's loading row (patch/np_stream.c "7.0 of 20 MB"): song e's .stream line's bytes there and its total, while
+ * it is wait, get or stall; 0 and 0 otherwise */
+static void stream_bytes(const char *e, long long *have, long long *total) {
+    char p[300], line[1300];
+    *have = *total = 0;
+    snprintf(p, sizeof p, "/tmp/q2-%s.stream", mq.app);
+    FILE *f = *mq.app ? fopen(path(p), "r") : 0;
+    while (f && fgets(line, sizeof line, f)) {
+        char state[8];
+        long long bytes, all, ms;
+        int at = 0;
+        line[strcspn(line, "\r\n")] = 0;
+        if (sscanf(line, "%7[a-z]\t%lld\t%lld\t%lld\t%n", state, &bytes, &all, &ms, &at) != 4 || !at || strcmp(line + at, e)) continue;
+        if (!strcmp(state, "wait") || !strcmp(state, "get") || !strcmp(state, "stall")) *have = bytes, *total = all;
+    }
+    if (f) fclose(f);
+}
+
 static void m3u_read(void) {
     FILE *f = fopen(path(mq.file), "r");
     char line[1100], e[sizeof mq.want];
@@ -1231,6 +1249,26 @@ static int catplay_write(void) {
 }
 
 /* the app's /tmp/q2-<id>.state says server=down (docs/server-library.md: its server is gone) */
+/* Why the app's server fails, as Now Playing words it (patch/np_stream.c ns_badge_read, addon.c reach_read): its state's
+ * reach=down <code>, an HTTP status http-<code>, none no-answer, dns not-found, else unreachable; server=down alone
+ * unreachable; empty while neither */
+static int server_down(const char *app);
+static void app_reason(const char *app, char *out, size_t room) {
+    char rel[96], raw[512], *r;
+    snprintf(rel, sizeof rel, "/tmp/q2-%s.state", app);
+    read_small(path(rel), raw, sizeof raw);
+    *out = 0;
+    for (r = raw; (r = strstr(r, "reach=")) && r != raw && r[-1] != '\n'; ++r) {}
+    if (r && !strncmp(r + 6, "down", 4)) {
+        const char *code = r + 10 + (r[10] == ' ');
+        size_t n = strcspn(code, "\n");
+        if (*code >= '1' && *code <= '9' && n < 6) snprintf(out, room, "http-%.*s", (int)n, code);
+        else snprintf(out, room, "%s", !strncmp(code, "none", 4) ? "no-answer" : !strncmp(code, "dns", 3) ? "not-found" : "unreachable");
+    } else if (server_down(app)) {
+        snprintf(out, room, "unreachable");
+    }
+}
+
 static int server_down(const char *app) {
     char p[300], s[600];
     snprintf(p, sizeof p, "/tmp/q2-%s.state", app);
@@ -3601,14 +3639,24 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
                      sep, q.state, sep, encode ? q.pos_ms / 1000 : q.pos_ms, sep, q.len_s, sep, q.volume, sep, id);
     /* Q2PLAY/1's: the play mode as the now file has it after these (now_write), then Now Playing's Retry and Skip
      * (patch/np_stream.c): wait, the queue waits for an app's song (docs/playd.md#the-answer-as-it-grows); down, that
-     * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat) */
+     * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat); then the loading row's
+     * bytes, have of total, and why the app's server fails (docs/playd.md#a-song-played-while-it-arrives) */
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
         /* source: what holds the player instead of the queue (docs/playd.md#sources-and-audio-focus): url, pcm (the PCM FIFO,
          * q2tuner's radio), empty while the Library's own queue plays; a held key scans only then (seek.c seek_allowed) */
         const char *kind = !src.on ? "" : !strcmp(q.file, path(pcm_rel)) ? "pcm" : "url";
-        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s", q.shuffle != 0 || pm_shuffle(),
-                 pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind);
+        long long have = 0, total = 0;
+        char wp[1100] = "", why[24] = "";
+        if (wait) stream_bytes(mq.want, &have, &total);
+        else if (mq.on && q.loaded && !src.on) { /* q2player waiting at the bytes the song playing has (player/grow.c wait_mark) */
+            read_small(path("/tmp/q2player.wait"), wp, sizeof wp);
+            wp[strcspn(wp, "\n")] = 0;
+            if (*wp && !strcmp(wp, q.file)) stream_bytes(q.file, &have, &total);
+        }
+        if (mq.on && *mq.app) app_reason(mq.app, why, sizeof why);
+        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s have=%lld total=%lld reason=%s",
+                 q.shuffle != 0 || pm_shuffle(), pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind, have, total, why);
     }
 }
 

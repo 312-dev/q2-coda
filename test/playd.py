@@ -3863,6 +3863,52 @@ def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_nex
     assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'
 
 
+# ---- Now Playing while a server song loads (docs/playd.md#the-answer-as-it-grows, patch/np_stream.c) ----
+
+def test_now_tells_how_much_of_a_waited_for_song_has_come_and_why_its_server_fails(run):
+    """Now Playing's "7.0 of 20 MB" and "Server error 502" (patch/np_stream.c): while the queue waits for an app's
+    song, have and total are its .stream line's bytes; while q2player waits at the bytes a song has, the same for the
+    song playing; reason is the app's reach=down code in words, or unreachable for its server=down alone"""
+    root, pl = run
+    sock = catalogue(root)
+    a = api(root)
+    play_list(root, [SERVER + 1, SERVER + 2], 0)
+    assert wait_for(root/'tmp/q2-navi.catplay')
+    one, two = '/mnt/mmc/.navi/stream/a/hi/x/Cloud One [s1].flac', '/mnt/mmc/.navi/stream/a/hi/x/Cloud Two [s2].flac'
+    land(root, one)
+    answer(root, one, two)
+    pl.pump(1.0)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['have'], f['total'], f['reason']) == ('0', '0', ''), f
+    stream = root/'tmp/q2-navi.stream'
+    stream.write_text(f'#Q2STREAM/1\tseq=1\ndone\t4\t4\t1000\t{one}\nget\t7000000\t20000000\t300000\t{two}\n')
+    a.say('next')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['wait'], f['have'], f['total'], f['reason']) == ('1', '7000000', '20000000', ''), f
+    for state, why in (('reach=down 502\n', 'http-502'), ('reach=down none\n', 'no-answer'), ('reach=down dns\n', 'not-found'),
+                       ('server=down\n', 'unreachable'), ('reach=up\n', '')):
+        (root/'tmp/q2-navi.state').write_text(state)
+        a.say('now')
+        f = fields(a.line())
+        assert f['reason'] == why, (state, f)
+    land(root, two)
+    stream.write_text(f'#Q2STREAM/1\tseq=1\nget\t300000\t1000000\t300000\t{two}\n')
+    pl.pump(1.0)
+    assert pl.songs()[-1] == ('set-songurl', two)
+    a.say('now')
+    f = fields(a.line())
+    assert (f['wait'], f['have'], f['total']) == ('0', '0', '0'), 'playing: q2player is not waiting'
+    (root/'tmp/q2player.wait').write_text(two + '\n')  # player/grow.c wait_mark: the song's card path
+    a.say('now')
+    f = fields(a.line())
+    assert (f['have'], f['total']) == ('300000', '1000000'), 'q2player waits at the bytes there are'
+    sock.close()
+
+
 # ---- what holds the player (docs/playd.md#sources-and-audio-focus, patch/seek.c seek_allowed) ----
 
 def test_now_says_which_source_holds_the_player(run):
