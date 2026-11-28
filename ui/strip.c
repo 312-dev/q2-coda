@@ -1,7 +1,8 @@
 /* The letter strip: a text typed with the wheel, q2ui's own of today's payload's (patch/search_strip.c,
- * docs/oled-design.md#text-entry) for a name's or a box's page. The text is typed where it lives, on
- * the page it is for, and the strip sits low in the glass under it. Search is not here: no results
- * and no tabs.
+ * docs/oled-design.md#text-entry) for a name's or a box's page, and for Search. The text is typed where it
+ * lives, on the page it is for, and the strip sits low in the glass under it. Search's results and
+ * tabs are not here (ui/page_search.c): its form (strip_opts.body) types the query and hands them
+ * the wheel.
  *
  * The strip is one loop the wheel walks, its stops: the set switcher docked at the pill's left (abc,
  * ABC, 123, #+=: every printable ASCII character between them), the set's characters and a space,
@@ -44,7 +45,17 @@
  * Where the text shows (the payload's ss_place): given the row it was opened from, a box over that
  * row, the page under as it was above it, the text the row's whole width, or after the caller's label
  * at the right column (a cell); else a field of its own under its label (a password's "Password").
- * A password shows as dots, the character just typed for a second. */
+ * A password shows as dots, the character just typed for a second.
+ *
+ * Search's form (the payload's SS_FORM_QUERY, the page named "search"): the text on a query line at
+ * the top after a magnifier, the hint before anything is typed, a rule under it, and the results
+ * under that, to the strip's top while it is open and to the screen's foot while it is shut. Each
+ * change of the text is told to the results (changed). The return key and Play/Pause hand the wheel
+ * to them, the strip shutting; Return shuts the strip and puts the wheel on the query line, where
+ * the line takes the selection bar, a turn down goes on to the results, Centre or a tap in the text
+ * opens the strip again and Return leaves. While the results have the wheel every input but Return
+ * is theirs; they give it back to the query line (a turn up past their top) or to the strip
+ * (Previous). A finger on the results hands them the wheel. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +161,17 @@ enum { DRAG_CARET, DRAG_WORD, DRAG_HANDLE }; /* what a finger in the text moves 
 #define HOLD_CARD_H 122
 #define HOLD_RING 22 /* the ring's radius to its line's middle */
 #define HOLD_LINE "Keep holding to go back"
+/* Search's query line (search_strip.c SS_QUERY_*, its sheet's y plus 58): the text from QUERY_X to QUERY_R on y
+ * QUERY_Y, the magnifier's lens a GLASS_R px ring centred GLASS_X, QUERY_Y - 2 with its handle down to the right, a
+ * 1 px rule in the raised grey from x 24 to 351 on RULE_Y, and the results from BODY_Y; the line's selection bar,
+ * while the wheel is on it, a row's from y 58 */
+#define QUERY_Y 74
+#define QUERY_X 48
+#define QUERY_R 351
+#define GLASS_X 31
+#define GLASS_R 6
+#define RULE_Y 93
+#define BODY_Y 98
 /* The edge swipe (patch/swipe_back.c SB_*): a finger down within SWIPE_EDGE of the left edge, claimed
  * once it has moved SWIPE_CLAIM right and more right than up or down */
 #define SWIPE_EDGE 24
@@ -181,7 +203,7 @@ enum { SET_LOWER, SET_UPPER, SET_DIGITS, SET_SYMBOLS, SETS };
 static const char *const sets[SETS] = { "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
                                         "!@#$%&*-_.?/+=:;,'\"()[]{}<>^~`\\|" };
 static const char *const set_names[SETS] = { "abc", "ABC", "123", "#+=" };
-enum { FORM_ROW, FORM_CELL, FORM_FIELD }; /* where the text shows */
+enum { FORM_ROW, FORM_CELL, FORM_FIELD, FORM_QUERY }; /* where the text shows */
 
 typedef struct {
     strip_opts o;
@@ -198,6 +220,9 @@ typedef struct {
     uint64_t typed_at;          /* a password's last character typed (its peek); 0: none */
     uint64_t blink_at;          /* the cursor's blink, lit from here */
     int lit;                    /* ... lit as last drawn */
+    int on_body;                /* Search's: its results have the wheel (the strip shut) */
+    int body_touch;             /* ... a finger on them, theirs until it lifts */
+    char said[STRIP_MAX + 1];   /* ... the text as last told to them */
     /* a finger: 1 on the strip, 2 in the text (grab), 3 in the text of the shut strip (a tap opens it);
      * where it went down, cells it moved */
     int touch, down_x, down_y, swiped;
@@ -293,6 +318,9 @@ static void lay(strip_st *s) {
     if (s->form == FORM_FIELD) {
         s->x0 = FIELD_X + FIELD_IN, s->x1 = FIELD_X + FIELD_W - FIELD_IN, s->y = FIELD_Y + FIELD_H / 2;
         s->face = FACE_MEDIUM, s->px = TYPE(22), s->ch = 26;
+    } else if (s->form == FORM_QUERY) {
+        s->x0 = QUERY_X, s->x1 = QUERY_R, s->y = QUERY_Y;
+        s->face = FACE_REGULAR, s->px = TYPE(20), s->ch = 25;
     } else {
         s->x0 = ROW_TEXT, s->x1 = RIGHT, s->y = s->row_y + s->row_h / 2;
         s->face = FACE_REGULAR, s->px = TYPE(20), s->ch = 25;
@@ -338,11 +366,16 @@ static void lay(strip_st *s) {
 /* What a change touches, marked: the text's place (its box or field, the label, the note, and a
  * selection's handles, whose dots reach past a row's box) and the strip with the pop's room over it. */
 static rect_t text_rect(const strip_st *s) {
+    if (s->form == FORM_QUERY) return (rect_t){ 0, QUERY_Y - 16 - DOT, SCREEN_W, 32 + 2 * DOT };
     if (s->form == FORM_FIELD) return (rect_t){ 0, LABEL_Y - 16, SCREEN_W, FIELD_NOTE_Y + 12 - (LABEL_Y - 16) };
     return (rect_t){ 0, s->row_y - DOT, SCREEN_W, s->row_h + NOTE_DY + 12 + DOT };
 }
 static void marks(strip_st *s) {
     if (s->loupe) ui_mark(s->lbox); /* where the loupe was */
+    if (s->o.body && strcmp(s->text, s->said)) { /* Search's results follow the text */
+        memcpy(s->said, s->text, sizeof s->said);
+        s->o.body->changed(s->text);
+    }
     lay(s);
     if (s->loupe) ui_mark(s->lbox);
     ui_mark(text_rect(s));
@@ -447,7 +480,13 @@ static void move(strip_st *s, int dir) {
 
 /* Submitted, by the return key, its tap or Play/Pause: the text to done, and the page closed when it
  * takes it (1: the state is gone), else its words as a toast and the strip as it was. */
+static void shut(strip_st *s);
 static int submit(strip_st *s) {
+    if (s->o.body) { /* Search's: the strip shuts and the results take the wheel, or the query line does */
+        shut(s);
+        s->on_body = s->o.body->enter(0);
+        return 0;
+    }
     const char *why = s->o.done ? s->o.done(s->text) : 0;
     if (why) {
         notice_toast(why);
@@ -487,7 +526,10 @@ static void hold_end(strip_st *s) {
 static void shut(strip_st *s) {
     s->open = 0, s->prev_down = s->erased = 0, s->pop = 0, s->touch = s->from_edge = 0;
     ungrab(s);
+    if (s->o.body) ui_mark_all(); /* Search's results run on to the screen's foot */
 }
+/* Search's query line has the wheel: the strip shut and the results not holding it */
+static int on_field(const strip_st *s) { return s->o.body && !s->open && !s->on_body; }
 
 /* The cursor at the boundary nearest x, in characters, as laid out. */
 static int nearest(const strip_st *s, int x) {
@@ -615,7 +657,8 @@ static int finger(strip_st *s, const input_t *e) {
         if (!tap)
             s->touch = 0;
         else if (e->type == IN_TOUCH_UP) {
-            s->touch = 0, s->open = 1;
+            s->touch = 0, s->open = 1, s->on_body = 0;
+            if (s->o.body) ui_mark_all(); /* Search's results end above the strip again */
             grab_down(s, s->down_x);
             grab_up(s);
         }
@@ -650,9 +693,42 @@ static int finger(strip_st *s, const input_t *e) {
     return 0;
 }
 
+/* Search's: a finger on the results, the results' inputs while they have the wheel, and a turn down off the query
+ * line; 1 when the input was theirs. Return stays the page's: its press leaves, its hold is the strip's card. */
+static int body_event(strip_st *s, const input_t *e) {
+    const strip_body *b = s->o.body;
+    int touch = e->type == IN_TOUCH_DOWN || e->type == IN_TOUCH_MOVE || e->type == IN_TOUCH_UP;
+    if (e->type == IN_TOUCH_DOWN && e->y >= BODY_Y && (!s->open || e->y < STRIP_Y - UNDER_GAP) && b->enter(2)) {
+        if (s->open) shut(s);
+        s->on_body = 1, s->body_touch = 1;
+        ui_mark_all();
+    }
+    if (touch && s->body_touch) {
+        if (e->type == IN_TOUCH_UP) s->body_touch = 0;
+        b->event(e);
+        return 1;
+    }
+    if (!s->on_body) {
+        if (!on_field(s) || e->type != IN_TICK || e->value < 0 || !b->enter(1)) return 0;
+        s->on_body = 1;
+        ui_click(0);
+        ui_mark_all();
+        return 1;
+    }
+    if ((e->type == IN_KEY_DOWN || e->type == IN_KEY_UP) && e->value == KEY_UI_RETURN) return 0;
+    int to = b->event(e);
+    if (to != STRIP_KEEP && s->on_body) {
+        s->on_body = 0, s->open = to == STRIP_TO_STRIP;
+        s->blink_at = ui_time();
+        ui_mark_all();
+    }
+    return 1;
+}
+
 static void strip_event(void *st, const input_t *e) {
     strip_st *s = st;
     uint64_t now = ui_time();
+    if (s->o.body && body_event(s, e)) return;
     if (e->type == IN_TICK) {
         int cont = s->turn_at && now - s->turn_at < ms_us(GESTURE_MS);
         s->turn_at = now ? now : 1;
@@ -703,6 +779,7 @@ static void strip_event(void *st, const input_t *e) {
  * ring and the loupe's growth a frame at a time). */
 static void strip_step(void *st) {
     strip_st *s = st;
+    if (s->o.body) s->o.body->step(s->open);
     uint64_t now = ui_time(), next = 0;
 #define DUE(t) (next = !next || (t) < next ? (t) : next)
     if (s->hold_at) { /* Return held: the card from HOLD_SHOW_MS, its ring a frame at a time, and the page closed at HOLD_MS */
@@ -881,7 +958,7 @@ static void field_paint(const strip_st *s, rect_t r) {
         if (s->n) {
             run_t t;
             run_make(&t, s->face, s->px, s->shown, -1);
-            run_draw(&t, s->edge[0], s->y - s->px / 2.0f, tok(TOK_PRIMARY), 256);
+            run_draw(&t, s->edge[0], s->y - s->px / 2.0f, on_field(s) ? 0xffffff : tok(TOK_PRIMARY), 256);
         }
         fade_clear();
         if (!selected && s->open && (s->lit || ui_reduce_motion)) {
@@ -969,10 +1046,33 @@ static void hold_draw(const strip_st *s, rect_t r) {
     text_mid(HOLD_LINE, FACE_MEDIUM, TYPE(16), cx, y0 + 92, s->card_w, 1, 0xffffff, 256);
 }
 
+/* Search's magnifier: a ring and its handle in rgb, over bg */
+static void glass(float cx, float cy, uint32_t rgb, uint32_t bg) {
+    fill_disc(cx, cy, GLASS_R + 0.9f, rgb, 1);
+    fill_disc(cx, cy, GLASS_R - 0.9f, bg, 1);
+    stroke_line(cx + 4.5f, cy + 4.5f, cx + 9, cy + 9, 1.8f, rgb, 1);
+}
+/* Search's query line: the selection bar while the wheel is on it, white on it; the magnifier in Text Secondary; the
+ * hint in Text Tertiary while nothing is typed; the rule under it. The results under it first, so nothing of theirs
+ * reaches over the line. */
+static void query_paint(const strip_st *s, rect_t r) {
+    int lit = on_field(s);
+    s->o.body->draw(r, s->open);
+    clip_set(r);
+    fill((rect_t){ 0, 0, SCREEN_W, BODY_Y }, tok(TOK_CANVAS));
+    if (lit) fill_round((rectf_t){ ROW_X, QUERY_Y - 16, ROW_W, 32 }, ROW_R, 0, RGB_ACCENT, 1, 0);
+    glass(GLASS_X, QUERY_Y - 2, lit ? 0xffffff : tok(TOK_SECONDARY), lit ? RGB_ACCENT : tok(TOK_CANVAS));
+    if (!s->text[0] && s->o.body->hint)
+        text_mid(s->o.body->hint, FACE_REGULAR, TYPE(20), QUERY_X, QUERY_Y, QUERY_R - QUERY_X, 0, lit ? 0xffffff : tok(TOK_TERTIARY), 256);
+    fill((rect_t){ 24, RULE_Y, 327, 1 }, tok(TOK_RAISED));
+}
+
 static void strip_draw(void *st, rect_t r) {
     const strip_st *s = st;
     fill(r, tok(TOK_CANVAS));
-    if (s->form == FORM_FIELD) {
+    if (s->form == FORM_QUERY) {
+        query_paint(s, r);
+    } else if (s->form == FORM_FIELD) {
         if (s->o.label) text_mid(s->o.label, FACE_REGULAR, TYPE(15), FIELD_X, LABEL_Y, FIELD_W, 0, tok(TOK_TERTIARY), 256);
         fill_round((rectf_t){ FIELD_X, FIELD_Y, FIELD_W, FIELD_H }, FIELD_R, 0, tok(TOK_RAISED), 1, 0);
     } else {
@@ -1013,7 +1113,8 @@ static void *strip_open(void *arg) {
     snprintf(s->text, (size_t)s->max + 1, "%s", o->text ? o->text : "");
     s->cur = (int)strlen(s->text);
     s->open = 1, s->stop = 1, s->lit = 1;
-    s->form = o->row_h <= 0 ? FORM_FIELD : o->label ? FORM_CELL : FORM_ROW;
+    s->form = o->body ? FORM_QUERY : o->row_h <= 0 ? FORM_FIELD : o->label ? FORM_CELL : FORM_ROW;
+    memcpy(s->said, s->text, sizeof s->said);
     s->row_y = o->row_y, s->row_h = o->row_h, s->under = t->under;
     if (s->form == FORM_FIELD && !s->o.label && o->secret) s->o.label = "Password";
     s->card_w = (int)(text_width(FACE_MEDIUM, TYPE(16), HOLD_LINE) + 0.5f) + 48;
@@ -1024,6 +1125,7 @@ static void *strip_open(void *arg) {
 }
 static void strip_close(void *st) {
     strip_st *s = st;
+    if (s->o.body && s->o.body->close) s->o.body->close();
     if (s->loupe || s->held) ui_status_hidden = 0;
     free(s->under);
     free(s);
@@ -1035,12 +1137,14 @@ static void strip_close(void *st) {
  * while it is not up. */
 static int strip_trace(void *st, char *out, size_t room) {
     const strip_st *s = st;
-    int a, b;
-    return snprintf(out, room,
+    int a, b, n;
+    n = snprintf(out, room,
                     "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d held=%d peek=%d",
                     s->open, s->stop, s->set, s->off, chars_before(s, s->cur), (int)strlen(s->text), popping(s), s->lit,
                     s->loupe ? (int)(s->grown * 100 + 0.5f) : -1, s->nudge, (int)(s->scroll + 0.5f),
                     sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1, s->held ? (int)(s->ring * 100 + 0.5f) : -1, s->typed_at != 0);
+    if (s->o.body && n > 0 && (size_t)n + 1 < room) out[n++] = ' ', n += s->o.body->trace(out + n, room - (size_t)n);
+    return n;
 }
 static const ui_page strip_page = { .name = "strip",
                                     .open = strip_open,
@@ -1049,6 +1153,19 @@ static const ui_page strip_page = { .name = "strip",
                                     .draw = strip_draw,
                                     .close = strip_close,
                                     .trace = strip_trace };
+/* the same page for Search's form, by its own name in a route and a trace */
+static const ui_page search_page = { .name = "search",
+                                     .open = strip_open,
+                                     .event = strip_event,
+                                     .step = strip_step,
+                                     .draw = strip_draw,
+                                     .close = strip_close,
+                                     .trace = strip_trace };
+static int on_strip_page(void) {
+    const char *top = ui_top_name();
+    return top && (!strcmp(top, "strip") || !strcmp(top, "search"));
+}
+int strip_typing(void) { return on_strip_page() && ((strip_st *)ui_top())->open; }
 
 /* Return held on any page (main.c, before Control Center): 1 when the hold is the strip's. On the strip
  * its own clock closes the page (strip_step); a hold whose press it never saw closes it at once. Just
@@ -1056,8 +1173,7 @@ static const ui_page strip_page = { .name = "strip",
  * nothing on the page under it. */
 int strip_hold(void) {
     uint64_t closed = hold_closed;
-    const char *top = ui_top_name();
-    int on = top && !strcmp(top, "strip");
+    int on = on_strip_page();
     hold_closed = 0;
     if (!on) return closed && ui_time() - closed < ms_us(HOLD_LATE_MS);
     if (!((strip_st *)ui_top())->hold_at) ui_pop_still();
@@ -1067,6 +1183,9 @@ int strip_hold(void) {
 void strip_edit(const strip_opts *o) {
     /* the page under as it is now, for a row's or a cell's form to show above the box (the strip's
      * close frees it) */
-    struct strip_take t = { *o, o->row_h > 0 ? ui_snapshot_screen() : 0 };
-    ui_push_still(&strip_page, &t);
+    struct strip_take t = { *o, o->row_h > 0 && !o->body ? ui_snapshot_screen() : 0 };
+    if (o->body)
+        ui_push(&search_page, &t); /* Search is a page of its own, sliding in as a list's */
+    else
+        ui_push_still(&strip_page, &t);
 }

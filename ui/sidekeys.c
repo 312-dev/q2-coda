@@ -62,6 +62,8 @@ static int side_key(int key) { return key == KEY_UI_PLAY || key == KEY_UI_NEXT |
 /* the page on top keeps key for itself */
 static int keeps(int key) {
     const char *top = ui_top_name();
+    /* Search keeps Previous and Next (its cursor, its results' and tabs'), and Play/Pause while the strip shows */
+    if (!strcmp(top, "search")) return key != KEY_UI_PLAY || strip_typing();
     return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
            (key == KEY_UI_PLAY && !strcmp(top, "edit"));
 }

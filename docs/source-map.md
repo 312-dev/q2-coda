@@ -280,9 +280,10 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `qr.c`              | A QR code of a text (the hotspot's join code): byte mode, level M, versions 1 to 10        |                                                 |
 | `guest_set.c`       | Guest Play's settings over Q2GUEST/1: the settings page, Let a Guest Connect, a Trusted Guest's page, Hotspot and its code | [Guest Play screens](internals.md#guest-play-screens) |
 | `page_radio.c`      | Radio on VampOS over Q2RADIO/1: the tuner, the stations list, the ZIP entry, loading and error | [oled-design: Radio](oled-design.md#radio) |
+| `page_search.c`     | Search on VampOS over Q2LIB/1's `search`: songs, artists and albums under the strip's query, the tabs, No Matches | [ipod: Search](ipod.md#search) |
 | `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
-| `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename and the hotspot's password | [Text entry](oled-design.md#text-entry) |
+| `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |
 | `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |
 | `test_engine.c`     | The toolkit's own checks, built by `tools/ui.py test host`                              |                                                 |
 | `bluenoise.inc`, `tools/bluenoise.py` | The dither's noise table and the script that makes it                  | [Gradients](ui-rewrite.md#gradients)            |

@@ -541,6 +541,7 @@ void list_changed(ui_list *l); /* the source's rows changed: lay out again, keep
 void list_reload(ui_list *l);  /* rows changed in place (a switch, a value): read again, the switch slides */
 void list_select(ui_list *l, int i, int animate);
 int list_selected(const ui_list *l);
+void list_unlit(ui_list *l, int on); /* 1: its bar not drawn, the page's wheel on something else (Search's tabs) */
 int list_grabbed(const ui_list *l); /* the ROW_SLIDER row Centre grabbed, the wheel's until set down; -1 none */
 int list_set_down(ui_list *l);      /* the grabbed row set down: 1 when one was */
 /* A row editor's: the selected row lifted onto a raised card (its words in Inter Medium, in Text Primary), or put
@@ -590,6 +591,7 @@ const char *lib_group_name(int kind, int g);
 const char *lib_group_artist(int g);                  /* an album's artist (its first song's) */
 const int *lib_group_songs(int kind, int g, int *n);  /* the group's songs, as numbers for lib_title */
 int lib_group_of(int kind, int song);                 /* the group a song is in, -1 with none */
+int lib_song_of(int id); /* the song with row id id, as a number for lib_title; -1 when the library has none */
 int lib_playlists(int *ids, char (*names)[64], int room); /* the playlists, On-The-Go (100) first while it has songs */
 int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs in its order, as numbers for lib_title */
 
@@ -730,6 +732,7 @@ void edit_push(const char *def, const char *file, const edit_row *rows, int n, v
 /* ---- pages ---- */
 void songs_push(void);
 void song_menu(int song); /* a song's hold menu (page_library.c), song a number for lib_title */
+void group_songs_push(int kind, int group); /* an artist's, album's or genre's songs, as the Library opens them */
 /* ---- page_menu.c: a menu sheet over the page (docs/oled-design.md#menus) ---- */
 typedef struct {
     const char *title;
@@ -797,6 +800,20 @@ void radio_said(char kind, const char *line);
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
 enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+/* Search's form (strip_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
+ * results, which their own code keeps (ui/page_search.c). The strip types the text and hands the wheel to the results:
+ * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
+enum { STRIP_KEEP, STRIP_TO_FIELD, STRIP_TO_STRIP }; /* the results keep the wheel; it goes to the query line; the strip opens */
+typedef struct {
+    const char *hint;                     /* the empty text's placeholder */
+    void (*changed)(const char *text);    /* the text typed or erased */
+    int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
+    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): STRIP_* */
+    void (*step)(int open);               /* each frame, open: the strip shows (the results end above it) */
+    void (*draw)(rect_t r, int open);     /* the results, under the query line */
+    int (*trace)(char *out, size_t room); /* their part of the trace line, after the strip's */
+    void (*close)(void);
+} strip_body;
 typedef struct {
     const char *text; /* the text it opens with, the cursor after it (copied) */
     int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
@@ -808,9 +825,15 @@ typedef struct {
     /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
      * the strip staying open */
     const char *(*done)(const char *text);
+    const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
 int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
+int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
+/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search (docs/platform/library.md) ---- */
+void search_push(void);
+int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
+void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */
 int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */

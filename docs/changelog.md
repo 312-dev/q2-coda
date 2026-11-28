@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Search on Home is the new UI's own: type on the letter strip and the songs, artists and albums that match show as you go.
   - New UI (preview): on VampOS, a row whose page isn't in the new UI yet (Battery, Games and others) says "Not on VampOS yet" instead of flashing the screen back.
   - New UI (preview): on VampOS, a setting the system can't save yet (Light Mode, Reduce Motion and the other Display and Playback switches) says "Not on VampOS yet" and keeps its value, instead of seeming to change and doing nothing.
   - New UI (preview): on VampOS with Buttons Lock on, a locked button pressed with the screen off shows the Buttons Locked card for a moment, as on today's Vamp; press Center while it shows to unlock.
