@@ -284,7 +284,7 @@ static void write_stats(void) {
     for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
         const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
         if (!r->kind) continue;
-        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhdmu"[r->kind < 9 ? r->kind : 0], r->x, r->y, r->by);
+        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmu"[r->kind < 10 ? r->kind : 0], r->x, r->y, r->by);
         for (const char *c = r->page; *c; ++c) /* a page's trace is its own words and numbers: no quote can be in it */
             fputc(*c == '"' || *c == '\\' ? '_' : *c, f);
         fputc('"', f);
@@ -496,7 +496,7 @@ static int key_code(const char *name) {
            : !strcmp(name, "prev")   ? KEY_UI_PREV
                                      : atoi(name);
 }
-/* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | run MS | rest |
+/* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | let NAME (a held key's release) | run MS | rest |
  * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
@@ -510,6 +510,9 @@ static int key_code(const char *name) {
 static void script_said(const char *line) {
     if (trace) fprintf(trace, "t=%llu said %s\n", (unsigned long long)fake_us, line);
 }
+static void script_side(const char *what) { /* a side key taken or its verb sent, at the script's clock (ui/sidekeys.c) */
+    if (trace) fprintf(trace, "t=%llu side %s\n", (unsigned long long)fake_us, what);
+}
 static int script(const char *path) {
     FILE *f = fopen(path, "r");
     char line[400], arg[320];
@@ -519,6 +522,7 @@ static int script(const char *path) {
     if (opt.trace) trace = fopen(opt.trace, "w");
     ui_clock_fake(fake_us);
     notice_said = script_said;
+    side_said = script_side;
     first_page();
     state_restore(); /* as a start does: a --state another run left is come back to */
     then_open();
@@ -557,8 +561,9 @@ static int script(const char *path) {
             script_frame(&in[0], 1);
             script_frame(&in[1], 1);
         } else if (sscanf(line, "down %319s", arg) == 1 || sscanf(line, "up %319s", arg) == 1 ||
-                   sscanf(line, "hold %319s", arg) == 1) {
-            input_t in = { *line == 'd' ? IN_KEY_DOWN : *line == 'u' ? IN_KEY_UP : IN_KEY_HOLD, key_code(arg), 0, ms };
+                   sscanf(line, "hold %319s", arg) == 1 || sscanf(line, "let %319s", arg) == 1) {
+            int type = *line == 'd' ? IN_KEY_DOWN : *line == 'u' ? IN_KEY_UP : *line == 'h' ? IN_KEY_HOLD : IN_KEY_LET;
+            input_t in = { type, key_code(arg), 0, ms };
             script_frame(&in, 1);
         } else if (sscanf(line, "touch %d %d", &tx, &ty) == 2 || sscanf(line, "move %d %d", &tx, &ty) == 2 ||
                    !strncmp(line, "lift", 4)) {

@@ -7,7 +7,7 @@
  * Between ticks the wheel says how far toward the next one the finger has turned (IN_TUG, the
  * share of a tick, signed as a tick's value is), which is what the selection leans by
  * (docs/oled-design.md#selection-bar); the finger leaving is a tug of 0. A key held KEY_HOLD_MS
- * is IN_KEY_HOLD once, and its release is then not a key up: a hold and a press are two acts.
+ * is IN_KEY_HOLD once, and its release is then not a key up but IN_KEY_LET: a hold and a press are two acts.
  *
  * The touchscreen is "hyn_ts": ABS_PRESSURE 1 and 0 for a finger down and up (a Q2's sends no BTN_TOUCH; the
  * emulator's stand-in sends both, either is taken), ABS_X and ABS_Y on the panel's own 320 x 375 portrait axes,
@@ -231,8 +231,7 @@ int input_read(input_t *out, int max) {
                 down.code = e[i].code, down.at = now_ms(), down.held = 0;
                 out[n++] = (input_t){ IN_KEY_DOWN, e[i].code, 0, down.at };
             } else {
-                if (!(down.code == e[i].code && down.held))
-                    out[n++] = (input_t){ IN_KEY_UP, e[i].code, 0, now_ms() };
+                out[n++] = (input_t){ down.code == e[i].code && down.held ? IN_KEY_LET : IN_KEY_UP, e[i].code, 0, now_ms() };
                 if (down.code == e[i].code) down.code = 0;
             }
         }
