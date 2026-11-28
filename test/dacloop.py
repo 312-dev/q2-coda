@@ -27,7 +27,11 @@ LIBASOUND = next(iter(sorted(pathlib.Path('/usr/lib').glob('*-linux-gnu/libasoun
 def binary(tmp_path_factory):
     if not LIBASOUND:
         pytest.skip('no libasound.so.2 on this machine')
-    out = tmp_path_factory.mktemp('dacloop')
+    return compile_q2dacloop(tmp_path_factory.mktemp('dacloop'))
+
+
+def compile_q2dacloop(out):
+    """q2dacloop from SOURCE into the folder out (test/loglines.py builds it here too); needs LIBASOUND"""
     shutil.copy(SOURCE, out/'q2dacloop.c')
     if PITCH.exists():
         shutil.copy(PITCH, out/'pitch.h')

@@ -51,7 +51,11 @@ FILE "live.wav" WAVE
 
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
-    out = tmp_path_factory.mktemp('libd')
+    return compile_q2libd(tmp_path_factory.mktemp('libd'))
+
+
+def compile_q2libd(out):
+    """q2libd from SOURCE into the folder out (test/loglines.py builds it here too)"""
     src = out/'q2libd.c'
     src.write_bytes(SOURCE.read_bytes())
     inc = sorted(pathlib.Path(os.environ.get('Q2_THIRDPARTY_CACHE', pathlib.Path.home()/'.cache/q2-thirdparty')).glob('out/sqlite-*/usr/include'))

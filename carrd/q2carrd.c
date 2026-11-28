@@ -57,11 +57,20 @@ static unsigned ui_timeout_ms = UI_TIMEOUT_MS; /* --ui-timeout MS: the tests' */
 static volatile sig_atomic_t stopping;
 static void on_term(int s) { (void)s, stopping = 1; }
 
+/* A line in the log. The services append to one log (/run/vamp/services.log), where each write(2) lands
+ * whole, so the line is made whole first, name and newline included, and written in one: a line written in pieces
+ * can have another service's line land inside it. A message longer than the buffer is cut, its newline kept. */
 static void say(const char *fmt, ...) {
+    static const char name[] = "q2carrd: ";
+    char b[4096];
+    memcpy(b, name, sizeof name - 1);
     va_list ap;
     va_start(ap, fmt);
-    fputs("q2carrd: ", stderr), vfprintf(stderr, fmt, ap), fputc('\n', stderr);
+    int n = vsnprintf(b + sizeof name - 1, sizeof b - sizeof name, fmt, ap);
     va_end(ap);
+    size_t len = sizeof name - 1 + (n < 0 ? 0 : n < (int)(sizeof b - sizeof name) ? (size_t)n : sizeof b - sizeof name - 1);
+    b[len++] = '\n';
+    (void)!write(2, b, len);
 }
 
 static unsigned long long now_ms(void) {

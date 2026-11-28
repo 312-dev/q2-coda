@@ -68,7 +68,11 @@ while True:
 
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
-    out = tmp_path_factory.mktemp('tuner')
+    return compile_q2tuner(tmp_path_factory.mktemp('tuner'))
+
+
+def compile_q2tuner(out):
+    """q2tuner from SOURCE into the folder out (test/loglines.py builds it here too)"""
     (out/'q2tuner.c').write_bytes(SOURCE.read_bytes())
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'patch'), '-I', str(ROOT/'perm'),
                     '-o', str(out/'q2tuner'), str(out/'q2tuner.c'), str(ROOT/'patch/fmrx.c'), str(ROOT/'patch/tuner_core.c'),

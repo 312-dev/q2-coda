@@ -63,12 +63,18 @@ exit 1
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
     out = tmp_path_factory.mktemp('netd')
-    src = out/'q2netd.c'
-    src.write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(conformance.PERM), '-o', str(out/'q2netd'), str(src)], check=True)
+    compile_q2netd(out)
     (out/'fake_wpa.py').write_text(FAKE_WPA)
     (out/'fake_ntp.sh').write_text(FAKE_NTP)
     return out
+
+
+def compile_q2netd(out):
+    """q2netd from SOURCE into the folder out (test/loglines.py builds it here too)"""
+    src = out/'q2netd.c'
+    src.write_bytes(SOURCE.read_bytes())
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(conformance.PERM), '-o', str(out/'q2netd'), str(src)], check=True)
+    return out/'q2netd'
 
 
 def start(binary, root, *extra, conf=CONF):

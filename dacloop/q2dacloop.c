@@ -55,6 +55,8 @@ void snd_ctl_elem_info_set_name(snd_ctl_elem_info_t *, const char *);
 int snd_ctl_elem_info(snd_ctl_t *, snd_ctl_elem_info_t *);
 long snd_ctl_elem_info_get_min(const snd_ctl_elem_info_t *);
 long snd_ctl_elem_info_get_max(const snd_ctl_elem_info_t *);
+typedef void (*snd_lib_error_handler_t)(const char *file, int line, const char *function, int err, const char *fmt, ...);
+int snd_lib_error_set_handler(snd_lib_error_handler_t);
 #define CTL_ELEM_IFACE_PCM 2
 
 #define CHANNELS 2
@@ -75,12 +77,32 @@ static unsigned long long now_ms(void) {
     return (unsigned long long)t.tv_sec * 1000 + (unsigned long long)t.tv_nsec / 1000000;
 }
 
+/* A line in the log. The services append to one log (/run/vamp/services.log), where each write(2) lands
+ * whole, so the line is made whole first, name and newline included, and written in one: a line written in pieces
+ * can have another service's line land inside it. A message longer than the buffer is cut, its newline kept. */
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...) {
+    static const char name[] = "q2dacloop: ";
+    char b[4096];
+    memcpy(b, name, sizeof name - 1);
     va_list a;
     va_start(a, fmt);
-    fputs("q2dacloop: ", stderr), vfprintf(stderr, fmt, a), fputc('\n', stderr);
+    int n = vsnprintf(b + sizeof name - 1, sizeof b - sizeof name, fmt, a);
     va_end(a);
+    size_t len = sizeof name - 1 + (n < 0 ? 0 : n < (int)(sizeof b - sizeof name) ? (size_t)n : sizeof b - sizeof name - 1);
+    b[len++] = '\n';
+    (void)!write(2, b, len);
+}
+
+/* alsa-lib's own messages (a control or PCM it cannot open), each a line of this log through say: its default
+ * handler writes one in several pieces to stderr */
+static void alsa_said(const char *file, int line, const char *function, int err, const char *fmt, ...) {
+    char m[1024];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(m, sizeof m, fmt, a);
+    va_end(a);
+    say("ALSA lib %s:%d:(%s) %s%s%s", file, line, function, m, err ? ": " : "", err ? snd_strerror(err) : "");
 }
 
 /* the computer's rate now: 0 when it is not streaming (or it cannot be read) */
@@ -259,6 +281,7 @@ done:
 }
 
 int main(int argc, char **argv) {
+    snd_lib_error_set_handler(alsa_said);
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
         if (!v) goto usage;

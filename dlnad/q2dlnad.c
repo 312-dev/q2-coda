@@ -53,13 +53,20 @@ static long long now_ms(void) {
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* A line in the log. The services append to one log (/run/vamp/services.log), where each write(2) lands
+ * whole, so the line is made whole first, name and newline included, and written in one: a line written in pieces
+ * can have another service's line land inside it. A message longer than the buffer is cut, its newline kept. */
 static void logf_(const char *fmt, ...) {
+    static const char name[] = "q2dlnad: ";
+    char b[4096];
+    memcpy(b, name, sizeof name - 1);
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "q2dlnad: ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    int n = vsnprintf(b + sizeof name - 1, sizeof b - sizeof name, fmt, ap);
     va_end(ap);
+    size_t len = sizeof name - 1 + (n < 0 ? 0 : n < (int)(sizeof b - sizeof name) ? (size_t)n : sizeof b - sizeof name - 1);
+    b[len++] = '\n';
+    (void)!write(2, b, len);
 }
 
 static void on_term(int s) { (void)s, stopping = 1; }

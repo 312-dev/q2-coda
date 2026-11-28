@@ -41,13 +41,20 @@ pytestmark = pytest.mark.skipif(not shutil.which('dbus-daemon') or subprocess.ru
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
     out = tmp_path_factory.mktemp('btd')
+    compile_q2btd(out)
+    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'dbus-1'], capture_output=True, text=True, check=True).stdout.split()
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-o', str(out/'standin'),
+                    str(ROOT/'test/btd_standin.c'), *flags], check=True)
+    return out
+
+
+def compile_q2btd(out):
+    """q2btd from SOURCE into the folder out (test/loglines.py builds it here too)"""
     flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'dbus-1'], capture_output=True, text=True, check=True).stdout.split()
     src = out/'q2btd.c'
     src.write_bytes(SOURCE.read_bytes())
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2btd'), str(src), *flags], check=True)
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-o', str(out/'standin'),
-                    str(ROOT/'test/btd_standin.c'), *flags], check=True)
-    return out
+    return out/'q2btd'
 
 
 class Lines:

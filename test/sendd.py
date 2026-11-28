@@ -31,12 +31,18 @@ def build(tmp_path_factory):
     subprocess.run(['cc', '-DLS_HOST', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-deprecated-declarations', '-Wno-format-truncation',
                     f'-I{ROOT/"patch"}', str(ROOT/'patch/localsend.c'), str(ROOT/'patch/localsend_core.c'),
                     '-lssl', '-lcrypto', '-lpthread', '-o', str(out/'q2send')], check=True)
-    (out/'q2sendd.c').write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2sendd'), str(out/'q2sendd.c')], check=True)
+    compile_q2sendd(out)
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN=LocalSend User',
                     '-days', '3650', '-keyout', str(out/'peer.key'), '-out', str(out/'peer.crt')], check=True, capture_output=True)
     der = subprocess.run(['openssl', 'x509', '-in', str(out/'peer.crt'), '-outform', 'DER'], check=True, capture_output=True).stdout
     return out, hashlib.sha256(der).hexdigest().upper()
+
+
+def compile_q2sendd(out):
+    """q2sendd from SOURCE into the folder out (test/loglines.py builds it here too)"""
+    (out/'q2sendd.c').write_bytes(SOURCE.read_bytes())
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2sendd'), str(out/'q2sendd.c')], check=True)
+    return out/'q2sendd'
 
 
 class Stand(threading.Thread):

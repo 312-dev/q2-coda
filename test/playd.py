@@ -35,7 +35,7 @@ def binary(tmp_path_factory):
 
 
 def build(out):
-    """q2playd from SOURCE into the folder out (test/dlnad.py builds it this way too)"""
+    """q2playd from SOURCE into the folder out (test/dlnad.py and test/loglines.py build it this way too)"""
     inc = sorted(pathlib.Path(os.environ.get('Q2_THIRDPARTY_CACHE', pathlib.Path.home()/'.cache/q2-thirdparty')).glob('out/sqlite-*/usr/include'))
     lib = next(pathlib.Path('/usr/lib').glob('*-linux-gnu/libsqlite3.so.0'))
     src = out/'q2playd.c'
