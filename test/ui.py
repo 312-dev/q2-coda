@@ -704,6 +704,42 @@ def pages(binary, work):
     return good
 
 
+def vamp_missing(binary, work):
+    """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
+    says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
+    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed."""
+    good = True
+    named = set()
+    for c in sorted((ROOT/'ui').glob('*.c')):
+        named |= set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', c.read_text()))
+    table = (ROOT/'ui'/'pages.c').read_text()
+    listed = set(re.findall(r'"([a-z]+(?:/[a-z_]+)?_page)"', table.split('ui_demo_missing[]', 1)[1].split('};', 1)[0])) \
+        if 'ui_demo_missing[]' in table else set()
+    good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table", named and named <= listed,
+                  str(sorted(named - listed)))
+
+    def svc(d):
+        (d/'vamp').mkdir()
+        held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' ninth, Battery
+    settings = ['tick 7', 'rest', 'key centre', 'rest']
+    for lead, ticks, row in ((settings, 8, 'Battery'), ([], 3, 'Games')):
+        held = []
+        try:
+            trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
+                                            '--page', 'home', '--api-dir', '@vamp', code=0, queue=True, before=svc)
+            raw = (d/'trace').read_text()
+            asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays: q2ui runs on, asks demo for nothing',
+                          'toast=on' in raw and not asked and trace[-1]['sel'] == ticks, f'{asked!r} {trace[-1]["sel"]}')
+        except RuntimeError as e:
+            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays', False, str(e))
+        finally:
+            for s in held:
+                s.close()
+    return good
+
+
 def library_media(binary, work):
     """The Library's Podcasts and Audiobooks rows, as the payload's (patch/home.c, media_find): each only while the card
     holds its folder, named so in any case, in demo's default order after Most Played, and Centre on one asks demo
@@ -6082,6 +6118,8 @@ def main():
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'vampmissing' in only:
+            good &= vamp_missing(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

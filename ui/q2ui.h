@@ -818,6 +818,8 @@ typedef struct {
 } ui_named;
 extern const ui_named ui_pages[];
 extern const unsigned ui_pages_n;
+extern const char *const ui_demo_missing[]; /* demo's pages q2ui names and has not got (pages.c) */
+extern const unsigned ui_demo_missing_n;
 int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

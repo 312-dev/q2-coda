@@ -69,6 +69,19 @@ const ui_named ui_pages[] = {
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 
+/* demo's pages that q2ui's rows name (ui_demo_page) and q2ui has no page of its own for yet. On today's Vamp each
+ * opens through the gate; on Vamp OS, which has no demo, a row naming one toasts and stays (ui/main.c ui_demo_page).
+ * Every such name in ui/*.c is here: test/ui.py vampmissing fails on one left out. A page that becomes q2ui's own
+ * leaves this table as its row stops naming demo's. */
+const char *const ui_demo_missing[] = {
+    "audiobooks_page", "carremote_page", "controls_page", "coverflow_page", "era_page", "folder_page", "games_page",
+    "mostplayed_page", "playermore_page", "podcasts_page", "ratings_page", "searchstrip_page", "stream_page",
+    "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
+    "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
+    "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+};
+const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
+
 /* the part of a name before its first '.': a page's kind */
 static size_t kind_len(const char *name) { return strcspn(name, "."); }
 
