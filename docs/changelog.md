@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: forgetting a Bluetooth device also clears its Volume Limit and Volume Curve, as on today's Vamp.
   - VampOS: now carries the usual list of trusted certificate authorities (200 KB), which the player checks https:// streams against and which lets a music server with a certificate from any public authority give its lyrics; such a server read as offline.
   - VampOS: a song your music server has no lyrics for is not asked about again for 30 days, sharing today's Vamp's record of them.
   - VampOS: AirPods pause the music when you take one out and resume it when you put it back, as on today's Vamp.

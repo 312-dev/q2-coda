@@ -1128,14 +1128,27 @@ static struct client *waiting(struct waiter *w) {
     struct client *c = &cl[w->ci];
     return c->fd >= 0 && c->gen == w->gen ? c : 0;
 }
-static void answered(DBusMessage *r, void *ctx) { /* "ok", or "err WHAT" with BlueZ's reason in the log */
+static int btlim_set(const char *addr, int kind, const char *line);
+/* "ok", or "err WHAT" with BlueZ's reason in the log. A forget BlueZ took drops the device's Volume Limit and Curve
+ * lines too, as today's Forget This Device does once stock's unpair took it (patch/bt_detail.c, btlim_forget). */
+static void answered(DBusMessage *r, void *ctx) {
     struct waiter *w = ctx;
     struct client *c = waiting(w);
     char why[96];
     if (failed(r, why, sizeof why)) {
         say("%s: %s", w->what, why);
         if (c) client_say(c, "err %s", w->what);
-    } else if (c) client_say(c, "ok");
+    } else {
+        const char *dev = strstr(w->path, "/dev_");
+        char addr[18];
+        if (!strcmp(w->what, "forget") && dev && strlen(dev + 5) == 17) {
+            snprintf(addr, sizeof addr, "%s", dev + 5);
+            for (char *p = addr; *p; ++p)
+                if (*p == '_') *p = ':';
+            btlim_set(addr, 'l', ""), btlim_set(addr, 'c', "");
+        }
+        if (c) client_say(c, "ok");
+    }
     free(w);
 }
 

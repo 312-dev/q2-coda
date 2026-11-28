@@ -1,7 +1,7 @@
 #!/bin/sh
 # Vamp's own bluealsa (docs/bluealsa.md, the vamp-bluealsa package): the roles and options today's launcher gives
-# it (patch/bt_launch.sh, BLUEALSA_PROFILES and BLUEALSA_OPTIONS, with tools/build.py's BT_KEEPALIVE), less
-# --shanling, which only stock's demo calls. AAC only when the image has it (fdk-aac needs a C++ toolchain).
+# it (patch/bt_launch.sh, BLUEALSA_PROFILES, BLUEALSA_OPTIONS and BLUEALSA_MAIN's starting SBC and LDAC qualities,
+# with tools/build.py's BT_KEEPALIVE), less --shanling, which only stock's demo calls. AAC only when the image has it (fdk-aac needs a C++ toolchain).
 # Relay to Computer (docs/bt-relay.md#the-relay-as-a-feature): with config.ini's [Q2POD] BTRELAY=1, today's Vamp's
 # switch, which q2btd's `relay` writes, the A2DP source role alone, so a computer pairs with the Q2 as a source to
 # listen to and never as a speaker; q2btd has runsv end this service at a switch, and it starts again here.
@@ -29,4 +29,4 @@ fi
 step "bluealsa: start${relay:+, BTRELAY=$relay}"
 exec 2>&1
 # shellcheck disable=SC2086 # codecs and profiles are words
-exec bluealsa $profiles --keep-alive=5 $codecs
+exec bluealsa $profiles --keep-alive=5 --sbc-quality=medium --ldac-quality=standard $codecs
