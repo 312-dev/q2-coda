@@ -3975,9 +3975,11 @@ def notices(binary, work):
     r.rest()
     after = r.picture()
     same = all(shot.pixel(before, x, y) == shot.pixel(after, x, y) for y in range(BAR_H, 320, 7) for x in range(0, 375, 7))
-    if not same and os.environ.get('Q2UI_DEBUG'):
+    if not same:  # an intermittent in a complete run (vd51): what differed, and what q2ui did meanwhile
         print([(x, y, shot.pixel(before, x, y), shot.pixel(after, x, y)) for y in range(BAR_H, 320, 7) for x in range(0, 375, 7)
                if shot.pixel(before, x, y) != shot.pixel(after, x, y)][:20])
+        st = r.stats()
+        print({k: st.get(k) for k in ('page', 'top', 'frames', 'card', 'toast', 'toasts_waiting')}, st.get('input_log'))
     good &= check('the wheel moves the bar to the second choice and Centre answers it, from 1; the card goes and the page is '
                   'as it was, its list not moved', moved and got == 'answer q-1 2' and r.stats()['card'] == '' and same,
                   f'moved {moved}, said {got!r}, page back {same}')
