@@ -171,7 +171,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
 class Run:
     """One live q2ui over a library of n songs, with its panel file, inputs and stats in a folder of its own."""
 
-    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True):
+    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None):
         self.dir = at or folder(work, n)
         if not at:
             (self.dir/'input').mkdir()
@@ -184,7 +184,7 @@ class Run:
         if not stats:  # q2ui's own stats file, where it puts it with no --stats
             k = args.index('--stats')
             del args[k:k + 2]
-        self.proc = subprocess.Popen(args + ['--input', self.dir/'input', *options], pass_fds=fds)
+        self.proc = subprocess.Popen(args + ['--input', self.dir/'input', *options], pass_fds=fds, env=env)
         self.wheel = open(self.dir/'input/event3', 'wb', buffering=0)
         self.keys = open(self.dir/'input/event1', 'wb', buffering=0)
         self.touch = open(self.dir/'input/event2', 'wb', buffering=0)
@@ -2756,33 +2756,66 @@ def fallback_readahead(binary, work):
     """The fallback face (default.ttf) read into the page cache on a thread of its own after the first frame
     (ui/text.c text_readahead): the first glyph a list takes from it no longer waits on the flash (the cold drag after a
     boot, docs/ui-rewrite.md). Its faces are on a disk here, not tmpfs, where every page is in memory always, and
-    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment,
-    none of it with no read-ahead. The first frame's time is printed for the before and after."""
+    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment.
+    The device's root is squashfs, where MADV_WILLNEED reads nothing, so the second run has a preloaded madvise that
+    ignores MADV_WILLNEED: the face must still be read in. The stand-in face is padded to default.ttf's size (about
+    9.7 MB) and a drag runs while it is read, beside the same drag with the face already in memory: the frames' work
+    and spacing are printed for both."""
     disk = pathlib.Path.home()/'.cache/q2-pytest'
     disk.mkdir(parents=True, exist_ok=True)
     fonts = pathlib.Path(tempfile.mkdtemp(dir=disk))
-    try:
-        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
-        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
-        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'default.ttf')  # a stand-in: its size is what counts
+    shim = pathlib.Path(work)/'nowillneed.so'
+    src = pathlib.Path(work)/'nowillneed.c'
+    src.write_text('#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stddef.h>\n#include <sys/mman.h>\n'
+                   'int madvise(void *a, size_t n, int advice) {\n'
+                   '    static int (*real)(void *, size_t, int);\n'
+                   '    if (advice == MADV_WILLNEED) return 0; /* squashfs: the hint is taken and nothing is read */\n'
+                   '    if (!real) real = (int (*)(void *, size_t, int))dlsym(RTLD_NEXT, "madvise");\n'
+                   '    return real(a, n, advice);\n}\n')
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', shim, src, '-ldl'], check=True)
+
+    def drop():
         fd = os.open(fonts/'default.ttf', os.O_RDONLY)
         os.fsync(fd)
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         os.close(fd)
-        r = Run(binary, work, 30, '--fonts', fonts)
+
+    def run(n, env=None):
+        r = Run(binary, work, n, '--fonts', fonts, '--frame-log', '256', env=env)
         try:
+            r.ticks(12, 0.05)  # a drag while the face is read
             first = r.rest()
             time.sleep(1.0)
             r.ticks(1)  # a move so the stats are written again, at the next rest
-            s = r.rest()
+            return first, r.rest()
         finally:
             r.proc.kill()
             r.proc.wait(timeout=5)
             os.close(r.queue)
-        print(f"     first frame {first['first_frame_ms']} ms; fallback face resident {first.get('fallback_resident')} % at the "
-              f"first rest, {s.get('fallback_resident')} % a few seconds in")
-        return check('the fallback face is read into memory after the first frame, all of it, off the UI thread',
-                     s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+
+    def frames(s):
+        work_us = sorted(w for w in s.get('frame_log_work_us', []) if w is not None)
+        dt = [d for d in s.get('frame_log_dt_us', []) if d is not None]
+        return (f"work median {work_us[len(work_us) // 2] if work_us else '-'} us, max {max(work_us, default='-')} us; "
+                f"{sum(d > 25000 for d in dt)} of {len(dt)} frames more than 25 ms after the one before")
+    try:
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
+        face = (ROOT/'assets/fonts/Inter-Regular.ttf').read_bytes()  # a stand-in: its size is what counts
+        (fonts/'default.ttf').write_bytes(face + bytes(9_700_000 - len(face)))
+        good = True
+        for name, env in (('MADV_WILLNEED honoured', None),
+                          ('MADV_WILLNEED ignored, as on squashfs', {**os.environ, 'LD_PRELOAD': str(shim)})):
+            drop()
+            first, s = run(31 if env is None else 32, env)
+            print(f"     {name}: first frame {first['first_frame_ms']} ms; fallback face resident "
+                  f"{first.get('fallback_resident')} % at the first rest, {s.get('fallback_resident')} % a few seconds in")
+            print(f"     the drag during the read: {frames(first)}")
+            good &= check(f'the fallback face is read into memory after the first frame, all of it, off the UI thread ({name})',
+                          s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+        first, _ = run(33)  # the face in memory already: the same drag with nothing to read
+        print(f"     the drag with the face in memory: {frames(first)}")
+        return good
     finally:
         shutil.rmtree(fonts)
 
