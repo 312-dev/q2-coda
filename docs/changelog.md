@@ -1,6 +1,9 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Bluetooth's Name and a device's Rename open the letter strip and rename the Q2 or the device, as on today's Vamp; a name it can't take says why.
+  - New UI (preview): on VampOS, Relay to Computer switches, and its caption again says a headset you pair while it is on won't reconnect at startup until you turn it off.
+  - New UI (preview): on VampOS, a connected device's page shows the sample rate after the codec, and the bit rate where it is known ("aptX HD · 48 kHz · 576 kbps").
   - New UI (preview): on VampOS, a row whose page isn't in the new UI yet (Battery, Games and others) says "Not on VampOS yet" instead of flashing the screen back.
   - New UI (preview): on VampOS with Buttons Lock on, a locked button pressed with the screen off shows the Buttons Locked card for a moment, as on today's Vamp; press Center while it shows to unlock.
   - New UI (preview): on VampOS, holding Play/Pause on a song opens its menu, as on today's Vamp.
