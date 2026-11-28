@@ -131,7 +131,8 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
     whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
-    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service)."""
+    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service). A
+    line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row)."""
     d = folder(work, n)
     if before:
         before(d)
@@ -141,6 +142,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     if queue:
         os.mkfifo(d/'cmdq')
         fifo = os.open(d/'cmdq', os.O_RDWR | os.O_NONBLOCK)
+    lines = [x for line in lines for x in (bt_row(binary, work, line[6:]) if line.startswith('btrow ') else [line])]
     text = '\n'.join(lines).replace('@', str(d) + '/') + '\n'
     options = [o.replace('@', str(d) + '/', 1) if isinstance(o, str) and o.startswith('@') else o for o in options]
     (d/'script').write_text(text)
@@ -3397,7 +3399,7 @@ def vamp_docs_drift(strict):
     ahead = int(git('rev-list', '--count', f'{pin}..{tip}').stdout.strip() or 0)
     behind = int(git('rev-list', '--count', f'{tip}..{pin}').stdout.strip() or 0)
     pages = git('diff', '--name-only', pin, tip, '--', 'docs/platform').stdout.split()
-    print(f'  vampdocs: pin {pin[:12]}, {VAMP_BRANCH} at {tip[:12]}: {ahead} commits past it'
+    print(f'  vampdocs: pin {pin[:12]}, {VAMP_BRANCH} at {tip[:12]}: {ahead} commit{"" if ahead == 1 else "s"} past it'
           + (f', {behind} of the pin\'s not on it' if behind else '')
           + (f'; pages that differ: {", ".join(p.removeprefix("docs/platform/") for p in pages)}' if pages
              else '; no protocol page differs'))
@@ -3623,7 +3625,43 @@ def guest_play(binary, work):
 
 SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
 GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
-GS_TO_BT = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest']  # Settings > Bluetooth, on Guest Play
+BT_PAGE = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Settings > Bluetooth, on its switch
+GS_TO_BT = BT_PAGE + ['btrow Guest Play', 'rest']  # ... on Guest Play
+_bt_rows = {}
+
+
+def bt_row(binary, work, label):
+    """A script's `btrow LABEL` (script() expands it; q2ui has no such line): the ticks from the Bluetooth page's switch
+    to the row titled LABEL, so a row Q2BT/1's caps add above it (Name, selectable once caps say alias) moves no test
+    that goes there. One probe run per label, with the services the pages' tests hold (BT_CAPS, no devices, Q2GUEST/1
+    idle), ticks down the page a row at a time; the page's trace (its sel=, its frames the ones with relay=) is read
+    against the rows file's titles."""
+    if label not in _bt_rows:
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE],
+                                                                       'watch': ['ok'], 'trusted': [SAM, 'ok']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        trace = script(binary, work, 20, BT_PAGE + ['rows @bt.txt'] + ['tick 1', 'rest'] * 12, '--page', 'home',
+                       '--api-dir', '@vamp', now=PLAY_FILE, before=start, code=None)[0]
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        rows = (held['d']/'bt.txt').read_text().splitlines() if (held['d']/'bt.txt').exists() else []
+        sels = []
+        for f in trace:
+            if 'relay' in f and 'limit' not in f and (not sels or sels[-1] != f['sel']):
+                sels.append(f['sel'])
+        at = next((i for i, r in enumerate(rows) if r.split('\t')[0] == label), None)
+        if at in sels:
+            _bt_rows[label] = [f'tick {sels.index(at)}'] if sels.index(at) else []
+        else:  # the tests that go there fail on the rows they find; this says why
+            print(f'  (btrow: no row {label!r} reached on the Bluetooth page: rows {rows}, selected in turn {sels})')
+            _bt_rows[label] = []
+    return _bt_rows[label]
 GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'Ask Every Time', 'Trusted Guests Only',
               'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
               'Guests play through the Q2 to what it plays to.']
@@ -3852,7 +3890,7 @@ def bt_device(binary, work):
     relay=. Pictures to $Q2UI_PAGES/bluetooth when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
-    to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
+    to_bt = BT_PAGE
 
     def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0, caps=BTD_CAPS_OLD,
             answers=None):
@@ -4245,8 +4283,7 @@ def strip_entry(binary, work):
     return good
 
 
-# Q2NET/1's caps with join (network.md from 3b09f775, not yet on feat/vamp-os-base, whose caps NET_CAPS below holds
-# api_status's stand-in to), and without it
+# Q2NET/1's caps with join (network.md's since 3b09f775, as NET_CAPS below), and a Q2NET/1's from before join
 NET_CAPS_JOIN = 'caps status scan networks add forget join wake hold off smart time watch'
 NET_CAPS_NO_JOIN = 'caps status scan networks add forget wake hold off smart time watch'
 NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
@@ -4917,13 +4954,13 @@ def api_window(binary, work, caps):
 
 
 SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/platform/system.md's stand-in
-BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 '
-           'output=bluetooth alias=Vamp')  # docs/platform/bt.md's stand-in
+BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC rate=48000 kbps=0 '
+           'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
-BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec watch'
-NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
+NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
 
 def told_text(out, bt, btbatt, wifi, bton, cable, vol):
@@ -6128,9 +6165,10 @@ TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Hom
 
 
 def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
-    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order."""
+    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order; the receiver running
+    (receiver=1) in every state but idle."""
     who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
-    return f'status state={state} freq={freq} {who} title={title} zip={zip_} near=Springfield'
+    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle")} zip={zip_} near=Springfield'
 
 
 def radio(binary, work):
@@ -6318,7 +6356,8 @@ def radio(binary, work):
     return good
 
 
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch'  # library.md's
+# library.md's caps
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
