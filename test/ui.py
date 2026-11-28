@@ -1918,6 +1918,38 @@ def vol_level_at(x):
     return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
 
 
+def volume_bar_cap(binary, work):
+    """Now Playing's volume stops at the owner's Max Volume, as Control Center's does (demo's told volmax, its vol_cap:
+    Max Volume and a Bluetooth device's Volume Limit): the wheel, a drag and a tap all stop there, and the fill is never
+    drawn past it. demo (patch/coda_rc_shim.c) and q2playd cap what they are sent anyway, so before this the sound held
+    at the cap while the bar ran on past it, and a turn back down sent levels still over it."""
+    good = True
+    told = cc_told(work)
+    now = NOW.replace('volume=40', 'volume=30')
+    top = 4 + 33 * VOL_UNIT  # vol_fill reads about 3 px more, the round end's soft pixels; 34 would read 2.75 px further
+
+    def walk(lines):
+        box = []
+
+        def before(d):
+            (d/'rec').mkdir()
+            box.append(d)
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', '--told', told, now=now, queue=True,
+                                       before=before)
+        pics = [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))]
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], max([vol_fill(p) for p in pics] or [0])
+
+    sent, most = walk(['record @rec', 'tick 6', 'run 400', 'tick -1', 'run 100'])
+    good &= check('six ticks up from 30 stop at Max Volume (33), and one back down goes under it', sent == [31, 32, 33, 33, 33, 33, 32] and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px (33 is {top:.1f} and its end)')
+    sent, most = walk(['tick 1', 'run 200', 'record @rec', 'swipe 150 231 372 231 300', 'run 100'])
+    good &= check('a drag past the end of the bar stops at Max Volume, the fill with it', sent[-1:] == [33] and max(sent) == 33 and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px')
+    sent, _ = walk(['tick 1', 'run 200', 'touch 280 231', 'lift', 'run 100'])
+    good &= check('a tap past Max Volume on the bar sets Max Volume', sent == [31, 33], str(sent))
+    return good
+
+
 def cc_slider_motion(binary, work):
     """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
     fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
@@ -3877,6 +3909,7 @@ def main():
             good &= volume_bar_motion(binary, work)
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
+            good &= volume_bar_cap(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
