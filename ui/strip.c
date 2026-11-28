@@ -19,6 +19,11 @@
  * and again, sooner each time (ERASE_*). Submitting hands the text to the caller's done, which
  * closes the page (0) or names what is wrong, shown as a toast with the strip left open.
  *
+ * Return held (the payload's ss_hold_*): from HOLD_SHOW_MS into the hold the screen dims and a card
+ * says "Keep holding to go back", its ring filling in the accent, and at HOLD_MS the page closes with
+ * nothing changed; let go before, the card goes and the release is Return's press. The hold is the
+ * strip's, never Control Center's (strip_hold, from main.c's hold of Return).
+ *
  * The key pop: when the wheel or a drag lands on a character, or a tap types one, its key grows a
  * bubble holding it large (the payload's images, tools/art.py pop_images, drawn again here with the
  * engine's shapes and text); it goes POP_MS after the last step, and a spin faster than POP_FAST_MS
@@ -39,9 +44,9 @@
  * at the right column (a cell); else a field of its own under its label (a password's "Password").
  * A password shows as dots, the character just typed for a second.
  *
- * ponytail: the payload's Return held's card and an edge swipe shutting the strip are not here: held,
- * Return opens Control Center as on every q2ui page. Each needs its own piece of the payload's
- * ss_hold_* or search_strip_close brought over. */
+ * ponytail: the payload's edge swipe shutting the strip is not here: it needs search_strip_close's
+ * claim brought over. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +135,22 @@
 #define DOT 8
 #define HANDLE_DX 12
 enum { DRAG_CARET, DRAG_WORD, DRAG_HANDLE }; /* what a finger in the text moves (reach) */
+/* Return held (search_strip.c ss_hold_*, search_strip_overlay): the card shows HOLD_SHOW_MS into the
+ * hold and the page closes at HOLD_MS, input.c's KEY_HOLD_MS, the ring filling between a frame at a
+ * time. The screen dims by black at 55% (HOLD_SCRIM of 255), the status row too, and over it, centred
+ * on y HOLD_MID, a #1C1C1E card with 22 px corners, sized to its line with 24 px sides and 20 px above
+ * and below: a 44 px ring (a 4 px #3A3A3C track, the accent filling it clockwise from the top over the
+ * hold) round Phosphor's arrow-u-up-left (bold, 20 px, white), and 14 px under it HOLD_LINE in Inter
+ * Medium 16 white, in either half. The hold's own IN_KEY_HOLD, if it comes within HOLD_LATE_MS of the
+ * page closing, is the strip's too (strip_hold). */
+#define HOLD_SHOW_MS 200
+#define HOLD_MS KEY_HOLD_MS
+#define HOLD_LATE_MS 400
+#define HOLD_SCRIM 140
+#define HOLD_MID 160
+#define HOLD_CARD_H 122
+#define HOLD_RING 22 /* the ring's radius to its line's middle */
+#define HOLD_LINE "Keep holding to go back"
 #define PEEK_MS 1000 /* a password's last character typed shows this long */
 /* The key pop (tools/art.py POP_*): a 30 px head with 9 px corners, its sides running an S-curve over
  * POP_NECK px down to the key, 18 by 24 with 5 px corners, the lit key's own box; the big character
@@ -186,6 +207,9 @@ typedef struct {
      * row; what the finger in the text moves, DRAG_* */
     int mark, word_a, word_b, tap_x, taps, drag;
     uint64_t tap_at;
+    uint64_t hold_at; /* Return's press (0 none) */
+    int held, card_w; /* the hold's card shows; its width, set by its line */
+    float ring;       /* ... its ring's share filled, as last stepped */
     uint32_t *under;            /* the page under as the strip opened over it (a row's or a cell's form) */
     int form, row_y, row_h;
     /* the text as laid out (lay): what shows, each character boundary's x, the text's room and line;
@@ -205,6 +229,11 @@ static int in_run(const strip_st *s) { return s->stop > 0 && !on_ret(s); }
 static char char_of(const strip_st *s, int e) { return e < run_len(s) - 1 ? sets[s->set][e] : ' '; }
 static int cell_x(const strip_st *s, int e) { return RUN_L + PAD + (e - s->off) * CELL; }
 static uint64_t ms_us(unsigned ms) { return (uint64_t)ms * 1000u; }
+/* when Return's hold closed the strip (ui_time() | 1), for that hold's IN_KEY_HOLD (strip_hold); 0 none */
+static uint64_t hold_closed;
+/* the hold card's ring, its middle 44 px under the card's top, and its box with the line's width */
+#define RING_CY (HOLD_MID - HOLD_CARD_H / 2 + 44)
+static rect_t ring_rect(void) { return (rect_t){ SCREEN_W / 2 - HOLD_RING - 4, RING_CY - HOLD_RING - 4, 2 * HOLD_RING + 8, 2 * HOLD_RING + 8 }; }
 
 /* The run kept about the highlight: shown from its first entry, scrolled only to keep the highlight a
  * cell in from either edge. */
@@ -439,8 +468,14 @@ static int centre(strip_st *s) {
  * is. The loop's status row is drawn by the loop again (the loupe may reach over it: strip_draw draws
  * it under the loupe meanwhile). */
 static void ungrab(strip_st *s) {
-    if (s->loupe) ui_mark(s->lbox), ui_status_hidden = 0;
+    if (s->loupe) ui_mark(s->lbox), ui_status_hidden = s->held;
     s->grab = s->loupe = s->nudge = 0;
+}
+
+/* Return's hold over, its card gone (the status row the loop's again but under a loupe). */
+static void hold_end(strip_st *s) {
+    s->hold_at = 0;
+    if (s->held) s->held = 0, ui_status_hidden = s->loupe, ui_mark_all();
 }
 
 /* the strip shut: the text and its cursor stay where they are; Previous's hold, the pop and a finger in the text end */
@@ -618,8 +653,12 @@ static void strip_event(void *st, const input_t *e) {
         s->prev_down = 1, s->erased = 0, s->gap = 0;
         s->erase_at = now + ms_us(ERASE_HOLD_MS);
         return;
+    } else if (e->type == IN_KEY_DOWN && e->value == KEY_UI_RETURN) {
+        if (!s->hold_at) s->hold_at = now | 1, s->held = 0; /* the hold's clock (strip_step) */
+        return;
     } else if (e->type == IN_KEY_UP) {
         int erased = s->erased;
+        if (e->value == KEY_UI_RETURN && s->hold_at) hold_end(s); /* let go before the page closed: a press */
         if (e->value == KEY_UI_PREV) s->prev_down = s->erased = 0;
         if (e->value == KEY_UI_PLAY) {
             if (submit(s)) return;
@@ -649,6 +688,23 @@ static void strip_step(void *st) {
     strip_st *s = st;
     uint64_t now = ui_time(), next = 0;
 #define DUE(t) (next = !next || (t) < next ? (t) : next)
+    if (s->hold_at) { /* Return held: the card from HOLD_SHOW_MS, its ring a frame at a time, and the page closed at HOLD_MS */
+        uint64_t t = now - s->hold_at;
+        if (t >= ms_us(HOLD_MS)) {
+            hold_closed = now | 1;
+            ui_pop_still(); /* the state is gone */
+            return;
+        }
+        if (t >= ms_us(HOLD_SHOW_MS)) {
+            if (!s->held)
+                s->held = 1, ui_status_hidden = 1, ui_mark_all(); /* the scrim over all of it */
+            else
+                ui_mark(ring_rect());
+            s->ring = (float)(t - ms_us(HOLD_SHOW_MS)) / (float)ms_us(HOLD_MS - HOLD_SHOW_MS);
+            ui_again();
+        } else
+            DUE(s->hold_at + ms_us(HOLD_SHOW_MS));
+    }
     if (s->prev_down && s->open) {
         while (now >= s->erase_at) {
             erase(s);
@@ -862,6 +918,40 @@ static void loupe_draw(const strip_st *s, rect_t r) {
     fill_round((rectf_t){ cx - 1, mid - zh / 2, 3, zh }, 0, 0, selected ? RGB_ACCENT : tok(TOK_PRIMARY), 1, 0);
 }
 
+/* Phosphor's arrow-u-up-left, bold, on its 256-unit grid drawn 20 px from x, y: the head, the shaft and
+ * the U turned back under it, round caps as the glyph's. */
+static void back_mark(float x, float y, uint32_t rgb) {
+    const float k = 20 / 256.0f, w = 24 * k, pi = 3.14159265f;
+#define LINE(a, b, c, d) stroke_line(x + (a) * k, y + (b) * k, x + (c) * k, y + (d) * k, w, rgb, 1)
+    LINE(88, 136, 40, 88);
+    LINE(40, 88, 88, 40);
+    LINE(40, 88, 168, 88);
+    LINE(168, 200, 80, 200);
+    for (int i = 0; i < 16; ++i) { /* the U: centre 168, 144, radius 56, from the top round the right to the bottom */
+        float a0 = -pi / 2 + pi * i / 16, a1 = -pi / 2 + pi * (i + 1) / 16;
+        LINE(168 + 56 * cosf(a0), 144 + 56 * sinf(a0), 168 + 56 * cosf(a1), 144 + 56 * sinf(a1));
+    }
+#undef LINE
+}
+
+/* Return held's card (the payload's search_strip_overlay) over the dimmed screen. */
+static void hold_draw(const strip_st *s, rect_t r) {
+    const float pi = 3.14159265f;
+    shade_all(r, 255 - HOLD_SCRIM);
+    float cw = (float)s->card_w, y0 = HOLD_MID - HOLD_CARD_H / 2.0f, cx = SCREEN_W / 2.0f, cy = RING_CY;
+    fill_round((rectf_t){ (SCREEN_W - cw) / 2, y0, cw, HOLD_CARD_H }, 22, 0, RGB_RAISED, 1, 0);
+    fill_disc(cx, cy, HOLD_RING + 2, RGB_OFF, 1); /* the track */
+    fill_disc(cx, cy, HOLD_RING - 2, RGB_RAISED, 1);
+    int n = (int)(s->ring * 64) + 1; /* the accent's arc, clockwise from the top, a 4 px stroke in short steps */
+    for (int i = 0; s->ring > 0 && i < n; ++i) {
+        float a0 = -pi / 2 + 2 * pi * s->ring * i / n, a1 = -pi / 2 + 2 * pi * s->ring * (i + 1) / n;
+        stroke_line(cx + HOLD_RING * cosf(a0), cy + HOLD_RING * sinf(a0), cx + HOLD_RING * cosf(a1), cy + HOLD_RING * sinf(a1), 4,
+                    RGB_ACCENT, 1);
+    }
+    back_mark(cx - 10, cy - 10, 0xffffff);
+    text_mid(HOLD_LINE, FACE_MEDIUM, TYPE(16), cx, y0 + 92, s->card_w, 1, 0xffffff, 256);
+}
+
 static void strip_draw(void *st, rect_t r) {
     const strip_st *s = st;
     fill(r, tok(TOK_CANVAS));
@@ -884,11 +974,11 @@ static void strip_draw(void *st, rect_t r) {
                  s->form == FORM_FIELD ? FIELD_NOTE_Y : (float)(s->row_y + s->row_h + NOTE_DY), SCREEN_W - 2 * ROW_X, 1,
                  tok(TOK_TERTIARY), 256);
     if (s->open) strip_paint(s);
-    if (s->loupe) { /* over the status row, which the loop leaves to this draw meanwhile (loupe_show) */
-        status_draw(r);
-        clip_set(r);
-        loupe_draw(s, r);
-    }
+    if (!s->loupe && !s->held) return;
+    status_draw(r); /* the loop leaves the status row to this draw while either is up (loupe_show, strip_step) */
+    clip_set(r);
+    if (s->loupe) loupe_draw(s, r);
+    if (s->held) hold_draw(s, r);
 }
 
 /* what strip_edit hands the page: the caller's options and the page under as it was */
@@ -909,6 +999,7 @@ static void *strip_open(void *arg) {
     s->form = o->row_h <= 0 ? FORM_FIELD : o->label ? FORM_CELL : FORM_ROW;
     s->row_y = o->row_y, s->row_h = o->row_h, s->under = t->under;
     if (s->form == FORM_FIELD && !s->o.label && o->secret) s->o.label = "Password";
+    s->card_w = (int)(text_width(FACE_MEDIUM, TYPE(16), HOLD_LINE) + 0.5f) + 48;
     lay(s);
     s->blink_at = ui_time();
     ui_mark_all();
@@ -916,21 +1007,23 @@ static void *strip_open(void *arg) {
 }
 static void strip_close(void *st) {
     strip_st *s = st;
-    if (s->loupe) ui_status_hidden = 0;
+    if (s->loupe || s->held) ui_status_hidden = 0;
     free(s->under);
     free(s);
 }
-/* "sel=0 strip=OPEN stop=N set=S off=O cur=C len=L pop=P lit=B loupe=G nudge=D scroll=X mark=M": numbers
- * alone, the text never (a password's would reach the stats' input log); a script reads the text
- * from what done sent. loupe is its growth in percent, -1 while it is not up; mark the selection's
- * other end in characters, -1 with none. */
+/* "sel=0 strip=OPEN stop=N set=S off=O cur=C len=L pop=P lit=B loupe=G nudge=D scroll=X mark=M held=H":
+ * numbers alone, the text never (a password's would reach the stats' input log); a script reads the
+ * text from what done sent. loupe is its growth in percent, -1 while it is not up; mark the
+ * selection's other end in characters, -1 with none; held the hold card's ring filled in percent, -1
+ * while it is not up. */
 static int strip_trace(void *st, char *out, size_t room) {
     const strip_st *s = st;
     int a, b;
-    return snprintf(out, room, "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d",
+    return snprintf(out, room,
+                    "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d held=%d",
                     s->open, s->stop, s->set, s->off, chars_before(s, s->cur), (int)strlen(s->text), popping(s), s->lit,
                     s->loupe ? (int)(s->grown * 100 + 0.5f) : -1, s->nudge, (int)(s->scroll + 0.5f),
-                    sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1);
+                    sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1, s->held ? (int)(s->ring * 100 + 0.5f) : -1);
 }
 static const ui_page strip_page = { .name = "strip",
                                     .open = strip_open,
@@ -939,6 +1032,20 @@ static const ui_page strip_page = { .name = "strip",
                                     .draw = strip_draw,
                                     .close = strip_close,
                                     .trace = strip_trace };
+
+/* Return held on any page (main.c, before Control Center): 1 when the hold is the strip's. On the strip
+ * its own clock closes the page (strip_step); a hold whose press it never saw closes it at once. Just
+ * after that clock closed it, the same hold's IN_KEY_HOLD (input.c's clock, from the same press) opens
+ * nothing on the page under it. */
+int strip_hold(void) {
+    uint64_t closed = hold_closed;
+    const char *top = ui_top_name();
+    int on = top && !strcmp(top, "strip");
+    hold_closed = 0;
+    if (!on) return closed && ui_time() - closed < ms_us(HOLD_LATE_MS);
+    if (!((strip_st *)ui_top())->hold_at) ui_pop_still();
+    return 1;
+}
 
 void strip_edit(const strip_opts *o) {
     /* the page under as it is now, for a row's or a cell's form to show above the box (the strip's

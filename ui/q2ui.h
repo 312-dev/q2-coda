@@ -749,6 +749,7 @@ typedef struct {
     const char *(*done)(const char *text);
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
 int list_selected_y(const ui_list *l, int *h); /* the selected row's top on the screen where the bar rests; its height */
 
 /* ---- qr.c: a QR code of a text ---- */

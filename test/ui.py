@@ -3806,6 +3806,50 @@ def strip_touch(binary, work):
     good &= check("A drag on from a double tap keeps the word and moves the end on the finger's side; a handle drags its end; "
                   'typing replaces what is selected', dragged is not None and held is not None and 0 < held['cur'] < 5
                   and verbs == ['name ' + 'Test Q2'[:held['cur']] + 'a'], f'{verbs} {held} {last}')
+
+    # Return held: Previous first marks the frame before Return goes down; the card 200 ms into the hold, its ring filling
+    # a step each frame, and the page closed at 600 ms with nothing sent; the hold's own IN_KEY_HOLD after it opens no
+    # Control Center on the settings under
+    pics, verbs, frames, text = strip_run(binary, work, 'hold', TO_NAME + ['key prev', 'down return', 'run 300', 'shot @hold.ppm',
+                                                                           'run 400', 'hold return', 'run 300', 'api', 'rest'])
+    prev = strip_first(frames, lambda f: f['cur'] == 6)
+    shown = strip_first(frames, lambda f: f['held'] >= 0)
+    if prev is None or shown is None:
+        good &= check('Return held showed its card', False, frames[-1:])
+    else:
+        down = frames[prev]['t'] + 16667
+        ring = [f['held'] for f in frames[shown:]]
+        good &= check('Return held shows its card 200 ms into the hold, the ring filling a step each frame, and closes the page '
+                      'at 600 ms with nothing sent', 200 <= (frames[shown]['t'] - down) / 1000 < 217 and ring == sorted(set(ring))
+                      and ring[0] < 10 and ring[-1] > 90 and 583 <= (frames[-1]['t'] - down) / 1000 < 600 and not verbs,
+                      f"{(frames[shown]['t'] - down) / 1000} ms, ring {ring[:3]}..{ring[-2:]}, closed {(frames[-1]['t'] - down) / 1000} ms, {verbs}")
+        good &= check("... back on the settings, the hold's own IN_KEY_HOLD opening no Control Center there",
+                      'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, text.splitlines()[-1][:80])
+    card = pics.get('hold')
+    if card:
+        near = lambda xy, rgb, d=14: all(abs(a - b) <= d for a, b in zip(card.at(*xy), rgb))
+        white = sum(1 for y in range(182, 201) for x in range(90, 286) if min(card.at(x, y)) > 200)
+        dim = card.at(305, 271)  # the return key's accent under the scrim, left of its check
+        good &= check("The hold's card: the screen dimmed (the return key's accent too), the #1C1C1E card, the accent arc a quarter "
+                      'round from the top, the #3A3A3C track still empty at the foot, its line in white',
+                      near((80, 160), RAISED, 2) and near((203, 127), ACCENT, 40) and near((188, 165), OFF, 6) and white > 60
+                      and 70 <= dim[0] <= 95, f'{card.at(80, 160)} {card.at(203, 127)} {card.at(188, 165)} {white} {dim}')
+    else:
+        good &= check("The hold's picture was taken", False, sorted(pics))
+
+    # let go at 300 ms: the card goes and the release is Return's press, the strip shut, the page kept; Return leaves
+    _, verbs, frames, text = strip_run(binary, work, 'letgo', TO_NAME + ['down return', 'run 300', 'up return', 'run 100', 'key return',
+                                                                         'api', 'rest'])
+    card = strip_first(frames, lambda f: f['held'] >= 0)
+    after = strip_first(frames, lambda f: f['held'] == -1, card)
+    good &= check('Let go before 600 ms, the card goes and the release shuts the strip, the page kept; Return then leaves',
+                  card is not None and after is not None and frames[after]['strip'] == 0 and len(frames) > after + 3
+                  and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, f'{frames[after:after + 1]} {verbs}')
+
+    # a hold whose press the strip never saw leaves at once
+    _, verbs, frames, text = strip_run(binary, work, 'unseen', TO_NAME + ['hold return', 'run 300', 'api', 'rest'])
+    good &= check("A Return hold whose press the strip never saw closes its page at once, not Control Center",
+                  'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text and not verbs, text.splitlines()[-1][:80])
     return good
 
 
