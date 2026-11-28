@@ -523,7 +523,8 @@ int settings_route(const char *name); /* a page of Settings' by its route name (
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
 extern const char *wifi_networks_file; /* demo's list of the networks for it (--networks) */
 void wifi_networks_changed(void);      /* ... which has changed (now.c's watch) */
-void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network */
+void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network,
+                                                    * 'j' a watch's join failed */
 void wifi_net_answer(char kind, const char *line); /* ... an ok or err, answering 'a' scan, 'n' networks or 'o' another */
 extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (--bt-devices) */
 extern const char *bt_limits_file;     /* today's per-device Volume Limits and Curves (--bt-limits) */
@@ -646,6 +647,7 @@ void bt_api_line(char kind, const char *line);
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
 int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
+int api_net_has(const char *w);       /* the word w among Q2NET/1's caps (a verb it serves) */
 int api_net_ask(const char *verb, char *out, size_t room, unsigned ms); /* ... its ok or err waited for up to ms into out ("" none) */
 void api_pct(const char *s, char *out, size_t room); /* free text percent-encoded as the services take it */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */

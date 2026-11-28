@@ -15,13 +15,17 @@
  * here, wifi_net_line and wifi_net_answer): the switch stands as `status` and its watch say (on unless state=off) and
  * sends `wake` or `off`. On, the networks the last `scan` heard (its ap lines: a signal from its dBm, the lock for
  * secure=1), the one status names as connected or associated, or the one a join was asked for here, first with
- * "Connected" or "Connecting..." after its name; then Search Again (`scan`, as the page opens and as Wi-Fi comes on).
- * The saved networks are `networks`' lines, asked as the page opens and after each add and forget. Centre on a
- * network: a saved one asks for the radio (`wake`), an open one is saved (`add SSID`), and a secure one not saved
- * opens the letter strip for its password (dots, the return key's arrow right), whose submit sends `add SSID
- * PASSPHRASE` and waits for its answer, an err kept on the strip as its toast. Centre held on a saved network asks
- * Forget on the danger card and sends `forget SSID` only at its Forget. SSIDs and passphrases go percent-encoded. A
- * draw reads only what the lines left here. */
+ * "Connected" or "Connecting..." after its name, then the one a watch's `join failed` last named with "Wrong password"
+ * (reason=key) or "Couldn't connect" (until the next join or scan, as patch/wifi_rows.c keeps a failed one first);
+ * then Search Again (`scan`, as the page opens and as Wi-Fi comes on). The saved networks are `networks`' lines, asked
+ * as the page opens and after each add and forget. Centre on a network: a saved one is joined (`join SSID`, waited
+ * for, an err its toast; with a Q2NET/1 whose caps has no join, `wake` holds the radio up for wpa_supplicant to pick
+ * among the saved), an open one is saved (`add SSID`), and a secure one not saved opens the letter strip for its
+ * password (dots, the return key's arrow right), whose submit sends `add SSID PASSPHRASE` and waits for its answer, an
+ * err kept on the strip as its toast. Centre held on a saved network asks Forget on the danger card and sends `forget
+ * SSID` only at its Forget. SSIDs and passphrases go percent-encoded; status and a scan's ap lines carry a name as
+ * wpa_supplicant writes it (\xNN for a byte past ASCII), undone here (wpa_name), so a name is the same bytes from
+ * every line. A draw reads only what the lines left here. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +58,8 @@ static int n_aps, n_aps_fill;
 static char saved[NETS_MAX][SSID_MAX], saved_fill[NETS_MAX][SSID_MAX];
 static int n_saved, n_saved_fill;
 static char joining[SSID_MAX];
+static char failed[SSID_MAX]; /* the network a watch's `join failed` last named, until the next join or scan */
+static int failed_key;        /* ... its reason=key: the passphrase refused */
 static char picked[SSID_MAX]; /* the network the password strip or the Forget card is about */
 
 static int told_on(void) {
@@ -89,6 +95,29 @@ static void read_networks(void) {
 
 /* ---- Q2NET/1's networks ---- */
 
+/* A status or ap line's ssid= into out, percent-decoded, then undone from wpa_supplicant's text (printf_encode: \\,
+ * \", \n, \r, \t, \e, and \xNN for any other byte outside printable ASCII), which q2netd passes on in those two
+ * lines; `networks` and `join failed` carry the name as saved or asked, percent-encoded alone. 0 absent. */
+static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+static int wpa_name(const char *line, char *out, size_t room) {
+    char raw[4 * SSID_MAX];
+    size_t n = 0;
+    if (!api_field(line, "ssid", raw, sizeof raw)) return 0;
+    for (const char *s = raw; *s && n + 1 < room; ++s) {
+        if (*s != '\\' || !s[1]) {
+            out[n++] = *s;
+            continue;
+        }
+        char c = *++s;
+        if (c == 'x' && hexv(s[1]) >= 0 && hexv(s[2]) >= 0)
+            out[n++] = (char)(hexv(s[1]) << 4 | hexv(s[2])), s += 2;
+        else
+            out[n++] = c == 'n' ? '\n' : c == 'r' ? '\r' : c == 't' ? '\t' : c == 'e' ? '\033' : c;
+    }
+    out[n] = 0;
+    return 1;
+}
+
 /* a dBm as the four levels demo's file gives (its wifi_mark's bars) */
 static int level_of(int dbm) { return dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1; }
 static int is_saved(const char *ssid) {
@@ -102,26 +131,29 @@ static void put(const char *ssid, int dbm, int secure, int state) {
     snprintf(w->ssid, sizeof w->ssid, "%s", ssid);
     w->level = level_of(dbm), w->lock = secure, w->state = state, w->saved = is_saved(ssid);
 }
+/* ... a network by name, with its signal and lock as the scan heard it (none for one it did not) */
+static void put_named(const char *ssid, int state) {
+    int k = 0;
+    while (k < n_aps && strcmp(aps[k].ssid, ssid)) ++k;
+    put(ssid, k < n_aps ? aps[k].dbm : -100, k < n_aps && aps[k].secure, state);
+}
 /* The rows' networks from the lines held: the one status names (connected or associated), else the one a join was
- * asked for, first with its state, then the rest in the scan's order.
- * ponytail: Q2NET/1 has no word for a join that failed (a wrong password, or none answering): status goes back to
- * searching and the network is not named, so "Wrong password" and "Couldn't connect" (patch/wifi_flows.c) are not
- * shown here; a `join failed reason=key|other` event (or status's reason=) would bring them. */
+ * asked for, first with its state; the one whose join failed next (first when nothing is joining), with why; then
+ * the rest in the scan's order. */
 static void vamp_networks(void) {
     char state[16] = "", ssid[SSID_MAX] = "";
     const char *line = api_net_status();
-    api_field(line, "state", state, sizeof state), api_field(line, "ssid", ssid, sizeof ssid);
+    api_field(line, "state", state, sizeof state), wpa_name(line, ssid, sizeof ssid);
     int linked = !strcmp(state, "connected"), assoc = !strcmp(state, "associated");
+    int lost = failed_key ? J_WRONG : J_FAILED;
     if (!*state || !strcmp(state, "off") || linked) *joining = 0;
+    if (linked && !strcmp(ssid, failed)) *failed = 0;
     const char *first = (linked || assoc) && *ssid ? ssid : joining;
     n_nets = 0;
-    if (*first) {
-        int k = 0;
-        while (k < n_aps && strcmp(aps[k].ssid, first)) ++k;
-        put(first, k < n_aps ? aps[k].dbm : -100, k < n_aps && aps[k].secure, linked ? J_JOINED : J_JOINING);
-    }
+    if (*first) put_named(first, linked ? J_JOINED : !strcmp(first, failed) ? lost : J_JOINING);
+    if (*failed && strcmp(failed, first)) put_named(failed, lost);
     for (int k = 0; k < n_aps; ++k)
-        if (strcmp(aps[k].ssid, first)) put(aps[k].ssid, aps[k].dbm, aps[k].secure, J_NONE);
+        if (strcmp(aps[k].ssid, first) && strcmp(aps[k].ssid, failed)) put(aps[k].ssid, aps[k].dbm, aps[k].secure, J_NONE);
 }
 
 /* The rows while on: the switch, the "Networks" header, the networks (or one grey row saying why there are none),
@@ -185,7 +217,7 @@ static void scan(void) {
     if (!api_vamp)
         player_line("scan", 0);
     else if (!api_net_send("scan"))
-        scanning = 1, relist(vamp_networks);
+        scanning = 1, *failed = 0, relist(vamp_networks);
 }
 /* Q2NET/1's err as the words a toast says */
 static const char *err_words(const char *line) {
@@ -224,6 +256,25 @@ static void pass_edit(const char *ssid) {
     snprintf(note, sizeof note, "To join %.32s", ssid);
     strip_edit(&(strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = note, .done = pass_done });
 }
+/* `join SSID` for a saved network, waited for: it joining first until status names it connected or a `join failed`
+ * names it (the joining set before the ask, as that line can come in the same read as the ok); an err its toast, and
+ * at err no such network the saved networks asked again */
+static void join(const char *name) {
+    char ssid[SSID_MAX], enc[3 * SSID_MAX], verb[8 + sizeof enc], said[64];
+    snprintf(ssid, sizeof ssid, "%s", name); /* relist rewrites nets */
+    api_pct(ssid, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "join %s", enc);
+    snprintf(joining, sizeof joining, "%s", ssid), *failed = 0;
+    if (api_net_ask(verb, said, sizeof said, ASK_MS))
+        *joining = 0;
+    else if (!strncmp(said, "err", 3)) {
+        int gone = !strcmp(said, "err no such network");
+        *joining = 0;
+        notice_toast(!strcmp(said, "err card boot") ? "Can't join on a card boot" : gone ? err_words(said) : "Couldn't connect");
+        if (gone) api_net_send("networks");
+    }
+    relist(vamp_networks);
+}
 static void forget_answered(int n) {
     char enc[3 * SSID_MAX], verb[16 + sizeof enc], said[64];
     if (n != 2) return; /* Cancel, Return, the screen off: nothing is forgotten */
@@ -235,6 +286,7 @@ static void forget_answered(int n) {
         return;
     }
     if (!strcmp(joining, picked)) *joining = 0;
+    if (!strcmp(failed, picked)) *failed = 0;
     api_net_send("networks");
     notice_toast("Network Forgotten");
 }
@@ -254,9 +306,9 @@ static void chosen(void *ctx, int i) {
         const struct net *w = &nets[net];
         const char *why;
         if (w->state == J_JOINED) return;
-        if (w->saved) { /* ponytail: Q2NET/1 has no verb that joins one saved network over another
-                         * (wpa_supplicant picks among them): `wake` holds the radio up for it to; a `join SSID`
-                         * would make the choice the row's */
+        if (w->saved && api_net_has("join"))
+            join(w->ssid);
+        else if (w->saved) { /* a Q2NET/1 before join: `wake` holds the radio up for wpa_supplicant to pick */
             snprintf(joining, sizeof joining, "%s", w->ssid);
             api_net_send("wake");
             relist(vamp_networks);
@@ -286,10 +338,11 @@ static void held(void *ctx, int i) {
 /* now.c's watch: demo's networks changed. The selection stays on the network it was on. */
 void wifi_networks_changed(void) { relist(read_networks); }
 
-/* ui/api.c's Q2NET/1 lines: a status line ("" when the service went), a scan's ap line, a saved network's line */
+/* ui/api.c's Q2NET/1 lines: a status line ("" when the service went), a scan's ap line, a saved network's line, a
+ * watch's join failed */
 void wifi_net_line(char kind, const char *line) {
     char ssid[SSID_MAX], v[16];
-    if (kind == 'a' && n_aps_fill < NETS_MAX && api_field(line, "ssid", ssid, sizeof ssid) && *ssid) {
+    if (kind == 'a' && n_aps_fill < NETS_MAX && wpa_name(line, ssid, sizeof ssid) && *ssid) {
         int dbm = api_field(line, "signal", v, sizeof v) ? atoi(v) : -100, k = 0;
         while (k < n_aps_fill && strcmp(aps_fill[k].ssid, ssid)) ++k; /* one row a name, at its strongest */
         if (k == n_aps_fill) snprintf(aps_fill[n_aps_fill++].ssid, SSID_MAX, "%s", ssid), aps_fill[k].dbm = dbm;
@@ -297,7 +350,12 @@ void wifi_net_line(char kind, const char *line) {
         aps_fill[k].secure = api_field(line, "secure", v, sizeof v) && atoi(v) == 1;
     } else if (kind == 'n' && n_saved_fill < NETS_MAX && api_field(line, "ssid", ssid, sizeof ssid))
         snprintf(saved_fill[n_saved_fill++], SSID_MAX, "%s", ssid);
-    else if (kind == 's') {
+    else if (kind == 'j' && api_field(line, "ssid", ssid, sizeof ssid) && *ssid) {
+        snprintf(failed, sizeof failed, "%s", ssid);
+        failed_key = api_field(line, "reason", v, sizeof v) && !strcmp(v, "key");
+        if (!strcmp(joining, failed)) *joining = 0;
+        relist(vamp_networks);
+    } else if (kind == 's') {
         if (!*line) scanning = 0, n_aps_fill = n_saved_fill = 0;
         if (api_vamp) relist(vamp_networks);
     }
@@ -333,7 +391,7 @@ static void wifi_step(void *st) {
 }
 static ui_page wifi_page;
 void wifi_push(void) {
-    want = -1, was_on = -1, refollow = 0, *followed = 0;
+    want = -1, was_on = -1, refollow = 0, *followed = 0, *failed = 0;
     if (api_vamp)
         api_net_send("networks"), vamp_networks();
     else

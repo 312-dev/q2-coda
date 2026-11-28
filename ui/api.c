@@ -24,9 +24,10 @@
  * Q2GUEST/1 (q2-guest, guest.sock) is watched for Guest Play (ui/guest.c): its status lines, its events and the
  * Trusted Guests (`trusted`, asked again at `trusted changed`); a guest playing is the status row's Bluetooth slot.
  *
- * Q2NET/1's lines are also Settings > Wi-Fi's (ui/page_wifi.c): every status line, a scan's `ap` lines and the saved
- * networks' `network` lines handed on as they come (wifi_net_line), and each answer's ok or err with what it answers
- * (wifi_net_answer); a password's `add` is waited for (api_net_ask), so its err is the letter strip's toast.
+ * Q2NET/1's lines are also Settings > Wi-Fi's (ui/page_wifi.c): every status line, a scan's `ap` lines, the saved
+ * networks' `network` lines and a watch's `join failed` handed on as they come (wifi_net_line), and each answer's ok or
+ * err with what it answers (wifi_net_answer); a password's `add` and a `join` are waited for (api_net_ask), so an err is
+ * the letter strip's toast or the join's.
  *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
@@ -104,7 +105,8 @@ static char net_paid(void) {
  * a watch's events */
 static int net_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return net_owing && net_owed[0] == 's';
-    return strncmp(line, "ap ", 3) && strncmp(line, "network ", 8) && strncmp(line, "radio ", 6) && strncmp(line, "time ", 5);
+    return strncmp(line, "ap ", 3) && strncmp(line, "network ", 8) && strncmp(line, "radio ", 6) && strncmp(line, "time ", 5) &&
+           strncmp(line, "join ", 5);
 }
 /* Q2BT/1's commands whose answers have not come, oldest first, as guest_owed, each by its kind (bt_kind): 's' status,
  * 'd' devices (its device lines, then ok), the page hearing every other verb's answer with its kind */
@@ -346,7 +348,7 @@ static void bt_line(char *line) {
     }
 }
 /* Q2NET/1 (docs/platform/network.md): its status line kept (an answer or a watch's alike) and handed on with a scan's and
- * the saved networks' lines; an answer's ok or err to the page, or to api_net_ask's wait */
+ * the saved networks' lines and a watch's `join failed`; an answer's ok or err to the page, or to api_net_ask's wait */
 static void net_line(char *line) {
     char owed = net_owing ? net_owed[0] : 0;
     if (!strncmp(line, "status ", 7)) {
@@ -358,6 +360,8 @@ static void net_line(char *line) {
         wifi_net_line('a', line);
     else if (!strncmp(line, "network ", 8) && owed == 'n')
         wifi_net_line('n', line);
+    else if (!strncmp(line, "join failed ", 12))
+        wifi_net_line('j', line);
     else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2NET/1 ", 8)) {
         char kind = net_paid();
         if (kind == 'w' && net_paid_n == net_waited)
@@ -465,6 +469,13 @@ const char *api_net_status(void) { return net_status; } /* read from the line he
 int api_net_send(const char *verb) {
     if (!api_vamp || (net.fd < 0 && connect_to(&net))) return -1;
     return command(&net, verb);
+}
+/* the word w among Q2NET/1's caps: a verb it serves */
+int api_net_has(const char *w) {
+    char word[40];
+    if (!api_vamp || (net.fd < 0 && connect_to(&net))) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(net.caps, word) != 0;
 }
 /* A command to Q2NET/1 whose answer is waited for, up to ms (the lines before it handled as they come): its ok or err
  * line into out, "" when none came in time (it is then the page's as any answer is); 0 sent */
