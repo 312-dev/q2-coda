@@ -5,7 +5,7 @@ The first piece of [VampOS](vamp-os.md) built: a root filesystem made from sourc
 ## Build
 
 ```sh
-tools/mac/q2env python3 tools/vampos.py build --out ~/q2-os                        # ~/q2-os/vampos.squashfs, manifest.json
+tools/mac/q2env python3 tools/vampos.py build --out ~/q2-os                        # ~/q2-os/vampos.squashfs, manifest.json, contents.tsv
 tools/mac/q2env python3 test/os_image.py ~/q2-os                                    # the image's contents
 tools/mac/q2env python3 test/os_image.py ~/q2-os --zip ~/q2-stock/"Q2 Firmware V1.36.zip"   # composed, then booted
 ```
@@ -14,13 +14,16 @@ On GRAYTHINKPAD the same commands run without `tools/mac/q2env`. `build` needs L
 
 | Piece | What |
 | --- | --- |
-| `os/` | The `BR2_EXTERNAL` tree: `configs/vamp_q2_defconfig`, the packages (`package/`), the root filesystem's own files (`board/q2/overlay/`), the post-build step, the vendor manifest (`vendor/V1.36.tsv`), one patch to Buildroot (`patches/buildroot/`) |
+| `os/` | The `BR2_EXTERNAL` tree: `configs/vamp_q2_defconfig`, the packages (`package/`), the root filesystem's own files (`board/q2/overlay/`), the post-build step, the vendor manifest (`vendor/V1.36.tsv`), two patches to Buildroot (`patches/buildroot/`: MIPS32R2 with NaN 2008, and the file lists on a reinstall) |
 | `tools/vampos.py` | `build`, `compose`, `vendor-manifest`, `qemu`, `card` (its docstring). Not `tools/os.py`: a module named `os` in `tools/` is imported in place of Python's own by a script there run with `-S` |
 | `test/os_image.py` | The checks below |
 | `test/os_bt.py` | The Bluetooth services under the emulator ([Bluetooth](#bluetooth)) |
 | `patch/q2vampos.sh`, `test/q2vampos.py` | The [card boot](#card-boot) from a `--dev` build of today's Vamp, and its test |
 
 **Pinned.** Buildroot 2026.02.3, the long-term line, by SHA-256 (the one in buildroot.org's signed `.sign`). Every package Buildroot fetches is checked against its `.hash` file; ours carry the hashes `tools/player.py` (FFmpeg 7.1.5), `tools/thirdparty.py` (mbedTLS 3.6.8) and `tools/ui.py` (stb_truetype, stb_image) pin, and `test/os_image.py` fails when the two differ. Vamp's own sources are not read from the working tree: `build` exports `os/`, `tools/`, `player/`, `patch/` and `assets/fonts` at `HEAD`, and q2ui's `ui/` and `patch/` from the same `HEAD` (the branch carries `ui/` since it merged integ/vamp-dev; `q2ui` was built from a pinned commit of `feat/render-engine` before), and `manifest.json` names the commit twice, as `vamp_commit` and `q2ui_commit`. `q2ui`'s package version is its export's commit and this tree's, one commit twice (`os/package/q2ui/q2ui.mk`), so every new commit builds and installs it anew, its glyphs too (Buildroot keeps a built version's stamps: a version that did not change with each commit would keep the `q2ui` installed last). `--worktree` builds the working tree instead and marks the commit `-dirty`. The configure lines of FFmpeg and the mbedTLS settings come from `tools/player.py` and `tools/thirdparty.py` themselves (`os/support/pins.py`), so they have one definition.
+
+**Only what the tree installs.** Buildroot never removes a file from its target directory, so in an incremental build a file a package no longer installs stays in every image after it: q2ui stopped drawing `oled_status_down_d.png` and `_l.png` at `8c725cca`, and the sweep's image built at `2025189d` (`runs/z1`) still held both, while the `--aac` image, from another work folder, did not. So `build` empties the target directory before `make` and drops each target package's install stamps (`clean_target`): every package installs again from nothing, its build kept. Buildroot records what each install put in place as the difference of two snapshots of the target directory, the first taken at the configure step, which a reinstall skips, so a reinstalled package's list came out empty or short (BusyBox's, reinstalled within that same build, named 2 of its 287 paths); `os/patches/buildroot/0002` takes the snapshots at the install when they are missing. After `make`, `build` writes `contents.tsv` beside the image: every path the tree accounts for and what put it there, the lists of the packages installed in that build, the overlay's files, and what Buildroot's target-finalize step and `post-build.sh` and `post-fakeroot.sh` make (`MADE_OUTSIDE_PACKAGES` in `tools/vampos.py`, each `etc/sv/NAME/supervise` beside its `run`, and the gconv modules the configuration names). `test/os_image.py` fails on any path of the image, folders aside, that the list does not name, whatever put it there; on a list made after the fact for `runs/z1` (its commit's package lists, BusyBox's paths from its `busybox.links`) it flags exactly the two glyphs, it passes the `--aac` image's, and with q2ui's package dropped from the list (`--perturb drop-source`) it flags q2ui's 694 files. An image built before the list existed fails the check for having none. Cost: the target installs measured in the work folder's `build-time.log` take about 3 s together (51 packages); the time a whole build adds, with Buildroot's per-package steps and the image made again, is not yet measured (`build_seconds` in `manifest.json`).
+
 
 ## The toolchain
 
