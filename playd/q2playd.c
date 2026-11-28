@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sqlite3.h>
@@ -3894,6 +3895,145 @@ static int source_release(int slot) {
     return 0;
 }
 
+/* ---- the Ratings lists (docs/playd.md#the-ratings-lists) ----
+ * Today's Library Ratings (patch/ratings.c ratings_menu, rated_open, rated_albums). A list's songs: every card and
+ * server song (LIBRARY_ALL) whose stars (the table's, by listen_key) are within a range, Loved's those liked (likes.db),
+ * most stars first, then the library's title order: stock's All Songs comparator (0x5cc870, every language but
+ * Japanese) with the payload's sort key (ringnav_sort_key) in its trims, checked under emulation against title_less. */
+static const char *title_key(const char *s) { /* ringnav_sort_key: toolsTrimLeft's tab, LF, CR and space, then "the ", "a ", "an " */
+    while (*s == '\t' || *s == '\n' || *s == '\r' || *s == ' ') ++s;
+    for (const char *a = "the a an "; *a;) {
+        unsigned n = 0;
+        while (a[n] != ' ' && (s[n] | 32) == a[n]) ++n;
+        if (a[n] == ' ' && s[n] == ' ' && (unsigned char)s[n + 1] > ' ') return s + n + 1;
+        while (*a++ != ' ') {}
+    }
+    return s;
+}
+static int title_group(unsigned char c) { /* the key's first byte's group, earliest first */
+    return c >= '0' && c <= '9' ? 0 : c >= 0xe4 && c <= 0xe9 ? 1 : c < 0x30 ? 9 : c >= 0x3a && c <= 0x40 ? 8 : c >= 0x5b && c <= 0x60 ? 7
+         : c >= 0x7b && c <= 0x7e ? 6 : c == 0xe0 ? 5 : c >= 0xea && c <= 0xec ? 4 : c == 0xe3 ? 3 : 2;
+}
+static int title_run(const char *s, char *d) { /* the first run of digits (10 at most) into d; where it starts, -1 for none */
+    int at = -1, n = 0;
+    for (int i = 0; s[i] && n < 10; ++i)
+        if (isdigit((unsigned char)s[i])) at = at < 0 ? i : at, d[n++] = s[i];
+        else if (at >= 0) break;
+    d[n] = 0;
+    return at;
+}
+static long title_num(const char *s) { /* glibc's atoi of a 32-bit long: held at LONG_MAX */
+    long long n = 0;
+    for (; *s >= '0' && *s <= '9'; ++s)
+        if ((n = n * 10 + (*s - '0')) > INT_MAX) n = INT_MAX;
+    return (long)n;
+}
+/* 0x5cc870 on two titles (ASCII; a CJK title stock compares by its pinyin): an empty title last; else their keys, a
+ * number at the same place after the same bytes (case kept) by its value, else the first bytes' groups, then the
+ * keys case aside */
+static int title_less(const char *x, const char *y) {
+    if (!*x || !*y) return *x && !*y;
+    const char *a = title_key(x), *b = title_key(y);
+    char da[12], db[12];
+    int ia = title_run(a, da), ib = title_run(b, db);
+    if (ia > 0 && ia == ib && !strncmp(a, b, (size_t)ia) && title_num(da) != title_num(db)) return title_num(da) < title_num(db);
+    if (!(ia > 0 && ia == ib && !strncmp(a, b, (size_t)ia))) {
+        int g = title_group((unsigned char)*a), h = title_group((unsigned char)*b);
+        if (g != h) return g < h;
+    }
+    return strcasecmp(a, b) < 0;
+}
+
+struct rated { int id, stars, liked, first; char title[300]; };
+static int rated_cmp(const void *pa, const void *pb) { /* most stars first, then the title order, then the library's */
+    const struct rated *a = pa, *b = pb;
+    if (a->stars != b->stars) return a->stars > b->stars ? -1 : 1;
+    if (title_less(a->title, b->title)) return -1;
+    if (title_less(b->title, a->title)) return 1;
+    return a->first - b->first;
+}
+
+/* rated stars=LO-HI, rated liked=1, rated albums (docs/platform/playback.md): albums 1, else the songs liked alone
+ * (liked) of stars lo to hi */
+static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
+    struct rated *v = 0;
+    size_t n = 0, cap = 0;
+    int bad = 0, order = 0;
+    char uri[700];
+    snprintf(uri, sizeof uri, "file:%s?mode=ro", path(likes_rel));
+    for (int server = 0; server < 2 && !bad; ++server) {
+        sqlite3 *db = 0;
+        sqlite3_stmt *st = 0;
+        const char *file = server ? cat_path : db_path;
+        if (access(file, R_OK) || sqlite3_open_v2(file, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, 0) != SQLITE_OK) {
+            sqlite3_close(db);
+            continue;
+        }
+        int lk = 0;
+        char *u = sqlite3_mprintf("attach %Q as lk", uri);
+        lk = !access(path(likes_rel), R_OK) && sqlite3_exec(db, u, 0, 0, 0) == SQLITE_OK;
+        sqlite3_free(u);
+        /* a song's id, path, CUE start, title, liked, album, album artist, disc and track */
+        u = sqlite3_mprintf("select id, fileurl, %s, ifnull(name, ''), %s, album, albumsonger, max(min(ifnull(cd_num, 0), 9999), 0),"
+                            " max(min(ifnull(track, 0), 9999), 0) from %s order by id",
+                            server ? "0" : "max(ifnull(time, 0), 0)", lk ? "exists (select 1 from lk.myfav f where f.fileurl = t.fileurl)" : "0",
+                            server ? "servertable t" : "songtable t");
+        int ok = sqlite3_prepare_v2(db, u, -1, &st, 0) == SQLITE_OK;
+        if (!ok) { /* a table without stock's album artist, disc and CUE columns (a test's stand-in): none of them */
+            sqlite3_free(u);
+            u = sqlite3_mprintf("select id, fileurl, 0, ifnull(name, ''), %s, album, '', 0, max(min(ifnull(track, 0), 9999), 0) from %s"
+                                " order by id", lk ? "exists (select 1 from lk.myfav f where f.fileurl = t.fileurl)" : "0",
+                                server ? "servertable t" : "songtable t");
+            ok = sqlite3_prepare_v2(db, u, -1, &st, 0) == SQLITE_OK;
+        }
+        if (ok)
+            while (!bad && sqlite3_step(st) == SQLITE_ROW) {
+                const char *p = (const char *)sqlite3_column_text(st, 1), *al = (const char *)sqlite3_column_text(st, 5);
+                if (!p) continue;
+                int stars = 0, like = 0, first = ++order;
+                if (albums) { /* the album's key and hearts, its songs music alone (coverflow.c music_albums) */
+                    if (!al || !*al || spoken(p)) continue;
+                    unsigned key = album_key(al, (const char *)sqlite3_column_text(st, 6), p);
+                    if (!(stars = table_kept(&rt[1], key))) continue;
+                    like = (int)key; /* the album's key, to find its other songs by */
+                    first = sqlite3_column_int(st, 7) * 10000 + sqlite3_column_int(st, 8);
+                } else {
+                    stars = rate_kept(listen_key_at(p, sqlite3_column_int(st, 2))), like = sqlite3_column_int(st, 4);
+                    if (stars < lo || stars > hi || (liked && !like)) continue;
+                }
+                if (n == cap) {
+                    struct rated *g = realloc(v, (cap = cap * 2 + 256) * sizeof *v);
+                    if (!g) { bad = 1; break; }
+                    v = g;
+                }
+                v[n].id = sqlite3_column_int(st, 0), v[n].stars = stars, v[n].liked = like, v[n].first = first;
+                snprintf(v[n].title, sizeof v[n].title, "%s", albums ? al : (const char *)sqlite3_column_text(st, 3));
+                ++n;
+            }
+        else bad = 1;
+        sqlite3_free(u);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+    }
+    if (albums && !bad) { /* an album a row: its first song (the lowest disc, then track, then the library's order) */
+        size_t m = 0;
+        for (size_t i = 0; i < n; ++i) {
+            size_t k = 0;
+            while (k < m && v[k].liked != v[i].liked) ++k;
+            if (k == m) v[m++] = v[i];
+            else if (v[i].first < v[k].first) v[k].id = v[i].id, v[k].first = v[i].first;
+        }
+        n = m;
+        for (size_t i = 0; i < n; ++i) v[i].first = (int)i; /* a tie of name: the order met */
+    }
+    if (!bad) qsort(v, n, sizeof *v, rated_cmp);
+    for (size_t i = 0; !bad && i < n && c->fd >= 0; ++i)
+        if (albums) client_say(c, "album first=%d hearts=%d", v[i].id, v[i].stars);
+        else client_say(c, "rated id=%d stars=%d liked=%d", v[i].id, v[i].stars, v[i].liked);
+    free(v);
+    if (c->fd >= 0) client_say(c, bad ? "err rated" : "ok");
+}
+
 /* plays [count=N]: today's Most Played (patch/library_lists.c most_played, mp_rank, docs/playd.md#most-played): the
  * library's music, card and server songs (an offline copy is counted as its server row), the PLAYS_TOP most played,
  * most plays first and among equal counts the most recently counted first, which is the table's order: a slot's score
@@ -3981,7 +4121,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -3997,6 +4137,12 @@ static void client_line(struct client *c, char *line) {
     } else if (!strcmp(line, "plays") || (sscanf(line, "plays count=%d%n", &a, &n) == 1 && !line[n] && isdigit((unsigned char)line[12]))) {
         if (line[5] && (a < 1 || a > PLAYS_TOP)) client_say(c, "err %s", line);
         else plays_say(c, line[5] ? a : PLAYS_TOP);
+    } else if (!strncmp(line, "rated ", 6)) { /* the Ratings lists */
+        if (!strcmp(line + 6, "albums")) rated_say(c, 0, 0, 0, 1);
+        else if (!strcmp(line + 6, "liked=1")) rated_say(c, 0, 5, 1, 0);
+        else if (!strncmp(line + 6, "stars=", 6) && strlen(line) == 15 && line[13] == '-' && line[12] >= '1' && line[12] <= line[14] && line[14] <= '5')
+            rated_say(c, line[12] - '0', line[14] - '0', 0, 0); /* stars=LO-HI, 1 <= LO <= HI <= 5 */
+        else client_say(c, "err %s", line);
     } else if (sscanf(line, "rating %d%n", &a, &n) == 1 && !line[n]) { /* the stars and like of song a, 0 the one playing */
         char p[1100];
         int cue;

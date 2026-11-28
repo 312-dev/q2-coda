@@ -2058,6 +2058,47 @@ def test_q2play1_plays_is_today_s_most_played_from_the_same_counts(run):
                    'played id=1 plays=5', 'played id=2 plays=2', 'ok', 'err plays count=0', 'err plays count=101', 'err plays x'], got
 
 
+def test_q2play1_rated_is_today_s_ratings_lists_in_their_order(run):
+    """patch/ratings.c rated_open: every card and server song (a podcast too) of the list's stars, Loved's the liked,
+    most stars first, then the library's title order (stock's 0x5cc870 with ringnav_sort_key: the article skipped, a
+    number after the same words by its value, a leading number by its text, digits first); rated_albums: the albums
+    with hearts, music alone, most hearts first, each by its lowest track"""
+    root, pl = run
+    card_in(root)
+    catalogue(root, listening=False)
+    db = sqlite3.connect(root/'mnt/data/database.db')
+    db.executescript('drop table songtable; create table songtable(id integer primary key, fileurl, name, songer, album,'
+                     ' albumsonger, track, cd_num, time)')
+    db.executemany('insert into songtable values (?, ?, ?, ?, ?, ?, ?, 0, 0)', [
+        (1, '/mnt/mmc/Music/a.flac', 'The Zoo', 'Ann', 'Alpha', 'Ann', 1), (2, '/mnt/mmc/Music/b.flac', 'apple', 'Ann', 'Alpha', 'Ann', 2),
+        (3, '/mnt/mmc/Music/c.flac', 'Track 10', 'Bob', 'Beta', 'Bob', 2), (4, '/mnt/mmc/Music/d.flac', 'Track 9', 'Bob', 'Beta', 'Bob', 1),
+        (5, '/mnt/mmc/Podcasts/p.mp3', 'Pod', 'Hal', 'Pod', 'Hal', 1), (6, '/mnt/mmc/Music/e.flac', '10 Ten', 'Cy', 'Gamma', 'Cy', 1),
+        (7, '/mnt/mmc/Music/f.flac', '9 Nine', 'Cy', 'Gamma', 'Cy', 2)])
+    db.commit()
+    a = Api(root)
+    assert a.line() == 'Q2PLAY/1 ok'
+    for cmd in ('rate 5 1', 'rate 5 2', 'rate 5 6', 'rate 5 7', 'rate 4 3', 'rate 4 4', 'rate 4 5', f'rate 4 {SERVER + 1}',
+                f'rate 1 {SERVER + 2}', f'like 1 {SERVER + 2}', 'album 5 3', 'album 5 5', 'album 5 1'):
+        a.say(cmd)
+        assert a.line() == 'ok', cmd
+
+    def ask(cmd):
+        a.say(cmd)
+        got = [a.line()]
+        while got[-1] != 'ok' and not got[-1].startswith('err'):
+            got.append(a.line())
+        return got
+    five, four = ['rated id=6 stars=5 liked=0', 'rated id=7 stars=5 liked=0', 'rated id=2 stars=5 liked=1', 'rated id=1 stars=5 liked=1'], [
+        f'rated id={SERVER + 1} stars=4 liked=0', 'rated id=5 stars=4 liked=1', 'rated id=4 stars=4 liked=1', 'rated id=3 stars=4 liked=1']
+    assert ask('rated stars=4-5') == five + four + ['ok']
+    assert ask('rated stars=1-5') == five + four + [f'rated id={SERVER + 2} stars=1 liked=1', 'ok']
+    assert ask('rated stars=1-1') == [f'rated id={SERVER + 2} stars=1 liked=1', 'ok']
+    assert ask('rated liked=1') == [five[2], five[3], four[1], four[2], four[3], f'rated id={SERVER + 2} stars=1 liked=1', 'ok']
+    assert ask('rated albums') == ['album first=1 hearts=5', 'album first=4 hearts=5', 'ok'], 'Alpha, then Beta from its track 1; Pod is no music'
+    for bad in ('rated stars=0-5', 'rated stars=5-4', 'rated stars=1-6', 'rated liked=0', 'rated stars=1-5 x'):
+        assert ask(bad) == [f'err {bad}']
+
+
 def test_seeks_pauses_and_short_songs_count_nothing(run):
     root, pl = run
     card_in(root)
