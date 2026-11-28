@@ -461,12 +461,15 @@ def from_clean(image):
         sys.exit(f'os: {image} holds {len(extra)} path(s) the tree does not account for: {", ".join(extra[:5])}')
 
 
-def release(image, zip_path, tag, out, key=None):
+def release(image, zip_path, tag, out, key=None, clean_check=True):
+    """clean_check False is test/pkgd.py's alone (no command line reaches it): its release of the sweep's incremental
+    image, signed with a key made for the test, which no Q2 trusts"""
     import signing
     # fdk-aac's licence lets the owner's own images have it, never a release (docs/vamp-os-base.md#toolchain-decisions)
     if found := aac_inside(image):
         sys.exit(f'os: {image} holds fdk-aac ({found[0]}): an --aac build is for the owner\'s own device, never a release')
-    from_clean(image)
+    if clean_check:
+        from_clean(image)
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     files, _ = read_manifest()

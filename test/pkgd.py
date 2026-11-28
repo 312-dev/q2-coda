@@ -351,7 +351,7 @@ def main():
         other, _ = keypair(work, 'other')
         binary = build(work, pub)
         rel = work/'release'
-        vampos.release(a.build/'vampos.squashfs', a.zip, 'v9.9.9-test', rel, key=pem)
+        vampos.release(a.build/'vampos.squashfs', a.zip, 'v9.9.9-test', rel, key=pem, clean_check=False)  # a test key's release
         want = next(l.split()[2] for l in (rel/'release.txt').read_text().splitlines() if l.startswith('composed '))
         # a stock root filesystem's vendor set, and the same under VampOS's /vendor
         files, _ = vampos.read_manifest()
