@@ -87,7 +87,6 @@
 #define TIMER_MS 100            /* how often a timed card is drawn again: the bar moves a pixel in about 120 ms */
 #define DANGER_TRASH 18         /* the destructive verb's trash (tools/art.py CARD_TRASH_PX, oled_cardtrash_d/_l) */
 #define DANGER_GAP 8            /* its right to the verb */
-#define DANGER_SEL_L 0xe5e5ea   /* the lit platter in Light (Dark's is Off, RGB_OFF) */
 #define IN_MS 200
 #define OUT_MS 120
 /* the toast (docs/oled-design.md#dialogs-and-toasts) */

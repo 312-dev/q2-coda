@@ -541,15 +541,17 @@ int ui_run(void) {
         int got = input_read(in, 64);
         /* the press that wakes the screen is only that, its release included. demo lights it at a
          * key itself (patch/nav/input.c); q2sysd only at the power key, so on Vamp OS q2ui asks for
-         * it at any other key's press (not the wheel's tick nor a touch, as demo's wake_key). There
-         * Play/Pause, Previous and Next are q2ui's and act dark as the payload's do (sidekeys.c):
-         * kept through the quiet, and lighting the screen only under Wake: Any Button */
+         * it at any other key's press (not the wheel's tick nor a touch, as demo's wake_key), but only
+         * under Wake: Any Button: under Double Press a dark Return is dropped and lights nothing, as
+         * the payload's wake_gate drops it. There Play/Pause, Previous and Next are q2ui's and act
+         * dark as the payload's do (sidekeys.c): kept through the quiet, lighting the screen only
+         * under Wake: Any Button with no Buttons Lock */
         static uint64_t quiet_until, last_input;
         if (got && (dark || ui_dark())) {
             quiet_until = mono_us() + 400000;
             for (int i = 0; i < got && api_vamp; ++i)
                 if (in[i].type == IN_KEY_DOWN && in[i].value != 116 && /* KEY_POWER: q2sysd's */
-                    (!side_takes(in[i].value) || side_wakes())) {
+                    (side_takes(in[i].value) ? side_wakes() : wake_any())) {
                     api_sys_send("screen on");
                     break;
                 }

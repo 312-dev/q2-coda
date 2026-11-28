@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include "q2ui.h"
 
@@ -136,8 +139,10 @@ static void g_chosen(void *ctx, int i) { group_songs_push((int)(long)ctx, i); }
  * saved beside the song or each card song of the album (ui/lyrics.c, Q2LIB/1 `lyrics fetch`), today's Get Cover &
  * Lyrics and Get Album Lyrics on Now Playing's More (patch/onlinematch.c) with their symbols. The song's row says
  * Lyrics alone: q2libd fetches no cover. The album is asked for by its name alone, the songs q2ui's own Albums
- * group under it. A server song has neither, as on today's More, nor has any song off Vamp
- * OS, where demo's More has them. */
+ * group under it. A server song has neither: `lyrics fetch` saves only beside a card song (`err none` for a server
+ * song), and today's More saves a server song's Get Cover & Lyrics into stock's .downpic in its place
+ * (patch/onlinematch.c ringnav_lyric_save), which q2libd never reads, and has Get Album Lyrics for a card song
+ * alone. Nor has any song off Vamp OS, where demo's More has them. */
 enum { SM_NEXT, SM_LAST, SM_ALBUM, SM_ARTIST, SM_LYRICS, SM_ALBUM_LYRICS };
 static const menu_row song_rows[] = { { "Play Next", "menu_arrow-bend-down-right" },
                                       { "Play Last", "menu_queue" },
@@ -189,14 +194,17 @@ static void groups_push(int kind) {
  * lr_default: Shuffle h, Songs s, Playlists p, Artists a, Albums l, Genres g, Years e, Ratings r,
  * My Fav f, Recently Added n, Recent c, Most Played m, ...; the ones q2ui has not are left out),
  * in demo's default order. */
-enum { LIB_SONGS, LIB_PLAYLISTS, LIB_ARTISTS, LIB_ALBUMS, LIB_GENRES, LIB_RECENT = 7, LIB_ROWS = 9 };
+enum { LIB_SONGS, LIB_PLAYLISTS, LIB_ARTISTS, LIB_ALBUMS, LIB_GENRES, LIB_RECENT = 7, LIB_PODCASTS = 9, LIB_AUDIOBOOKS,
+       LIB_ROWS };
 static const struct {
     char letter;
     const char *title, *demo;
 } lib_rows[LIB_ROWS] = { { 's', "Songs", 0 },           { 'p', "Playlists", 0 },          { 'a', "Artists", 0 },
                          { 'l', "Albums", 0 },          { 'g', "Genres", 0 },             { 'e', "Years", "era_page" },
-                         { 'r', "Ratings", "ratings_page" }, { 'n', "Recently Added", 0 },  { 'm', "Most Played", "mostplayed_page" } };
-/* Years, Ratings and Most Played are demo's pages, opened through the gate (page_home.c).
+                         { 'r', "Ratings", "ratings_page" }, { 'n', "Recently Added", 0 },  { 'm', "Most Played", "mostplayed_page" },
+                         { 'P', "Podcasts", "podcasts_page" }, { 'A', "Audiobooks", "audiobooks_page" } };
+/* Years, Ratings and Most Played are demo's pages, opened through the gate (page_home.c), and so are Podcasts and
+ * Audiobooks, demo's folder page on the card's folder of that name, each row there only while the card has it.
  * Playlists, Genres and Recently Added are q2ui's own, read from stock's tables.
  * ponytail: My Favorites, Recent and Long Songs are reached through Home's Old Menus until each has
  * a page here or an opener the gate is seen to run; demo's Library has no Composers row. */
@@ -209,13 +217,33 @@ static const char lr_default[] = "hspalgerfncmqiLPAvUu";
 static int lib_shown[LIB_ROWS], lib_n; /* lib_rows' indexes in the order shown */
 static edit_row lib_edit[LIB_ROWS];
 
+/* Whether the card has a folder named as row k (Podcasts, Audiobooks) in any case, as the payload's media_find
+ * (patch/nav/chapters_streams_folders.c) looks for it each time the Library is built; other rows always are.
+ * ponytail: on Vamp OS no demo opens the folder and Q2LIB/1 has no word listing a card folder, so the two rows
+ * are left out there until it has one and q2ui a folder page. */
+static int lib_present(int k) {
+    if (k != LIB_PODCASTS && k != LIB_AUDIOBOOKS) return 1;
+    if (api_vamp) return 0;
+    DIR *dir = opendir(general_card);
+    int found = 0;
+    for (struct dirent *e; dir && !found && (e = readdir(dir));) {
+        char path[512];
+        struct stat sb;
+        snprintf(path, sizeof path, "%s/%s", general_card, e->d_name);
+        found = !strcasecmp(e->d_name, lib_rows[k].title) && !stat(path, &sb) && S_ISDIR(sb.st_mode);
+    }
+    if (dir) closedir(dir);
+    return found;
+}
+
 static void lib_order(void) {
     char out[ORDER_MAX], marks[ORDER_MAX];
-    int n = order_read(library_order_file, lr_default, out, marks);
+    int n = order_read(library_order_file, lr_default, out, marks), present[LIB_ROWS];
+    for (int k = 0; k < LIB_ROWS; ++k) present[k] = lib_present(k);
     lib_n = 0;
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < LIB_ROWS; ++k)
-            if (lib_rows[k].letter == out[i] && order_shows(marks[strchr(lr_default, out[i]) - lr_default], EDIT_SHOWN))
+            if (present[k] && lib_rows[k].letter == out[i] && order_shows(marks[strchr(lr_default, out[i]) - lr_default], EDIT_SHOWN))
                 lib_shown[lib_n++] = k;
 }
 /* Edit Library closed: the rows as it left them, every list asking its rows again */
@@ -229,8 +257,10 @@ static void l_held(void *ctx, int i) {
     library_edit_push();
 }
 void library_edit_push(void) {
-    for (int k = 0; k < LIB_ROWS; ++k) lib_edit[k] = (edit_row){ lib_rows[k].letter, lib_rows[k].title, EDIT_SHOWN };
-    edit_push(lr_default, library_order_file, lib_edit, LIB_ROWS, lib_edited);
+    int n = 0; /* the rows the Library can show now: Podcasts and Audiobooks only with their folders */
+    for (int k = 0; k < LIB_ROWS; ++k)
+        if (lib_present(k)) lib_edit[n++] = (edit_row){ lib_rows[k].letter, lib_rows[k].title, EDIT_SHOWN };
+    edit_push(lr_default, library_order_file, lib_edit, n, lib_edited);
 }
 static int l_count(void *ctx) {
     (void)ctx;

@@ -444,7 +444,12 @@ enum {
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
     ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
+    /* a destructive row (Forget This Device): its words in Negative; selected, on the danger card's gray platter (Off,
+     * DANGER_SEL_L in Light) in Text Primary, so red never fills a row and the accent never marks danger
+     * (docs/oled-design.md#confirmation-card, #bluetooth) */
+    ROW_DANGER = 1 << 15,
 };
+#define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
     const char *title;
     const char *detail;    /* inline after the title, smaller and muted (a song's artist) */
@@ -487,6 +492,7 @@ typedef struct ui_list ui_list;
 /* A picture a row was given (ui_row.art) may have changed or been freed: every list asks its rows
  * with art again before it draws them. Whoever owns the pictures calls it (ui/art.c). */
 void list_pictures_changed(void);
+int list_song_hold(int go); /* the top list's selection is a song's row with a hold: with go, held (list.c) */
 void list_rows_changed(void); /* any row's words or marks may have changed: every row is asked again, a switch slides,
                                  and the rows are counted again */
 void control_push(void);      /* Control Center (page_control.c), dropped from the top */
@@ -518,13 +524,14 @@ int settings_route(const char *name); /* a page of Settings' by its route name (
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
 extern const char *wifi_networks_file; /* demo's list of the networks for it (--networks) */
 void wifi_networks_changed(void);      /* ... which has changed (now.c's watch) */
-void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network */
+void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network,
+                                                    * 'j' a watch's join failed */
 void wifi_net_answer(char kind, const char *line); /* ... an ok or err, answering 'a' scan, 'n' networks or 'o' another */
 extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (--bt-devices) */
 extern const char *bt_limits_file;     /* today's per-device Volume Limits and Curves (--bt-limits) */
 void bt_devices_changed(void);
 void bluetooth_push(void);       /* Settings > Bluetooth (page_bluetooth.c) */
-extern const char *general_card; /* About's card: --card */
+extern const char *general_card; /* the card: About's figures, the Library's Podcasts and Audiobooks folders; --card */
 ui_list *list_new(const ui_source *src);
 void list_free(ui_list *l);
 void list_event(ui_list *l, const input_t *e);
@@ -556,6 +563,7 @@ ui_list *list_page_list(void *st);
  * its caption; slide: how far the rows a moved row passed are still from their places, together) */
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
+int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */
@@ -640,8 +648,11 @@ void bt_api_line(char kind, const char *line);
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
 int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
+int api_net_has(const char *w);       /* the word w among Q2NET/1's caps (a verb it serves) */
 int api_net_ask(const char *verb, char *out, size_t room, unsigned ms); /* ... its ok or err waited for up to ms into out ("" none) */
 void api_pct(const char *s, char *out, size_t room); /* free text percent-encoded as the services take it */
+const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
+int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
@@ -688,6 +699,7 @@ int side_takes(int key);              /* key is a side key q2ui acts on now (not
 int side_event(const input_t *e);     /* 1: e was a side key's, taken (ui_frame, before the page) */
 void side_step(void);                 /* a held Previous or Next: its scan at the hold and again while held */
 int side_wakes(void);                 /* a dark press of one lights the screen (Wake: Any Button, no Buttons Lock) */
+int wake_any(void);                   /* Wake: Any Button ([Q2POD] WAKEDOUBLE 0): a dark Return lights the screen */
 int side_dark_keep(input_t *in, int n); /* in kept to the side keys' events q2ui acts on dark; their count */
 extern void (*side_said)(const char *what); /* "down KEY" at a press taken, "sent VERB" (a script's trace) */
 
@@ -766,6 +778,13 @@ void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
 int bluetooth_curve_push(void);  /* that page's Volume Curve picker; 0 with no device's page */
+/* ---- page_radio.c: Radio over Q2RADIO/1 (docs/platform/radio.md), Home's Radio row on Vamp OS ---- */
+extern const ui_page page_radio;
+void radio_push(void);
+void radio_list_push(void); /* its stations list, over it */
+/* a Q2RADIO/1 line (ui/api.c): 's' status ("" the service gone), 't' a station, 'v' stations' end, 'l' a list event,
+ * 'k' seek's answer, 'z' place's */
+void radio_said(char kind, const char *line);
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
