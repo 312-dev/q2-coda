@@ -402,7 +402,7 @@ class Served:
     """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written;
     with certs, the app signed in to a stand-in Subsonic server (self.server) over HTTPS with the run's CA as the
     image's CA file"""
-    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None, no_stock=False):
+    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None, no_stock=False, env=None):
         m = root/'mnt/mmc'
         picture(m/'Music/Ann/First/cover.jpg', 'blue')
         d = m/'_explaylist_data'
@@ -426,7 +426,8 @@ class Served:
         (root/'proc/mounts').write_text('/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n')
         conformance.accounts(root, perms)
         self.sock = root/'run/vamp/lib.sock'
-        self.p = subprocess.Popen([str(binary), '--root', str(root), *args], stderr=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([str(binary), '--root', str(root), *args], stderr=subprocess.PIPE, text=True,
+                                  env=None if env is None else {**os.environ, **env})
         end = time.monotonic() + 30
         while time.monotonic() < end and not (self.sock.exists() and (root/'mnt/mmc/.vamp/catalogue.db').exists()):
             time.sleep(0.1)
@@ -495,10 +496,11 @@ def test_q2lib_playlist_add_writes_today_s_playlists_in_stock_s_form(served, car
     db = sqlite3.connect(stock)
     lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
     beta = lib.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
-                       " time_end, time_create, Initial, bitdepth, samprate from songtable where id = 2").fetchone()
+                       " time_end, time_create, Initial, 0, 0 from songtable where id = 2").fetchone()
+    assert lib.execute('select samprate from songtable where id = 2').fetchone()[0] > 0, 'a row with a rate to leave out'
     assert db.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
                       " time_end, time_create, Initial, bitdepth, samprate from playlist where id = 102").fetchone() == beta, \
-        "Beta's row copied whole, under the next id"
+        "Beta's row copied under the next id, bitdepth and samprate 0 as stock's toolsInsertDbTable writes them"
     assert db.execute('select id, cd_num from playlist where id > 100 order by id').fetchall() == [
         (101, 0), (102, 0), (103, 1), (104, 0)], 'ids above every other, each under its playlist'
     assert db.execute('select * from playlist where id = 1').fetchone() == (
@@ -546,6 +548,142 @@ def test_q2lib_delete_takes_a_song_out_of_the_library_and_with_file_off_the_card
         s.stop()
 
 
+def test_q2lib_delete_from_a_q2_playlist_takes_its_row_and_the_library_s_only_with_file(served, card):
+    """Delete Song while a Q2 playlist plays (delete_playqueue_file's type 0xff13): deleteMusicFromPlaylist takes the
+    song's row out of that playlist in stock's database.db (its fileurl, time and time_end, and the playlist's
+    cd_num), and only with "Also delete source file" does the song leave the library and its file the card"""
+    stock = card/'mnt/data/database.db'
+    got = lines(served.sock, 'Q2LIB/1', 'delete 1 q2=0', 'song 1', 'delete 1 q2=0', 'delete 2 q2=0', 'playlist add q2=0 2',
+                'delete 2 file q2=0', 'song 2', 'delete 1 q2=x', 'delete 1 q2=100', 'delete 1 file file', 'delete 1 q2=0 q2=0',
+                want=12)
+    assert got[1] == 'ok' and got[2].startswith('song id=1 title=Alpha '), got
+    assert got[3:] == ['err none', 'err none', 'added q2=0 name=Gym', 'ok', 'err none', 'err argument', 'err argument',
+                       'err argument', 'err argument'], got
+    db = sqlite3.connect(stock)
+    assert db.execute('select id, filename from playlist order by id').fetchall() == [(0, 'Gym')], \
+        "both songs' rows out of Gym, its header kept"
+    assert (card/'mnt/mmc/Music/Ann/First/01 Alpha.flac').exists(), 'without file: the library and the card as they were'
+    assert not (card/'mnt/mmc/Music/Bob/b.mp3').exists(), 'with file: off the card'
+    lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
+    assert lib.execute('select id from songtable where id in (1, 2)').fetchall() == [(1,)]
+
+
+def test_q2lib_delete_from_a_q2_playlist_with_no_stock_database_is_none(binary, card):
+    """a card whose stock database.db has no playlist table (or no file): no Q2 playlist holds the song"""
+    s = Served(binary, card, no_stock=True)
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1 q2=0', 'song 1', want=3)[1:2] == ['err none']
+        (card/'mnt/data/database.db').unlink()
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1 q2=0', want=2)[1:] == ['err none']
+        assert not (card/'mnt/data/database.db').exists(), 'nothing made'
+    finally:
+        s.stop()
+
+
+def test_q2lib_media_names_the_card_s_podcasts_and_audiobooks_folders(served, card):
+    """Library's Podcasts and Audiobooks rows (patch/nav/chapters_streams_folders.c media_find): a top-level folder of
+    the card of that name, case aside, the first readdir gives (a directory, or a type the filesystem does not say);
+    a file of the name is none"""
+    m = card/'mnt/mmc'
+    assert lines(served.sock, 'Q2LIB/1', 'media', want=2)[1:] == ['ok']
+    (m/'podcasts').mkdir()
+    (m/'Audiobooks').write_text('not a folder')
+    assert lines(served.sock, 'Q2LIB/1', 'media', want=3)[1:] == ['media kind=podcasts path=/mnt/mmc/podcasts', 'ok']
+    (m/'Audiobooks').unlink()
+    (m/'AudioBooks').mkdir()
+    assert lines(served.sock, 'Q2LIB/1', 'media', 'media x', want=5)[1:] == [
+        'media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AudioBooks', 'ok', 'err argument']
+
+
+# A card scan held at a chosen point, so a delete lands inside it every run: preloaded into q2libd, it stops the scan
+# when it reads the card's folder named Hold (walk's scandir, the old library attached and its new one half written) or
+# when it renames the new library over the old (the old one written by then, closed), while ROOT/hold-<point> exists:
+# it makes ROOT/held, then waits for ROOT/go.
+HOLD_SHIM = r'''
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static int at(const char *point, const char *path, const char *tail) {
+    size_t n = strlen(path), t = strlen(tail);
+    char f[1200];
+    snprintf(f, sizeof f, "%s/hold-%s", getenv("HOLD_ROOT"), point);
+    if (n < t || strcmp(path + n - t, tail) || access(f, F_OK)) return 0;
+    unlink(f);
+    snprintf(f, sizeof f, "%s/held", getenv("HOLD_ROOT"));
+    fclose(fopen(f, "w"));
+    snprintf(f, sizeof f, "%s/go", getenv("HOLD_ROOT"));
+    for (int i = 0; i < 6000 && access(f, F_OK); ++i) usleep(10000);
+    return unlink(f), 1;
+}
+int scandir(const char *d, struct dirent ***e, int (*keep)(const struct dirent *),
+            int (*cmp)(const struct dirent **, const struct dirent **)) {
+    at("walk", d, "/Hold");
+    return ((int (*)(const char *, struct dirent ***, int (*)(const struct dirent *),
+                     int (*)(const struct dirent **, const struct dirent **)))dlsym(RTLD_NEXT, "scandir"))(d, e, keep, cmp);
+}
+int rename(const char *from, const char *to) {
+    at("rename", to, "/vamp/library.db");
+    return ((int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename"))(from, to);
+}
+'''
+
+
+@pytest.fixture(scope='session')
+def hold_shim(tmp_path_factory):
+    d = tmp_path_factory.mktemp('hold')
+    (d/'hold.c').write_text(HOLD_SHIM)
+    subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-o', str(d/'hold.so'), str(d/'hold.c'), '-ldl'], check=True)
+    return d/'hold.so'
+
+
+@pytest.mark.parametrize('point', ['walk', 'rename'])
+def test_q2lib_delete_during_a_scan_stays_deleted(binary, card, hold_shim, point):
+    """docs/libd.md#delete-song: a scan that read the old library before a delete (a row copied, a file found again
+    after it), or wrote its new one before it, must not bring the song back, under its id or a new one, when it renames
+    its new library over the old; and a delete made while the scan reads the card is answered ok, not refused for the
+    scan's hold on the old file: the deletes hold once the scan is written, the file removed with file gone"""
+    import socket
+    (card/'mnt/mmc/Music/Hold').mkdir(parents=True)  # after Music/Bob (Beta's row copied), before loose.wav (found again)
+    s = Served(binary, card, env={'LD_PRELOAD': str(hold_shim), 'HOLD_ROOT': str(card)})
+    try:
+        lib = card/'mnt/data/vamp/library.db'
+        ids = dict(sqlite3.connect(lib).execute('select name, id from songtable'))
+        loose, beta = ids['loose'], ids['Beta']
+        before = lib.stat().st_ino
+        (card/f'hold-{point}').touch()
+        s.p.send_signal(signal.SIGHUP)
+        end = time.monotonic() + 30
+        while not (card/'held').exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (card/'held').exists(), f'the scan never reached {point}'
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.connect(str(s.sock))
+        c.settimeout(20)
+        f = c.makefile('rw')
+        f.write(f'Q2LIB/1\ndelete {loose}\ndelete {beta} file\n')
+        f.flush()
+        time.sleep(2.5)  # the deletes in, or waiting on the scan: past SQLite's 2 s wait for a lock
+        (card/'go').touch()
+        got = [f.readline().rstrip('\n') for _ in range(3)]
+        c.close()
+        assert got[1:] == ['ok', 'ok'], got
+        while lib.stat().st_ino == before and time.monotonic() < end:
+            time.sleep(0.05)
+        assert lib.stat().st_ino != before, 'the scan never wrote its library'
+        assert lines(s.sock, 'Q2LIB/1', f'song {loose}', f'song {beta}', want=3)[1:] == ['err none'] * 2, \
+            'a delete the scan undid'
+        assert not (card/'mnt/mmc/Music/Bob/b.mp3').exists() and (card/'mnt/mmc/loose.wav').exists()
+        assert sqlite3.connect(lib).execute("select count(*) from songtable where id in (?, ?) or fileurl in"
+                                            " ('/mnt/mmc/loose.wav', '/mnt/mmc/Music/Bob/b.mp3')", (loose, beta)).fetchone() == (0,), \
+            'nor under a new id'
+    finally:
+        s.stop()
+
+
 def test_q2lib_delete_s_file_needs_music_files(binary, card):
     if os.getuid() == 0:
         pytest.skip('root may use every socket')
@@ -577,11 +715,14 @@ def test_q2lib_about_gives_the_file_its_format_and_size_and_a_server_song_s_copy
                       f' kbps={size * 8 // 1000} size={size} copy='), got
     assert got[2] == 'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=', got
     beta = card/'mnt/mmc/Music/Bob/b.mp3'
+    w = Watch(served.sock)  # catalogue.db's change in place, the line applied, told before about is asked
     (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid1\t/mnt/mmc/Music/Bob/b.mp3\n')
-    end = time.monotonic() + 10
-    while time.monotonic() < end and 'copy=/' not in got[1]:
-        time.sleep(0.3)
-        got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
+    told = [w.read()]
+    while told[-1] != 'changed catalogue' and told[-1]:
+        told.append(w.read())
+    w.c.close()
+    assert told[-1] == 'changed catalogue', told
+    got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
     n = beta.stat().st_size
     assert got[1] == (f'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0'
                       f' kbps={n * 8 // 200 // 1000} size={n} copy=/mnt/mmc/Music/Bob/b.mp3'), got

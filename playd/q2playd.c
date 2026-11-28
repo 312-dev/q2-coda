@@ -3455,6 +3455,12 @@ static int command(const char *verb, const int *ids, int n_ids) {
         if (ab.a < 0 || s <= ab.a) return -1;
         gapless_forget(); /* a song sent ahead would never be reached */
         ab.b = s, ++q.seq;
+        if (q.pos_ms / 1000 < ab.a) { /* playing before A: to A at once, as stock's open_repeatmode (demo 0x51d4e0) */
+            char at[16];
+            snprintf(at, sizeof at, "%d", q.cue_start + ab.a);
+            player_send("mcl-seek", at);
+            q.pos_ms = ab.a * 1000;
+        }
         return 0;
     }
     if (sscanf(verb, "volume %d", &a) == 1 && a >= 0 && a <= 100) {
@@ -3533,32 +3539,27 @@ static int enqueue_ids(int next, const int *ids, int n) {
     return 0;
 }
 
-/* Delete Song's queue half (docs/playd.md#delete-song, stock's delete_playqueue_file): each place of song id taken out of
- * the queue, once q2libd has taken it out of the library; the one playing is cut to the song after it as an end plays
- * it (Repeat One's the next all the same), or with none after, stopped. A source's URL and an app's answer, whose songs
- * are paths, refuse it, as they refuse Play Next. */
+/* Delete Song's queue half (docs/playd.md#delete-song), as stock's delete_playqueue_file (demo 0x5010d8) does it once the
+ * song is out of the library: the place playing, which must be song id's, taken out of the queue (toolsClearDeqItem at
+ * mclGetPlayPos; the song's other places stay), then the song now at that place started, playing whether or not the
+ * deleted one was paused (player_start_queue), or with the last place deleted the new last; with no song left, stopped.
+ * A source's URL and an app's answer, whose songs are paths, refuse it, as they refuse Play Next. */
 static int queue_drop(int id) {
-    if (src.on || q.paths || id <= 0) return -1;
-    int playing = q.n && q.ids[q.order[q.at]] == id, k = 0, at = q.at, before = 0;
-    for (int i = 0; i < q.n; ++i)
-        if (q.ids[q.order[i]] != id) q.order[k++] = q.order[i];
-        else if (i < q.at) ++before;
-    if (k == q.n) return -1;
+    if (src.on || q.paths || id <= 0 || !q.n || q.ids[q.order[q.at]] != id) return -1;
     gapless_forget();
-    /* the ids stay where they are; the order names the ones kept, renumbered past the gaps */
-    static int kept[QUEUE_MAX], map[QUEUE_MAX];
-    int m = 0;
-    for (int i = 0; i < q.n; ++i) map[i] = q.ids[i] == id ? -1 : m, kept[m] = q.ids[i], m += q.ids[i] != id;
-    for (int i = 0; i < k; ++i) q.order[i] = map[q.order[i]];
-    memcpy(q.ids, kept, (size_t)m * sizeof *q.ids);
-    q.n = k, q.at = at - before, ++q.seq, ++q.list;
-    if (!playing) return 0;
-    if (q.at < q.n) return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
-    stop();
-    q.at = q.n ? q.n - 1 : 0;
-    if (q.n) song_lookup(q.ids[q.order[q.at]]); /* Now Playing on the last song kept, stopped */
-    else q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
-    return 0;
+    int gone = q.order[q.at];
+    /* the order names the places kept, renumbered past the gap */
+    memmove(q.order + q.at, q.order + q.at + 1, (size_t)(q.n - q.at - 1) * sizeof *q.order);
+    memmove(q.ids + gone, q.ids + gone + 1, (size_t)(q.n - gone - 1) * sizeof *q.ids);
+    --q.n, ++q.seq, ++q.list;
+    for (int i = 0; i < q.n; ++i) q.order[i] -= q.order[i] > gone;
+    if (!q.n) {
+        stop();
+        q.at = 0, q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
+        return 0;
+    }
+    if (q.at >= q.n) q.at = q.n - 1;
+    return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
 }
 
 /* the FIFO's: the list file's first n ids */
@@ -3617,6 +3618,7 @@ static void field(char *out, size_t room, const char *in, int encode) {
     out[j] = 0;
 }
 
+static const char *air_speaker_name(void);
 /* What plays: Q2PLAY/1's now fields (encode 1: free text percent-encoded, pos in seconds), or the now file's (pos in
  * ms, as demo's shim writes it). */
 static void now_text(char *out, size_t room, const char *sep, int encode) {
@@ -3628,7 +3630,8 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
     /* Q2PLAY/1's: the play mode as the now file has it after these (now_write), then Now Playing's Retry and Skip
      * (patch/np_stream.c): wait, the queue waits for an app's song (docs/playd.md#the-answer-as-it-grows); down, that
      * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat); then the loading row's
-     * bytes, have of total, and why the app's server fails (docs/playd.md#a-song-played-while-it-arrives) */
+     * bytes, have of total, and why the app's server fails (docs/playd.md#a-song-played-while-it-arrives); then the AirPlay
+     * speaker playing, by name (docs/playd.md#airplay) */
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
         /* source: what holds the player instead of the queue (docs/playd.md#sources-and-audio-focus): url, pcm (the PCM FIFO,
@@ -3643,8 +3646,11 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
             if (*wp && !strcmp(wp, q.file)) stream_bytes(q.file, &have, &total);
         }
         if (mq.on && *mq.app) app_reason(mq.app, why, sizeof why);
-        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s have=%lld total=%lld reason=%s",
-                 q.shuffle != 0 || pm_shuffle(), pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind, have, total, why);
+        char spk[200];
+        field(spk, sizeof spk, air_speaker_name(), 1);
+        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s have=%lld total=%lld reason=%s"
+                 " speaker=%s", q.shuffle != 0 || pm_shuffle(), pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind,
+                 have, total, why, spk);
     }
 }
 
@@ -4040,6 +4046,14 @@ typedef struct {
 _Static_assert(__builtin_offsetof(cast_tap, stamp) == 128 && __builtin_offsetof(cast_tap, ring) == 160, "peq.h's cast_tap layout");
 
 static struct { cast_tap *t; unsigned long long look, beat_at; unsigned spk_seq; char song[1300]; int len; } air;
+/* Now Playing More's AirPlay row (patch/airplay.c airplay_more): the speaker's name once one plays (the volume swapped
+ * to it) and the app names it, else "" and the row says AirPlay */
+static const char *air_speaker_name(void) {
+    static char name[sizeof air.t->speaker + 1];
+    if (!air_vol.on || !air.t) return "";
+    memcpy(name, air.t->speaker, sizeof air.t->speaker), name[sizeof air.t->speaker] = 0;
+    return name;
+}
 
 static unsigned long long mono_ns(void) {
     struct timespec ts;

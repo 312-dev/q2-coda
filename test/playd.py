@@ -1425,6 +1425,32 @@ def test_a_speaker_takes_the_volume_and_the_earphones_get_theirs_back(run):
     assert now(root, 0)['volume'] == '37' and dac(root)[-1] == (37, 37) and tap.get('volume') == -1
 
 
+def test_now_names_the_speaker_playing_as_now_playing_more_s_airplay_row(run):
+    """patch/airplay.c airplay_more: the row's value is "AirPlay: <speaker>" once a speaker plays (the volume swapped
+    to it, CAST_ON) and the app names it, else "AirPlay"; now's speaker= is that name, empty otherwise"""
+    root, pl = run
+    a = api(root)
+    tap = Tap(root, state=1)
+    tap.m[36:36 + 16] = b'Kitchen HomePod\0'
+    time.sleep(1.5)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'connecting: no speaker yet'
+    tap.set('state', 2)
+    time.sleep(1.0)
+    a.say('now')
+    line = a.line()
+    assert fields(line)['speaker'] == 'Kitchen HomePod' and line.endswith(' speaker=Kitchen%20HomePod'), line
+    tap.m[36] = 0
+    time.sleep(0.6)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'playing, unnamed: the row says AirPlay'
+    tap.m[36:36 + 4] = b'Den\0'
+    tap.set('state', 0)
+    time.sleep(1.0)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'stopped'
+
+
 @pytest.mark.parametrize('config', [CONFIG.replace('VOLUME=37', 'VOLUME=37\nBT_VOLUME=30')])
 def test_an_output_change_under_a_speaker_gives_back_the_new_outputs_level(run, config):
     """patch/airplay.c air_volume: a headset connecting while a speaker plays leaves the speaker's level alone, and
@@ -3847,6 +3873,16 @@ def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run
     pl.got.clear()
     pl.pump(1.5)
     assert ('mcl-seek', '12') not in pl.got, 'cleared: no loop'
+    a.say('ab a 30')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    assert ('mcl-seek', '30') not in pl.got, 'A alone moves nothing'
+    a.say('ab b 40')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    assert ('mcl-seek', '30') in pl.got, f"B set while playing before A: to A at once, as open_repeatmode does, {pl.got}"
+    a.say('ab off')
+    assert a.line() == 'ok'
     a.say('ab a 5')
     assert a.line() == 'ok'
     a.say('ab b 9')
@@ -3866,9 +3902,11 @@ def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run
 
 # ---- Delete Song's queue half (docs/playd.md#delete-song) ----
 
-def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_next(run):
-    """Delete Song (stock's delete_playqueue_file): after q2libd takes the song out of the library, queue drop ID takes
-    each of its places out of the queue; the one playing is cut to the song after it, as an end plays it"""
+def test_queue_drop_takes_the_deleted_song_s_place_out_and_plays_the_next(run):
+    """Delete Song (stock's delete_playqueue_file, demo 0x5010d8): after q2libd takes the song playing out of the
+    library, queue drop ID takes its place, the one playing, out of the queue (toolsClearDeqItem at mclGetPlayPos; its
+    other places stay) and starts the song now at that place (player_start_queue), or with the last song deleted the new
+    last, playing in either case; with no song left nothing plays"""
     root, pl = run
     a = api(root)
     a.say('play 1 0 4')
@@ -3878,24 +3916,34 @@ def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_nex
     pl.pump()
     a.say('queue drop 5')
     assert a.line() == 'err queue drop 5', 'not in the queue'
+    a.say('queue drop 3')
+    assert a.line() == 'err queue drop 3', 'Delete Song is the song playing: Gamma is queued, Beta plays'
+    a.say('pause')
+    assert a.line() == 'ok'
+    pl.pump()
     a.say('queue drop 2')
     assert a.line() == 'ok'
     pl.pump()
     assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/c%0x7dd.flac'), 'the one playing cut to the next'
     a.say('now')
-    assert fields(a.line())['id'] == '3'
+    f = fields(a.line())
+    assert (f['id'], f['state']) == ('3', '1'), f'Gamma playing, though Beta was paused (player_start_queue plays): {f}'
     a.say('next')
-    assert a.line() == 'err next', "its second place gone too: Gamma is the last"
-    a.say('previous')
+    assert a.line() == 'ok', "Beta's second place stays"
+    pl.pump()
+    a.say('now')
+    assert fields(a.line())['id'] == '2'
+    a.say('queue drop 2')
     assert a.line() == 'ok'
     pl.pump()
-    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/a.flac'), 'Alpha before it, kept'
-    a.say('queue drop 1')
-    assert a.line() == 'ok'
-    pl.pump()
-    a.say('queue drop 3')
-    assert a.line() == 'ok'
-    pl.pump()
+    a.say('now')
+    f = fields(a.line())
+    assert (f['id'], f['state']) == ('3', '1'), f'the last place deleted: the new last, Gamma, plays: {f}'
+    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/c%0x7dd.flac')
+    for gone in ('3', '1'):
+        a.say(f'queue drop {gone}')
+        assert a.line() == 'ok'
+        pl.pump()
     a.say('now')
     f = fields(a.line())
     assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'

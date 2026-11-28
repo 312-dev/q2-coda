@@ -6,7 +6,7 @@
 | --- | --- |
 | `play AT SHUFFLE N`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000 or an AT outside the list). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once |
 | `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after the last; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
-| `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): each place of song ID out of the queue, the song playing, if it is ID, cut to the one after it, or stopped with none after. `err queue drop ID` for a song not in the queue, while a source or an app's list plays |
+| `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): the place playing, which must be song ID's, out of the queue (its other places stay), and the song then at that place started, playing even from a pause, or with the last place deleted the new last; with no song left nothing plays. `err queue drop ID` when ID is not the song playing, while a source or an app's list plays |
 | `mode SHUFFLE REPEAT` | `ok`: shuffle 0 or 1, repeat 0 Off, 1 One, 2 All, -1 leaving either; saved as Now Playing's two controls save them ([q2playd: The play mode](../playd.md#the-play-mode)). `err mode S R` for another value |
 | `toggle`, `pause`, `resume` | `ok` |
 | `next`, `previous` | `ok`; `previous` more than 3 s into a song starts it again |
@@ -82,7 +82,7 @@ What plays is the queue's or one source's. A `source` takes the player for its c
 
 The holder is told, by a line between answers, when it loses the player for any reason but its own `focus release`: `focus lost why=W`, W `end` (the URL played out), `error` (it did not open, or the player went away), `stop` (a `stop` from anyone) or `taken` (a `play` from anyone, or another connection's `source`). On `end`, `error` and `focus release`, and when the holder's connection closes, the queue comes back **paused** where it was put aside (stopped, if it was), and `resume` plays it from there: it never starts again on its own. On `stop` it comes back stopped at its song; on `taken` by a `play` it is dropped, and by another connection's `source` it stays put aside for that one.
 
-**`now`** is `now` and these fields, in this order: `title`, `artist`, `album` (free text, percent-encoded), `state` (0 stopped, 1 playing, 2 paused), `pos` (seconds), `len` (seconds, 0 until the player knows), `volume`, `id` (the song's library id, 0 for a song played from an app's list of paths), `shuffle` (1 while the queue plays shuffled), `repeat` (0 Off, 1 One, 2 All), `wait` (1 while the queue waits for an app's song not there yet, [q2playd: The answer as it grows](../playd.md#the-answer-as-it-grows)), `down` (1 while the app of the list playing says its server is down), `ab_a` and `ab_b` (A-B Repeat's points in seconds, -1 for one not set), `source` (what holds the player in the queue's place: `url` a source's URL, `pcm` a PCM source such as `q2tuner`'s radio, empty while the queue plays or nothing does), and Now Playing's loading row (today's `patch/np_stream.c`: "7.0 of 20 MB", "Server error 502"): `have` and `total`, the bytes of an app's song there and its whole size, by the app's `.stream` line, while the queue waits for it (`wait=1`) or while `q2player` waits at the bytes the song playing has, else 0 and 0 (a total of 0 with `have` above it: not known), and `reason`, why the list's app cannot reach its server, `http-N` (its HTTP status), `no-answer`, `not-found` (its name does not resolve) or `unreachable`, empty while it can ([q2playd: A song played while it arrives](../playd.md#a-song-played-while-it-arrives)). A held Next or Previous scans only with `source` empty and a song playing or paused, as today's `patch/seek.c` `seek_allowed` lets only a local song scan; otherwise it skips (`next`, `previous`; refused under a source too). Now Playing shows Retry and Skip once a song has waited 10 s with `down` 1, as today's Vamp does (`patch/np_stream.c`). A client reads the fields by name: more may follow. Song ids are [the library's](library.md): a card song's from `songtable`, a server song's from `servertable` (ids from `0x40000000`), which plays through its app ([q2playd: Server songs](../playd.md#server-songs)).
+**`now`** is `now` and these fields, in this order: `title`, `artist`, `album` (free text, percent-encoded), `state` (0 stopped, 1 playing, 2 paused), `pos` (seconds), `len` (seconds, 0 until the player knows), `volume`, `id` (the song's library id, 0 for a song played from an app's list of paths), `shuffle` (1 while the queue plays shuffled), `repeat` (0 Off, 1 One, 2 All), `wait` (1 while the queue waits for an app's song not there yet, [q2playd: The answer as it grows](../playd.md#the-answer-as-it-grows)), `down` (1 while the app of the list playing says its server is down), `ab_a` and `ab_b` (A-B Repeat's points in seconds, -1 for one not set), `source` (what holds the player in the queue's place: `url` a source's URL, `pcm` a PCM source such as `q2tuner`'s radio, empty while the queue plays or nothing does), and Now Playing's loading row (today's `patch/np_stream.c`: "7.0 of 20 MB", "Server error 502"): `have` and `total`, the bytes of an app's song there and its whole size, by the app's `.stream` line, while the queue waits for it (`wait=1`) or while `q2player` waits at the bytes the song playing has, else 0 and 0 (a total of 0 with `have` above it: not known), and `reason`, why the list's app cannot reach its server, `http-N` (its HTTP status), `no-answer`, `not-found` (its name does not resolve) or `unreachable`, empty while it can ([q2playd: A song played while it arrives](../playd.md#a-song-played-while-it-arrives)). Last, `speaker`: the AirPlay speaker playing what the Q2 plays, by the name the AirPlay app gives it, empty with none or an unnamed one; Now Playing More's AirPlay row reads "AirPlay: `speaker`" then, else "AirPlay", as today's (`patch/airplay.c` `airplay_more`, [q2playd: AirPlay](../playd.md#airplay)). A held Next or Previous scans only with `source` empty and a song playing or paused, as today's `patch/seek.c` `seek_allowed` lets only a local song scan; otherwise it skips (`next`, `previous`; refused under a source too). Now Playing shows Retry and Skip once a song has waited 10 s with `down` 1, as today's Vamp does (`patch/np_stream.c`). A client reads the fields by name: more may follow. Song ids are [the library's](library.md): a card song's from `songtable`, a server song's from `servertable` (ids from `0x40000000`), which plays through its app ([q2playd: Server songs](../playd.md#server-songs)).
 
 ```conformance
 > Q2PLAY/1
@@ -90,7 +90,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > caps
 < caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab
 > now
-< ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason=
+< ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > retry
 < err retry
 > play 1 0 3
@@ -99,7 +99,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > 3
 < ok
 > now
-< ~ now title=Beta artist=Bob album=First state=1 pos=0 len=0 volume=\d+ id=2 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason=
+< ~ now title=Beta artist=Bob album=First state=1 pos=0 len=0 volume=\d+ id=2 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > pause
 < ok
 > toggle
@@ -157,7 +157,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > ab b 3
 < ok
 > now
-< ~ now title=\S* artist=\S* album=\S* state=\d pos=\d+ len=\d+ volume=\d+ id=\d+ shuffle=\d repeat=\d wait=\d down=\d ab_a=1 ab_b=3 source= have=0 total=0 reason=
+< ~ now title=\S* artist=\S* album=\S* state=\d pos=\d+ len=\d+ volume=\d+ id=\d+ shuffle=\d repeat=\d wait=\d down=\d ab_a=1 ab_b=3 source= have=0 total=0 reason= speaker=
 > ab off
 < ok
 > output
@@ -173,7 +173,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > stop
 <* ~ now .*
 < ok
-< ~ now title=\S* artist=\S* album=\S* state=0 pos=\d+ len=\d+ volume=30 id=\d+ shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason=
+< ~ now title=\S* artist=\S* album=\S* state=0 pos=\d+ len=\d+ volume=30 id=\d+ shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > bogus
 < err bogus
 ```
@@ -195,7 +195,7 @@ A renderer plays a URL from a phone and gives the queue back (`=` in the URL enc
 > source http://192.168.1.20:8200/MediaItems/22.mp3?q%3D1 title=Delta artist=Dee album=Phone
 < ok
 > now
-< ~ now title=Delta artist=Dee album=Phone state=1 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source=url have=0 total=0 reason=
+< ~ now title=Delta artist=Dee album=Phone state=1 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source=url have=0 total=0 reason= speaker=
 > focus
 < focus source=1 held=1
 > next
@@ -205,7 +205,7 @@ A renderer plays a URL from a phone and gives the queue back (`=` in the URL enc
 > focus release
 < ok
 > now
-< ~ now title=Alpha artist=Ann album=First state=2 pos=0 len=0 volume=\d+ id=1 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason=
+< ~ now title=Alpha artist=Ann album=First state=2 pos=0 len=0 volume=\d+ id=1 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > focus release
 < err focus release
 ```
