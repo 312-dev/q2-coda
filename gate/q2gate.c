@@ -328,7 +328,20 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "nightk") && v >= 2000 && v <= 5000 && !(v % 100)) return ini_set("Q2POD", "NIGHTK", v);
     if (!strcmp(name, "gapless")) return ini_set("PLAYSET", "GAPLESS", !!v); /* q2playd reads it again */
     if (!strcmp(name, "eq")) return ask_ok(PLAY, v ? "eq on" : "eq off", 3); /* q2playd's switch, EQFLAG too */
-    if (!strcmp(name, "xfade")) return ini_set("Q2POD", "XFADE", !!v);
+    /* Smart Crossfade on turns Gapless on with it (crossfade.c xfade_set); off leaves Gapless */
+    if (!strcmp(name, "xfade")) return ini_set("Q2POD", "XFADE", !!v) | (v && ini_get("PLAYSET", "GAPLESS", 0) != 1 ? ini_set("PLAYSET", "GAPLESS", 1) : 0);
+    /* Settings > Playback (rows_settings.c ringnav_audioset), each q2playd's to read again when config.ini changes
+     * (docs/playd.md#the-playback-settings): stock's Play Mode page writes PLAYMODE alone (config_playmode), Memory
+     * Playback MEMORYPLAY, Resume Songs RESUMEMIN (crossfade.c: 0 Off, or 20 to 120 in fives), Mono Audio and Swap L/R,
+     * Max Volume (inline_slider.c IS_MAXVOL) and Default Volume's switch and level (BOOTVOLFLAG, BOOTVOLUME) */
+    if (!strcmp(name, "playmode") && v >= 0 && v <= 3) return ini_set("PLAYSET", "PLAYMODE", v);
+    if (!strcmp(name, "memplay") && v >= 0 && v <= 2) return ini_set("PLAYSET", "MEMORYPLAY", v);
+    if (!strcmp(name, "resumemin") && (v == 0 || (v >= 20 && v <= 120 && !(v % 5)))) return ini_set("Q2POD", "RESUMEMIN", v);
+    if (!strcmp(name, "mono") && v >= 0 && v <= 1) return ini_set("Q2POD", "MONO", v);
+    if (!strcmp(name, "swaplr") && v >= 0 && v <= 1) return ini_set("Q2POD", "SWAPLR", v);
+    if (!strcmp(name, "maxvol") && v >= 0 && v <= 100) return ini_set("PLAYSET", "MAXVOLUME", v);
+    if (!strcmp(name, "bootvol") && v >= 0 && v <= 1) return ini_set("PLAYSET", "BOOTVOLFLAG", v);
+    if (!strcmp(name, "bootlevel") && v >= 0 && v <= 100) return ini_set("PLAYSET", "BOOTVOLUME", v);
     /* Settings > Battery (today's Power page): q2sysd reads these again at a change of config.ini (docs/sysd.md),
      * q2playd CARMODE for its kept queue (docs/playd.md) */
     if (!strcmp(name, "chargelimit") && v >= 0 && v <= 1) return ini_set("Q2POD", "CHARGELIMIT", v);
@@ -378,7 +391,7 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "timezone") && v >= 0 && v < zones()) return ini_set("Q2POD", "AUTOZONE", 0) | ini_set("SYSSET", "TIMEZONE", v);
     /* General > Network: stock's DLNA switch, which q2dlnad reads every 5 s (docs/dlnad.md#on-and-off) */
     if (!strcmp(name, "dlna") && v >= 0 && v <= 1) return ini_set("SYSSET", "DLNA", v);
-    return -1; /* eq: the EQ's state is q2player's file, not set from here yet */
+    return -1; /* a name not known, or a value out of its range */
 }
 
 /* "localsend 1|0": General > Network's Wi-Fi Transfer, today's LocalSend page, which starts q2send while it is open:
