@@ -3894,6 +3894,50 @@ static int source_release(int slot) {
     return 0;
 }
 
+/* plays [count=N]: today's Most Played (patch/library_lists.c most_played, mp_rank, docs/playd.md#most-played): the
+ * library's music, card and server songs (an offline copy is counted as its server row), the PLAYS_TOP most played,
+ * most plays first and among equal counts the most recently counted first, which is the table's order: a slot's score
+ * plays * PLAYS_SLOTS + PLAYS_SLOTS - slot. Podcasts, Audiobooks and M4B files are not music (MUSIC_WHERE). */
+#define PLAYS_TOP 100
+static void plays_say(struct client *c, int want) {
+    static unsigned short ix[2 * PLAYS_SLOTS]; /* the table's keys by hash, each its slot + 1 (library_lists.c plays_index) */
+    int idv[PLAYS_TOP], top = 0;
+    unsigned score[PLAYS_TOP];
+    plays_load();
+    memset(ix, 0, sizeof ix);
+    for (int j = 0; j < PLAYS_SLOTS; ++j) {
+        unsigned h = plays[j].key;
+        if (!h) continue; /* an empty slot: a key is never 0 */
+        while (ix[h & (2 * PLAYS_SLOTS - 1)]) ++h;
+        ix[h & (2 * PLAYS_SLOTS - 1)] = (unsigned short)(j + 1);
+    }
+    for (int server = 0; server < 2; ++server) {
+        sqlite3 *db;
+        sqlite3_stmt *st = 0;
+        if (sqlite3_open_v2(server ? cat_path : db_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
+            (sqlite3_prepare_v2(db, server ? "select id, fileurl, 0 from servertable order by id"
+                                           : "select id, fileurl, max(ifnull(time, 0), 0) from songtable order by id", -1, &st, 0) == SQLITE_OK ||
+             (!server && sqlite3_prepare_v2(db, "select id, fileurl, 0 from songtable order by id", -1, &st, 0) == SQLITE_OK)))
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const char *p = (const char *)sqlite3_column_text(st, 1);
+                if (!p || spoken(p)) continue;
+                unsigned key = listen_key_at(p, sqlite3_column_int(st, 2)), s = 0;
+                for (unsigned h = key; ix[h & (2 * PLAYS_SLOTS - 1)]; ++h) {
+                    int j = ix[h & (2 * PLAYS_SLOTS - 1)] - 1;
+                    if (plays[j].key == key) { s = plays[j].n * PLAYS_SLOTS + PLAYS_SLOTS - (unsigned)j; break; }
+                }
+                if (!s || (top == want && score[top - 1] >= s)) continue;
+                int at = top < want ? top++ : want - 1;
+                for (; at > 0 && score[at - 1] < s; --at) score[at] = score[at - 1], idv[at] = idv[at - 1];
+                score[at] = s, idv[at] = sqlite3_column_int(st, 0);
+            }
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+    }
+    for (int i = 0; i < top && c->fd >= 0; ++i) client_say(c, "played id=%d plays=%u", idv[i], (score[i] - 1) / PLAYS_SLOTS);
+    if (c->fd >= 0) client_say(c, "ok");
+}
+
 /* One Q2PLAY/1 line (docs/platform/playback.md). */
 static void client_line(struct client *c, char *line) {
     if (!c->hello) {
@@ -3937,7 +3981,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -3950,6 +3994,9 @@ static void client_line(struct client *c, char *line) {
         char text[2600];
         now_text(text, sizeof text, " ", 1);
         client_say(c, "now %s", text);
+    } else if (!strcmp(line, "plays") || (sscanf(line, "plays count=%d%n", &a, &n) == 1 && !line[n] && isdigit((unsigned char)line[12]))) {
+        if (line[5] && (a < 1 || a > PLAYS_TOP)) client_say(c, "err %s", line);
+        else plays_say(c, line[5] ? a : PLAYS_TOP);
     } else if (sscanf(line, "rating %d%n", &a, &n) == 1 && !line[n]) { /* the stars and like of song a, 0 the one playing */
         char p[1100];
         int cue;
