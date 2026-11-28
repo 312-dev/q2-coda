@@ -1243,9 +1243,28 @@ static void rm_tree(const char *rel) {
     struct stat sb;
     if (!lstat(path(rel), &sb)) nftw(path(rel), rm_one, 16, FTW_DEPTH | FTW_PHYS);
 }
+/* Whether this root is run from the card (patch/q2vampos.sh mounts the image by a loop device, or squashfuse_ll over
+ * FUSE where the kernel has none) rather than installed on flash: the root's own mount, as the kernel lists it in
+ * /proc/self/mountinfo (the last "/" line: one mounted over another hides it), not a file a script could leave. On a
+ * card boot /mnt/data is the installed system's (today's Vamp's settings, networks, pairings and stock's database),
+ * so a reset there would empty that system's: refused. No mountinfo to read is taken as a card boot. */
+static int root_on_card(void) {
+    char line[1024], fs[64] = "", src[256] = "";
+    int seen = 0;
+    FILE *f = fopen(path("/proc/self/mountinfo"), "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char mp[512], *dash = strstr(line, " - ");
+        if (!dash || sscanf(line, "%*s %*s %*s %*s %511s", mp) != 1 || strcmp(mp, "/")) continue;
+        if (sscanf(dash + 3, "%63s %255s", fs, src) == 2) seen = 1;
+    }
+    if (f) fclose(f);
+    return !seen || !strncmp(fs, "fuse", 4) || !strncmp(src, "/dev/loop", 9);
+}
+
 static int reset_files(const char *k) {
     int kind = reset_kind(k);
     if (!kind) return fprintf(stderr, "q2sysd reset-files: settings, database or all\n"), 2;
+    if (root_on_card()) return fprintf(stderr, "q2sysd reset-files: run from the card: /mnt/data is the installed system's, nothing removed\n"), 1;
     for (size_t i = 0; kind & 1 && i < sizeof RESET_SETTINGS / sizeof *RESET_SETTINGS; ++i) rm_tree(RESET_SETTINGS[i]);
     if (kind & 2) rm_tree(RESET_DATABASE[0]);
     unlink(path("/run/vamp/reset"));
@@ -1338,6 +1357,9 @@ static void client_line(struct client *c, const char *line) {
         client_say(c, time_set(s) ? "err time" : "ok");
     } else if (!strcmp(line, "about")) { /* General > About's system values (docs/sysd.md#about) */
         about_say(c);
+    } else if (!strncmp(line, "reset ", 6) && reset_kind(line + 6) && (card_boot || root_on_card())) {
+        say("reset %s: refused, run from the card (docs/sysd.md#reset)", line + 6);
+        client_say(c, "err reset card");
     } else if (!strncmp(line, "reset ", 6) && reset_kind(line + 6)) { /* Reset Settings' three (docs/sysd.md#reset) */
         client_say(c, "ok"); /* answered first: the restart follows */
         if (reset_ask(line + 6)) say("reset %s: /run/vamp/reset not written", line + 6);
@@ -1633,7 +1655,7 @@ static int busy_now(void) {
     return first || !da ? -1 : (int)(100 - di * 100 / da);
 }
 
-static void ui_say(const char *line); /* Q2UI/1, when q2ui serves it */
+static void ui_say(const char *line); /* Q2UI/1 to q2ui (ui/notice.c), dropped when q2ui is not up */
 
 static void heat_poll(unsigned long long t) {
     if (!heat_on || t < heat_at + GUARD_TICK_MS / (unsigned)time_scale) return;

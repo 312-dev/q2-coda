@@ -718,7 +718,7 @@ static int out_any(void) {
     return !dp.po_known || dp.po || dp.bal || way || car.gone_at || access(path(CAR_AUDIO), F_OK) == 0;
 }
 
-static void out_toast(void) { /* Q2UI/1 (docs/platform/notices.md), when q2ui serves it; else nowhere */
+static void out_toast(void) { /* Q2UI/1 (docs/platform/notices.md), q2ui's ui/notice.c; dropped when q2ui is not up */
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/ui.sock"));
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);

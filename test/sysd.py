@@ -1943,11 +1943,23 @@ def test_about_answers_the_release_and_the_room_on_the_card_and_data(run):
     assert int(got['data_total']) > 0, '/mnt/data is always read'
 
 
+INSTALLED = '20 1 31:2 / / ro,relatime - squashfs /dev/mtdblock2 ro\n21 20 0:5 / /run rw - tmpfs tmpfs rw\n'
+CARD_LOOP = '20 1 7:0 / / ro,relatime - squashfs /dev/loop0 ro\n21 20 0:5 / /run rw - tmpfs tmpfs rw\n'
+CARD_FUSE = '20 1 0:40 / / ro,nosuid - fuse.squashfuse_ll squashfuse_ll ro,user_id=0\n'
+
+
+def mounts(root, text):
+    """The root's mount as /proc/self/mountinfo gives it, read by q2sysd under --root: a reset happens only on an
+    installed image's root (flash), never one run from the card (a loop device or FUSE: patch/q2vampos.sh)"""
+    put(root, 'proc/self/mountinfo', text)
+
+
 @pytest.mark.parametrize('run', [['--reboot', 'touch {root}/rebooted']], indirect=True)
 def test_reset_leaves_its_kind_for_rck_and_restarts(run):
     """Q2SYS/1 reset settings|database|all: ok, the kind in /run/vamp/reset, reset KIND and reboot told, the restart;
     any other word err reset and nothing kept"""
     root, _ = run
+    mounts(root, INSTALLED)
     assert ask_sys(root, 'reset everything') == 'err reset' and ask_sys(root, 'reset') == 'err reset'
     time.sleep(0.3)
     assert not (root/'run/vamp/reset').exists() and not (root/'rebooted').exists()
@@ -1977,6 +1989,7 @@ def test_reset_files_removes_what_stock_s_reset_removes_and_nothing_else(binary,
     own index, the ratings, keys and the defaults mark stay; the kind file goes"""
     for rel in SETTINGS_FILES + ['mnt/data/database.db'] + KEPT_FILES + ['run/vamp/reset']:
         put(tmp_path, rel, 'x')
+    mounts(tmp_path, INSTALLED)
     r = subprocess.run([str(binary), '--root', str(tmp_path), 'reset-files', kind], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     gone = (SETTINGS_FILES if kind != 'database' else []) + (['mnt/data/database.db'] if kind != 'settings' else [])
@@ -1987,6 +2000,39 @@ def test_reset_files_removes_what_stock_s_reset_removes_and_nothing_else(binary,
     for rel in KEPT_FILES:
         assert (tmp_path/rel).exists(), (kind, rel)
     assert not (tmp_path/'run/vamp/reset').exists()
+
+
+@pytest.mark.parametrize('card', [CARD_LOOP, CARD_FUSE, None], ids=['loop', 'fuse', 'unreadable'])
+def test_a_card_booted_image_refuses_every_reset_and_keeps_mnt_data(binary, tree, card):
+    """On a card boot /mnt/data is the installed system's own (today's Vamp's settings, networks, pairings, stock's
+    database): Q2SYS/1 reset answers err reset card and keeps nothing for rcK, and reset-files removes nothing, the root's
+    mount (a loop device or FUSE, else no mountinfo to read) being what says so, whatever a file says"""
+    files = SETTINGS_FILES + ['mnt/data/database.db']
+    for rel in files:
+        put(tree, rel, 'x')
+    if card:
+        mounts(tree, card)
+    before = {rel: (tree/rel).read_bytes() for rel in files}
+    p = subprocess.Popen([str(binary), '--root', str(tree), '--poweroff', f'touch {tree}/powered-off', '--reboot', f'touch {tree}/rebooted'],
+                         stderr=subprocess.PIPE)
+    try:
+        end = time.monotonic() + 5
+        while not (tree/'run/vamp/sys.sock').exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        keys = os.open(tree/'dev/input/event1', os.O_WRONLY)  # as run's: q2sysd's key FIFO wants a writer
+        for kind in ('settings', 'database', 'all'):
+            assert ask_sys(tree, f'reset {kind}') == 'err reset card', kind
+        time.sleep(0.5)
+        assert not (tree/'run/vamp/reset').exists() and not (tree/'rebooted').exists()
+        os.close(keys)
+    finally:
+        p.terminate(), p.wait(5)
+    put(tree, 'run/vamp/reset', 'all')  # left by something else: rcK's run removes nothing all the same
+    for kind in ('settings', 'database', 'all'):
+        r = subprocess.run([str(binary), '--root', str(tree), 'reset-files', kind], capture_output=True, text=True)
+        assert r.returncode == 1 and 'card' in r.stderr, (kind, r.stderr)
+    assert {rel: (tree/rel).read_bytes() for rel in files} == before
 
 
 def test_reset_files_refuses_another_kind_and_removes_nothing(binary, tmp_path):
