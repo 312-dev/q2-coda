@@ -1397,3 +1397,69 @@ def test_server_lyrics_an_offline_copy_s_own_first(served, card):
     assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=4)[1:] == [
         f'lyrics id={SERVER_SONG} kind=line source=file lines=1', 'line at=3000 text=From%20the%20copy words=', 'ok']
     assert served.server.got == []
+
+
+def search_card(card):
+    """songs for Search's rules: titles in the title order's cases, an artist, an album and an album artist holding
+    "love", and a podcast"""
+    m = card/'mnt/mmc/Music/S'
+    for n, (title, tags) in enumerate([('The Love Song', {}), ('Track 10 love', {}), ('Track 9 love', {}), ('10 Loves', {}),
+                                        ('9 Lovers', {}), ('Abc', {'artist': 'Lovebird'}), ('Def', {'artist': 'LOVEBIRD'}),
+                                        ('Xyz', {'artist': 'Zed', 'album': 'Love Album', 'album_artist': 'Zed'}),
+                                        ('Uvw', {'artist': 'Yan', 'album': 'love album'}),
+                                        ('Pqr', {'artist': 'Pat', 'album': 'P', 'album_artist': 'Lovejoy'})]):
+        song(m/f'{n}.flac', title=title, **tags)
+    song(card/'mnt/mmc/Podcasts/love.mp3', title='love pod', artist='Love Host', album='Love Pod')
+
+
+def test_q2lib_search_is_today_s_search_in_the_library_s_title_order(binary, card):
+    """patch/search_strip.c ss_filter over the music (all_songs of LIBRARY_MUSIC, stock's title order): a song whose
+    title, artist or album holds the text, not its album artist, in the title order (stock's 0x5cc870 with
+    ringnav_sort_key: the article skipped, a leading number as text, a number after the same words by its value); the
+    Artists tab's song artists and the Albums tab's album names holding it, one a name case aside, A to Z, music alone"""
+    search_card(card)
+    s = Served(binary, card)
+    try:
+        titles = lambda got: [g.split(' title=')[1].split(' ')[0] for g in got if g.startswith('song ')]
+        got = lines(s.sock, 'Q2LIB/1', 'search love', want=11)[1:]
+        assert titles(got) == ['10%20Loves', '9%20Lovers', 'Abc', 'Def', 'The%20Love%20Song', 'Track%209%20love', 'Track%2010%20love',
+                               'Uvw', 'Xyz'] and got[-1] == 'ok', got
+        assert titles(lines(s.sock, 'Q2LIB/1', 'search love from=2 count=2', want=4)[1:]) == ['Abc', 'Def']
+        got = lines(s.sock, 'Q2LIB/1', 'artists name=love', 'artists name=LOVEJOY', 'artists name=host', want=5)[1:]
+        assert got == ['artist name=LOVEBIRD albums=0 songs=2', 'ok', 'ok', 'ok'], got
+        ids = dict(sqlite3.connect(card/'mnt/data/vamp/library.db').execute('select name, id from songtable'))
+        got = lines(s.sock, 'Q2LIB/1', 'albums name=LOVE', 'albums name=pod', 'albums name=x artist=Zed', 'artists name=', want=6)[1:]
+        assert got == [f'album name=love%20album artist=Yan year=0 songs=2 first={ids["Uvw"]}', 'ok', 'ok', 'err argument', 'err argument'], got
+    finally:
+        s.stop()
+
+
+def test_q2lib_a_server_song_that_cannot_play_now_says_away(binary, card):
+    """patch/catalogue.c path_unavailable, which greys a row: a server song with no offline copy while no app's server
+    is up (its /tmp/q2-<app>.state server=down) or there is no link (Wi-Fi off; Smart Wi-Fi's radio off counts as
+    one, to be woken); a card song and a server song with its copy never"""
+    net = Net(card, state='connected')
+    s = Served(binary, card)
+    try:
+        (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid2\t/mnt/mmc/.subsonic/stream/Other [sid2].mp3\n')
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not any(r[0] == SERVER_SONG + 1 and r[3] for r in meta(card)):
+            time.sleep(0.2)
+
+        def away():
+            time.sleep(1.1)  # looked at once a second
+            got = lines(s.sock, 'Q2LIB/1', 'songs', want=7)[1:]
+            assert got[-1] == 'ok', got
+            return [int(g.split()[1][3:]) for g in got[:-1] if g.endswith(' away=1')]
+        assert away() == [], 'joined, the server up'
+        (card/'tmp').mkdir(exist_ok=True)
+        (card/'tmp/q2-subsonic.state').write_text('app=subsonic\nserver=down\n')
+        assert away() == [SERVER_SONG], 'its server down: the song with no copy'
+        assert lines(s.sock, 'Q2LIB/1', f'song {SERVER_SONG}', want=2)[1].endswith(' source=subsonic away=1')
+        (card/'tmp/q2-subsonic.state').write_text('app=subsonic\n')
+        net.state, net.smart = 'off', 0
+        assert away() == [SERVER_SONG], 'Wi-Fi off'
+        net.smart = 1
+        assert away() == [], "Smart Wi-Fi's radio off: a press wakes it"
+    finally:
+        s.stop()
