@@ -699,8 +699,25 @@ def test_q2lib_decades_and_a_decade_s_albums_as_today_s_years_page(binary, card)
         assert got[1:] == ['decade year=1990 albums=4', 'decade year=2000 albums=2', 'ok', *nineties, 'ok',
                            f'album name=First artist=Ann year=2001 songs=1 first={ids["Alpha"]}', f'album name=Span artist=Eve year=2003 songs=2 first={ids["S1"]}',
                            'ok', nineties[1], 'ok', nineties[0], 'ok', 'ok', 'err argument', 'err argument'], got
+        # Play All (era_decade_songs, ordered): the albums in the page's order, each by disc, track and path
+        got = lines(s.sock, 'Q2LIB/1', 'songs decade=2000', 'songs decade=1990 from=1 count=2', 'songs decade=1995',
+                    'songs decade=1990 artist=Cal', want=10)
+        titles = [g.split(' title=')[1].split(' ')[0] if g.startswith('song ') else g for g in got[1:]]
+        assert titles == ['Alpha', 'S1', 'S2', 'ok', 'C2', 'C1', 'ok', 'err argument', 'err argument'], got
     finally:
         s.stop()
+
+
+def test_q2lib_media_names_today_s_folder_root(served, card):
+    """Folders' Folder Root (rows_settings.c root_read, root_dir): [Q2POD] FOLDERROOT naming a top-level folder of the
+    card that is there; none, a dot-name, a path or a missing folder is the card itself"""
+    m = card/'mnt/mmc'
+    ini = card/'mnt/data/config.ini'
+    for value, want in (('Music', ['media kind=root path=/mnt/mmc/Music']), (' Music \r', ['media kind=root path=/mnt/mmc/Music']),
+                        ('Nowhere', []), ('.vamp', []), ('Music/Bob', []), ('', [])):
+        ini.write_bytes(f'[SYSSET]\r\nFOLDERROOT=Other\r\n[Q2POD]\r\nFOLDERROOT={value}\r\n'.encode())
+        assert lines(served.sock, 'Q2LIB/1', 'media', want=2 + len(want))[1:] == want + ['ok'], value
+    assert (m/'Music').is_dir()
 
 
 # A card scan held at a chosen point, so a delete lands inside it every run: preloaded into q2libd, it stops the scan

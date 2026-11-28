@@ -2838,6 +2838,33 @@ static int dir_cmp(const void *pa, const void *pb) {
 }
 
 /* a folder of the card as the Q2 names it, its every name a plain one not starting with '.' (an app's or the system's) */
+/* Folder Root (today's rows_settings.c root_read and root_dir): [Q2POD] FOLDERROOT in stock's config.ini, the card's
+ * top-level folder Home's Folders opens in, trimmed as toolsReadConfig trims; 1 when it names one (no '/', not a
+ * dot-name), its name in name (256), else 0, the card itself */
+static int folder_root(char *name) {
+    char line[300];
+    int in = 0;
+    name[0] = 0;
+    FILE *f = fopen(path("/mnt/data/config.ini"), "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *l = line;
+        while (*l == ' ' || *l == '\t') ++l;
+        size_t n = strlen(l);
+        while (n && strchr("\r\n \t", l[n - 1])) l[--n] = 0;
+        if (*l == '[') { in = !strncmp(l, "[Q2POD]", 7); continue; }
+        char *eq = strchr(l, '=');
+        if (!in || !eq) continue;
+        char *k = l, *ke = eq;
+        while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) --ke;
+        if (ke - k != 10 || strncmp(k, "FOLDERROOT", 10)) continue;
+        char *v = eq + 1;
+        while (*v == ' ' || *v == '\t') ++v;
+        snprintf(name, 256, "%s", v);
+    }
+    if (f) fclose(f);
+    return name[0] && name[0] != '.' && !strchr(name, '/');
+}
+
 static int dir_path(const char *p) {
     if (strncmp(p, "/mnt/mmc", 8) || (p[8] && p[8] != '/') || strlen(p) > 1000) return 0;
     for (const char *s = p + 8; *s; ) {
@@ -3036,9 +3063,13 @@ static void lib_command(struct lclient *c, char *line) {
                 }
             if (dir) closedir(dir);
         }
+        char name[256];
+        struct stat rs;
+        if (folder_root(name) && (snprintf(at, sizeof at, "%s/mnt/mmc/%s", root, name), !stat(at, &rs)) && S_ISDIR(rs.st_mode))
+            snprintf(at, sizeof at, "/mnt/mmc/%s", name), lenc(enc, sizeof enc, at), lsay(c, "media kind=root path=%s", enc);
         return lsay(c, "ok");
     }
-    static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
+    static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", "decade", 0}, *const NONE[] = {0},
                              *const ALBUM_KEYS[] = {"artist", "decade", "name", 0}, *const ARTIST_KEYS[] = {"name", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
@@ -3097,7 +3128,19 @@ static void lib_command(struct lclient *c, char *line) {
     sqlite3 *d = lib_open();
     if (!d) return lsay(c, "err library");
     sqlite3_stmt *st = 0;
-    if (!strcmp(line, "songs")) {
+    if (!strcmp(line, "songs") && a.v[4]) {
+        /* a decade's songs as today's Years Play All queues them (library_lists.c era_decade_songs, ordered): the page's
+         * album order (year, name, album artist, folder), each album by disc, track and path */
+        long from = strtol(a.v[4], &end, 10);
+        if (*end || !isdigit((unsigned char)*a.v[4]) || from % 10 || a.v[0] || a.v[1] || a.v[2] || a.v[3]) lsay(c, "err argument");
+        else if (sqlite3_prepare_v2(d, "select " SONG_COLS " from s join (" ERA_GROUPS ") g on g.id = s.id where g.y between ?1 and ?1 + 9"
+                                       " order by g.y, g.album collate nocase, g.kb, g.kd, ifnull(s.cd_num, 0), ifnull(s.track, 0), s.fileurl, s.id"
+                                       " limit ?2 offset ?3", -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, from), sqlite3_bind_int64(st, 2, a.count), sqlite3_bind_int64(st, 3, a.from);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) song_line(c, st);
+            lsay(c, "ok");
+        } else lsay(c, "err library");
+    } else if (!strcmp(line, "songs")) {
         static const char *const where[] = {" and s.album = ?%d collate nocase", " and (s.songer = ?%d collate nocase or s.albumsonger = ?%d collate nocase)",
                                             " and s.style = ?%d collate nocase", " and s.source = ?%d"};
         const char *texts[4];
