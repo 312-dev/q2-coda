@@ -63,7 +63,7 @@ static char root[256];
 static const char *fetch_bin = FETCH_BIN, *decoder_bin = DECODER_BIN;
 static int second_ms = 1000;
 
-static char *path(const char *rel) { /* a static buffer per call site is not needed: each use copies at once */
+static char *path(const char *rel) { /* rel under --root, in one of four buffers (no expression needs more) */
     static char b[4][512];
     static int k;
     k = (k + 1) % 4;
