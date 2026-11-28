@@ -190,6 +190,54 @@ def test_a_hold_powers_off_and_leaves_the_screen(run):
     assert read(root, '/sys/class/backlight/lcd/bl_power') == '0', 'the release after a power off is no press'
 
 
+def until_powered_off(root, secs):
+    end = time.monotonic() + secs
+    while not (root/'powered-off').exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    return (root/'powered-off').exists()
+
+
+def test_a_centre_press_q2ui_takes_has_no_power_hold_and_the_next_is_timed_afresh(run):
+    """Q2SYS/1 `hold drop`: q2ui's Buttons Lock card takes a Centre press (its wake, ui/lockcard.c), so that press's 3 s
+    hold powers nothing off, as the payload's keylock_gate drops the press's long press and stock's Shut Down? never
+    opens (docs/internals.md#buttons-lock). The same press seen again (a second device's) is still that press, and
+    the next press is timed afresh, the dropping client gone by then (docs/sysd.md, the power key)"""
+    root, keys = run
+    a = Api(root)
+    assert a.line() == 'Q2SYS/1 ok'
+    key(keys, KEY_POWER, 1)
+    a.say('hold drop')  # sent as q2ui reads the press: q2sysd reads its input first, so the press is there
+    assert a.line() == 'ok'
+    time.sleep(1.0)
+    key(keys, KEY_POWER, 1)  # the PMIC's copy of the same press
+    time.sleep(3.3)
+    assert not (root/'powered-off').exists(), 'the taken press held 4.3 s, 3.3 s past its copy, powers nothing off'
+    a.s.close()  # the client that took it dies with Centre still down
+    time.sleep(0.2)
+    key(keys, KEY_POWER, 0)
+    time.sleep(0.3)
+    assert lit(root) and not (root/'powered-off').exists()
+    key(keys, KEY_POWER, 1)  # the next press: no client, timed afresh
+    time.sleep(2.0)
+    assert not (root/'powered-off').exists(), 'not before its own 3 s'
+    assert until_powered_off(root, 3), 'the next press held 3 s powers off'
+    key(keys, KEY_POWER, 0)
+
+
+def test_hold_drop_with_no_press_down_is_refused_and_leaves_the_next_press_armed(run):
+    root, keys = run
+    a = Api(root)
+    assert a.line() == 'Q2SYS/1 ok'
+    a.say('hold drop')
+    assert a.line() == 'err hold'
+    press(keys)  # a short press, released: its drop comes too late
+    a.say('hold drop')
+    assert a.line() == 'err hold'
+    key(keys, KEY_POWER, 1)
+    assert until_powered_off(root, 4), 'no drop is kept for a press to come'
+    key(keys, KEY_POWER, 0)
+
+
 def test_other_keys_and_a_lone_release_do_nothing(run):
     root, keys = run
     press(keys, KEY_VOLUMEUP)

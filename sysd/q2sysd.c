@@ -5,7 +5,7 @@
  *     double tap, which hyn_touch reports as KEY_POWER while its gesture mode is on). It is the Q2's Centre button, so a
  *     press shorter than HOLD_MS lights a dark screen and leaves a lit one to q2ui (its select; q2ui asks for the screen
  *     off itself); held HOLD_MS it powers the Q2 off (POWEROFF, init's shutdown: the services stopped,
- *     the file systems unmounted).
+ *     the file systems unmounted), unless q2ui has taken that press (Q2SYS/1 hold drop: Buttons Lock's card's wake).
  *   - The screen: off is the light out and the touchscreen's gesture mode on, as stock's screen_action does
  *     (docs/internals.md#screen-off-and-wake); on is the light back and gestures off. The light is a backlight
  *     device's bl_power (4, FB_BLANK_POWERDOWN, then 0) where the kernel has one, else stock's PWM on PC00 through
@@ -42,7 +42,7 @@
  *     Standby and at a clean end.
  *
  * Q2SYS/1 on /run/vamp/sys.sock (docs/platform/system.md): screen on|off|toggle, brightness P, battery, usb, usb adb|storage|dac|car,
- * standby, heat, heat cancel, jack, watch, caps.
+ * standby, heat, heat cancel, jack, hold drop, watch, caps.
  * --root prefixes every path, --poweroff and --reboot name the commands, --heat-file F gives the temperature in place of the PMIC and --time-scale N runs Auto Standby's and Auto Power Off's
  * times N times faster, for test/sysd.py. */
 #define _GNU_SOURCE
@@ -787,7 +787,11 @@ static int standby(void) {
 /* ---- the power key ---- */
 
 static int in_fd[INPUTS], n_in, n_power; /* every input device (its use holds the screen lit); n_power of them have the power key */
-static unsigned long long pressed_at; /* 0: not held */
+static unsigned long long pressed_at; /* 0: not held, or held and taken */
+/* The press down now is q2ui's (Q2SYS/1 `hold drop`: Buttons Lock's card took it as its wake), so it has no hold: no
+ * power off, no charge wait's restart. Cleared at its release, so the next press is timed afresh whoever sent it,
+ * and a second device's copy of the same press arms nothing. */
+static int press_taken;
 
 static int has_power_key(int fd) {
     unsigned char bits[KEY_MAX / 8 + 1] = {0};
@@ -984,11 +988,11 @@ static void read_input(int fd) {
                 find_stop("a key, the wheel or a touch"); /* the press itself is q2ui's to drop */
             if (e[i].type != EV_KEY || e[i].code != KEY_POWER) continue;
             /* the hold from the first device's press: one press can come on md-gpio-keys and the PMIC's key both */
-            if (e[i].value == 1 && !pressed_at) pressed_at = now_ms() | 1;
-            else if (e[i].value == 0 && pressed_at) {
+            if (e[i].value == 1 && !pressed_at && !press_taken) pressed_at = now_ms() | 1;
+            else if (e[i].value == 0 && (pressed_at || press_taken)) {
                 /* Centre is KEY_POWER on the Q2 (md-gpio-keys has no other power key), so a short press while lit is
                  * q2ui's select, and q2ui asks for the screen off itself; only a dark screen is lit here */
-                pressed_at = 0;
+                pressed_at = 0, press_taken = 0;
                 if (!screen_on) set_screen(1), read_battery();
             }
         }
@@ -1035,7 +1039,7 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
@@ -1062,6 +1066,13 @@ static void client_line(struct client *c, const char *line) {
         client_say(c, "ok");
     } else if (!strcmp(line, "find state")) {
         client_say(c, "find %d", fm.live);
+    } else if (!strcmp(line, "hold drop")) { /* the Centre press down now is the UI's: no power off from its hold */
+        /* q2ui reads the press from the same evdev queue, so it is queued here already: read before judging */
+        for (int i = 0; i < n_in; ++i) read_input(in_fd[i]);
+        if (!pressed_at) { client_say(c, "err hold"); return; }
+        pressed_at = 0, press_taken = 1;
+        say("the power key's press taken by the UI: no hold");
+        client_say(c, "ok");
     } else if (!strcmp(line, "awake")) { /* a use, as a key is: the screen off time starts again */
         use_now();
         client_say(c, "ok");
