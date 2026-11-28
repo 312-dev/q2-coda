@@ -655,6 +655,153 @@ def test_the_pulled_level_is_what_bluetooth_keeps_when_it_goes(run):
     assert now(root)['volume'] == '37', 'Bluetooth kept 37, the level before the pull, not 25'
 
 
+# ---- Headphones Required, always on (docs/playd.md#headphones-required) ----
+
+def jack(root, po, bal=0):
+    (root/'run/vamp/jack').write_text(f'po={po} bal={bal}\n')
+
+
+class FakeUi:
+    """q2ui's Q2UI/1 socket (docs/platform/notices.md): the lines each connection sent"""
+    def __init__(self, root):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.bind(str(root/'run/vamp/ui.sock'))
+        self.s.listen(4)
+        self.s.settimeout(0.05)
+        self.lines = []
+
+    def pump(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except socket.timeout:
+                return self.lines
+            c.settimeout(1)
+            data = b''
+            while chunk := c.recv(4096):
+                data += chunk
+            c.close()
+            self.lines += data.decode().splitlines()
+
+
+NO_OUTPUT_TOAST = 'toast Connect%20headphones%20or%20Bluetooth%20to%20play'
+
+
+def test_headphones_required_refuses_a_start_with_nothing_to_play_to(run):
+    """Today's Vamp holds stock's Headphones Required on (patch/output_rule.c): with neither jack, no Bluetooth and no
+    car, a play, a resume, Next and Previous, a jump and a source are refused, nothing loaded, the toast shown, and
+    Q2PLAY/1 answers err nooutput; a pause always passes, and each output in turn lets a start through"""
+    root, pl = run
+    ui = FakeUi(root)
+    jack(root, 0)
+    a = api(root)
+    a.say('play 0 0 2'), a.say('1'), a.say('2')
+    assert a.line() == 'err nooutput'
+    play_list(root, [1, 2], 0)
+    pl.pump()
+    assert pl.songs() == [] and now(root, 0.6)['state'] == '0', 'nothing loaded'
+    assert acks(root) == [(1, 1)], 'the FIFO refused'
+    assert ui.pump() == ['Q2UI/1', NO_OUTPUT_TOAST] * 2, ui.lines
+    a.say('source http://192.168.1.20/a.mp3')
+    assert a.line() == 'err nooutput'
+    jack(root, 1)
+    a.say('play 0 0 2'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/Music/a.flac')]
+    jack(root, 0)
+    a.say('pause')
+    assert a.line() == 'ok', 'a pause always passes'
+    for verb in ('resume', 'toggle', 'next', 'previous'):
+        a.say(verb)
+        assert a.line() == 'err nooutput', verb
+    pl.pump()
+    assert 'mcl-play' not in pl.names() and len(pl.songs()) == 1
+    for po, bal in ((0, 1), (1, 0)):
+        jack(root, po, bal)
+        a.say('resume'), a.line()
+        a.say('pause'), a.line()
+    pl.pump()
+    assert pl.names().count('mcl-play') == 2, 'either jack is an output'
+    jack(root, 0)
+    a.say('output bluetooth')
+    assert a.line() == 'ok'
+    a.say('resume')
+    assert a.line() == 'ok', 'Bluetooth is an output'
+    a.say('output dac'), a.line()
+    a.say('pause'), a.line()
+    (root/'tmp/q2-iap.audio').write_text('pcm=x\n')
+    a.say('resume')
+    assert a.line() == 'ok', "the car's USB audio is an output"
+
+
+def test_a_jack_not_read_yet_counts_as_an_output(run):
+    """no /run/vamp/jack (no q2sysd: the emulator), or q2sysd's -1 before its first read: not refused"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 1'), a.say('1')
+    assert a.line() == 'ok'
+    jack(root, -1, -1)
+    a.say('pause'), a.line()
+    a.say('resume')
+    assert a.line() == 'ok'
+
+
+def test_a_restart_and_a_deleted_songs_successor_start_and_pause_with_nothing_to_play_to(run):
+    """stock's player_reconfig and delete_playqueue_file: the song started again (or the next one) and paused at once"""
+    root, pl = run
+    jack(root, 0)
+    a = api(root)
+    a.say('output bluetooth'), a.line()
+    a.say('play 0 0 3'), a.say('1'), a.say('2'), a.say('3')
+    assert a.line() == 'ok'
+    pl.pump()
+    pl.got.clear()
+    a.say('output dac')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert [n for n, _ in pl.got] == ['mcl-setoutputway', 'mcl-stop', 'set-songurl', 'mcl-pause'], pl.got
+    assert now(root, 0.6)['state'] == '2'
+    jack(root, 1)
+    a.say('resume'), a.line()
+    pl.pump()
+    jack(root, 0)
+    pl.got.clear()
+    a.say('queue drop 1')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert [(n, v.split('|')[0]) for n, v in pl.got] == [('set-nexturl', '/mnt/mmc/Music/b.mp3'), ('mcl-pause', 'null')], pl.got
+    assert now(root, 0.6)['state'] == '2'
+
+
+def test_the_cars_audio_gone_pauses_a_song_with_nowhere_else_to_play(run):
+    """usb_car.c usb_car_gone: at once, or during a relink only once the relink is over without the car's audio"""
+    root, pl = run
+    jack(root, 0)
+    car = root/'tmp/q2-iap.audio'
+    car.write_text('pcm=x\n')
+    a = api(root)
+    a.say('play 0 0 2'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    pl.pump(1.2)
+    (root/'tmp/q2car.relink').write_text('22\n')
+    car.unlink()
+    pl.pump(1.5)
+    assert 'mcl-pause' not in pl.names(), 'a relink may bring it back'
+    a.say('next')
+    assert a.line() == 'ok', 'the car still counts during the relink'
+    (root/'tmp/q2car.relink').unlink()
+    pl.pump(1.5)
+    assert pl.names().count('mcl-pause') == 1 and now(root, 0.6)['state'] == '2'
+    car.write_text('pcm=x\n')
+    pl.pump(1.2)
+    a.say('resume'), a.line()
+    jack(root, 1)
+    car.unlink()
+    pl.pump(1.5)
+    assert pl.names().count('mcl-pause') == 1, 'a jack plugged: plays on'
+
+
 def test_conformance_every_command_is_on_the_page():
     conformance.check_coverage('playback.md')
 
@@ -1602,9 +1749,9 @@ def enqueue(root, ids, where, seq):
     send(root, f'{seq} queue {where} {len(ids)}')
 
 
-def test_play_next_goes_after_the_song_playing_and_play_last_at_the_end(run):
-    """library_pages.c queue_apply: the list's ids inserted after the song playing (next) or after the last (last),
-    the song playing left alone"""
+def test_play_next_goes_after_the_song_playing_and_play_last_after_playing_next(run):
+    """library_pages.c queue_apply, playback.c playback_queue_insert: the list's ids inserted after the song playing
+    (next) or after Playing Next's songs (last), the song playing left alone"""
     root, pl = run
     play_list(root, [1, 2, 3], 0)
     pl.pump()
@@ -1616,9 +1763,9 @@ def test_play_next_goes_after_the_song_playing_and_play_last_at_the_end(run):
     for _ in range(4):
         pl.say('player-status', 'exit')
         pl.pump()
-    assert [s for _, s in pl.songs()] == ['/mnt/mmc/Music/a.flac', '/mnt/mmc/Music/e.dsf', '/mnt/mmc/Music/b.mp3',
-                                          '/mnt/mmc/Music/c%0x7dd.flac', '/mnt/mmc/Music/f.flac'], pl.songs()
-    assert queue_file(root)[1] == ['1', '5', '2', '3', '6']
+    assert [s for _, s in pl.songs()] == ['/mnt/mmc/Music/a.flac', '/mnt/mmc/Music/e.dsf', '/mnt/mmc/Music/f.flac',
+                                          '/mnt/mmc/Music/b.mp3', '/mnt/mmc/Music/c%0x7dd.flac'], pl.songs()
+    assert queue_file(root)[1] == ['1', '5', '6', '2', '3']
 
 
 def test_play_last_with_nothing_queued_loads_the_songs_without_playing(run):
@@ -1719,7 +1866,7 @@ def test_q2play_queue_next_and_last_take_their_ids_on_the_socket(run):
     a.say('queue last 1')
     a.say('2')
     assert a.line() == 'ok'
-    assert wait_for_value(lambda: queue_file(root)[1], ['1', '5', '6', '2', '3', '2']), queue_file(root)
+    assert wait_for_value(lambda: queue_file(root)[1], ['1', '5', '6', '2', '2', '3']), queue_file(root)
     assert [s for _, s in pl.songs()] == ['/mnt/mmc/Music/a.flac'], 'the song playing goes on'
     a.say('queue next 0')
     assert a.line() == 'err queue next 0'
@@ -1730,6 +1877,114 @@ def test_q2play_queue_next_and_last_take_their_ids_on_the_socket(run):
     a.say('queue last 1')
     a.say('3')
     assert a.line() == 'err queue', 'a source keeps its own queue'
+
+
+# ---- Up Next (docs/playd.md#up-next, patch/upnext.c) ----
+
+def listing(a, frm=0, n=500):
+    a.say(f'queue list {frm} {n}')
+    head = a.line()
+    assert head.startswith('queue at='), head
+    got = dict(w.split('=') for w in head.split()[1:])
+    songs = []
+    while (line := a.line()) != 'ok':
+        songs.append(int(line.split('id=')[1]))
+    return int(got['at']), int(got['next']), songs
+
+
+def test_up_next_lists_playing_next_apart_and_a_song_played_from_it_leaves_it(run):
+    """playback.c's pending list: Play Next and Play Last's songs right after the song playing, at most 64; a song's end
+    or Next playing its first takes it off; Previous ends it with its songs where they stand"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 3'), [a.say(str(i)) for i in (1, 2, 3)]
+    assert a.line() == 'ok'
+    a.say('queue last 1'), a.say('5')
+    assert a.line() == 'ok'
+    a.say('queue next 1'), a.say('6')
+    assert a.line() == 'ok'
+    assert listing(a) == (0, 2, [1, 6, 5, 2, 3])
+    pl.pump()
+    pl.say('player-status', 'exit')
+    pl.pump()
+    assert listing(a) == (1, 1, [1, 6, 5, 2, 3]), 'the end played Playing Next\'s first'
+    a.say('next'), a.line()
+    assert listing(a) == (2, 0, [1, 6, 5, 2, 3])
+    a.say('queue next 2'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    a.say('previous'), a.line()
+    assert listing(a)[:2] == (1, 0), 'Previous ends it'
+    a.say(f'queue next {PEND + 1}')
+    for _ in range(PEND + 1):
+        a.say('3')
+    assert a.line() == 'ok'
+    assert listing(a)[1] == PEND, 'at most 64'
+    a.say('queue last 1'), a.say('6')
+    assert a.line() == 'ok'
+    at, k, songs = listing(a)
+    assert songs[-1] == 6 and k == PEND, 'the list full: Play Last at the end'
+
+
+PEND = 64
+
+
+def test_up_next_moves_a_playing_next_song_and_the_ones_between_take_a_step(run):
+    """playback_next_move: the entry from FROM to TO, the songs between shifting by one (not swapped)"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 1'), a.say('1')
+    assert a.line() == 'ok'
+    a.say('queue last 4'), [a.say(str(i)) for i in (2, 3, 5, 6)]
+    assert a.line() == 'ok'
+    a.say('queue move 3 0')
+    assert a.line() == 'ok'
+    assert listing(a) == (0, 4, [1, 6, 2, 3, 5])
+    a.say('queue move 0 2')
+    assert a.line() == 'ok'
+    assert listing(a) == (0, 4, [1, 2, 3, 6, 5])
+
+
+def test_up_next_play_under_shuffle_moves_the_song_after_the_one_playing(run):
+    """a row pressed under Shuffle (ringnav_start_queue through Play Next's path): its entry moves to the place after the
+    one playing and plays, the songs it jumped still to come; a played row above plays again the same way; in order
+    the queue plays on from it"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 1 5'), [a.say(str(i)) for i in (1, 2, 3, 5, 6)]
+    assert a.line() == 'ok'
+    pl.pump()
+    at, _, order = listing(a)
+    a.say('queue play 3')
+    assert a.line() == 'ok'
+    want = [order[0], order[3], order[1], order[2], order[4]]
+    assert listing(a) == (1, 0, want), order
+    a.say('queue play 0')
+    assert a.line() == 'ok'
+    assert listing(a) == (1, 0, [want[1], want[0], want[2], want[3], want[4]]), 'a played row: after the one playing'
+    a.say('mode 0 -1'), a.line()
+    a.say('play 0 0 4'), [a.say(str(i)) for i in (1, 2, 3, 5)]
+    assert a.line() == 'ok'
+    a.say('queue play 2')
+    assert a.line() == 'ok'
+    assert listing(a) == (2, 0, [1, 2, 3, 5]), 'in order: the cursor to it'
+    pl.pump()
+    assert pl.songs()[-1][1] == '/mnt/mmc/Music/c%0x7dd.flac'
+
+
+def test_up_next_refuses_with_a_source_and_nothing_to_play_to(run):
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 2'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    jack(root, 0)
+    a.say('queue play 1')
+    assert a.line() == 'err nooutput'
+    jack(root, 1)
+    a.say('source http://192.0.2.1/a.flac')
+    assert a.line() == 'ok'
+    for verb in ('queue list 0 5', 'queue play 0', 'queue clear', 'queue remove 1', 'queue move 0 0'):
+        a.say(verb)
+        assert a.line() == f'err {verb}', verb
 
 
 def test_q2play_mode_is_the_fifo_s_and_now_has_shuffle_and_repeat_after_the_id(run):
@@ -3947,6 +4202,49 @@ def test_queue_drop_takes_the_deleted_song_s_place_out_and_plays_the_next(run):
     a.say('now')
     f = fields(a.line())
     assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'
+
+
+@pytest.mark.parametrize('try_', range(3))
+def test_queue_drop_under_shuffle_plays_the_next_row_and_previous_goes_before_the_deleted(run, try_):
+    """today's Vamp under Shuffle (patch/playback.c follow_queue, docs/internals.md): stock's position names the queue's
+    row after the deleted one, which plays and joins the history, so Previous goes back to the song before the deleted
+    one; with the last row deleted the new last plays, Previous goes there too and Next ends the queue. Three draws,
+    as the shuffle's order is random and the order's next is sometimes the row after"""
+    root, pl = run
+    rows = [1, 2, 3, 5, 6]
+    a = api(root)
+    a.say('play 0 1 5')
+    for i in rows:
+        a.say(str(i))
+    assert a.line() == 'ok'
+    pl.pump()
+    order = [int(x.split('\t')[0]) for x in queue_file(root)[1]]
+    assert order[0] == 1 and sorted(order) == rows
+
+    def drop(song):
+        send(root, f'{90 + song} jump {order.index(song)} {song}')
+        pl.pump()
+        a.say(f'queue drop {song}')
+        assert a.line() == 'ok'
+        pl.pump()
+        a.say('now')
+        return int(fields(a.line())['id'])
+
+    p = order.index(2)
+    assert drop(2) == 3, f'the row after Beta, Gamma, plays: order {order}'
+    a.say('previous'), a.line()
+    a.say('now')
+    assert int(fields(a.line())['id']) == [o for o in order[:p] if o != 3][-1], f'Previous: the one before Beta, {order}'
+    order = [int(x.split('\t')[0]) for x in queue_file(root)[1]]
+    p = order.index(6)
+    before = [o for o in order[:p] if o != 5][-1] if p else None
+    assert drop(6) == 5, f'the last row deleted: the new last, Epsilon, plays: order {order}'
+    a.say('next')
+    assert a.line() == 'err next', 'Next ends the queue'
+    if before:
+        a.say('previous'), a.line()
+        a.say('now')
+        assert int(fields(a.line())['id']) == before
 
 
 # ---- Now Playing while a server song loads (docs/playd.md#the-answer-as-it-grows, patch/np_stream.c) ----

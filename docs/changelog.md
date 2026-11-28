@@ -1,6 +1,8 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: nothing starts playing with no headphones, Bluetooth or car to play to, as on today's Vamp: Play, Next, Previous and a radio station show "Connect headphones or Bluetooth to play" instead, and music playing to the car pauses when the car stops taking it with nothing else connected.
+  - VampOS: Delete Song with Shuffle on plays the song after it in the list, and Previous then goes back to the song before the deleted one, as on today's Vamp.
   - VampOS: Battery History keeps recording while VampOS runs, in the same record on the card as today's Vamp, so one history carries across both; and turning Charge Limit on or off takes effect within a second instead of at the next start.
   - VampOS: two settings saved at the same moment (a volume change while you rename the Q2's Bluetooth name, say) both keep; one of them could be lost.
   - VampOS: the wheel's click is heard in the headphones while the radio plays, as it is while music plays.

@@ -5,8 +5,13 @@
 | Command | Answer |
 | --- | --- |
 | `play AT SHUFFLE N`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000 or an AT outside the list). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once |
-| `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after the last; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
+| `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after Playing Next's songs (after the last once 64 are queued), as today's Vamp; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
 | `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): the place playing, which must be song ID's, out of the queue (its other places stay), and the song then at that place started, playing even from a pause, or with the last place deleted the new last; with no song left nothing plays. `err queue drop ID` when ID is not the song playing, while a source or an app's list plays |
+| `queue list FROM N` | Up Next's rows ([q2playd: Up Next](../playd.md#up-next)): `queue at=P total=T next=K`, then a `song pos=I id=ID` line for each place FROM to FROM+N-1 there is, in play order (a shuffle's: the places before P are the songs it played, most recent last), then `ok`. P is the place playing (or paused, or where a stopped queue stands), T the queue's length, K how many places after P are Playing Next (the songs `queue next` and `queue last` put there, at most 64). `err queue list FROM N` for N outside 1 to 500, a FROM below 0, while a source or an app's list plays. Nothing queued: `queue at=0 total=0 next=0`, `ok`. The listing moves with every `now` a `watch` delivers; Up Next asks again then, as today's takes its rows again once a second |
+| `queue move FROM TO` | `ok`: Playing Next's place FROM (0 its first) to TO, the rest of the order as it was: Up Next's bump (TO 0) and its lift. `err queue move FROM TO` for a place not in Playing Next |
+| `queue remove POS` | `ok`: the song at place POS leaves the queue, the one playing never (`err queue remove POS`, as for a place there is not) |
+| `queue clear` | `ok`: Playing Next's songs leave the queue; the song playing plays on |
+| `queue play POS` | `ok`: the song at place POS plays, a row of Up Next pressed; the one playing plays on (resumed if paused). Under Shuffle, or from Playing Next, it moves to the place after the one playing first, so the songs it jumped stay to come; in order the queue plays on from it. `err nooutput` with nothing to play to; `err queue play POS` for a place there is not |
 | `mode SHUFFLE REPEAT` | `ok`: shuffle 0 or 1, repeat 0 Off, 1 One, 2 All, -1 leaving either; saved as Now Playing's two controls save them ([q2playd: The play mode](../playd.md#the-play-mode)). `err mode S R` for another value |
 | `toggle`, `pause`, `resume` | `ok` |
 | `next`, `previous` | `ok`; `previous` more than 3 s into a song starts it again |
@@ -33,7 +38,8 @@
 | `speed` | `speed mode=M folder=F`: the song playing's play speed, M 0 normal, 1 1.25, 2 1.5 and 3 2 times; F 1 when its folder keeps it, 0 for a song with no folder (a stream). `speed mode=0 folder=0` with nothing playing |
 | `speed M` | `ok`: the song playing at M (0 to 3) from now on, and every song in its folder from their start, as today's Vamp keeps it ([q2playd: Speed](../playd.md#speed)); a song with no folder takes it for itself alone. `err speed M` for another M, with nothing playing, or when the folder's speed cannot be saved |
 | `ab a [S]`, `ab b [S]`, `ab off` | `ok`: A-B Repeat, as today's Now Playing More sets it ([q2playd: A-B Repeat](../playd.md#a-b-repeat)): point A, then point B, at S seconds into the song or, with no S, the second playing; from then on the song plays from B back to A, again and again, until `ab off`, another song, a stop or a source clears both. `err ab ...` with nothing loaded, while a source plays, for B with no A or not after A, or for S past the song's length |
-| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab` |
+| (any start) | `err nooutput` for a `play`, a `resume` or `toggle` from a pause or a stop, `next`, `previous` or a `source` with nothing to play to: neither jack, no Bluetooth headset, no car ([q2playd: Headphones Required](../playd.md#headphones-required)). Nothing changes, and the service itself shows the owner "Connect headphones or Bluetooth to play" (Q2UI/1 `toast`), so a client does not toast it again. A `pause` always passes |
+| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab queue-list queue-move queue-remove queue-play queue-clear` |
 
 ## Ratings
 
@@ -76,6 +82,69 @@ A song's stars and its like are apart, as on today's Vamp ([q2playd: Ratings and
 < err album
 ```
 
+## Up Next
+
+The queue from the song playing, as today's Up Next shows it and changes it ([q2playd: Up Next](../playd.md#up-next)). Places are in play order and move as the queue does: a client lists again before it acts on a place it listed a while ago.
+
+```conformance
+> Q2PLAY/1
+< Q2PLAY/1 ok
+> queue list 0 5
+< queue at=0 total=0 next=0
+< ok
+> play 0 0 3
+> 1
+> 2
+> 3
+< ok
+> queue next 1
+> 5
+< ok
+> queue last 1
+> 6
+< ok
+> queue list 0 10
+< queue at=0 total=5 next=2
+< song pos=0 id=1
+< song pos=1 id=5
+< song pos=2 id=6
+< song pos=3 id=2
+< song pos=4 id=3
+< ok
+> queue move 1 0
+< ok
+> queue list 1 2
+< queue at=0 total=5 next=2
+< song pos=1 id=6
+< song pos=2 id=5
+< ok
+> queue move 2 0
+< err queue move 2 0
+> queue remove 0
+< err queue remove 0
+> queue remove 4
+< ok
+> queue play 2
+< ok
+> queue list 0 10
+< queue at=1 total=4 next=1
+< song pos=0 id=1
+< song pos=1 id=5
+< song pos=2 id=6
+< song pos=3 id=2
+< ok
+> queue clear
+< ok
+> queue list 0 10
+< queue at=1 total=3 next=0
+< song pos=0 id=1
+< song pos=1 id=5
+< song pos=2 id=2
+< ok
+> queue list 0 501
+< err queue list 0 501
+```
+
 ## Audio focus
 
 What plays is the queue's or one source's. A `source` takes the player for its connection, the **holder**: the song playing is cut, and the queue is put aside as it is (its songs, its place, the position). While the source plays, `pause`, `resume`, `toggle`, `seek`, `volume` and `stop` act on it and `next` and `previous` are refused; `now` shows its fields (no title: the URL's last part) with `id=0`. Another `source` from the holder moves it to that URL.
@@ -88,7 +157,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > caps
-< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab
+< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab queue-list queue-move queue-remove queue-play queue-clear
 > now
 < ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > retry
