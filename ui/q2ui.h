@@ -417,6 +417,7 @@ rect_t status_rect(void);
 void status_clock_fixed(const char *hhmm);
 void status_clock_at(long epoch); /* a script's clock: the time at epoch, in demo's zone and form */
 long status_time(void);           /* the time the clock reads */
+const char *status_clock(void);   /* the clock as the status row last drew it ("" before its first frame) */
 /* where the battery, Wi-Fi's state and its signal are read (a test's are its own files) */
 extern const char *status_power, *status_wifi, *status_wireless, *status_told;
 void status_told_changed(void); /* demo's file of the states only it knows changed (now.c's watch) */
@@ -441,6 +442,7 @@ enum {
     ROW_LOCK = 1 << 11,   /* ... a locked one, a padlock in it: always shown */
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
+    ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
 };
 typedef struct {
     const char *title;
@@ -704,6 +706,21 @@ void guest_event(const char *line);      /* an "event what=W name=NAME" line */
 void guest_trusted_line(const char *line); /* a line of `trusted`'s answer, its ok the end */
 int guest_active(void);                  /* a guest plays or is paused */
 void guest_np_push(void);                /* the guest's Now Playing in front */
+const char *guest_field(const char *key, char *out, size_t room); /* the last status line's field, decoded; "" absent */
+void guest_short(const char *name, char *out, size_t room); /* "Alex" for "Alex's Pixel": the owner's word for a guest */
+#define GUEST_TRUSTED_MAX 16 /* the service keeps 16 at most (guest.md's `trusted`) */
+typedef struct {
+    char mac[40], name[64];
+    int ask; /* Ask Before Playing */
+} guest_trust_t;
+int guest_trusted(const guest_trust_t **list); /* the Trusted Guests as `trusted` last listed them: how many */
+/* ---- guest_set.c: Guest Play's settings, Let a Guest Connect, a Trusted Guest's page, Hotspot ---- */
+void guest_set_changed(void);      /* a status line or the Trusted Guests came: the rows asked again, shown ones drawn */
+const char *guest_set_value(void); /* the Bluetooth page's Guest Play row's value: Off, Ask or Trusted */
+void guest_set_push(void);
+void guest_connect_push(void);     /* Let a Guest Connect: sends open */
+void guest_hotspot_push(void);
+int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
@@ -714,6 +731,10 @@ extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+
+/* ---- qr.c: a QR code of a text ---- */
+#define QR_MAX 57 /* version 10's side, the largest made */
+int qr_encode(const char *text, unsigned char out[QR_MAX][QR_MAX]); /* its side, out[y][x] 1 dark; 0 too long */
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {

@@ -99,6 +99,14 @@ static void stamp(const struct input_event *e) {
     input_at_us = mono_us() - (ev && age > 0 && age < 1000000 ? (uint64_t)age : 0);
 }
 
+/* An axis's value as the device holds it (EVIOCGABS), else keep. The input core sends an ABS value only when it
+ * changes, so a finger's first sample after q2ui starts carries no axis still at its last value: without this the
+ * axis read 0 (a tap's y 319; a wheel turn's first move a jump from 0, three fast ticks the wrong way). */
+static int abs_now(int fd, int code, int keep) {
+    struct input_absinfo a;
+    return fd >= 0 && ioctl(fd, EVIOCGABS(code), &a) == 0 ? a.value : keep;
+}
+
 int input_open(const char *dir) {
     for (int i = 0; i < 8; ++i) {
         char path[160], name[64] = "";
@@ -119,6 +127,8 @@ int input_open(const char *dir) {
         else
             close(fd);
     }
+    x = abs_now(wheel_fd, ABS_X, x);
+    ts.raw_x = abs_now(touch_fd, ABS_X, ts.raw_x), ts.raw_y = abs_now(touch_fd, ABS_Y, ts.raw_y);
     return wheel_fd >= 0 || keys_fd >= 0 ? 0 : -1;
 }
 

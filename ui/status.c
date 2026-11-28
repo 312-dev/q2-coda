@@ -69,6 +69,7 @@ void status_clock_fixed(const char *hhmm) {
     S.fixed = 1, S.run.n = 0;
 }
 /* The clock reads the time at epoch, in demo's zone and form: a script's, so the zone and the form are what is tried */
+const char *status_clock(void) { return S.clock; }
 void status_clock_at(long epoch) { S.at = epoch, S.fixed = 0, S.clock[0] = 0; }
 /* The time the clock reads: a script's, else the system's (Light Mode's and Night Shift's Auto read it too) */
 long status_time(void) { return S.at ? S.at : (long)time(0); }

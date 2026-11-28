@@ -6,6 +6,7 @@
 1. The toolkit's own checks (ui/test_engine.c): springs, smoothed edges, sub-pixel glyphs, dithered ramps, the turn
    to a 6-bit panel, and the rule that a draw changes no state and opens no file, held over every page ui/pages.c
    lists, a list that must hold every page named in ui/*.c.
+   With them (the qr group), ui/qr.c's QR codes, module for module the reference encoder's (Project Nayuki's).
 2. Scripts (q2ui --script): input on the program's own clock, a frame every 1/60 s whatever this machine's speed, with
    the list's motion traced a line a frame and the canvas saved where the script says. They hold the motion the owner
    asked for: a tick is one row and the list glides there, a tick mid-glide carries on from where the list is, the
@@ -172,7 +173,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
 class Run:
     """One live q2ui over a library of n songs, with its panel file, inputs and stats in a folder of its own."""
 
-    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None):
+    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None, finger=True):
         self.dir = at or folder(work, n)
         if not at:
             (self.dir/'input').mkdir()
@@ -191,9 +192,10 @@ class Run:
         self.touch = open(self.dir/'input/event2', 'wb', buffering=0)
         self.x = 100
         time.sleep(0.4)  # q2ui drops what was pressed before it had the screen: the finger comes down once it runs
-        self.wheel.write(event(EV_ABS, ABS_X, self.x) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) +
-                         event(EV_SYN, 0, 0))
-        time.sleep(0.1)
+        if finger:  # without it the wheel is as q2ui found it (abs_seeded)
+            self.wheel.write(event(EV_ABS, ABS_X, self.x) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) +
+                             event(EV_SYN, 0, 0))
+            time.sleep(0.1)
 
     def ticks(self, n, gap=0.16):
         """n ticks down (up when negative), far enough apart that none accelerates (patch/wheel_accel.h WA_RUN_MS)."""
@@ -217,24 +219,45 @@ class Run:
         time.sleep(1.5)
         return self.stats()
 
-    def quiet_second(self):
+    def quiet_second(self, since=None):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
-        wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
-        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
-        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
-        count apart; None when it did not sleep."""
+        wake from its wait and another as the frame waits for the panel. Near the turn (after :56, or before :04) it
+        first waits for the turn's frame as q2ui reports it, the stats' clock changing (q2ui writes them once it rests
+        after that frame), however late a busy machine makes it, and the third value is what q2ui drew for it,
+        (frames, the upright pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a
+        check of frames since `since` (the stats at the motion's end) must count apart. Called before the turn, all
+        three are measured from the call; called after it, from `since`, the screen's change unknown (None); None
+        when no turn's frame came between `since` and the quiet second."""
         at = time.time() % 60
         minute = None
-        if at > 57 or at < 1.5:
-            before, was = self.stats(), self.picture()
-            time.sleep((61.5 - at) % 60)
-            after, now = self.stats(), self.picture()
-            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
-            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
+        if at > 56 or at < 4:
+            boundary = time.time() + (60 - at if at > 56 else -at)
+            before = self.stats() if at > 56 else (since or self.stats())
+            was = self.picture() if at > 56 else None
+            while time.time() < boundary + 15 and self.stats()['clock'] == before['clock']:
+                time.sleep(0.05)
+            after = self.stats()
+            if after['clock'] != before['clock']:
+                now = self.picture()
+                changed = None if was is None else [(x, y) for x in range(W) for y in range(H)
+                                                    if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+                minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
         return self.wakes() - woke, self.stats()['frames'] - frames, minute
+
+    def settle(self, done, deadline=15.0):
+        """The stats once done(stats) holds, read as q2ui writes them, however long a busy machine makes that (up to
+        deadline seconds; then the last ones read, for the check to judge)."""
+        end = time.time() + deadline
+        while True:
+            try:
+                st = self.stats()
+            except (OSError, ValueError):  # replaced between the look and the read
+                st = None
+            if st is not None and (done(st) or time.time() > end):
+                return st
+            time.sleep(0.05)
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -553,8 +576,8 @@ def pages(binary, work):
     asked = (d/'ask').read_text() if (d/'ask').exists() else ''
     good &= check("Centre held on Now Playing opens demo's More, and plays or pauses nothing",
                   asked == 'playermore_page\n' and sent == [], f'{asked!r} {sent}')
-    # a tick shows the volume's level in the bar's place, white, and it gives the bar back
-    _, pics, _ = script(binary, work, 60, ['rest', 'key centre', 'rest', 'tick -1', 'run 200', 'shot @volume.ppm', 'run 2000', 'shot @after.ppm'], *home, now=NOW)
+    # a tick shows the volume's level in the bar's place, white, and it gives the bar back after its 3 s
+    _, pics, _ = script(binary, work, 60, ['rest', 'key centre', 'rest', 'tick -1', 'run 200', 'shot @volume.ppm', 'run 3200', 'shot @after.ppm'], *home, now=NOW)
     level, bar = pics['volume'].at(80, 231), pics['after'].at(36, 231)
     good &= check('a tick on Now Playing shows the volume in the bar, then the bar comes back',
                   level == (255, 255, 255) and pics['volume'].at(36, 231) != ACCENT and bar == ACCENT, f'{level} {bar}')
@@ -1994,6 +2017,79 @@ def volume_unknown(binary, work):
     return good & check('once the file says the level a tick is a step from it', later == ['volume 41'], str(later))
 
 
+ABS_SHIM = r"""#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <linux/input.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+/* EVIOCGABS answered for a FIFO standing in for an evdev device: Q2_ABS is "eventN:CODE:VALUE,...", the value the
+ * kernel holds for that axis; every other request goes to the real ioctl */
+int ioctl(int fd, unsigned long req, ...) {
+    va_list ap;
+    va_start(ap, req);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    static int (*real)(int, unsigned long, ...);
+    if (!real) real = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
+    const char *seeds = getenv("Q2_ABS");
+    if (seeds && (req & ~0x3fUL) == (EVIOCGABS(0) & ~0x3fUL)) {
+        char link[64], path[256], dev[32];
+        int code = (int)(req & 0x3f), at, value, n;
+        snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+        ssize_t len = readlink(link, path, sizeof path - 1);
+        if (len > 0) {
+            path[len] = 0;
+            const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+            for (const char *s = seeds; sscanf(s, "%31[^:]:%d:%d%n", dev, &at, &value, &n) == 3; s += n + 1) {
+                if (!strcmp(dev, base) && at == code) {
+                    memset(arg, 0, sizeof(struct input_absinfo));
+                    ((struct input_absinfo *)arg)->value = value;
+                    return 0;
+                }
+                if (s[n] != ',') break;
+            }
+        }
+    }
+    return real(fd, req, arg);
+}
+"""
+
+
+def abs_seeded(binary, work):
+    """The input core sends an ABS value only when it changes, so after q2ui restarts, a finger's first sample at an
+    axis's last value carries none of it (on a Q2, 2026-11-28: a touch on Now Playing's volume bar read y 319 for a
+    whole drag, and the first wheel turn after a restart came in as three fast ticks the wrong way, the volume 39 to
+    10). q2ui takes each axis's value from the device when it opens it (EVIOCGABS), here a preloaded ioctl's."""
+    shim, src = pathlib.Path(work)/'absseed.so', pathlib.Path(work)/'absseed.c'
+    src.write_text(ABS_SHIM)
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', shim, src, '-ldl'], check=True)
+    env = {**os.environ, 'LD_PRELOAD': str(shim), 'Q2_ABS': 'event3:0:100,event2:0:88,event2:1:150'}
+    r = Run(binary, work, 20, env=env, finger=False)
+    try:
+        # the wheel: down at 100 (no ABS_X, unchanged), then 44 units clockwise: one tick down
+        r.wheel.write(event(EV_ABS, ABS_PRESSURE, 1) + event(EV_KEY, BTN_TOUCH, 1) + event(EV_SYN, 0, 0))
+        for x in (89, 78, 67, 56):
+            time.sleep(0.02)
+            r.wheel.write(event(EV_ABS, ABS_X, x) + event(EV_SYN, 0, 0))
+        r.wheel.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_KEY, BTN_TOUCH, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.3)
+        # the panel: a tap at upright (200, 231), its ABS_X (319 - 231 = 88) unchanged and so not sent
+        r.touch.write(event(EV_ABS, ABS_Y, 200) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_SYN, 0, 0))
+        time.sleep(0.05)
+        r.touch.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_SYN, 0, 0))
+        log = r.rest().get('input_log', [])
+    finally:
+        r.proc.kill(), r.proc.wait(timeout=5), os.close(r.queue)
+    ticks = [e for e in log if e.startswith('t ')]
+    downs = [e.split()[1] for e in log if e.startswith('d ')]
+    return check('after a restart, an axis a sample leaves out is the device\'s own value, not 0: a turn from where the '
+                 'wheel was is one tick, a tap whose y was unchanged lands at (200, 231)',
+                 len(ticks) == 1 and downs == ['200,231'], f'{len(ticks)} ticks, downs {downs}')
+
+
 def volume_bar_touch(binary, work):
     """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
     control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
@@ -2017,11 +2113,15 @@ def volume_bar_touch(binary, work):
         ends[name] = (sent[-1:], vol_shown(pics['after']))
     good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
                   ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
-    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+    sent, pics = walk(['tick 1', 'run 2600', 'shot @tick.ppm', 'run 600', 'shot @tickgone.ppm'])
+    good &= check('the bar a tick brings up stays 3 s, as stock\'s volume dialog does (time to reach from the wheel to the '
+                  'glass): up 2.6 s after the tick, gone at 3.2 s', vol_shown(pics['tick']) and not vol_shown(pics['tickgone']),
+                  f"2.6 s {vol_shown(pics['tick'])}, 3.2 s {vol_shown(pics['tickgone'])}")
+    sent, pics = walk(up + ['touch 150 231', 'run 3500', 'shot @held.ppm', 'lift', 'run 2600', 'shot @after.ppm', 'run 600',
                             'shot @gone.ppm'])
-    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+    good &= check('a finger held on the bar keeps it up past its 3 s; it goes 3 s after the lift',
                   vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
-                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+                  f"held {vol_shown(pics['held'])}, 2.6 s after the lift {vol_shown(pics['after'])}, 3.2 s {vol_shown(pics['gone'])}")
     sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
     good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
     sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])
@@ -2454,7 +2554,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew, _ = r.quiet_second()
+    woke, drew, _ = r.quiet_second(playing)
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2737,33 +2837,42 @@ CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSE
 
 def at_rest(r, moved):
     """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
-    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
-    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
-    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
-    woke, drew, minute = r.quiet_second()
+    the clock's when the minute turned since, which is one frame that draws the clock's box and no more
+    (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it alone
+    (when quiet_second saw the screen before the turn). Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second(moved)
     good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
                  f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
     if minute:
         x0, y0, w, h = CLOCK_BOX
-        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        outside = [(x, y) for x, y in minute[1] or [] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
         good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
-                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
-                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      minute[0] == 1 and (minute[1] is None or (minute[1] and not outside)) and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1] or [])} px changed, '
                       f'{len(outside)} outside the box {outside[:6]}')
     return good, woke
 
 
 def live_minute(binary, work):
-    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
-    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
-    failed every time ("52 then 53"), as live() did once in a while."""
+    """live()'s rest check across the minute's turn, made to happen (up to two minutes' wait; not in the default run):
+    the list stops at :56, so quiet_second waits over the turn; then it stops at :58 and the check starts at :01, the
+    turn's frame drawn before it. Before the check counted the clock's frame apart, the first failed every time ("52
+    then 53"), as live() did once in a while; before quiet_second waited on q2ui's clock rather than a fixed window, the
+    second failed every time ("0 frames", vd52's first try)."""
     r = Run(binary, work, 300)
     try:
         r.rest()
         time.sleep((56.0 - time.time() % 60) % 60)
         r.ticks(3)
         moved = r.rest()
-        return at_rest(r, moved)[0]
+        good = at_rest(r, moved)[0]
+        # the check called just after the turn, its frame already drawn (vd52's "0 frames" under a complete run's
+        # load): the list stops before the turn and the check starts at :01
+        time.sleep((58.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        time.sleep((61.0 - time.time() % 60) % 60)
+        return good & at_rest(r, moved)[0]
     finally:
         r.proc.kill()
         r.proc.wait(timeout=5)
@@ -3273,6 +3382,160 @@ def guest_play(binary, work):
     return good
 
 
+SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
+GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
+GS_TO_BT = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest']  # Settings > Bluetooth, on Guest Play
+GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'Ask Every Time', 'Trusted Guests Only',
+              'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
+              'Guests play through the Q2 to what it plays to.']
+GC_QR_X, GC_QR_Y, HS_QR_X, HS_QR_Y = 24, 160, 24, 186  # ui/guest_set.c's codes' corners (QR_PX 86 a side)
+
+
+def qr_sampled(engine, picture, text, x0, y0, side_px=86):
+    """Whether the QR code in picture at (x0, y0) is ui/qr.c's code of text, module for module: a dark module black, a light
+    one white, at each module's middle (the plate's 2-module quiet zone and whole-pixel modules, patch/ui_kit.c ui_qr's)."""
+    rows = subprocess.run([str(engine), '--qr', text], capture_output=True, text=True, timeout=10).stdout.split()
+    if not rows:
+        return False, 'no code'
+    cells = len(rows) + 4
+    m = side_px // cells
+    off = (side_px - m * cells) // 2
+    wrong = [(c, r) for r, row in enumerate(rows) for c, bit in enumerate(row)
+             if picture.at(x0 + off + (c + 2) * m + m // 2, y0 + off + (r + 2) * m + m // 2) != ((0, 0, 0) if bit == '1' else (255, 255, 255))]
+    return not wrong, f'{len(wrong)} of {len(rows) ** 2} modules wrong, first {wrong[:3]}'
+
+
+def guest_settings(binary, engine, work):
+    """Guest Play's settings (ui/guest_set.c, patch/guest_ui.c's settings pages, docs/platform/guest.md's verbs): the
+    Bluetooth page's Guest Play row and its value; the settings' rows on and off, the choices checked as the status line
+    says and each row's verb (on|off, allow ask|trusted, leave resume|stay); the rows drawn again when the line changes;
+    Let a Guest Connect's open, its ring and code, and close on Done by Centre, Return or a tap; a Trusted Guest's page with
+    Ask Before Playing (ask MAC 0|1) and Forget asked on the danger card (forget MAC only at Forget); Hotspot's switch
+    (hotspot on|off) and its code while it runs; and Name, Password and Rename sending nothing (no keyboard yet).
+    Pictures of each page to $Q2UI_PAGES when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, status, lines, answers=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': ['ok'], 'trusted': [SAM, 'ok']}
+            got.update(answers or {})
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': ['status power=1 state=on device= name= '
+                                                                                          'kind= codec= battery=-1 output=dac']})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                            code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            pathlib.Path(keep).mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/f'{name}-{pic}.png')
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        verbs = [g for g in held['guest'].lines[1:] if g.split(' ')[0] not in ('caps', 'status', 'watch', 'trusted')]
+        return rows, pics, verbs, [f for f in frames if 'gpage' in f]
+
+    def last(frames, page, **want):
+        """The last frame of that page's (1 settings, 2 a Trusted Guest's, 3 Hotspot, 4 Let a Guest Connect) holding want."""
+        got = [f for f in frames if f['gpage'] == str(page) and all(f.get(k) == v for k, v in want.items())]
+        return got[-1] if got else {}
+
+    def first(frames, page):
+        got = [f for f in frames if f['gpage'] == str(page)]
+        return got[0] if got else {}
+
+    def bits(*rows):
+        return str(sum(1 << r for r in rows))
+
+    # the settings, on: each choice's verb, and the rows following the service's answers; then off
+    trusted = guest_line(allow='trusted')
+    stay = guest_line(allow='trusted', leave='stay')
+    off = guest_line(state='off', enabled='0', allow='trusted', leave='stay')
+    rows, pics, verbs, frames = run('guestset', GUEST_IDLE, GS_TO_BT + [
+        'rows @bt.txt', 'key centre', 'rest', 'rows @on.txt', 'shot @on.ppm',
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest',
+        'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @after.txt',
+        'tick -5', 'rest', 'key centre', 'rest',  # Name: nothing
+        'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
+        {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
+    good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
+                  'Guest Play\tAsk' in rows.get('bt', []) and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Quality') - 1
+                  and 'Guest Play\tOff' in rows.get('bt2', []), f"{rows.get('bt')} {rows.get('bt2')}")
+    good &= check("Guest Play's settings on: the switch, Name, Let a Guest Connect, Allow, When a Guest Leaves, the Trusted Guests, "
+                  'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
+    good &= check('Ask Every Time and Resume My Music are checked as the line says (allow=ask leave=resume), the switch on',
+                  first(frames, 1).get('gchk') == bits(4, 7) and first(frames, 1).get('gon') == bits(0), first(frames, 1))
+    good &= check('Each choice sends its verb, and Name sends nothing (no keyboard yet)',
+                  verbs == ['allow ask', 'allow trusted', 'leave resume', 'leave stay', 'off'], verbs)
+    good &= check("The checks move as the service's lines say allow=trusted and leave=stay",
+                  [f.get('gchk') for f in frames if f['gpage'] == '1' and f.get('gon') == bits(0)][-1:] == [bits(5, 8)],
+                  sorted({f.get('gchk') for f in frames if f['gpage'] == '1'}))
+    good &= check('Off, the page is the switch and the note saying what turning it on does',
+                  rows.get('off') == ['Guest Play', "Turn on to let a friend's phone play through the Q2."]
+                  and last(frames, 1).get('gon') == '0', rows.get('off'))
+
+    # Let a Guest Connect: open as it opens; Done by Centre, Return and a tap each closing it
+    window = guest_line(state='open', window='95', hotspot='1', hotspot_up='1')
+    to_gc = ['tick 2', 'rest', 'key centre', 'api', 'rest']
+    rows, pics, verbs, frames = run('guestconnect', GUEST_HOT, GS_TO_BT + ['key centre', 'rest'] + to_gc + [
+        'shot @window.ppm', 'key centre', 'api', 'rest', 'rows @back.txt', 'key centre', 'api', 'rest', 'key return', 'api', 'rest',
+        'key centre', 'api', 'rest', 'touch 150 200', 'lift', 'api', 'rest', 'touch 187 284', 'lift', 'api', 'rest', 'rows @end.txt'],
+        {'open': ['ok', window], 'close': ['ok', GUEST_HOT]})
+    good &= check('Let a Guest Connect sends open as it opens and close at Done (Centre, Return, a tap on Done, not elsewhere), '
+                  'leaving to the settings', verbs == ['open', 'close', 'open', 'close', 'open', 'close']
+                  and rows.get('back', [''])[0] == 'Guest Play' and rows.get('end', [''])[0] == 'Guest Play', f"{verbs} {rows.get('end')}")
+    w = pics.get('window')
+    if w:
+        top = w.at(316, 106 - 26)
+        ok, why = qr_sampled(engine, w, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', GC_QR_X, GC_QR_Y)
+        good &= check("Let a Guest Connect's ring starts at its top in the accent (window=95), the hotspot's code under it",
+                      top[0] > 140 and top[0] - top[1] > 60 and ok, f'ring {top}, {why}')
+    else:
+        good &= check("Let a Guest Connect's picture was taken", False, sorted(pics))
+
+    # a Trusted Guest's page: Rename (nothing yet), Ask Before Playing, Forget on the danger card
+    asked = SAM.replace('ask=0', 'ask=1')
+    rows, pics, verbs, frames = run('guesttrust', GUEST_IDLE, GS_TO_BT + [
+        'key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'rows @trust.txt', 'shot @trust.ppm',
+        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'api', 'rest',
+        'tick 1', 'rest', 'key centre', 'rest', 'shot @forget.ppm', 'key centre', 'rest', 'rows @kept.txt',
+        'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @gone.txt'],
+        {'ask AA:BB:CC:DD:EE:03 1': ['ok', 'trusted changed'], 'trusted': [[SAM, 'ok'], [asked, 'ok']]})
+    good &= check("A Trusted Guest's page: Rename with the short name, Ask Before Playing, Forget and the note",
+                  rows.get('trust') == ['Rename\tSam', 'Ask Before Playing', 'Forget', 'Trusted guests play without a prompt.'],
+                  rows.get('trust'))
+    good &= check('Ask Before Playing sends ask MAC 1 and its switch follows the new Trusted Guests; Rename sends nothing; '
+                  'Cancel forgets nothing; Forget sends forget MAC and leaves', verbs == ['ask AA:BB:CC:DD:EE:03 1', 'forget AA:BB:CC:DD:EE:03']
+                  and last(frames, 2).get('gon') == bits(1) and rows.get('kept', [''])[0] == 'Rename\tSam'
+                  and rows.get('gone', [''])[0] == 'Guest Play', f"{verbs} {last(frames, 2).get('gon')} {rows.get('kept')} {rows.get('gone')}")
+
+    # Hotspot: its switch, its code while it runs; Name and Password send nothing
+    rows, pics, verbs, frames = run('hotspot', GUEST_IDLE, GS_TO_BT + [
+        'key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'rows @hot.txt', 'shot @off.ppm',
+        'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick -2', 'rest',
+        'key centre', 'api', 'rest', 'shot @up.ppm', 'key centre', 'api', 'rest'],
+        {'hotspot on': ['ok', GUEST_HOT], 'hotspot off': ['ok', GUEST_IDLE]})
+    good &= check("Hotspot's rows: the switch, its name and password as the line says",
+                  rows.get('hot') == ['Hotspot', 'Name\tTest Q2', 'Password\ttulip-river-42'], rows.get('hot'))
+    good &= check('Its switch sends hotspot on, then hotspot off once the line says it is on; Name and Password send nothing',
+                  verbs == ['hotspot on', 'hotspot off'], verbs)
+    up, down = pics.get('up'), pics.get('off')
+    if up and down:
+        ok, why = qr_sampled(engine, up, 'WIFI:T:WPA;S:Test Q2;P:tulip-river-42;;', HS_QR_X, HS_QR_Y)
+        good &= check('While the hotspot runs its code is drawn under the rows, and not before', ok and down.at(HS_QR_X + 4, HS_QR_Y + 4) != (255, 255, 255),
+                      why)
+    else:
+        good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
 def save_png(picture, path):
     """A script's picture as a PNG (no Pillow here)."""
     import zlib
@@ -3405,7 +3668,7 @@ def api_window(binary, work, caps):
 
 SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/platform/system.md's stand-in
 BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 '
-           'output=bluetooth')  # docs/platform/bt.md's stand-in
+           'output=bluetooth alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
@@ -3896,12 +4159,19 @@ def notices(binary, work):
     moved = shot.pixel(r.picture(), 55, 228) == ACCENT and shot.pixel(r.picture(), 55, 196) == (0x1c, 0x1c, 0x1e)
     r.key(KEY_CENTRE)
     got = a.line()
-    r.rest()
+    # a loaded machine, made to happen: q2ui held stopped past the second and a half a fixed wait gave the card's fade
+    # (vd51's "page back False"); the picture is taken once q2ui says it rests with the card gone
+    r.proc.send_signal(signal.SIGSTOP)
+    time.sleep(1.6)
+    r.proc.send_signal(signal.SIGCONT)
+    r.settle(lambda st: st['resting'] == 1 and st['card_drawn'] == 0)
     after = r.picture()
     same = all(shot.pixel(before, x, y) == shot.pixel(after, x, y) for y in range(BAR_H, 320, 7) for x in range(0, 375, 7))
-    if not same and os.environ.get('Q2UI_DEBUG'):
+    if not same:  # an intermittent in a complete run (vd51): what differed, and what q2ui did meanwhile
         print([(x, y, shot.pixel(before, x, y), shot.pixel(after, x, y)) for y in range(BAR_H, 320, 7) for x in range(0, 375, 7)
                if shot.pixel(before, x, y) != shot.pixel(after, x, y)][:20])
+        st = r.stats()
+        print({k: st.get(k) for k in ('page', 'top', 'frames', 'card', 'toast', 'toasts_waiting')}, st.get('input_log'))
     good &= check('the wheel moves the bar to the second choice and Centre answers it, from 1; the card goes and the page is '
                   'as it was, its list not moved', moved and got == 'answer q-1 2' and r.stats()['card'] == '' and same,
                   f'moved {moved}, said {got!r}, page back {same}')
@@ -4131,6 +4401,53 @@ def living(binary, work):
     return good
 
 
+# Project Nayuki's QR Code generator 1.8.0 (MIT), the reference ui/qr.c's modules are held to: its C library, from
+# the v1.8.0 tag's commit
+QRCODEGEN = 'https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/c/'
+QRCODEGEN_FILES = {'qrcodegen.c': '300eff07ee25baaa7578f20284411638154716379437391e7e689c0e6ce81403',
+                   'qrcodegen.h': 'e82df4bff37d18b5863b9e7486fe6bda1b6cda8c3b9ecebfec473907265cb589'}
+QR_REFERENCE = r"""#include <stdio.h>
+#include <string.h>
+#include "qrcodegen.h"
+int main(int argc, char **argv) {
+    static uint8_t data[qrcodegen_BUFFER_LEN_MAX], qr[qrcodegen_BUFFER_LEN_MAX];
+    size_t n = strlen(argv[1]);
+    memcpy(data, argv[1], n);
+    if (argc < 2 || !qrcodegen_encodeBinary(data, n, qr, qrcodegen_Ecc_MEDIUM, 1, 10, qrcodegen_Mask_AUTO, 0)) return 1;
+    int s = qrcodegen_getSize(qr);
+    for (int y = 0; y < s; ++y, putchar('\n'))
+        for (int x = 0; x < s; ++x) putchar('0' + qrcodegen_getModule(qr, x, y));
+    return 0;
+}
+"""
+
+
+def qr_codes(engine, work):
+    """ui/qr.c's QR code of a text is the reference encoder's, module for module (byte mode, level M, versions 1 to
+    10, the mask of least penalty): a short text, the hotspot's Wi-Fi form with its escapes, one long enough for a
+    version's own bits (7 on), the most version 10 holds; and one byte more is refused."""
+    import thirdparty
+    src = {n: thirdparty.fetch(QRCODEGEN + n, d, f'qrcodegen-1.8.0/{n}') for n, d in QRCODEGEN_FILES.items()}
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (d/'ref.c').write_text(QR_REFERENCE)
+    subprocess.run(['cc', '-std=c99', '-O1', '-I', src['qrcodegen.h'].parent, d/'ref.c', src['qrcodegen.c'], '-o', d/'ref'],
+                   check=True, timeout=120)
+    texts = ['Q2', r'WIFI:T:WPA;S:Vamp Guest\;1;P:pass\:word\\x;;', 'WIFI:T:WPA;S:' + 'n' * 32 + ';P:' + 'p' * 63 + ';;',
+             'x' * 213]
+    ok = True
+    for t in texts:
+        mine = subprocess.run([str(engine), '--qr', t], capture_output=True, text=True, timeout=10)
+        ref = subprocess.run([str(d/'ref'), t], capture_output=True, text=True, timeout=10)
+        same = mine.returncode == 0 and ref.returncode == 0 and mine.stdout == ref.stdout
+        side = len(ref.stdout.split())
+        print(f'{"ok  " if same else "FAIL"} a QR code of {len(t)} bytes is the reference encoder\'s, {side} modules a side')
+        ok &= same
+    long = subprocess.run([str(engine), '--qr', 'x' * 214], capture_output=True, text=True, timeout=10)
+    refused = long.returncode != 0 and not long.stdout
+    print(f'{"ok  " if refused else "FAIL"} 214 bytes, more than version 10 holds, make no QR code')
+    return ok and refused
+
+
 def pages_listed(engine):
     """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
     walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
@@ -4167,6 +4484,8 @@ def main():
             d = folder(work, 1)
             good &= subprocess.run([str(engine), d/'fb', d/'fonts', d/'library.db'], timeout=60).returncode == 0
             good &= pages_listed(engine)
+        if not only or 'qr' in only:
+            good &= qr_codes(engine, work)
         if not only or 'scripts' in only:
             good &= scripts(binary, work)
         if not only or 'pages' in only:
@@ -4226,12 +4545,16 @@ def main():
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
             good &= volume_bar_cap(binary, work)
+        if not only or 'absseed' in only:
+            good &= abs_seeded(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
             good &= guest_play(binary, work)
+        if not only or 'guestset' in only:
+            good &= guest_settings(binary, engine, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:

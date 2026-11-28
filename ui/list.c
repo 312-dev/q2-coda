@@ -52,6 +52,7 @@
 #define ART_TEXT_X 70
 #define TITLE_PX TYPE(20)
 #define META_PX TYPE(15)
+#define NOTE_PX TYPE(13) /* a note row's (patch/guest_ui.c GU_NOTE_PX) */
 #define META_DY 2      /* the small text's box below the title's (song_rows.c SONG_SMALL_DY) */
 #define DETAIL_MIN 40  /* a detail with less room than this is dropped (SONG_ARTIST_MIN) */
 #define VALUE_GAP 16   /* between a title and the value after it (KV_GAP) */
@@ -222,7 +223,7 @@ static void get_row(ui_list *l, int i, ui_row *r) {
 static int selectable(ui_list *l, int i) {
     ui_row r = { 0 };
     get_row(l, i, &r);
-    return !(r.flags & (ROW_GREY | ROW_HEADER));
+    return !(r.flags & (ROW_GREY | ROW_HEADER | ROW_NOTE));
 }
 /* How far row i reaches below its own height now: the caption it is growing to or shrinking from. */
 static float cap_full(const ui_list *l) { return l->cap_lines ? (float)(l->cap_lines * CAP_LINE + CAP_FOOT) : 0; }
@@ -571,6 +572,26 @@ static struct rowc *row_text(ui_list *l, int i) {
     c->value.n = c->detail.n = c->sub.n = c->lead.n = c->length.n = 0;
     c->bars_right = end + TEXT_MARGIN;
     c->value.made = c->detail.made = c->sub.made = c->lead.made = c->length.made = c->title.made;
+    if (r->flags & ROW_NOTE) { /* on two lines when one is too short, broken at the last space that fits */
+        const char *s = r->title ? r->title : "";
+        char first[200];
+        int w = (int)(end - x), at = 0;
+        run_make(&c->title, FACE_REGULAR, NOTE_PX, s, w);
+        for (int k = 0; c->title.cut && s[k] && k < (int)sizeof first; ++k)
+            if (s[k] == ' ') {
+                snprintf(first, sizeof first, "%.*s", k, s);
+                if (text_width(FACE_REGULAR, NOTE_PX, first) > w) break;
+                at = k;
+            }
+        if (at) {
+            snprintf(first, sizeof first, "%.*s", at, s);
+            run_make(&c->title, FACE_REGULAR, NOTE_PX, first, w);
+            run_make(&c->sub, FACE_REGULAR, NOTE_PX, s + at + 1, w);
+        }
+        c->title_x = x, c->text_end = end;
+        c->value.made = c->detail.made = c->lead.made = c->length.made = c->title.made;
+        return c;
+    }
     if (r->flags & ROW_HEADER) {
         run_make(&c->title, FACE_REGULAR, META_PX, r->title ? r->title : "", (int)(end - x));
         c->title_x = x, c->text_end = end;
@@ -714,6 +735,12 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
     uint32_t on = tok(TOK_ON_ACCENT);
     if (r->flags & ROW_HEADER) {
         run_draw(&c->title, c->title_x, y + h - (float)META_PX - 4, tok(TOK_TERTIARY), 256);
+        return;
+    }
+    if (r->flags & ROW_NOTE) { /* its line or two in the middle of the row */
+        float top = y + (h - (float)(c->sub.n ? 2 * NOTE_PX : NOTE_PX)) / 2;
+        run_draw(&c->title, c->title_x, top, tok(TOK_TERTIARY), 256);
+        if (c->sub.n) run_draw(&c->sub, c->title_x, top + (float)NOTE_PX, tok(TOK_TERTIARY), 256);
         return;
     }
     int grey = r->flags & (ROW_GREY | ROW_DIM), accent = r->flags & (ROW_ACCENT | ROW_PLAYING);
