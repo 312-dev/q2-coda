@@ -551,7 +551,7 @@ def test_absolute_volume_both_ways(q2):
     q.out.wait(lambda l: l == f'set {BUDS} Volume 64')  # 127 * 50 / 100, rounded
     n = len(q.play.got.lines)
     q.tell(f'hvol {BUDS} 100')
-    q.play.got.wait(lambda l: l == 'volume 79', start=n)  # 100 * 100 / 127, rounded
+    q.play.got.wait(lambda l: l == 'volume 79', start=n)  # the volume whose level (127 v / 100) is nearest
     q.play.push(volume=79)
     time.sleep(0.8)
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, 'the headset\'s own level was written back to it'
@@ -562,6 +562,30 @@ GENTLE = [0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7
           12, 12, 12, 13, 13, 13, 14, 14, 14, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 19, 20, 21, 22, 23, 24, 25, 27,
           28, 29, 30, 32, 33, 35, 37, 38, 40, 42, 44, 46, 48, 51, 53, 55, 58, 61, 64, 67, 70, 73, 77, 80, 84, 88, 92, 96, 101,
           106, 111, 116, 121, 127]
+
+
+def even(v):
+    """patch/nav/playback_power.c's bt_vol_level on Even: 127 v / 100 rounded, at least 1 above 0"""
+    return 0 if v <= 0 else 127 if v >= 100 else 1 if v == 1 else (127 * v + 50) // 100
+
+
+def test_every_even_level_reads_back_as_todays(q2):
+    """each of the headset's 128 levels reads back as bt_vol_q2 reads it on Even: the volume whose level is nearest,
+    the lowest of those as near (at 2, 7, 16, ... a rounding of 100 L / 127 gives the higher)"""
+    q = q2()
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    q.play.push(volume=50)  # level 64, which q2playd's volume already reads as: not told back
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64')
+    wrong = []
+    for level in (lv for lv in range(128) if lv != 64):
+        want = min(range(101), key=lambda v: (abs(even(v) - level), v))
+        n = len(q.play.got.lines)
+        q.tell(f'hvol {BUDS} {level}')
+        _, got = q.play.got.wait(lambda l: l.startswith('volume '), start=n)
+        if got != f'volume {want}':
+            wrong.append((level, got, want))
+    assert not wrong, wrong
 
 
 def test_the_gentle_volume_curve_both_ways(q2):

@@ -602,13 +602,13 @@ static int level_of(int v, int g) {
     if (g) return GENTLE[v < 0 ? 0 : v > 100 ? 100 : v];
     return v <= 0 ? 0 : (127 * v + 50) / 100 < 1 ? 1 : (127 * v + 50) / 100;
 }
-/* The volume a headset's level reads as. Gentle: bt_vol_q2's, the volume whose level is nearest, the lowest of those as
- * near, so on the low steps where several volumes share a level it is the lowest of them. Even: 100 L / 127 rounded. */
+/* The volume a headset's level reads as, on either curve: bt_vol_q2's, the volume whose level is nearest, the lowest of
+ * those as near, so a level the Q2 wrote reads back as a volume that writes it again (on Gentle's low steps, where
+ * several volumes share a level, the lowest of them; on Even, of a level halfway between two volumes', the lower). */
 static int volume_of(int level, int g) {
-    if (!g) return (level * 100 + 63) / 127;
     int best = 0, off = 256;
     for (int v = 0; v <= 100; ++v) {
-        int d = GENTLE[v] > level ? GENTLE[v] - level : level - GENTLE[v];
+        int l = level_of(v, g), d = l > level ? l - level : level - l;
         if (d < off) best = v, off = d;
     }
     return best;
