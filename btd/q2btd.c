@@ -14,8 +14,9 @@
  *     and no to anything else.
  *   - Auto-reconnect: the last device connected is paged at the start, at power on and after a drop the Q2 did not
  *     ask for, on RECONNECT_AT's schedule.
- *   - Where q2playd's audio goes: a client of Q2PLAY/1 (docs/platform/playback.md), it says `output bluetooth` while
- *     a headset's A2DP PCM is up and `output dac` when it goes (a pause first, so a dropped headset does not move the
+ *   - Where q2playd's audio goes: a client of Q2PLAY/1 (docs/platform/playback.md), it says `output bluetooth dev=MAC`
+ *     while a headset's A2DP PCM is up (the address: q2playd holds that device's Volume Limit) and `output dac` when
+ *     it goes (a pause first, so a dropped headset does not move the
  *     song to the jack still playing). Headphones and headsets (by their Class) get absolute volume: q2playd's level
  *     is written to the PCM's Volume on the Even curve (127 v / 100) and a level the headset sets is sent back as
  *     `volume V`; anything else gets `output bluetooth soft`, the player's own gain.
@@ -462,6 +463,7 @@ static struct {
     unsigned seq;
 } np;
 static char out_sent[24]; /* the output last asked of q2playd: "", "dac", "bluetooth", "bluetooth soft" */
+static char out_dev[18];  /* and on Bluetooth the headset's address, which q2playd holds to its Volume Limit */
 
 static void play_say(const char *fmt, ...) {
     char line[600];
@@ -537,12 +539,13 @@ static void play_read(void) {
 static void route(void) {
     struct pcm *m = the_pcm();
     struct dev *d = m ? dev_by_path(m->dev, 0) : 0;
-    const char *want = !m ? "dac" : absolute(d) ? "bluetooth" : "bluetooth soft";
-    if (play_fd < 0 || !strcmp(out_sent, want)) return;
+    const char *want = !m ? "dac" : absolute(d) ? "bluetooth" : "bluetooth soft", *addr = m && d ? d->addr : "";
+    if (play_fd < 0 || (!strcmp(out_sent, want) && !strcmp(out_dev, addr))) return;
     if (!strcmp(want, "dac") && out_sent[0] && np.state == 1) play_say("pause"); /* the headset gone: not on to the jack */
-    play_say("output %s", want);
+    play_say("output %s%s%s", want, *addr ? " dev=" : "", addr); /* dev=: docs/platform/playback.md */
     say("output %s", want);
     snprintf(out_sent, sizeof out_sent, "%s", want);
+    snprintf(out_dev, sizeof out_dev, "%s", addr);
     ++seq;
     vol_sync();
 }

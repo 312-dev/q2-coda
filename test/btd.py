@@ -301,7 +301,7 @@ def test_auto_reconnect_at_start(q2):
     q = q2()
     q.out.wait(lambda l: l == f'Connect {BUDS}')
     connected(q)
-    q.play.got.wait(lambda l: l == 'output bluetooth')
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
 
 
 def test_last_device_from_stock_config_when_no_state(q2):
@@ -316,7 +316,7 @@ def test_last_device_from_stock_config_when_no_state(q2):
 def test_reconnect_after_drop_and_pause_before_the_jack(q2):
     q = q2()
     connected(q)
-    q.play.got.wait(lambda l: l == 'output bluetooth')
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
     q.play.push(state=1)
     time.sleep(0.3)
     n, m = len(q.play.got.lines), len(q.out.lines)
@@ -325,7 +325,7 @@ def test_reconnect_after_drop_and_pause_before_the_jack(q2):
     j, _ = q.play.got.wait(lambda l: l == 'output dac', start=n)
     assert i < j, 'the song went to the jack before it was paused'
     q.out.wait(lambda l: l == f'Connect {BUDS}', start=m, timeout=6)
-    q.play.got.wait(lambda l: l == 'output bluetooth', start=j)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}', start=j)
 
 
 def test_no_reconnect_after_a_disconnect_asked(q2):
@@ -358,7 +358,7 @@ def test_scan_pair_and_a_speaker_gets_the_players_gain(q2):
     q.out.wait(lambda l: l == f'agent RequestConfirmation {SPEAKER}: yes')
     q.out.wait(lambda l: l == f'set {SPEAKER} Trusted 1')
     q.out.wait(lambda l: l.startswith(f'connected {SPEAKER}'))
-    q.play.got.wait(lambda l: l == 'output bluetooth soft')
+    q.play.got.wait(lambda l: l == f'output bluetooth soft dev={SPEAKER}')
     q.play.push(volume=50)
     time.sleep(1)
     assert not q.out.has(f'set {SPEAKER} Volume'), "a speaker's own volume was written"
@@ -455,7 +455,7 @@ def test_battery(q2):
 def test_absolute_volume_both_ways(q2):
     q = q2()
     connected(q)
-    q.play.got.wait(lambda l: l == 'output bluetooth')
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
     q.play.push(volume=50)
     q.out.wait(lambda l: l == f'set {BUDS} Volume 64')  # 127 * 50 / 100, rounded
     n = len(q.play.got.lines)

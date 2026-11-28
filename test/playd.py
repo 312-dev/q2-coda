@@ -555,6 +555,70 @@ def test_the_output_moves_the_song_where_it_is_and_keeps_a_level_each(run):
     assert pl.got == [], 'the output it has: nothing sent'
 
 
+A1, A2 = 'AA:BB:CC:DD:EE:01', 'AA:BB:CC:DD:EE:02'
+
+
+def test_a_bluetooth_devices_volume_limit_caps_the_volume_from_every_client(run):
+    """A paired device's Volume Limit (docs/playd.md#bluetooth-volume-limit), from today's Vamp's
+    /mnt/data/q2-btvollimit: the level pulled down to it as the device becomes the output, not saved; every `volume`
+    stopped at it; the level it was pulled from what BT_VOLUME keeps and what the next device starts from; a limit
+    changed while connected pulls at once; the DAC and a device with none never see it"""
+    root, pl = run
+    lim = root/'mnt/data/q2-btvollimit'
+    lim.write_text(f'{A1.lower()} 25\n{A1} gentle\nnot a line\n')
+    play_list(root, [1], 0)
+    pl.pump()
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '25', "pulled to the device's limit from the DAC's 37"
+    fifo(root, 'volume 60')
+    pl.pump()
+    assert now(root)['volume'] == '25', 'a client asking above the limit stops at it'
+    time.sleep(2.5)
+    assert 'BT_VOLUME' not in (root/'mnt/data/config.ini').read_text(), 'the pulled level is not saved'
+    fifo(root, f'output bluetooth dev={A2}')
+    pl.pump()
+    assert now(root)['volume'] == '37', 'another device, no limit: the level the last one pulled down from'
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '25'
+    fifo(root, 'output dac')
+    pl.pump()
+    fifo(root, f'output bluetooth soft dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '25'
+    lim.write_text(f'{A1} 15\n')
+    time.sleep(1.5)
+    assert now(root)['volume'] == '15', 'a limit lowered while connected pulls at once'
+    fifo(root, 'volume 10')
+    pl.pump()
+    time.sleep(2.5)
+    assert 'BT_VOLUME=10' in (root/'mnt/data/config.ini').read_text(), 'a level under the limit is the owner\'s: saved'
+    fifo(root, 'output dac')
+    pl.pump()
+    fifo(root, 'volume 70')
+    pl.pump()
+    assert now(root)['volume'] == '70', 'the DAC never sees a device limit (Max Volume 80 still)'
+    fifo(root, 'output bluetooth')
+    pl.pump()
+    fifo(root, 'volume 50')
+    pl.pump()
+    assert now(root)['volume'] == '50', 'no device named: no limit'
+
+
+def test_the_pulled_level_is_what_bluetooth_keeps_when_it_goes(run):
+    root, pl = run
+    (root/'mnt/data/q2-btvollimit').write_text(f'{A1} 25\n')
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root)['volume'] == '25'
+    fifo(root, 'output dac')
+    pl.pump()
+    fifo(root, f'output bluetooth dev={A2}')
+    pl.pump()
+    assert now(root)['volume'] == '37', 'Bluetooth kept 37, the level before the pull, not 25'
+
+
 def test_conformance_every_command_is_on_the_page():
     conformance.check_coverage('playback.md')
 
@@ -1303,6 +1367,27 @@ def test_a_speaker_takes_the_volume_and_the_earphones_get_theirs_back(run):
     tap.set('state', 0)
     time.sleep(0.8)
     assert now(root, 0)['volume'] == '37' and dac(root)[-1] == (37, 37) and tap.get('volume') == -1
+
+
+@pytest.mark.parametrize('config', [CONFIG.replace('VOLUME=37', 'VOLUME=37\nBT_VOLUME=30')])
+def test_an_output_change_under_a_speaker_gives_back_the_new_outputs_level(run, config):
+    """patch/airplay.c air_volume: a headset connecting while a speaker plays leaves the speaker's level alone, and
+    when the speaker stops the earphones' level is the output's now (BT_VOLUME), held to its device's limit, not the
+    DAC's level the speaker started from"""
+    root, pl = run
+    (root/'mnt/data/q2-btvollimit').write_text(f'{A1} 25\n')
+    tap = Tap(root, state=2)
+    time.sleep(1.5)
+    assert tap.get('volume') == 35
+    fifo(root, f'output bluetooth dev={A1}')
+    pl.pump()
+    assert now(root, 0)['volume'] == '35', "the speaker's level, no headset limit on it"
+    tap.set('state', 0)
+    time.sleep(0.8)
+    assert now(root, 0)['volume'] == '25', "Bluetooth's 30, pulled to the headset's 25, not the DAC's 37"
+    fifo(root, 'output dac')
+    pl.pump()
+    assert now(root)['volume'] == '37', "the DAC's level back"
 
 
 def test_a_speaker_over_bluetooth_keeps_the_headset_s_level_and_leaves_the_dac(run):

@@ -19,7 +19,7 @@
 | `focus` | `focus source=S held=H`: S 1 while a source plays, H 1 when it is this connection's |
 | `focus release` | `ok`, the source stopped and the queue given back; `err focus release` from a connection that holds none |
 | `output` | `output dac`, `output bluetooth` or `output bluetooth soft`: where the music goes |
-| `output dac`, `output bluetooth`, `output bluetooth soft` | `ok`. The DAC, or a Bluetooth headset through bluealsa at unity (its own level is the volume: q2btd's absolute volume) or at the player's gain (`soft`). A song loaded starts again where it is heard; each output keeps its own volume. Sent by [q2btd](bt.md), not meant for apps |
+| `output dac`, `output bluetooth [soft] [dev=MAC]` | `ok`. The DAC, or a Bluetooth headset through bluealsa at unity (its own level is the volume: q2btd's absolute volume) or at the player's gain (`soft`); `dev=` names the headset, whose Volume Limit then caps the volume ([playd: Bluetooth Volume Limit](../playd.md#bluetooth-volume-limit)). A song loaded starts again where it is heard; each output keeps its own volume. Sent by [q2btd](bt.md), not meant for apps |
 | `rating ID` | `rating id=ID stars=S liked=L`: song ID's stars (0 to 5) and like (0 or 1), ID 0 the song playing (its id then, 0 for one played as a path); `err rating` for no such song, or with ID 0 nothing that can be rated playing (a source's URL) |
 | `rate N ID` | `ok`: N stars for song ID (0 the song playing), 0 taking them out; `err rate` for N past 5, no such song, the table full or not written |
 | `like L ID` | `ok`: song ID (0 the song playing) liked (L 1) or not (L 0); asking for what it is already is `ok`; `err like` otherwise |

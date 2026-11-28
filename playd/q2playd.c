@@ -782,18 +782,114 @@ static void volume_apply(void) {
     player_send("mcl-setvol", a);
 }
 
+/* ---- a Bluetooth device's Volume Limit (docs/playd.md#bluetooth-volume-limit) ----
+ * Today's Vamp's patch/bt_vol_limit.c, in its file: one "AA:BB:CC:DD:EE:FF 60" line a device with a limit (0 to 99;
+ * 100, No Limit, is never stored), "AA:BB:CC:DD:EE:FF gentle" lines (the Volume Curve, q2btd's) and anything else
+ * passed over. While the output is Bluetooth to a device q2btd named (`output bluetooth dev=MAC`), the volume's top
+ * is the lower of Max Volume and that device's limit, and no client goes past it. The limit pulls the level down
+ * without saving it, as BT_VOLUME is every device's; the level it was pulled from (lim.from) is what Bluetooth keeps
+ * when it goes and what the next device starts from, until the owner moves the volume. An AirPlay speaker's level is
+ * its own: no limit while one plays. */
+#define BTLIM_FILE "/mnt/data/q2-btvollimit"
+#define BTLIM_LOOK_MS 500 /* how often the file is looked at for a change while a device is the output */
+static struct {
+    char dev[18];          /* the device the Bluetooth output goes to; "" none named, or the DAC */
+    int limit;             /* its limit, 100 for none */
+    int from, pulled;      /* the level the limit pulled the volume down from, and to plus 1; 0 none */
+    long long mtime, size; /* the file as last read */
+    unsigned long long at; /* the last look */
+} lim = {.limit = 100};
+
+/* dev's limit in BTLIM_FILE, 100 for none; the file's mtime and size kept for btlim_poll */
+static int btlim_read(const char *dev) {
+    struct stat st;
+    int l = 100;
+    lim.mtime = lim.size = -1;
+    if (stat(path(BTLIM_FILE), &st) == 0) lim.mtime = (long long)st.st_mtime * 1000000000 + st.st_mtim.tv_nsec, lim.size = st.st_size;
+    char *t = *dev ? read_all(path(BTLIM_FILE)) : 0;
+    for (char *p = t; p && *p;) {
+        char *end = p + strcspn(p, "\n");
+        int v = 0, digits = 0;
+        char *d = p + 18;
+        if (end - p > 18 && p[17] == ' ' && !strncasecmp(p, dev, 17)) {
+            for (; d < end && *d >= '0' && *d <= '9' && digits < 3; ++d, ++digits) v = v * 10 + *d - '0';
+            if (digits && (d == end || *d == '\r') && v < 100) l = v;
+        }
+        p = *end ? end + 1 : end;
+    }
+    free(t);
+    return l;
+}
+
+/* the volume's top now: Max Volume, and on Bluetooth the device's limit too */
+static int volume_top(void) { return way && !air_vol.on && lim.limit < max_volume ? lim.limit : max_volume; }
+
+/* the volume down to the top when above it, not saved */
+static void btlim_pull(void) {
+    int top = volume_top();
+    if (q.volume <= top) return;
+    if (!lim.pulled) lim.from = q.volume;
+    lim.pulled = top + 1;
+    q.volume = top, ++q.seq;
+    if (!air_vol.on) volume_apply();
+}
+
+/* the level Bluetooth keeps as it goes, or the next device starts from: the pulled-from one while it has not moved */
+static int btlim_unpulled(void) {
+    int v = lim.pulled && q.volume == lim.pulled - 1 ? lim.from : q.volume;
+    lim.pulled = 0;
+    return v;
+}
+
+/* the device the output goes to: a new one starts from the level the last one pulled down from, then is held to its
+ * own limit */
+static void btlim_device(const char *dev) {
+    if (!strcasecmp(dev, lim.dev)) return;
+    if (way && *lim.dev && *dev) {
+        int v = btlim_unpulled();
+        if (v != q.volume) q.volume = v > max_volume ? max_volume : v, ++q.seq;
+    }
+    snprintf(lim.dev, sizeof lim.dev, "%s", dev);
+    lim.limit = btlim_read(lim.dev);
+    if (lim.limit < 100) logf_("bluetooth device's volume limit %d", lim.limit);
+}
+
+/* each time round: a limit changed in the file while its device is the output pulls at once */
+static void btlim_poll(void) {
+    unsigned long long t = now_ms();
+    if (!way || !*lim.dev || t < lim.at + BTLIM_LOOK_MS) return;
+    lim.at = t;
+    struct stat st;
+    long long m = -1, s = -1;
+    if (stat(path(BTLIM_FILE), &st) == 0) m = (long long)st.st_mtime * 1000000000 + st.st_mtim.tv_nsec, s = st.st_size;
+    if (m == lim.mtime && s == lim.size) return;
+    lim.limit = btlim_read(lim.dev);
+    btlim_pull();
+}
+
 /* The output moved: the departing level saved, the incoming one's restored, the player told, and a song loaded
  * started again where it is heard (q2player takes a new way at its next song: docs/player.md#commands), paused if
- * it was. */
-static void output_set(int w, int s) {
+ * it was. On Bluetooth, dev the device q2btd names ("" none), held to its Volume Limit. */
+static void output_set(int w, int s, const char *dev) {
+    if (w && w == way) btlim_device(dev), btlim_pull(); /* another headset: nothing to start again */
     if (w == way && s == soft) return;
     if (w != way) {
         if (volume_dirty_at) volume_save(), volume_dirty_at = 0;
-        int incoming = other_volume >= 0 ? other_volume : q.volume;
-        other_volume = q.volume;
-        way = w;
-        q.volume = incoming > max_volume ? max_volume : incoming;
-        ++q.seq;
+        if (air_vol.on) { /* a speaker playing keeps its level: the earphones' kept one is what changes outputs */
+            int incoming = other_volume >= 0 ? other_volume : air_vol.local;
+            other_volume = air_vol.local, air_vol.local = incoming, way = w;
+            btlim_device(w ? dev : "");
+        } else {
+            int incoming = other_volume >= 0 ? other_volume : q.volume;
+            other_volume = way ? btlim_unpulled() : q.volume;
+            if (way && other_volume != q.volume) ini_set("PLAYSET", "BT_VOLUME", other_volume); /* the level before the pull */
+            way = w;
+            q.volume = incoming > max_volume ? max_volume : incoming;
+            ++q.seq;
+            lim.pulled = 0;
+            btlim_device(w ? dev : "");
+            if (w) btlim_pull();
+        }
     }
     soft = s;
     logf_("output %s%s, volume %d", way ? "bluetooth" : "dac", way && soft ? " soft" : "", q.volume);
@@ -3137,8 +3233,8 @@ static int command(const char *verb, const int *ids, int n_ids) {
         return 0;
     }
     if (sscanf(verb, "volume %d", &a) == 1 && a >= 0 && a <= 100) {
-        if (a > max_volume) a = max_volume; /* Max Volume's cap */
-        if (a != q.volume) q.volume = a, ++q.seq, volume_dirty_at = now_ms() | 1;
+        if (a > volume_top()) a = volume_top(); /* Max Volume's cap, and a Bluetooth device's Volume Limit */
+        if (a != q.volume) q.volume = a, ++q.seq, volume_dirty_at = now_ms() | 1, lim.pulled = 0; /* the owner's level now */
         if (!air_vol.on) volume_apply(); /* a speaker's level is the AirPlay app's to send; the Q2 is silent */
         return 0;
     }
@@ -3147,9 +3243,15 @@ static int command(const char *verb, const int *ids, int n_ids) {
         if (src.on) source_end("stop");
         return 0;
     }
-    if (!strcmp(verb, "output dac")) return output_set(0, 0), 0;
-    if (!strcmp(verb, "output bluetooth")) return output_set(1, 0), 0;
-    if (!strcmp(verb, "output bluetooth soft")) return output_set(1, 1), 0;
+    if (!strcmp(verb, "output dac")) return output_set(0, 0, ""), 0;
+    if (!strncmp(verb, "output bluetooth", 16)) { /* [ soft][ dev=MAC] */
+        const char *r = verb + 16, *d = "";
+        int s = !strncmp(r, " soft", 5) && (r[5] == 0 || r[5] == ' ');
+        if (s) r += 5;
+        if (!strncmp(r, " dev=", 5) && strlen(r + 5) == 17) d = r + 5;
+        else if (*r) return -1;
+        return output_set(1, s, d), 0;
+    }
     return -1;
 }
 
@@ -3707,7 +3809,7 @@ static int air_speaker(void) {
  * saved as AIRVOL and the earphones' back, set on the DAC and saved */
 static void air_swap(int on) {
     if (on) {
-        air_vol.local = q.volume, air_vol.limit = max_volume;
+        air_vol.local = q.volume, air_vol.limit = max_volume, lim.pulled = 0; /* a pulled level saved is the owner's */
         ini_set("PLAYSET", way ? "BT_VOLUME" : "VOLUME", q.volume); /* the output's own level (volume_save) */
         air_vol.on = 1, max_volume = 100;
         q.volume = air_speaker();
@@ -3717,6 +3819,8 @@ static void air_swap(int on) {
         q.volume = air_vol.local > max_volume ? max_volume : air_vol.local;
         volume_apply();
         ini_set("PLAYSET", way ? "BT_VOLUME" : "VOLUME", q.volume);
+        lim.pulled = 0;
+        btlim_pull(); /* a headset's limit again, after the level is saved (bt_vol_limit.c's next look) */
     }
     volume_dirty_at = 0, ++q.seq;
 }
@@ -3837,6 +3941,7 @@ int main(int argc, char **argv) {
         dac_poll(now_ms());
         ahead_poll();
         air_poll();
+        btlim_poll();
         if (src.on && cl[src.holder].fd < 0) source_release(src.holder); /* its holder gone (here and after the reads): before a new client takes its slot */
         if (p[0].revents & POLLIN) {
             player = accept4(listen_fd, 0, 0, SOCK_CLOEXEC);
