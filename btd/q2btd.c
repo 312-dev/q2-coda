@@ -23,6 +23,8 @@
  *     `volume V`; anything else gets `output bluetooth soft`, the player's own gain.
  *   - The headset's buttons and its track display: an org.mpris.MediaPlayer2.Player registered with BlueZ's Media1,
  *     whose Play, Pause, Next and Previous become q2playd's verbs and whose Metadata is q2playd's `now`.
+ *   - AirPods' ears: Apple's AACP channel (L2CAP PSM 0x1001) opened to a connected device named AirPods, as today's
+ *     patch/headset.c does, a bud out pausing q2playd and the buds back resuming it.
  *   - A guest's phone playing through Guest Play: a client of Q2GUEST/1 (docs/platform/guest.md), it makes that player
  *     the guest's while one plays, its Metadata the guest's song and its keys Q2GUEST/1's `key`, which q2-guest sends
  *     on to the phone, as today's Vamp gives the car the guest's song (patch/q2_guest.c's notify_car).
@@ -30,7 +32,7 @@
  * Its state, /mnt/data/q2btd.state: power, the last device and the codec chosen, `key=value` lines. A unit with no
  * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written).
  *
- * --root prefixes its paths (the sockets, /mnt/data) for test/btd.py; the bus is the system bus, which
+ * --root prefixes its paths (the sockets, /mnt/data) for test/btd.py, and --aacp DIR stands a Unix socket in for AACP; the bus is the system bus, which
  * DBUS_SYSTEM_BUS_ADDRESS points elsewhere. */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -515,6 +517,7 @@ static void vol_sync(void);
 #define PC_CAN 8    /* CanGoNext and the rest, never changed */
 #define PC_ALL 15
 static void player_changed(int what);
+static void ears_apply(int report);
 static struct guest_play {
     int on;                        /* a phone guest plays or is paused: the player is the guest's */
     int status, track;             /* status: 1 playing, 2 paused, 0 anything else, as notify_car's status byte */
@@ -538,6 +541,7 @@ static void play_line(const char *line) {
     np_field(line, "id", v, sizeof v), np.id = atoi(v);
     np.have = 1, ++np.seq;
     if (!old_have || old_vol != np.volume) vol_sync();
+    ears_apply(-1); /* what plays changed: an ear pause may be over, or no bud worn while it plays */
     /* While a guest's song is the player's, the owner's (paused by q2ui meanwhile) is not told. Metadata goes only with a
      * new song: BlueZ takes each Metadata as a new track (its position back to 0, AVRCP's TRACK_CHANGED to the car), so
      * a pause or a resume is PlaybackStatus and Position alone. Position follows Metadata, which zeroes BlueZ's clock. */
@@ -718,6 +722,156 @@ static void guest_read(void) {
     guest_n -= (size_t)(p - guest_in);
     memmove(guest_in, p, guest_n);
     if (guest_n >= sizeof guest_in - 1) guest_n = 0;
+}
+
+/* ---- AirPods: ear detection over Apple's AACP channel (docs/btd.md#ear-detection) ----
+ *
+ * As today's Vamp's patch/headset.c: a connected device whose name has "AirPods" in it is opened an L2CAP channel on
+ * PSM 0x1001 (the kernel's, beside BlueZ, which does not use it), sent the three packets that make AirPods report
+ * (a hello, the features asked for, the notifications wanted), and read for its ear reports. A worn bud coming out
+ * pauses q2playd; as many buds back as were worn resume what that paused; none worn keeps the music paused. Tried
+ * again every AACP_RETRY_MS while such a device is connected. --aacp DIR (tests) connects a SEQPACKET Unix socket
+ * DIR/MAC instead, which keeps the packets as L2CAP does. */
+
+#define AACP_RETRY_MS 5000   /* headset_worker's every fifth pass */
+#define AACP_CONNECT_MS 1000 /* aap_open's five 200 ms waits */
+#define EAR_HOLD_MS 1500     /* a headset's Pause and an ear report this close are one removal */
+static char aacp_dir[200];
+static int aacp_fd = -1, aacp_up;
+static char aacp_addr[18];
+static unsigned long long aacp_tried;
+static struct {
+    int known, ears, want, paused;   /* ears: bit 0 the primary bud in, bit 1 the secondary; want: buds worn at the pause */
+    unsigned epoch, paused_epoch;    /* epoch: counted at each key the headset sends (headset_manual) */
+    unsigned session, paused_session, recent_session;
+    unsigned long long paused_at, recent_at; /* recent_at: the headset's own Pause of what played, 0 none */
+} ear;
+
+static void aacp_close(void) {
+    if (aacp_fd >= 0) close(aacp_fd), aacp_fd = -1;
+    aacp_up = 0;
+}
+/* the song playing as a session (media_session's role for the Library): a new song or queue ends an ear pause */
+static unsigned ear_session(void) {
+    unsigned h = 2166136261u ^ (unsigned)np.id;
+    for (const char *p = np.title; *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
+    return h;
+}
+static void ear_play(int on) { play_say(on ? "resume" : "pause"); }
+
+/* headset_ears: report -1 for none (q2playd's state moved), else bit 2 set and the two in-ear bits */
+static void ears_apply(int report) {
+    if (gp.on) return; /* a guest plays: q2ui has the owner's music paused */
+    unsigned long long t = now_ms();
+    unsigned session = ear_session();
+    int playing = np.have && np.state == 1;
+    if (ear.paused && (ear.epoch != ear.paused_epoch || session != ear.paused_session || (playing && t - ear.paused_at > EAR_HOLD_MS)))
+        ear.paused = 0;
+    if (report >= 0 && report & 4) {
+        int e = report & 3, in = (e & 1) + (e >> 1), was = (ear.ears & 1) + (ear.ears >> 1);
+        if (ear.known && in < was && (playing || (ear.recent_at && ear.recent_session == session && t - ear.recent_at < EAR_HOLD_MS))) {
+            if (!ear.paused) ear.want = was;
+            ear.paused = 1, ear.paused_epoch = ear.epoch, ear.paused_session = session, ear.paused_at = t;
+            say("ears: %d of %d in, a pause", in, was);
+            if (playing) ear_play(0);
+        } else if (ear.known && ear.paused && in >= ear.want) {
+            say("ears: %d in again, resumed", in);
+            ear_play(1);
+            ear.paused = 0;
+        }
+        ear.known = 1, ear.ears = e;
+    }
+    if (ear.known && !ear.ears && playing) { /* none worn: nothing plays into the case */
+        ear_play(0);
+        if (!ear.paused) ear.want = 0; /* a first report of none never resumes */
+    }
+}
+/* ringnav_aap_parse: only a whole ear packet, 04 00 04 00 06 00 then the primary's and the secondary's place (0 in an
+ * ear, 1 out, 2 in the case); AirPods send other reports between them, which are passed over */
+static int aacp_parse(const unsigned char *p, ssize_t n) {
+    if (n != 8 || p[0] != 4 || p[1] || p[2] != 4 || p[3] || p[4] != 6 || p[5] || p[6] > 2 || p[7] > 2) return -1;
+    return 4 | (p[6] == 0) | (p[7] == 0) << 1;
+}
+static void aacp_read(void) {
+    unsigned char b[256];
+    for (int i = 0; i < 64; ++i) { /* the queue drained: one packet a pass fell behind the ear reports */
+        ssize_t n = recv(aacp_fd, b, sizeof b, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+        if (n <= 0) {
+            aacp_close();
+            return;
+        }
+        int r = aacp_parse(b, n);
+        if (r >= 0) ears_apply(r);
+    }
+}
+/* the connect done: the handshake (patch/headset.c's hello, flags and notify, byte for byte) */
+static void aacp_ready(void) {
+    static const unsigned char hello[16] = {0, 0, 4, 0, 1, 0, 2, 0}, flags[14] = {4, 0, 4, 0, 0x4d, 0, 0xd7},
+                               notify[10] = {4, 0, 4, 0, 0xf, 0, 255, 255, 255, 255};
+    int error = -1;
+    socklen_t len = sizeof error;
+    if (getsockopt(aacp_fd, SOL_SOCKET, SO_ERROR, &error, &len) || error ||
+        send(aacp_fd, hello, sizeof hello, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof hello ||
+        send(aacp_fd, flags, sizeof flags, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof flags ||
+        send(aacp_fd, notify, sizeof notify, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof notify) {
+        aacp_close();
+        return;
+    }
+    aacp_up = 1;
+    say("ears: AACP open to %s", aacp_addr);
+}
+static void aacp_open(const char *addr) {
+    int fd;
+    aacp_tried = now_ms();
+    snprintf(aacp_addr, sizeof aacp_addr, "%s", addr); /* tried again from aacp_tried on, not at once */
+    if (aacp_dir[0]) {
+        struct sockaddr_un a = {.sun_family = AF_UNIX};
+        snprintf(a.sun_path, sizeof a.sun_path, "%.88s/%.17s", aacp_dir, addr);
+        fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof a) && errno != EINPROGRESS) close(fd), fd = -1;
+    } else {
+        /* struct sockaddr_l2 (linux/bluetooth/l2cap.h) as bytes, so no BlueZ header is needed: the family
+         * (AF_BLUETOOTH 31), the PSM (0x1001, little-endian), the address with its bytes reversed, the CID (0) and the
+         * address type (BR/EDR, 0) */
+        unsigned char a[14] = {31, 0, 0x01, 0x10};
+        for (int i = 0; i < 6; ++i) a[9 - i] = (unsigned char)strtoul(addr + 3 * i, 0, 16);
+        fd = socket(31, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0); /* BTPROTO_L2CAP, 0 */
+        if (fd >= 0 && connect(fd, (struct sockaddr *)a, sizeof a) && errno != EINPROGRESS) close(fd), fd = -1;
+    }
+    if (fd >= 0) aacp_fd = fd, aacp_up = 0;
+}
+/* the loop's: the channel open while AirPods are the connected device, and nothing kept of ears gone */
+static void aacp_poll(void) {
+    struct dev *d = the_dev();
+    const char *want = d && d->connected && strstr(d->name, "AirPods") && is_addr(d->addr) ? d->addr : "";
+    if (aacp_addr[0] && strcasecmp(want, aacp_addr)) { /* the AirPods gone, or others: their ears forgotten */
+        aacp_close();
+        aacp_addr[0] = 0;
+        ear.known = ear.paused = 0, ear.recent_at = 0;
+    }
+    unsigned long long t = now_ms();
+    if (aacp_fd >= 0 && !aacp_up && t >= aacp_tried + AACP_CONNECT_MS) aacp_close();
+    if (*want && aacp_fd < 0 && (!aacp_tried || t >= aacp_tried + AACP_RETRY_MS || strcasecmp(want, aacp_addr))) aacp_open(want);
+}
+/* the headset's keys, as headset_command weighs them against the ears; 1 when the key is to be dropped */
+static int ear_key(const char *member) {
+    unsigned long long t = now_ms();
+    int playing = np.have && np.state == 1, held = ear.paused && t - ear.paused_at < EAR_HOLD_MS;
+    if (!strcmp(member, "Play")) { /* insertion is governed by the ear count */
+        if (ear.paused) return 1;
+        ++ear.epoch;
+        return ear.known && !ear.ears;
+    }
+    if (!strcmp(member, "Pause") || !strcmp(member, "Stop")) {
+        if (held) return 1; /* the pause AirPods send with the ear report that made one */
+        ++ear.epoch;
+        if (playing) ear.recent_at = t, ear.recent_session = ear_session();
+        return 0;
+    }
+    if (!strcmp(member, "PlayPause") && held) return 1;
+    ++ear.epoch;
+    return 0;
 }
 
 /* ---- Q2BT/1 ---- */
@@ -1170,6 +1324,7 @@ static DBusHandlerResult player_msg(DBusConnection *c, DBusMessage *m, void *dat
                 guest_say(line);
                 if (gp.on) r = dbus_message_new_method_return(m);
             }
+        if (!r && ear_key(member)) say("the headset's %s: dropped (the ears)", member), r = dbus_message_new_method_return(m);
         for (unsigned i = 0; !r && i < sizeof verbs / sizeof *verbs; ++i)
             if (!strcmp(member, verbs[i][0])) {
                 say("the headset's %s: %s", member, verbs[i][1]);
@@ -1455,7 +1610,8 @@ static void on_term(int s) { (void)s, stopping = 1; }
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(root, sizeof root, "%s", argv[++i]);
-        else return fprintf(stderr, "usage: q2btd [--root DIR]\n"), 2;
+        else if (!strcmp(argv[i], "--aacp") && i + 1 < argc) snprintf(aacp_dir, sizeof aacp_dir, "%s", argv[++i]);
+        else return fprintf(stderr, "usage: q2btd [--root DIR] [--aacp DIR]\n"), 2;
     }
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_term);
@@ -1505,13 +1661,14 @@ int main(int argc, char **argv) {
     unsigned seen = ~0u;
     int was_powered = 0, started = 0;
     while (!stopping) {
-        struct pollfd p[5 + CLIENTS];
+        struct pollfd p[6 + CLIENTS];
         int n = 0;
         p[n++] = (struct pollfd){.fd = dfd, .events = POLLIN | (dbus_connection_has_messages_to_send(bus) ? POLLOUT : 0)};
         p[n++] = (struct pollfd){.fd = api, .events = POLLIN};
         p[n++] = (struct pollfd){.fd = play_fd, .events = POLLIN};
         p[n++] = (struct pollfd){.fd = ui_fd, .events = POLLIN};
         p[n++] = (struct pollfd){.fd = guest_fd, .events = POLLIN};
+        p[n++] = (struct pollfd){.fd = aacp_fd, .events = aacp_up ? POLLIN : POLLOUT};
         for (int i = 0; i < CLIENTS; ++i) p[n++] = (struct pollfd){.fd = cl[i].fd, .events = POLLIN};
         poll(p, (nfds_t)n, tmo_next(500));
         dbus_connection_read_write(bus, 0);
@@ -1528,11 +1685,13 @@ int main(int argc, char **argv) {
         if (play_fd >= 0 && p[2].fd == play_fd && p[2].revents) play_read();
         if (ui_fd >= 0 && p[3].fd == ui_fd && p[3].revents) ui_read();
         if (guest_fd >= 0 && p[4].fd == guest_fd && p[4].revents) guest_read();
+        if (aacp_fd >= 0 && p[5].fd == aacp_fd && p[5].revents) aacp_up ? aacp_read() : aacp_ready();
         for (int i = 0; i < CLIENTS; ++i)
-            if (cl[i].fd >= 0 && p[5 + i].fd == cl[i].fd && p[5 + i].revents) client_read(&cl[i]);
+            if (cl[i].fd >= 0 && p[6 + i].fd == cl[i].fd && p[6 + i].revents) client_read(&cl[i]);
         unsigned long long t = now_ms();
         if (play_fd < 0 && t >= play_tried + PLAY_RETRY_MS) play_connect(), route();
         if (guest_fd < 0 && t >= guest_tried + GUEST_RETRY_MS) guest_connect();
+        aacp_poll();
         if (adapter.have && adapter.powered != power_wanted && power_asked != power_wanted) power_set(power_wanted, 0);
         if (adapter.have) player_register();
         if (adapter.powered && !was_powered) reconnect_round(started ? "powered on" : "start"), started = 1;

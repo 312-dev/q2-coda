@@ -5,7 +5,8 @@ its keeping, the auto-reconnect at the start (waiting for a last device BlueZ sh
 after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
 told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, the same
-player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), forget,
+player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), AirPods'
+ears (a stand-in AACP channel), forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
@@ -211,9 +212,54 @@ class Guest:
             c.close()
 
 
+PODS = 'AA:BB:CC:DD:EE:03'  # made up: earbuds (a headset, minor 1) whose name says AirPods, as today's check wants
+PODS_DEV = f'{PODS},Fixture AirPods Pro,240404,1,1,80,SBC'
+# patch/headset.c's handshake, byte for byte: the hello, the features asked for, the notifications wanted
+AACP_HELLO = bytes([0, 0, 4, 0, 1, 0, 2, 0] + [0] * 8)
+AACP_FLAGS = bytes([4, 0, 4, 0, 0x4d, 0, 0xd7] + [0] * 7)
+AACP_NOTIFY = bytes([4, 0, 4, 0, 0xf, 0, 255, 255, 255, 255])
+
+
+def ears(primary, secondary):
+    """an AACP ear report: each bud 0 in an ear, 1 out, 2 in the case"""
+    return bytes([4, 0, 4, 0, 6, 0, primary, secondary])
+
+
+class Aacp:
+    """stand-in AirPods on their L2CAP channel (PSM 0x1001), as a SEQPACKET Unix socket DIR/MAC (q2btd --aacp DIR):
+    each packet q2btd sends kept, send() one of the AirPods' to it"""
+    def __init__(self, d, mac):
+        d.mkdir(parents=True, exist_ok=True)
+        self.got, self.conns = Lines(), []
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.s.bind(str(d/mac))
+        self.s.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+            self.got.add('connected')
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        try:
+            while (b := c.recv(512)):
+                self.got.add(b)
+        except OSError:
+            return
+
+    def send(self, b):
+        self.conns[-1].send(b)
+
+
 class Q2:
     def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=(),
-                 guest=False, btlim=None):
+                 guest=False, btlim=None, aacp=False):
         self.tmp, self.binary = tmp, binary
         for d in ('mnt/data', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
@@ -232,6 +278,7 @@ class Q2:
         self.play = Play(tmp/'run/vamp/play.sock')
         self.ui = Ui(tmp/'run/vamp/ui.sock') if ui else None
         self.guest = Guest(tmp/'run/vamp/guest.sock') if guest else None
+        self.aacp = Aacp(tmp/'a', PODS) if aacp else None
         self.standin()
         self.log = Lines()
         self.btd = None
@@ -245,7 +292,8 @@ class Q2:
         self.out.wait(lambda l: l == 'ready')
 
     def start(self):
-        self.btd = subprocess.Popen([str(self.binary/'q2btd'), '--root', str(self.tmp)], env=self.env, stderr=subprocess.PIPE, text=True)
+        extra = ['--aacp', str(self.tmp/'a')] if self.aacp else []
+        self.btd = subprocess.Popen([str(self.binary/'q2btd'), '--root', str(self.tmp), *extra], env=self.env, stderr=subprocess.PIPE, text=True)
         threading.Thread(target=self.pump, args=(self.btd.stderr, self.log), daemon=True).start()
         end = time.monotonic() + 5
         while not (self.tmp/'run/vamp/bt.sock').exists() and time.monotonic() < end:
@@ -277,8 +325,9 @@ class Q2:
                 except subprocess.TimeoutExpired:
                     p.kill()
         self.play.s.close()
-        if self.guest:
-            self.guest.s.close()
+        for s in (self.guest, self.aacp):
+            if s:
+                s.s.close()
 
 
 class Api:
@@ -651,6 +700,106 @@ def test_a_pause_is_no_new_song_to_the_car(q2):
         q.play.push(title='Alpha', state=state)
         _, line = q.out.wait(lambda l, w=word: l.startswith(f'player-changed status={w}'), start=m)
         assert line == f'player-changed status={word} position=3000000', line
+
+
+# ---- AirPods' ears (docs/btd.md#ear-detection), as patch/headset.c's headset_ears ----
+
+def airpods(q2):
+    q = q2(devs=(PODS_DEV,), state=f'last={PODS}\n', aacp=True)
+    q.aacp.got.wait(lambda l: l == 'connected', timeout=8)
+    for want in (AACP_HELLO, AACP_FLAGS, AACP_NOTIFY):
+        q.aacp.got.wait(lambda l, w=want: l == w)
+    q.out.wait(lambda l: l == 'player registered /vamp/q2btd/player')
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={PODS}')
+    return q
+
+
+def said(q, start):
+    return [l for l in q.play.got.lines[start:] if l in ('pause', 'resume')]
+
+
+def test_airpods_get_the_handshake_and_an_ear_out_pauses_and_back_in_resumes(q2):
+    q = airpods(q2)
+    q.play.push(state=1)
+    q.aacp.send(ears(0, 0))  # the first report: both worn, nothing done
+    q.aacp.send(bytes([4, 0, 4, 0, 6, 0, 1]))  # cut short: passed over
+    q.aacp.send(bytes([4, 0, 4, 0, 0x1b, 0, 1, 0]))  # another report between the ear reports: passed over
+    time.sleep(0.5)
+    n = len(q.play.got.lines)
+    q.aacp.send(ears(1, 0))  # the primary out
+    q.play.got.wait(lambda l: l == 'pause', start=n)
+    q.play.push(state=2)
+    n = len(q.play.got.lines)
+    q.aacp.send(ears(0, 1))  # the buds swap slots as the primary leaves: one worn is still one
+    time.sleep(0.5)
+    assert said(q, n) == [], 'one bud of the two worn back resumed'
+    q.aacp.send(ears(0, 0))
+    q.play.got.wait(lambda l: l == 'resume', start=n)
+
+
+def test_one_bud_worn_out_and_back_resumes(q2):
+    """the buds worn are counted: listening with one, the other in the case, that one back resumes"""
+    q = airpods(q2)
+    q.play.push(state=1)
+    q.aacp.send(ears(0, 2))
+    time.sleep(0.3)
+    n = len(q.play.got.lines)
+    q.aacp.send(ears(1, 2))
+    q.play.got.wait(lambda l: l == 'pause', start=n)
+    q.play.push(state=2)
+    q.aacp.send(ears(0, 2))
+    q.play.got.wait(lambda l: l == 'resume', start=n)
+
+
+def test_a_first_report_of_none_worn_pauses_and_never_resumes(q2):
+    q = airpods(q2)
+    q.play.push(state=1)
+    n = len(q.play.got.lines)
+    q.aacp.send(ears(2, 2))  # both in the case
+    q.play.got.wait(lambda l: l == 'pause', start=n)
+    q.play.push(state=2)
+    q.aacp.send(ears(0, 0))
+    time.sleep(0.5)
+    assert 'resume' not in said(q, n), 'a first report of none worn granted a resume'
+
+
+def test_the_headsets_play_waits_for_the_ears_and_its_pause_counts_as_the_removal(q2):
+    """AirPods send AVRCP Pause as a bud comes out, a moment before the ear report: that pause is the ear's, so the
+    buds back resume; a Play while the ears hold the pause, or with none worn, is dropped"""
+    q = airpods(q2)
+    q.play.push(state=1)
+    q.aacp.send(ears(0, 0))
+    time.sleep(0.3)
+    n = len(q.play.got.lines)
+    q.tell('button Pause')
+    q.play.got.wait(lambda l: l == 'pause', start=n)
+    q.play.push(state=2)
+    q.aacp.send(ears(1, 0))
+    time.sleep(0.3)
+    m = len(q.play.got.lines)
+    q.tell('button Play')
+    q.out.wait(lambda l: l == 'button Play: ok')
+    time.sleep(0.3)
+    assert said(q, m) == [], "the headset's Play went past an ear pause"
+    q.aacp.send(ears(0, 0))
+    q.play.got.wait(lambda l: l == 'resume', start=m)
+    q.play.push(state=1)
+    q.aacp.send(ears(1, 1))  # none worn: paused, and a Play then is dropped
+    q.play.got.wait(lambda l: l == 'pause', start=m + 1)
+    q.play.push(state=2)
+    time.sleep(1.6)
+    k, o = len(q.play.got.lines), len(q.out.lines)
+    q.tell('button Play')
+    q.out.wait(lambda l: l == 'button Play: ok', start=o)
+    time.sleep(0.3)
+    assert said(q, k) == [], "the headset's Play started the music with no bud worn"
+
+
+def test_other_headsets_get_no_aacp(q2):
+    q = q2(aacp=True)  # Fixture Buds
+    connected(q)
+    time.sleep(1)
+    assert not q.aacp.got.lines
 
 
 # ---- Guest Play (docs/btd.md#a-guest-playing): the car's track display and keys are the guest's phone's ----

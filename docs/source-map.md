@@ -335,7 +335,7 @@ Where this tree is headed (an `os/` Buildroot tree, services of our own in place
 
 | File | For | Enter at | Doc |
 | --- | --- | --- | --- |
-| `q2btd.c` | `q2btd`: BlueZ's and bluealsa's client over D-Bus (the objects and their signals), power, scan, pair, connect, the agent, the auto-reconnect, the codec, the output and absolute volume through Q2PLAY/1, the player for the headset's buttons (a Guest Play guest's song and keys through Q2GUEST/1), Q2BT/1 | `main`, `props_apply`, `route`, `reconnect_poll`, `agent_msg`, `player_msg`, `client_line` | [btd](btd.md) |
+| `q2btd.c` | `q2btd`: BlueZ's and bluealsa's client over D-Bus (the objects and their signals), power, scan, pair, connect, the agent, the auto-reconnect, the codec, the output and absolute volume through Q2PLAY/1, the player for the headset's buttons (a Guest Play guest's song and keys through Q2GUEST/1), AirPods' ear detection over AACP, Q2BT/1 | `main`, `props_apply`, `route`, `reconnect_poll`, `agent_msg`, `player_msg`, `client_line` | [btd](btd.md) |
 | `Makefile` | Its build, for the image (`os/package/q2btd`) and this machine (`test/btd.py`) | | [btd](btd.md) |
 
 ## pkgd/: VampOS's update service
