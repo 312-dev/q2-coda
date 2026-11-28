@@ -1735,7 +1735,7 @@ Settings > Bluetooth and its pages ([internals](internals.md#bluetooth-page), `p
 - **A device's page**: under the status row the path, "Q2 → WH-1000XM5" in 17 px, and the codec
   line in 14 px Text Tertiary ("LDAC · 96 kHz · 990 kbps", only what is known: the bit rate where the codec
   fixes it; "Not Connected" when it is not), then Battery (when reported), Disconnect, Volume Limit, Volume Curve,
-  Rename and Forget This Device in Negative red; not connected, Connect first (selected as the page opens),
+  Rename and Forget This Device in Negative red (selected, on the danger card's gray platter in Text Primary, never the accent, as the [confirmation card](#confirmation-card)'s ruling has it: q2ui's `ROW_DANGER`); not connected, Connect first (selected as the page opens),
   Volume Limit, Volume Curve, Rename and Forget This Device. Volume Limit is a chevron row with its value, No
   Limit or the limit, on the right in Text Secondary, and opens the slider page (0 to No Limit). Volume Curve is
   the same kind of row, its value Even or Gentle, and opens a picker titled Volume Curve with those two, the

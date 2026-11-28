@@ -323,6 +323,18 @@ def png(path, w, h, rgb):
                                    chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
+def png_band(path, w, h, band):
+    """A w x h white glyph whose top `band` rows are opaque and the rest clear (RGBA), so a picture of it tinted
+    tells it from another by the height of its ink."""
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\0' + bytes((255, 255, 255, 255 if y < band else 0)) * w for y in range(h))
+    pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+                                   chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
 def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f': {detail}' if detail and not ok else ''))
     return ok
@@ -1025,12 +1037,13 @@ def bt_devices(binary, work, home):
     (d/'later').write_text('scan 0\n1 0 AA:BB:CC:DD:EE:01 Fixture Phones\n1 2 AA:BB:CC:DD:EE:03 Fixture Back\\\\sl\\nash\n')
     to = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']  # Settings > Bluetooth
     # Phones' page: Disconnect; the found one; Car's page: Forget; then the found one selected as demo's new list comes
-    lines = to + ['rows @rows.txt', 'tick 1', 'rest', 'key centre', 'rest', 'rows @phones.txt', 'key centre', 'rest',
-                  'tick 2', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @car.txt',
+    lines = to + ['rows @rows.txt', 'shot @page.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @phones.txt',
+                  'shot @phones.ppm', 'key centre', 'rest',
+                  'tick 2', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @car.txt', 'shot @car.ppm',
                   'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'tick 1', 'rest',
                   f'btdevices {d/"later"}', 'rest', 'rows @later.txt', 'key centre', 'rest', 'rows @again.txt']
-    _, _, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', d/'told', '--bt-devices', d/'devs',
-                                        queue=True, ctl=True)
+    _, pics, _, (_, _, out), said = script(binary, work, 60, lines, *home, '--told', d/'told', '--bt-devices', d/'devs',
+                                           queue=True, ctl=True, before=bt_glyphs)
 
     def rows(name):
         return (out/name).read_text().splitlines() if (out/name).exists() else []
@@ -1048,7 +1061,62 @@ def bt_devices(binary, work, home):
     good &= check('a new list from demo is shown and keeps the selection on its device (moved up into My Devices)',
                   rows('later.txt')[:4] == ['Bluetooth', 'My Devices', 'Fixture Phones\tNot Connected', 'Fixture Back\\sl']
                   and rows('again.txt') == ['Disconnect', 'Forget This Device'], f"{rows('later.txt')} {rows('again.txt')}")
+    # demo's list says no kind, so each device row leads with the Bluetooth rune, as the payload's with no Class known
+    page, phones, car = pics.get('page'), pics.get('phones'), pics.get('car')
+    kinds = [glyph_band(page, 58 + 32 * k + 16) if page else None for k in (2, 3)]
+    good &= check("demo's device rows lead with the Bluetooth rune (no kind in demo's list)",
+                  kinds == [BT_GLYPH_BANDS['bt']] * 2, kinds)
+    heads = [bt_head(p) if p else None for p in (phones, car)]
+    good &= check("a device's page opens under its head, as the payload's (patch/bt_detail.c): \"Q2 -> name\" in Text "
+                  "Primary, nothing on the codec line while connected (demo's list says no codec), \"Not Connected\" while not",
+                  all(heads) and all(BT_PATH_W[0] <= h['path'][1] - h['path'][0] <= BT_PATH_W[1] and h['path'][0] <= TEXT_LEFT + 4
+                                     for h in heads) and heads[0]['codec'] is None and heads[1]['codec'] is not None
+                  and heads[1]['codec'][1] - heads[1]['codec'][0] >= NOT_CONNECTED_MIN_W, heads)
+    good &= check("Forget This Device is in Negative while not selected (the car's page, on Connect)",
+                  car is not None and ink_count(car, 170, NEGATIVE) >= 20, car and ink_count(car, 170, NEGATIVE))
     return good
+
+
+# Settings > Bluetooth's kind glyphs (ui/page_bluetooth.c, tools/art.py BT_ROW_GLYPHS: oled_btdev_<kind>_w.png), each made
+# up here as a white glyph whose ink is a band of its own height, so a row's glyph is told by its ink's height at x 34
+BT_GLYPH_BANDS = {'headphones': 6, 'car': 9, 'speaker': 12, 'phone': 15, 'bt': 18}
+TEXT_LEFT = 24  # the text column (ui/list.c TEXT_X)
+# a device page's head (patch/bt_detail.c BD_HEAD): the path's line in 17 px from y 68 and the codec line in 14 px from
+# y 94, above rows that start at y 122
+BT_PATH_BAND, BT_CODEC_BAND, BT_DEV_TOP = (68, 91), (94, 117), 122
+BT_PATH_W = (105, 175)        # "Q2 -> Fixture Phones" and "Q2 -> Fixture Car" at 17 px, not the Q2's name before them
+NOT_CONNECTED_MIN_W = 70      # "Not Connected" at 14 px
+SBC_MAX_W = 40                # "SBC" at 14 px
+NEGATIVE, NEGATIVE_L = (0xff, 0x45, 0x3a), (0xd7, 0x00, 0x15)
+
+
+def bt_glyphs(d):
+    for kind, band in BT_GLYPH_BANDS.items():
+        png_band(d/f'oled_btdev_{kind}_w.png', 20, 20, band)
+
+
+def glyph_band(pic, cy):
+    """The height of the ink at x 34 in the row centred at cy: the glyph's band (BT_GLYPH_BANDS)."""
+    return sum(1 for y in range(cy - 12, cy + 13) if max(pic.at(34, y)) > 60)
+
+
+def ink_extent(pic, band, near):
+    """The x range of the pixels in rows band[0] to band[1] that near(rgb) takes, None for none."""
+    xs = [x for y in range(*band) for x in range(W) if near(pic.at(x, y))]
+    return (min(xs), max(xs)) if xs else None
+
+
+def bt_head(pic, light=False):
+    """A device page's head as drawn: its path's ink (Text Primary) and its codec line's (Text Tertiary), each as an x
+    range, None when not drawn."""
+    primary = (lambda c: max(c) < 60) if light else (lambda c: min(c) > 200)
+    tertiary = (lambda c: max(c) - min(c) < 6 and 70 < c[0] < 0x90) if not light else (lambda c: max(c) - min(c) < 6 and 0x60 < c[0] < 0x80)
+    return {'path': ink_extent(pic, BT_PATH_BAND, primary), 'codec': ink_extent(pic, BT_CODEC_BAND, tertiary)}
+
+
+def ink_count(pic, cy, rgb, x0=TEXT_LEFT, x1=250):
+    """The pixels of exactly rgb in the row centred at cy, between x0 and x1."""
+    return sum(1 for y in range(cy - 12, cy + 13) for x in range(x0, x1) if pic.at(x, y) == rgb)
 
 
 TRASH = (0x12, 0x34, 0x56)  # the card's trash glyph, made up here as one colour (tools/art.py cardtrash_d and _l)
@@ -3585,8 +3653,14 @@ BTD_DEV_ROWS = ['Battery\t70%', 'Disconnect', 'Volume Limit\tNo Limit', 'Volume 
                 'Forget This Device']
 # today's file (patch/bt_vol_limit.c): the car's limit and curve, and the headphones' limit in lower case
 BTD_LIMITS = 'AA:BB:CC:DD:EE:12 40\naa:bb:cc:dd:ee:11 50\nAA:BB:CC:DD:EE:12 gentle\n'
-BTD_RELAY_CAPTION = ("Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect at "
-                     'startup until you turn this off and connect it again.')
+# VampOS's caption (ui/page_bluetooth.c RELAY_CAPTION): q2btd keeps whichever device connected last, relay or not, so
+# today's warning about a headset not reconnecting at startup is not true there
+BTD_RELAY_CAPTION = "Lets a computer receive the Q2's sound."
+# paired devices of the kinds the main fixtures lack, each in sight on the page: rows 3 to 6
+BTD_KINDS = ['device addr=AA:BB:CC:DD:EE:21 name=Fixture%20Headset kind=headset paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:22 name=Fixture%20Phone kind=phone paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:23 name=Fixture%20Laptop kind=computer paired=1 connected=0 battery=-1',
+             'device addr=AA:BB:CC:DD:EE:24 name=Fixture%20Stereo kind=audio paired=1 connected=0 battery=-1', 'ok']
 
 
 def bt_device(binary, work):
@@ -3596,24 +3670,26 @@ def bt_device(binary, work):
     Computer with its caption; `scan` as the page opens, `power on` from the switch, `pair ADDR` from a found row; a
     device's page with Battery, Disconnect (`disconnect ADDR`), Volume Limit (an inline slider writing today's file),
     Volume Curve (its picker, Gentle a line of the file), Rename (grayed) and Forget This Device on the danger card
-    (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Pictures to
-    $Q2UI_PAGES/bluetooth when set."""
+    (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Also each
+    device row's kind glyph, the device page's head (the path and the codec line), Forget's danger inks in both halves
+    and Relay to Computer's VampOS caption. Pictures to $Q2UI_PAGES/bluetooth when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
     to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
 
-    def run(name, lines, status=BTD_STATUS, limits=None, relay=None):
+    def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0):
         held = {}
 
         def start(d):
             (d/'vamp').mkdir()
-            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [status], 'devices': BTD_DEVICES,
+            bt_glyphs(d)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [status], 'devices': devices,
                                                                'watch': ['ok', BTD_FOUND]})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             if limits is not None:
                 (d/'btlimits').write_text(limits)
-            if relay is not None:
-                (d/'config.ini').write_text(f'[IPOD]\nLIGHT=0\n[Q2POD]\nBTRELAY={relay}\n')
+            if relay is not None or light:
+                (d/'config.ini').write_text(f'[IPOD]\nLIGHT={light}\n[Q2POD]\nBTRELAY={relay or 0}\n')
             held['d'] = d
         trace, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', '--bt-limits', '@btlimits',
                                     now=PLAY_FILE, before=start, code=None)[:3]
@@ -3647,6 +3723,17 @@ def bt_device(binary, work):
                   "Forget This Device, as patch/bt_detail.c's; the file's lower-case line read as its limit (50)",
                   rows.get('dev', [None])[:1] == ['Battery\t70%'] and rows.get('dev', [])[1:2] == ['Disconnect']
                   and rows.get('dev', [])[2:] == [BTD_DEV_ROWS[2].replace('No Limit', '50')] + BTD_DEV_ROWS[3:], rows.get('dev'))
+    page, device = pics.get('bluetooth'), pics.get('device')
+    kinds = [glyph_band(page, 58 + 32 * k + 16) if page else None for k in (3, 4, 6)]
+    good &= check("Device rows lead with their kind's glyph (kind=): the headphones', the car's and the speaker's",
+                  kinds == [BT_GLYPH_BANDS[k] for k in ('headphones', 'car', 'speaker')], kinds)
+    head = bt_head(device) if device else None
+    good &= check("A device's page opens under its head, as the payload's (patch/bt_detail.c): \"Q2 -> Fixture Phones\" "
+                  "in Text Primary, and the codec the status line gives (SBC) in Text Tertiary; its rows from y 122",
+                  head is not None and head['path'] is not None and head['path'][0] <= TEXT_LEFT + 4
+                  and BT_PATH_W[0] <= head['path'][1] - head['path'][0] <= BT_PATH_W[1] and head['codec'] is not None
+                  and head['codec'][0] <= TEXT_LEFT + 4 and head['codec'][1] - head['codec'][0] <= SBC_MAX_W
+                  and device.at(200, BT_DEV_TOP + 48) == ACCENT and device.at(200, BT_DEV_TOP + 16) != ACCENT, head)
     good &= check("Volume Limit is an inline slider: two ticks down from 50 read 48 on the row and in today's file, "
                   "the old lower-case line gone and the car's lines kept",
                   'Volume Limit\t48' in rows.get('limit', []) and left is not None and 'AA:BB:CC:DD:EE:11 48' in left.splitlines()
@@ -3660,8 +3747,9 @@ def bt_device(binary, work):
                   and 'Volume Curve\tGentle' in rows.get('after', []), f"{rows.get('curve')} {curve[:1]} {curve[-1:]} {left!r}")
 
     # Forget This Device on the danger card: Cancel keeps it, Forget Device forgets it and its lines
-    to_forget = to_bt + ['tick 2', 'rest', 'key centre', 'rest', 'tick 3', 'rest']  # the car's page, on Forget This Device
-    rows, pics, verbs, frames, stats, left = run('forget', to_forget + [
+    to_car = to_bt + ['tick 2', 'rest', 'key centre', 'rest']  # the car's page, on Connect
+    to_forget = to_car + ['tick 3', 'rest']  # ... on Forget This Device
+    rows, pics, verbs, frames, stats, left = run('forget', to_car + ['shot @carpage.ppm', 'tick 3', 'rest', 'shot @carforget.ppm',
         'rows @car.txt', 'key centre', 'rest', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'rows @kept.txt',
         'key centre', 'rest', 'tick 1', 'rest', 'shot @lit.ppm', 'key centre', 'api', 'rest', 'rows @gone.txt'], limits=BTD_LIMITS)
     good &= check("A device not connected: Connect first, no Battery", rows.get('car', [None])[0] == 'Connect', rows.get('car'))
@@ -3676,6 +3764,26 @@ def bt_device(binary, work):
                   and rows.get('gone', [''])[0] == 'Bluetooth' and stats.get('toast_text') == 'Device Forgotten',
                   f"{verbs} {rows.get('kept')} {rows.get('gone', [''])[:1]} {stats.get('toast_text')}")
     good &= check("Its limit and curve lines go with it, the headphones' kept", left == 'aa:bb:cc:dd:ee:11 50\n', repr(left))
+    # the danger rule on the device page's Forget This Device (docs/oled-design.md#bluetooth): Negative while not
+    # selected; selected, the danger card's gray platter (#3A3A3C, Light #E5E5EA) with its words in Text Primary, never
+    # the accent, in each half
+    forget_y = BT_DEV_TOP + 4 * 32 + 16  # the car's page: Connect, Volume Limit, Volume Curve, Rename, Forget This Device
+    for half, light, negative, platter, primary in (('dark', 0, NEGATIVE, (0x3a, 0x3a, 0x3c), (255, 255, 255)),
+                                                     ('light', 1, NEGATIVE_L, (0xe5, 0xe5, 0xea), (0, 0, 0))):
+        if light:
+            pics = run('forget-light', to_car + ['shot @carpage.ppm', 'tick 3', 'rest', 'shot @carforget.ppm'], light=1)[1]
+        rest, sel = pics.get('carpage'), pics.get('carforget')
+        head = bt_head(rest, light) if rest else None
+        good &= check(f"{half}: the car's page's head reads \"Q2 -> Fixture Car\" and \"Not Connected\" (not connected)",
+                      head is not None and head['path'] is not None and BT_PATH_W[0] <= head['path'][1] - head['path'][0] <= BT_PATH_W[1]
+                      and head['codec'] is not None and head['codec'][1] - head['codec'][0] >= NOT_CONNECTED_MIN_W, head)
+        unlit = ink_count(rest, forget_y, negative) if rest else 0
+        lit = (sel.at(55, forget_y), ink_count(sel, forget_y, primary, 60, 250), ink_count(sel, forget_y, negative),
+               any(sel.at(x, forget_y) == ACCENT for x in range(20, 355))) if sel else None
+        good &= check(f"{half}: Forget This Device in Negative while not selected; selected, on the gray platter in Text "
+                      "Primary, no Negative and no accent in its row",
+                      unlit >= 20 and lit is not None and lit[0] == platter and lit[1] >= 20 and lit[2] == 0 and not lit[3],
+                      f'unlit {unlit} lit {lit}')
 
     # off: the switch and Name; the switch sends power on
     rows, pics, verbs, frames, stats, left = run('off', to_bt + ['rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'],
@@ -3686,13 +3794,31 @@ def bt_device(binary, work):
 
     # a found row pairs; Relay to Computer shows BTRELAY with its caption and is not changed here
     rows, pics, verbs, frames, stats, left = run('relay', to_bt + [
-        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 2', 'rest', 'shot @relay.ppm', 'key centre', 'rest'], relay=1)
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 2', 'rest', 'shot @relay.ppm', 'captions @caps.txt', 'key centre',
+        'rest'], relay=1)
     relay = [f for f in frames if 'relay' in f]
     good &= check("Centre on a found device sends pair ADDR", verbs == ['scan', 'pair AA:BB:CC:DD:EE:13'], verbs)
     good &= check("Relay to Computer's switch is on as config.ini's [Q2POD] BTRELAY=1 says, its caption shown while "
                   "selected, and Centre says it can't be changed on VampOS",
                   relay[-1:] and relay[-1]['relay'] == '1' and float(relay[-1].get('cap', 0)) > 0
                   and stats.get('toast_text') == "Can't change this on VampOS yet", f"{relay[-1:]} {stats.get('toast_text')}")
+    good &= check("Relay to Computer's caption on VampOS is VampOS's own (q2btd keeps the last device connected, relay or not)",
+                  rows.get('caps', [None])[-1:] == [BTD_RELAY_CAPTION], rows.get('caps', [None])[-1:])
+
+    # the other kinds: a headset leads with the headphones' glyph and a phone with the phone's, as the payload's
+    # (patch/bt_ui.c bt_kind); a computer and another audio device with the Bluetooth rune, the payload having no glyph
+    # of their own
+    pics = run('kinds', to_bt + ['shot @kinds.ppm'], devices=BTD_KINDS)[1]
+    kinds = [glyph_band(pics['kinds'], 58 + 32 * k + 16) if 'kinds' in pics else None for k in (3, 4, 5, 6)]
+    good &= check("Kind glyphs: a headset the headphones', a phone the phone's, a computer and another audio device the rune",
+                  kinds == [BT_GLYPH_BANDS[k] for k in ('headphones', 'phone', 'bt', 'bt')], kinds)
+
+    # connected with no codec said: no codec line, never a made-up one
+    pics = run('nocodec', to_bt + ['tick 1', 'rest', 'key centre', 'rest', 'shot @dev.ppm'],
+               status=BTD_STATUS.replace('codec=SBC', 'codec='))[1]
+    head = bt_head(pics['dev']) if 'dev' in pics else None
+    good &= check("Connected with codec= empty, the head has its path and no codec line",
+                  head is not None and head['path'] is not None and head['codec'] is None, head)
     return good
 
 
@@ -5635,6 +5761,8 @@ def main():
             good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
+        if 'btdevices' in only:  # demo's Bluetooth devices alone ('pages' runs it too)
+            good &= bt_devices(binary, work, ('--page', 'home'))
         if 'danger' in only:  # the danger card alone ('pages' runs it too)
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
