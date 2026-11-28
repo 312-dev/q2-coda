@@ -5,7 +5,8 @@
  *     songer, style, name, composer, albumsonger, year, track, cd_num, time, ...), from a walk of /mnt/mmc (a CUE
  *     sheet's tracks as rows of its file) and each file's tags through FFmpeg's demuxers. A song keeps its id across
  *     scans while its path stays; a file whose size
- *     and time are unchanged is not read again. Stock's own /mnt/data/database.db is never touched.
+ *     and time are unchanged is not read again. Stock's own /mnt/data/database.db is never scanned into: Q2LIB/1's playlist add
+ *     alone writes it, a song into its playlist table as today's Add to Playlist does.
  *   - /mnt/mmc/.vamp/catalogue.db: the server library, a servertable of every signed-in card app's catalogue
  *     (/mnt/mmc/.<id>/catalogue.tsv, Q2CAT/1, docs/server-library.md), ids from 0x40000000 as the payload gives them.
  *     On the card, as today's Vamp keeps its own (/mnt/data is too small for a large server), but a file of VampOS's
@@ -905,7 +906,7 @@ static int scan_catalogue(void) {
 #define PAGE_MAX 500
 
 static struct lclient { int fd, hello, watch; size_t n; char in[513]; } lc[LIB_CLIENTS];
-static char lib_db[600], cat_db[600], lib_passwd[600], lib_group[600], lib_sock[600], lib_ca[600], lib_net[600];
+static char lib_db[600], cat_db[600], stock_db[600], lib_passwd[600], lib_group[600], lib_sock[600], lib_ca[600], lib_net[600];
 
 static void lenc(char *out, size_t room, const char *in) { /* Vamp API 1's percent-encoding (docs/platform/README.md) */
     static const char hex[] = "0123456789ABCDEF";
@@ -967,7 +968,19 @@ static sqlite3 *lib_open(void) {
     ro_uri(uri, sizeof uri, cat_db);
     int cat = !stat(cat_db, &st) && sqlite3_prepare_v2(d, "attach database ? as cat", -1, &at, 0) == SQLITE_OK &&
               sqlite3_bind_text(at, 1, uri, -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(at) == SQLITE_DONE;
+    sqlite3_finalize(at), at = 0;
+    /* the Q2's own playlists, today's firmware's: stock's database.db playlist, read-only (docs/platform/library.md#the-q2s-playlists) */
+    ro_uri(uri, sizeof uri, stock_db);
+    int pl = !stat(stock_db, &st) && sqlite3_prepare_v2(d, "attach database ? as stock", -1, &at, 0) == SQLITE_OK &&
+             sqlite3_bind_text(at, 1, uri, -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(at) == SQLITE_DONE;
+    sqlite3_finalize(at), at = 0;
+    if (pl && (sqlite3_prepare_v2(d, "select 1 from stock.sqlite_master where type = 'table' and name = 'playlist'", -1, &at, 0) != SQLITE_OK ||
+               sqlite3_step(at) != SQLITE_ROW))
+        pl = 0, exec_sql(d, "detach database stock");
     sqlite3_finalize(at);
+    if (!pl && exec_sql(d, "attach database ':memory:' as stock; create table stock.playlist(id integer primary key, filename, fileurl,"
+                           " name, cd_num int, time int, time_end int)"))
+        return sqlite3_close(d), (sqlite3 *)0;
     if (!cat && exec_sql(d, "attach database ':memory:' as cat; create table cat.servertable(id int, filename, fileurl, album,"
                             " songer, style, name, composer, albumsonger, year int, track int, cd_num int, time int);"
                             " create table cat.servermeta(id integer primary key, app, sid, local);"
@@ -1940,14 +1953,117 @@ static void lyrics_fetch(struct lclient *c, sqlite3 *d, char *rest) {
     lsay(c, "ok");
 }
 
+/* playlist add q2=N ID, or playlist add new ID: today's Add to Playlist (patch/playlists.c pick_done, playlist_add,
+ * ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's library row copied whole
+ * under an id above every row's and cd_num N, unless the song (its path and CUE span, stock's checkPlayListExist) is
+ * there already; new makes "New Playlist K" first, K the playlists' count and one or the first free after it, at the
+ * first free number, its header as today's (docs/platform/library.md#the-q2s-playlists) */
+#define PL_COLS "filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, %s, time, time_end," \
+                " time_create, Initial, bitdepth, samprate"
+static void playlist_add(struct lclient *c, char *rest) {
+    char *sp = strchr(rest, ' '), *end, name[64] = "", q[1200], cols[300];
+    long n = -1;
+    if (!sp) return lsay(c, "err argument");
+    *sp++ = 0;
+    long long id = strtoll(sp, &end, 10);
+    int fresh = !strcmp(rest, "new");
+    if (!isdigit((unsigned char)*sp) || *end) return lsay(c, "err argument");
+    if (!fresh && (strncmp(rest, "q2=", 3) || !isdigit((unsigned char)rest[3]) || (n = strtol(rest + 3, &end, 10), *end) || n > 99))
+        return lsay(c, "err argument");
+    sqlite3 *d = 0;
+    sqlite3_stmt *st = 0;
+    struct stat sb;
+    if (stat(stock_db, &sb) || sqlite3_open_v2(stock_db, &d, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) {
+        sqlite3_close(d);
+        return lsay(c, "err unwritable");
+    }
+    sqlite3_busy_timeout(d, 2000);
+    const char *table = id >= 0x40000000 ? "cat.servertable" : "lib.songtable", *said = "err none";
+    if (sqlite3_prepare_v2(d, "attach database ?1 as lib", -1, &st, 0) == SQLITE_OK) sqlite3_bind_text(st, 1, lib_db, -1, SQLITE_TRANSIENT), sqlite3_step(st);
+    sqlite3_finalize(st), st = 0;
+    if (id >= 0x40000000 && sqlite3_prepare_v2(d, "attach database ?1 as cat", -1, &st, 0) == SQLITE_OK)
+        sqlite3_bind_text(st, 1, cat_db, -1, SQLITE_TRANSIENT), sqlite3_step(st);
+    sqlite3_finalize(st), st = 0;
+    if (exec_sql(d, "begin immediate")) {
+        said = "err unwritable";
+        goto out;
+    }
+    snprintf(q, sizeof q, "select count(*) from %s where id = %lld", table, id);
+    if (sqlite3_prepare_v2(d, q, -1, &st, 0) != SQLITE_OK || sqlite3_step(st) != SQLITE_ROW || !sqlite3_column_int(st, 0)) goto back;
+    sqlite3_finalize(st), st = 0;
+    if (fresh) { /* the first free number, and the first free "New Playlist K" from the count and one */
+        int used[100] = {0}, count = 0;
+        if (sqlite3_prepare_v2(d, "select id from main.playlist where id <= 100", -1, &st, 0) != SQLITE_OK) goto back;
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            int h = sqlite3_column_int(st, 0);
+            if (h >= 0 && h < 100) used[h] = 1, ++count;
+        }
+        sqlite3_finalize(st), st = 0;
+        for (n = 0; n < 100 && used[n]; ++n) {}
+        if (n == 100) goto back;
+        for (int k = count + 1, taken = 1; taken && k < count + 101; ++k) {
+            snprintf(name, sizeof name, "New Playlist %d", k);
+            if (sqlite3_prepare_v2(d, "select count(*) from main.playlist where id <= 100 and filename = ?1", -1, &st, 0) != SQLITE_OK) goto back;
+            sqlite3_bind_text(st, 1, name, -1, SQLITE_TRANSIENT);
+            taken = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0);
+            sqlite3_finalize(st), st = 0;
+            if (taken && k == count + 100) goto back;
+        }
+        if (sqlite3_prepare_v2(d, "insert into main.playlist values (?1, ?2, '', '', '', '', ?2, '', '', 0, 0, ?1, 0, 0, 0, 0, 0, 0)", -1, &st, 0) != SQLITE_OK)
+            goto fail;
+        sqlite3_bind_int64(st, 1, n), sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) != SQLITE_DONE) goto fail;
+        sqlite3_finalize(st), st = 0;
+    } else {
+        if (sqlite3_prepare_v2(d, "select name from main.playlist where id <= 100 and cd_num = ?1", -1, &st, 0) != SQLITE_OK) goto back;
+        sqlite3_bind_int64(st, 1, n);
+        if (sqlite3_step(st) != SQLITE_ROW) goto back;
+        snprintf(name, sizeof name, "%s", col(st, 0));
+        sqlite3_finalize(st), st = 0;
+    }
+    snprintf(q, sizeof q, "select count(*) from main.playlist p join %s t on t.id = %lld where p.id > 100 and p.cd_num = %ld"
+                          " and p.fileurl = t.fileurl and coalesce(p.time, 0) = coalesce(t.time, 0)"
+                          " and coalesce(p.time_end, 0) = coalesce(t.time_end, 0)", table, id, n);
+    if (sqlite3_prepare_v2(d, q, -1, &st, 0) != SQLITE_OK || sqlite3_step(st) != SQLITE_ROW) goto fail;
+    if (sqlite3_column_int(st, 0)) {
+        said = "err had";
+        goto back;
+    }
+    sqlite3_finalize(st), st = 0;
+    snprintf(cols, sizeof cols, PL_COLS, "cd_num");
+    char from[300];
+    snprintf(from, sizeof from, PL_COLS, "?1");
+    snprintf(q, sizeof q, "insert into main.playlist(id, %s) select (select max(max(id), 100) + 1 from main.playlist), %s from %s where id = %lld",
+             cols, from, table, id);
+    if (sqlite3_prepare_v2(d, q, -1, &st, 0) != SQLITE_OK) goto fail;
+    sqlite3_bind_int64(st, 1, n);
+    if (sqlite3_step(st) != SQLITE_DONE || sqlite3_changes(d) != 1) goto fail;
+    sqlite3_finalize(st), st = 0;
+    if (exec_sql(d, "commit")) goto fail;
+    char enc[200];
+    lenc(enc, sizeof enc, name);
+    say("added song %lld to playlist %ld (%s)", id, n, name);
+    lsay(c, "added q2=%ld name=%s", n, enc);
+    return (void)sqlite3_close(d);
+fail:
+    said = "err unwritable";
+back:
+    sqlite3_finalize(st), st = 0;
+    exec_sql(d, "rollback");
+out:
+    sqlite3_finalize(st);
+    sqlite3_close(d);
+    lsay(c, "%s", said);
+}
+
 static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
-                             *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", 0};
+                             *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics");
@@ -1960,6 +2076,12 @@ static void lib_command(struct lclient *c, char *line) {
         if (!d) return lsay(c, "err library");
         lyrics_fetch(c, d, rest + 5 + (rest[5] == ' '));
         return (void)sqlite3_close(d);
+    }
+    if (!strcmp(line, "playlist") && !strncmp(rest, "add", 3) && (!rest[3] || rest[3] == ' ')) { /* it writes stock's database.db */
+        char who[100];
+        if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who))
+            return say("refused %s playlist add: no library-write permission", who), lsay(c, "err permission");
+        return playlist_add(c, rest + 3 + (rest[3] == ' '));
     }
     struct largs a;
     char q[1500], *end;
@@ -2060,6 +2182,17 @@ static void lib_command(struct lclient *c, char *line) {
             }
         }
         sqlite3_finalize(st), st = 0;
+        /* the Q2's own, today's firmware's (stock's database.db), by name: a song the library has, by its path */
+        if (sqlite3_prepare_v2(d, "select p.cd_num, p.name, (select count(*) from stock.playlist i where i.cd_num = p.cd_num and i.id > 100"
+                                  " and exists (select 1 from s where s.fileurl = i.fileurl)) from stock.playlist p where p.id <= 100"
+                                  " order by p.name collate nocase, p.cd_num", -1, &st, 0) == SQLITE_OK) {
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
+                char n[1200];
+                lenc(n, sizeof n, col(st, 1));
+                lsay(c, "playlist q2=%d name=%s songs=%d", sqlite3_column_int(st, 0), n, sqlite3_column_int(st, 2));
+            }
+        }
+        sqlite3_finalize(st), st = 0;
         if (sqlite3_prepare_v2(d, "select p.app, p.pid, p.name, (select count(*) from cat.serveritem i join s on (coalesce(i.path, '') != ''"
                                   " and s.source = 'card' and s.fileurl = i.path) or (coalesce(i.path, '') = '' and s.id = (select m.id from"
                                   " cat.servermeta m where m.app = i.app and m.sid = i.sid)) where i.app = p.app and i.pid = p.pid)"
@@ -2073,12 +2206,14 @@ static void lib_command(struct lclient *c, char *line) {
         lsay(c, "ok");
     } else if (!strcmp(line, "playlist")) {
         const char *texts[2] = {0, 0};
-        int card = a.v[0] && !a.v[1] && !a.v[2], server = !a.v[0] && a.v[1] && a.v[2];
-        long n = card ? strtol(a.v[0], &end, 10) : 0;
-        if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*a.v[0])))) {
+        int own = a.v[3] && !a.v[0] && !a.v[1] && !a.v[2], card = (a.v[0] && !a.v[1] && !a.v[2] && !a.v[3]) || own,
+            server = !a.v[0] && a.v[1] && a.v[2] && !a.v[3];
+        const char *num = own ? a.v[3] : a.v[0];
+        long n = card ? strtol(num, &end, 10) : 0;
+        if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*num)))) {
             lsay(c, "err argument");
         } else {
-            if (card) snprintf(q, sizeof q, "select count(*) from main.playlist where id <= 100 and cd_num = %ld", n);
+            if (card) snprintf(q, sizeof q, "select count(*) from %s.playlist where id <= 100 and cd_num = %ld", own ? "stock" : "main", n);
             else snprintf(q, sizeof q, "select count(*) from cat.serverpl where app = ?1 and pid = ?2");
             int there = 0;
             if (sqlite3_prepare_v2(d, q, -1, &st, 0) == SQLITE_OK) {
@@ -2088,8 +2223,10 @@ static void lib_command(struct lclient *c, char *line) {
             if (!there) {
                 lsay(c, "err none");
             } else if (card) {
-                snprintf(q, sizeof q, "select " SONG_COLS " from main.playlist i join s on s.fileurl = i.fileurl and s.source = 'card'"
-                                      " where i.cd_num = %ld and i.id > 100 order by i.id limit ?1 offset ?2", n);
+                /* a card M3U's songs are the card's; the Q2's own may hold server rows, each by its path */
+                snprintf(q, sizeof q, "select " SONG_COLS " from %s.playlist i join s on s.fileurl = i.fileurl%s"
+                                      " where i.cd_num = %ld and i.id > 100 order by i.id limit ?1 offset ?2", own ? "stock" : "main",
+                         own ? "" : " and s.source = 'card'", n);
                 if (!songs_of(c, d, q, texts, 0, &a)) lsay(c, "ok");
                 else lsay(c, "err library");
             } else {
@@ -2210,6 +2347,7 @@ static void lib_start(void) {
     static int lfd;
     snprintf(lib_db, sizeof lib_db, "%s", path("/mnt/data/vamp/library.db"));
     snprintf(cat_db, sizeof cat_db, "%s", path("/mnt/mmc/.vamp/catalogue.db"));
+    snprintf(stock_db, sizeof stock_db, "%s", path("/mnt/data/database.db"));
     snprintf(lib_passwd, sizeof lib_passwd, "%s", path("/etc/passwd"));
     snprintf(lib_group, sizeof lib_group, "%s", path("/etc/group"));
     snprintf(lib_sock, sizeof lib_sock, "%s", path("/run/vamp/lib.sock"));
