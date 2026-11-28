@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Radio stays Now Playing after you leave it, as on today's Vamp: Home's first row says Playing or Paused for the station and opens Radio, as Return on Home and Control Center's Now Playing do, and Home's art shows the radio badge with the frequency. Picking a song hands everything back to the Library.
   - New UI (preview): on VampOS the Library shows Podcasts and Audiobooks when the card has those folders, as before. Opening them is not there yet.
   - New UI (preview): on VampOS, Now Playing's More ends with Delete Song for a song on the card. It asks first ("Delete This Song?", on Cancel), then takes the song out of the library, or out of the Q2 playlist you played it from, and skips to the next song. The song's file stays on the card: the old menus' "Also delete source file" switch is not there yet.
   - New UI (preview): on VampOS, Now Playing's More has Add to Playlist: pick New Playlist or one of your playlists, and a toast says it was added or was already there. Library > Playlists now lists the playlists you made on the Q2 too, and opens them.
