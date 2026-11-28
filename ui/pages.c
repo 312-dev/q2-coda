@@ -18,6 +18,7 @@ static int open_home_edit(const char *n) { return (void)n, home_edit_push(), 1; 
 static int open_library_edit(const char *n) { return (void)n, library_edit_push(), 1; }
 static int open_song_menu(const char *n) { return (void)n, lib_songs() > 0 ? song_menu(0), 1 : 0; }
 static int open_bt_device(const char *n) { return (void)n, bluetooth_device_push(); }
+static int open_bt_curve(const char *n) { return (void)n, bluetooth_curve_push(); }
 static int open_guest_set(const char *n) { return (void)n, guest_set_push(), 1; }
 static int open_guest_trust(const char *n) { return (void)n, guest_trust_push(0); }
 static int open_hotspot(const char *n) { return (void)n, guest_hotspot_push(), 1; }
@@ -33,6 +34,7 @@ const ui_named ui_pages[] = {
     { "wifi", settings_route, 1, 0 },
     { "bluetooth", settings_route, 1, 0 },
     { "btdevice", open_bt_device, 0, "bluetooth" },
+    { "btcurve", open_bt_curve, 0, "btdevice" },
     { "guestset", open_guest_set, 1, "bluetooth" },
     { "guesttrust", open_guest_trust, 0, "guestset" },
     { "hotspot", open_hotspot, 1, "guestset" },

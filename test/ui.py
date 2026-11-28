@@ -3482,7 +3482,8 @@ def guest_settings(binary, engine, work):
         'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
         {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
     good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
-                  'Guest Play\tAsk' in rows.get('bt', []) and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Quality') - 1
+                  'Guest Play\tAsk' in rows.get('bt', [])
+                  and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Relay to Computer') - 1
                   and 'Guest Play\tOff' in rows.get('bt2', []), f"{rows.get('bt')} {rows.get('bt2')}")
     good &= check("Guest Play's settings on: the switch, Name, Let a Guest Connect, Allow, When a Guest Leaves, the Trusted Guests, "
                   'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
@@ -3563,6 +3564,132 @@ def guest_settings(binary, engine, work):
                       why)
     else:
         good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
+# Settings > Bluetooth on VampOS (bt_device): an adapter, two paired fixtures (headphones connected and sending their
+# battery, a car not connected) and a speaker a scan heard; a key fob a scan hears once the watch is on
+BTD_STATUS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones codec=SBC '
+              'battery=70 output=bluetooth alias=Fixture%20Vamp')
+BTD_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Vamp'
+BTD_DEVICES = ['device addr=AA:BB:CC:DD:EE:13 name=Fixture%20Speaker kind=speaker paired=0 connected=0 battery=-1',
+               'device addr=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones paired=1 connected=1 battery=70',
+               'device addr=AA:BB:CC:DD:EE:12 name=Fixture%20Car kind=car paired=1 connected=0 battery=-1', 'ok']
+BTD_FOUND = 'found addr=AA:BB:CC:DD:EE:14 name=Fixture%20Keys kind=other'
+BTD_ROWS = ['Bluetooth', 'Name\tFixture Vamp', 'My Devices', 'Fixture Phones\tConnected', 'Fixture Car\tNot Connected',
+            'Other Devices', 'Fixture Speaker', 'Fixture Keys', 'Relay to Computer']
+BTD_DEV_ROWS = ['Battery\t70%', 'Disconnect', 'Volume Limit\tNo Limit', 'Volume Curve\tEven', 'Rename\tFixture Phones',
+                'Forget This Device']
+# today's file (patch/bt_vol_limit.c): the car's limit and curve, and the headphones' limit in lower case
+BTD_LIMITS = 'AA:BB:CC:DD:EE:12 40\naa:bb:cc:dd:ee:11 50\nAA:BB:CC:DD:EE:12 gentle\n'
+BTD_RELAY_CAPTION = ("Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect at "
+                     'startup until you turn this off and connect it again.')
+
+
+def bt_device(binary, work):
+    """Settings > Bluetooth and a device's page on VampOS over Q2BT/1 (ui/page_bluetooth.c, docs/platform/bt.md), as
+    today's payload has them (patch/bt_ui.c, patch/bt_detail.c, patch/bt_name.c, patch/bt_relay.c): the switch, Name
+    (alias=, grayed: no rename word), My Devices and Other Devices from `devices` with a scan's `found` added, Relay to
+    Computer with its caption; `scan` as the page opens, `power on` from the switch, `pair ADDR` from a found row; a
+    device's page with Battery, Disconnect (`disconnect ADDR`), Volume Limit (an inline slider writing today's file),
+    Volume Curve (its picker, Gentle a line of the file), Rename (grayed) and Forget This Device on the danger card
+    (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Pictures to
+    $Q2UI_PAGES/bluetooth when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+    to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
+
+    def run(name, lines, status=BTD_STATUS, limits=None, relay=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [status], 'devices': BTD_DEVICES,
+                                                               'watch': ['ok', BTD_FOUND]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            if limits is not None:
+                (d/'btlimits').write_text(limits)
+            if relay is not None:
+                (d/'config.ini').write_text(f'[IPOD]\nLIGHT=0\n[Q2POD]\nBTRELAY={relay}\n')
+            held['d'] = d
+        trace, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', '--bt-limits', '@btlimits',
+                                    now=PLAY_FILE, before=start, code=None)[:3]
+        for k in ('bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            pathlib.Path(keep, 'bluetooth').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep, 'bluetooth', f'{name}-{pic}.png'))
+        rows = {f.stem: f.read_text().splitlines() for f in d.glob('*.txt')}
+        verbs = [v for v in held['bt'].lines[1:] if v.split(' ')[0] not in ('caps', 'status', 'watch', 'devices')]
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        left = (d/'btlimits').read_text() if (d/'btlimits').exists() else None
+        return rows, pics, verbs, frames, stats, left
+
+    # the page, a device's page and its rows' verbs; the limit and the curve into today's file
+    rows, pics, verbs, frames, stats, left = run('page', to_bt + [
+        'rows @bt.txt', 'shot @bluetooth.ppm',
+        'tick 1', 'rest', 'key centre', 'rest', 'rows @dev.txt', 'shot @device.ppm',
+        'key centre', 'api', 'rest',  # Disconnect, selected as the page opens
+        'tick 1', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @limit.txt',
+        'shot @limit.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @curve.txt', 'tick 1', 'rest', 'key centre', 'rest',
+        'shot @curve.ppm', 'key return', 'rest', 'rows @after.txt'], limits=BTD_LIMITS)
+    good &= check("Bluetooth on VampOS: the switch, Name (alias=), My Devices (the paired, with their state), Other Devices "
+                  "(the speaker `devices` gives and the keys a scan's found line adds) and Relay to Computer",
+                  rows.get('bt') == BTD_ROWS, rows.get('bt'))
+    good &= check("The page asks for a scan as it opens, and the headphones' Disconnect sends disconnect ADDR",
+                  verbs[:2] == ['scan', 'disconnect AA:BB:CC:DD:EE:11'], verbs)
+    good &= check("A connected device's page: Battery, Disconnect, Volume Limit (No Limit), Volume Curve (Even), Rename and "
+                  "Forget This Device, as patch/bt_detail.c's; the file's lower-case line read as its limit (50)",
+                  rows.get('dev', [None])[:1] == ['Battery\t70%'] and rows.get('dev', [])[1:2] == ['Disconnect']
+                  and rows.get('dev', [])[2:] == [BTD_DEV_ROWS[2].replace('No Limit', '50')] + BTD_DEV_ROWS[3:], rows.get('dev'))
+    good &= check("Volume Limit is an inline slider: two ticks down from 50 read 48 on the row and in today's file, "
+                  "the old lower-case line gone and the car's lines kept",
+                  'Volume Limit\t48' in rows.get('limit', []) and left is not None and 'AA:BB:CC:DD:EE:11 48' in left.splitlines()
+                  and 'aa:bb:cc:dd:ee:11 50' not in left and 'AA:BB:CC:DD:EE:12 40' in left and 'AA:BB:CC:DD:EE:12 gentle' in left,
+                  f"{rows.get('limit')} {left!r}")
+    curve = [f for f in frames if 'checked' in f]
+    good &= check("Volume Curve's picker: Even and Gentle, Even checked as the page opens, Gentle checked once picked and "
+                  "saved as the device's gentle line, the device's page then reading Gentle",
+                  rows.get('curve') == ['Even', 'Gentle'] and curve[:1] and curve[0]['checked'] == '0' and curve[-1]['checked'] == '1'
+                  and left is not None and 'AA:BB:CC:DD:EE:11 gentle' in left.splitlines()
+                  and 'Volume Curve\tGentle' in rows.get('after', []), f"{rows.get('curve')} {curve[:1]} {curve[-1:]} {left!r}")
+
+    # Forget This Device on the danger card: Cancel keeps it, Forget Device forgets it and its lines
+    to_forget = to_bt + ['tick 2', 'rest', 'key centre', 'rest', 'tick 3', 'rest']  # the car's page, on Forget This Device
+    rows, pics, verbs, frames, stats, left = run('forget', to_forget + [
+        'rows @car.txt', 'key centre', 'rest', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'rows @kept.txt',
+        'key centre', 'rest', 'tick 1', 'rest', 'shot @lit.ppm', 'key centre', 'api', 'rest', 'rows @gone.txt'], limits=BTD_LIMITS)
+    good &= check("A device not connected: Connect first, no Battery", rows.get('car', [None])[0] == 'Connect', rows.get('car'))
+    gray = (0x3a, 0x3a, 0x3c)  # the danger card's lit row (ui/notice.c), whichever row is lit
+    ask, lit = pics.get('ask'), pics.get('lit')
+    lit_gray = [sum(1 for y in range(44, 302) if pic.at(55, y) == gray) for pic in (ask, lit) if pic]
+    good &= check("Forget asks on the danger card, Cancel lit on the gray platter as it opens and Forget Device lit on it "
+                  "after a tick, never the accent", len(lit_gray) == 2 and all(n >= 28 for n in lit_gray)
+                  and all(ACCENT not in {pic.at(x, 150) for x in range(20, 355)} for pic in (ask, lit)), lit_gray)
+    good &= check("Cancel forgets nothing; Forget Device sends forget ADDR, toasts Device Forgotten and leaves for the "
+                  "Bluetooth page", verbs == ['scan', 'forget AA:BB:CC:DD:EE:12'] and rows.get('kept', [''])[0] == 'Connect'
+                  and rows.get('gone', [''])[0] == 'Bluetooth' and stats.get('toast_text') == 'Device Forgotten',
+                  f"{verbs} {rows.get('kept')} {rows.get('gone', [''])[:1]} {stats.get('toast_text')}")
+    good &= check("Its limit and curve lines go with it, the headphones' kept", left == 'aa:bb:cc:dd:ee:11 50\n', repr(left))
+
+    # off: the switch and Name; the switch sends power on
+    rows, pics, verbs, frames, stats, left = run('off', to_bt + ['rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'],
+                                                 status=BTD_OFF)
+    good &= check("Off, the page is the switch and Name (alias=, there with the radio off); the switch sends power on, "
+                  "then the scan as Bluetooth comes on", rows.get('off') == ['Bluetooth', 'Name\tFixture Vamp']
+                  and verbs == ['power on', 'scan'], f"{rows.get('off')} {verbs}")
+
+    # a found row pairs; Relay to Computer shows BTRELAY with its caption and is not changed here
+    rows, pics, verbs, frames, stats, left = run('relay', to_bt + [
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 2', 'rest', 'shot @relay.ppm', 'key centre', 'rest'], relay=1)
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("Centre on a found device sends pair ADDR", verbs == ['scan', 'pair AA:BB:CC:DD:EE:13'], verbs)
+    good &= check("Relay to Computer's switch is on as config.ini's [Q2POD] BTRELAY=1 says, its caption shown while "
+                  "selected, and Centre says it can't be changed on VampOS",
+                  relay[-1:] and relay[-1]['relay'] == '1' and float(relay[-1].get('cap', 0)) > 0
+                  and stats.get('toast_text') == "Can't change this on VampOS yet", f"{relay[-1:]} {stats.get('toast_text')}")
     return good
 
 
@@ -5363,6 +5490,8 @@ def main():
             good &= guest_play(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
+        if not only or 'btdevice' in only:
+            good &= bt_device(binary, work)
         if not only or 'strip' in only:
             good &= strip_entry(binary, work)
         if not only or 'wifinet' in only:

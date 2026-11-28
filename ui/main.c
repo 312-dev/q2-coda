@@ -9,7 +9,7 @@
  *          [--trace FILE] [--clock HH:MM] [--state FILE] [--cmdq FIFO] [--ctl FD] [--playlist FILE]
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
- *          [--bt-devices FILE] [--art DIR] [--config FILE] [--card DIR]
+ *          [--bt-devices FILE] [--bt-limits FILE] [--art DIR] [--config FILE] [--card DIR]
  *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
@@ -37,7 +37,8 @@
  * folder whose state says the screen is dark, --power, --wifi and --wireless where the status
  * row reads the battery and Wi-Fi, --told the file demo says the rest of its states in
  * (ui/status.c), --networks and --bt-devices the ones it lists Wi-Fi's networks and Bluetooth's devices in
- * (ui/page_wifi.c, ui/page_bluetooth.c), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
+ * (ui/page_wifi.c, ui/page_bluetooth.c), --bt-limits today's file of the Bluetooth devices' Volume Limits and
+ * Curves, which Settings > Bluetooth sets on VampOS (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
  * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
@@ -144,6 +145,8 @@ static void parse(int argc, char **argv) {
             wifi_networks_file = v, ++i;
         else if (!strcmp(a, "--bt-devices"))
             bt_devices_file = v, ++i;
+        else if (!strcmp(a, "--bt-limits"))
+            bt_limits_file = v, ++i;
         else if (!strcmp(a, "--art"))
             art_dir = v, ++i;
         else if (!strcmp(a, "--config"))

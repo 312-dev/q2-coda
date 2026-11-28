@@ -521,6 +521,7 @@ void wifi_networks_changed(void);      /* ... which has changed (now.c's watch) 
 void wifi_net_line(char kind, const char *line);   /* Q2NET/1's: 's' a status line ("" gone), 'a' a scan's ap, 'n' a saved network */
 void wifi_net_answer(char kind, const char *line); /* ... an ok or err, answering 'a' scan, 'n' networks or 'o' another */
 extern const char *bt_devices_file;    /* demo's list of the Bluetooth devices (--bt-devices) */
+extern const char *bt_limits_file;     /* today's per-device Volume Limits and Curves (--bt-limits) */
 void bt_devices_changed(void);
 void bluetooth_push(void);       /* Settings > Bluetooth (page_bluetooth.c) */
 extern const char *general_card; /* About's card: --card */
@@ -628,6 +629,12 @@ int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 s
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
 const char *api_bt_alias(char *out, size_t room); /* the Q2's own Bluetooth name (Q2BT/1 status alias=), "" unknown */
+const char *api_bt_status(void);      /* Q2BT/1's last status line, "" with none */
+int api_bt_send(const char *verb);    /* a command to Q2BT/1; 0 sent, its answer to bt_api_line */
+/* Q2BT/1's lines for Settings > Bluetooth (page_bluetooth.c): 's' a status line ("" the service gone), 'd' one of
+ * `devices`' device lines, 'e' their end (ok or err), 'f' a scan's found line, else an answer (ok or err) to a verb of
+ * that kind: 'p' pair, 'c' connect, 'x' disconnect, 'g' forget, 'w' power, 'n' scan (api.c bt_kind) */
+void bt_api_line(char kind, const char *line);
 int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 const char *api_net_status(void);     /* Q2NET/1's last status line, "" with none */
 int api_net_send(const char *verb);   /* a command to Q2NET/1; 0 sent */
@@ -752,6 +759,7 @@ extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
 void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
 int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+int bluetooth_curve_push(void);  /* that page's Volume Curve picker; 0 with no device's page */
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
