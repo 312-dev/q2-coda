@@ -29,7 +29,11 @@ CONFIG_ON = '[PLAYSET]\nVOLUME=30\n[SYSSET]\nLANGUAGE=2\nDLNA=1\n'
 
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
-    out = tmp_path_factory.mktemp('dlnad')
+    return compile_q2dlnad(tmp_path_factory.mktemp('dlnad'))
+
+
+def compile_q2dlnad(out):
+    """q2dlnad from SOURCE into the folder out (test/loglines.py builds it here too)"""
     src = out/'q2dlnad.c'
     src.write_bytes(SOURCE.read_bytes())
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2dlnad'), str(src)], check=True)

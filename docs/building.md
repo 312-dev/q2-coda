@@ -164,6 +164,7 @@ python3 test/coverflow_position.py          # position pixels, wheel/touch redra
 python3 test/coverflow.py                  # Coverflow art cache and depth renderer (host cc -m32, pthreads)
 python3 test/radiofetch.py                 # q2radiofetch end to end against recorded answers (host cc, libcurl)
 python3 test/q2tuner.py                    # q2tuner, the radio's service, against stand-ins (host cc)
+python3 test/loglines.py                   # each VampOS service writes each log line in one write(2), under test/loglines_shim.c (host cc; each service's own suite's needs)
 python3 test/radiofetch.py --live          # the same against the real services: coverage and times
 python3 test/fmrx.py                       # Radio's FM receiver against the prototype's figures (host cc)
 python3 test/tuner.py                      # Radio's receiver on a dropout and its restarts (host cc)

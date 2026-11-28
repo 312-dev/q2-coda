@@ -231,6 +231,7 @@ SCRIPTS: dict[str, list[str] | str] = {
     'test/gate.py': [],
     'test/launch.py': [],  # the real q2pkgd and runsv
     'test/libd.py': [],
+    'test/loglines.py': [],  # each service's log lines whole, one write(2) each
     'test/netd.py': [],
     'test/perm.py': [],
     'test/playd.py': [],

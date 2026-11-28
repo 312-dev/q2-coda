@@ -18,7 +18,11 @@ SOURCE = pathlib.Path(os.environ.get('Q2GATE_SOURCE') or ROOT/'gate/q2gate.c')
 
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
-    out = tmp_path_factory.mktemp('gate')
+    return compile_q2gate(tmp_path_factory.mktemp('gate'))
+
+
+def compile_q2gate(out):
+    """q2gate from SOURCE into the folder out (test/loglines.py builds it here too)"""
     src = out/'q2gate.c'
     src.write_bytes(SOURCE.read_bytes())
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2gate'), str(src), '-pthread'], check=True)

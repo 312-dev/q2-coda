@@ -36,8 +36,7 @@ SONGS = [(1, 'Music/a.flac', 'Alpha', 'Ann', 'First', 200), (2, 'Music/b.flac', 
 @pytest.fixture(scope='session')
 def build(tmp_path_factory):
     out = tmp_path_factory.mktemp('carrd')
-    (out/'q2carrd.c').write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2carrd'), str(out/'q2carrd.c')], check=True)
+    compile_q2carrd(out)
     sqlite = next(pathlib.Path('/usr/lib').glob('*-linux-gnu/libsqlite3.so.0'))
     subprocess.run(['cc', '-O1', '-DCODA_HOST', '-Wall', '-Wno-unused-parameter', '-Wno-format-truncation', '-I', str(PATCH), *(str(PATCH/s) for s in CODA_RC),
                     str(sqlite), '-o', str(out/'coda-rc')], check=True)
@@ -45,6 +44,13 @@ def build(tmp_path_factory):
     (out/'shim.c').write_text(playd.SHIM)
     subprocess.run(['cc', '-shared', '-fPIC', '-o', str(out/'shim.so'), str(out/'shim.c'), '-ldl'], check=True)
     return out
+
+
+def compile_q2carrd(out):
+    """q2carrd from SOURCE into the folder out (test/loglines.py builds it here too)"""
+    (out/'q2carrd.c').write_bytes(SOURCE.read_bytes())
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2carrd'), str(out/'q2carrd.c')], check=True)
+    return out/'q2carrd'
 
 
 def library(root):

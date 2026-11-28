@@ -28,7 +28,11 @@ KEY_POWER, KEY_VOLUMEUP, EV_KEY = 116, 115, 1
 
 @pytest.fixture(scope='session')
 def binary(tmp_path_factory):
-    out = tmp_path_factory.mktemp('sysd')
+    return compile_q2sysd(tmp_path_factory.mktemp('sysd'))
+
+
+def compile_q2sysd(out):
+    """q2sysd from SOURCE into the folder out (test/loglines.py builds it here too)"""
     src = out/'q2sysd.c'
     src.write_bytes(SOURCE.read_bytes())
     patch = ROOT/'patch'

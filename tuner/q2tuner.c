@@ -77,13 +77,21 @@ static long long now_ms(void) {
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static void say(const char *fmt, ...) { /* a line in the service's log (runit's, the unified log's) */
+/* A line in the service's log (runit's, the unified log's). The services append to one log
+ * (/run/vamp/services.log), where each write(2) lands whole, so the line is made whole first, name and newline
+ * included, and written in one: a line written in pieces can have another service's line land inside it. A message
+ * longer than the buffer is cut, its newline kept. */
+static void say(const char *fmt, ...) {
+    static const char name[] = "q2tuner: ";
+    char b[4096];
+    memcpy(b, name, sizeof name - 1);
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "q2tuner: ");
-    vfprintf(stderr, fmt, a);
-    fputc('\n', stderr);
+    int n = vsnprintf(b + sizeof name - 1, sizeof b - sizeof name, fmt, a);
     va_end(a);
+    size_t len = sizeof name - 1 + (n < 0 ? 0 : n < (int)(sizeof b - sizeof name) ? (size_t)n : sizeof b - sizeof name - 1);
+    b[len++] = '\n';
+    (void)!write(2, b, len);
 }
 
 /* ---- the free text of a field, percent-encoded as docs/platform/README.md#the-common-shape says ---- */
