@@ -132,11 +132,19 @@ static void g_row(void *ctx, int i, ui_row *out) {
 static void g_chosen(void *ctx, int i) { group_songs_push((int)(long)ctx, i); }
 
 /* ---- a song's hold menu (docs/oled-design.md#menus): Centre held on a song's row ---- */
-enum { SM_NEXT, SM_LAST, SM_ALBUM, SM_ARTIST };
+/* On Vamp OS a card song's menu ends with Get Lyrics and, when it has an album, Get Album Lyrics: LRCLIB's lyrics
+ * saved beside the song or each card song of the album (ui/lyrics.c, Q2LIB/1 `lyrics fetch`), today's Get Cover &
+ * Lyrics and Get Album Lyrics on Now Playing's More (patch/onlinematch.c) with their symbols. The song's row says
+ * Lyrics alone: q2libd fetches no cover. The album is asked for by its name alone, the songs q2ui's own Albums
+ * group under it. A server song has neither, as on today's More, nor has any song off Vamp
+ * OS, where demo's More has them. */
+enum { SM_NEXT, SM_LAST, SM_ALBUM, SM_ARTIST, SM_LYRICS, SM_ALBUM_LYRICS };
 static const menu_row song_rows[] = { { "Play Next", "menu_arrow-bend-down-right" },
                                       { "Play Last", "menu_queue" },
                                       { "Go to Album", "menu_vinyl-record" },
-                                      { "Go to Artist", "menu_microphone-stage" } };
+                                      { "Go to Artist", "menu_microphone-stage" },
+                                      { "Get Lyrics", "menu_download-simple" },
+                                      { "Get Album Lyrics", "menu_cloud-arrow-down" } };
 static struct {
     int song;
     char line[330];
@@ -151,6 +159,11 @@ static void sm_picked(void *ctx, int i) {
         if (!player_enqueue(&id, 1, i == SM_NEXT)) notice_toast(i == SM_NEXT ? "Playing Next" : "Playing Last");
         return;
     }
+    if (i == SM_LYRICS || i == SM_ALBUM_LYRICS) {
+        if (i == SM_LYRICS) lyrics_fetch(id);
+        else lyrics_fetch_album(lib_album(sm.song));
+        return;
+    }
     int kind = i == SM_ALBUM ? LIB_ALBUM : LIB_ARTIST, g = lib_group_of(kind, sm.song);
     if (g >= 0) group_songs_push(kind, g);
 }
@@ -159,7 +172,9 @@ void song_menu(int song) {
     int g = lib_group_of(LIB_ALBUM, song);
     sm.song = song;
     snprintf(sm.line, sizeof sm.line, "%s \xc2\xb7 %s", lib_artist(song), lib_album(song));
-    sm.m = (menu_t){ lib_title(song), sm.line, g >= 0 ? album_cover(g) : 0, song_rows, 4, sm_picked, 0 };
+    int card = api_vamp && lib_ids()[song] > 0 && lib_ids()[song] < LIB_SERVER_ID;
+    int rows = card ? (*lib_album(song) ? 6 : 5) : 4;
+    sm.m = (menu_t){ lib_title(song), sm.line, g >= 0 ? album_cover(g) : 0, song_rows, rows, sm_picked, 0 };
     menu_push(&sm.m);
 }
 static void groups_push(int kind) {

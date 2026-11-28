@@ -6,7 +6,8 @@
  * word from its mark to the next and the last at WORD_UNIT_MS a letter (three a CJK character), WORD_MIN_MS at least,
  * done by the next line's start; line-timed lyrics whole as the line starts. Before the first line the first waits in
  * the middle, unlit; untimed lyrics stand from the top with no playing line. The view's top and foot FADE px fade
- * to the page's ground. The wheel moves the lines a line a tick; left alone RESUME_US they follow the song again. */
+ * to the page's ground. The wheel moves the lines a line a tick; left alone RESUME_US they follow the song again. A
+ * tap on a timed line other than the playing one seeks the song to that line's start (tap). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@
 #define WORD_MIN_MS 800
 #define RESUME_US 5000000u
 #define SWIPE_PX 60
+#define TAP_PX 10 /* a lift this near where the finger came down is a tap (patch/navigation.h TAP_PX) */
 
 struct laid {
     int rows;
@@ -161,6 +163,27 @@ static void l_close(void *st) {
     struct lyr_st *s = st;
     free(s->laid), free(s);
 }
+/* A tap at (x, y) on a timed line other than the playing one (or one starting with it): the song goes to that line's
+ * start, its whole second (Q2PLAY/1 `seek`), while it plays or is paused, and the lines follow the song again at
+ * once (patch/nav/now_playing.c np_lyric_line) */
+static void tap(struct lyr_st *s, int x, int y) {
+    const lyrics_t *l = lyrics_held();
+    const ui_now *n = now_get();
+    if (l->id != s->id || !s->n || (!n->playing && !n->paused) || x < 0 || x >= SCREEN_W || y < VIEW_Y) return;
+    int on_at = s->cur >= 0 ? l->line[s->cur].at : -1;
+    for (int i = 0; i < s->n; ++i) {
+        double top = VIEW_Y + s->laid[i].y - s->scroll.x;
+        if (y < top || y >= top + s->laid[i].rows * PITCH) continue;
+        int at = l->line[i].at;
+        if (at < 0 || at == on_at) return;
+        char verb[24];
+        snprintf(verb, sizeof verb, "seek %d", at / 1000);
+        player_send(verb);
+        s->held_at = 0;
+        ui_again();
+        return;
+    }
+}
 static void l_event(void *st, const input_t *e) {
     struct lyr_st *s = st;
     if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN) {
@@ -175,6 +198,7 @@ static void l_event(void *st, const input_t *e) {
             ui_pop();
             return;
         }
+        if (abs(dx) <= TAP_PX && abs(dy) <= TAP_PX) tap(s, e->x, e->y);
     }
     if (e->type == IN_TICK && s->n) {
         double top = s->total - GAP - VIEW_H / 2.0, to = s->scroll.to + e->value * (PITCH + GAP);

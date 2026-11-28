@@ -3886,6 +3886,168 @@ def lyrics_page(binary, work):
     return good
 
 
+def first_song(d):
+    """The library's first song by the Songs page's order (ui/lib.c: name case aside, then id), held at row 1 under
+    the Shuffle row: its id, title and album."""
+    with sqlite3.connect(d/'library.db') as db:
+        return db.execute('select id, name, album from songtable order by name collate nocase, id limit 1').fetchone()
+
+
+def lyrics_fetch(binary, work):
+    """Get Lyrics and Get Album Lyrics (ui/lyrics.c, Q2LIB/1's `lyrics fetch`, patch/onlinematch.c's words): on Vamp
+    OS a card song's hold menu ends with them; each sends `watch`, then the fetch, on a connection of its own, and the
+    outcome's watch line is said in a toast; a server song's menu has neither. A saved song's lyrics, held as none,
+    are asked again when the lyrics page opens on it."""
+    import urllib.parse
+    good = True
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    menu_lines = ['rest', 'down centre', 'hold centre', 'rest', 'rows @menu.txt']
+
+    def fetched(pick, answers_for):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['song'] = first_song(d)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', answers_for(*held['song']))
+        _, pictures, stats, (_, _, d) = script(binary, work, 60, menu_lines + [f'tick {pick}', 'rest', 'shot @menu.ppm', 'key centre', 'rest',
+                                                                       'api', 'run 30', 'shot @toast.ppm', 'rest'],
+                                               '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start)
+        held['pictures'] = pictures
+        menu = [r.split('\t')[0] for r in (d/'menu.txt').read_text().splitlines()] if (d/'menu.txt').exists() else []
+        lines = list(held['lib'].lines)
+        for svc in ('play', 'lib'):
+            held[svc].close()
+        return menu, lines, stats.get('toast_text'), held['song'], held['pictures']
+
+    def keep(pictures, name):  # Q2UI_PAGES=DIR saves the pictures there as lyrics-NAME.png
+        for shot_name, picture in pictures.items():
+            if os.environ.get('Q2UI_PAGES'):
+                save_png(picture, pathlib.Path(os.environ['Q2UI_PAGES'])/f'lyrics-{name}-{shot_name}.png')
+
+    words = {'saved': 'Lyrics saved', 'none': 'Lyrics not found', 'offline': "Can't reach LRCLIB",
+             'busy': 'LRCLIB stopped answering', 'unwritable': "Can't write to the card"}
+    for state, said in words.items():
+        menu, lines, toast, (sid, _, _), pictures = fetched(4, lambda sid, t, a, state=state: {f'lyrics fetch {sid}': ['ok', f'lyrics id={sid + 1} state=saved',
+                                                                                                          f'lyrics id={sid} state={state}']})
+        if state == 'saved':
+            keep(pictures, 'fetch')
+            good &= check('on Vamp OS a card song\'s hold menu ends with Get Lyrics and Get Album Lyrics',
+                          menu == ['Play Next', 'Play Last', 'Go to Album', 'Go to Artist', 'Get Lyrics', 'Get Album Lyrics'], str(menu))
+            good &= check('Get Lyrics sends watch, then lyrics fetch ID, on a connection of its own',
+                          lines == ['Q2LIB/1', 'watch', f'lyrics fetch {sid}'], str(lines))
+        good &= check(f'the song\'s outcome {state} (another song\'s passed over) says "{said}"', toast == said, repr(toast))
+    album_cases = (
+        ('done', lambda q, s: ['ok', f'lyrics id={s} state=saved', f'lyrics id={s + 1} state=had',
+                               f'lyrics album={q}Other artist= state=done saved=9 none=0 had=0 failed=0',
+                               f'lyrics album={q} artist= state=done saved=1 none=0 had=1 failed=0'], 'Album lyrics: 1 saved, 1 already had lyrics'),
+        ('offline', lambda q, s: ['ok', f'lyrics id={s} state=offline', f'lyrics album={q} artist= state=offline saved=0 none=0 had=0 failed=2'],
+         "Can't reach LRCLIB"),
+        ('stopped', lambda q, s: ['ok', f'lyrics album={q} artist= state=offline saved=1 none=1 had=0 failed=2'],
+         'LRCLIB stopped answering: 1 saved, 1 not found, 2 failed'),
+        ('empty', lambda q, s: ['ok', f'lyrics album={q} artist= state=done saved=0 none=0 had=0 failed=0'],
+         'Album lyrics: no songs on the card'),
+        ('none', lambda q, s: ['err none'], 'No album songs on the card'))
+    for name, answer, said in album_cases:
+        menu, lines, toast, (sid, _, album), pictures = fetched(5, lambda sid, t, a, answer=answer: {
+            f'lyrics fetch album={urllib.parse.quote(a, safe="")}': answer(urllib.parse.quote(a, safe=''), sid)})
+        if name == 'done':
+            keep(pictures, 'album')
+            good &= check('Get Album Lyrics sends watch, then lyrics fetch album=AL, the album percent-encoded',
+                          lines == ['Q2LIB/1', 'watch', f'lyrics fetch album={urllib.parse.quote(album, safe="")}'], str(lines))
+        good &= check(f'the album\'s end ({name}) is summed up as Get Album Lyrics\' toast: "{said}"', toast == said, repr(toast))
+
+    # a server song held first (its title sorts before the card's): no lyrics rows
+    cat = pathlib.Path(work)/'lyrics-catalogue.db'
+    db = sqlite3.connect(cat)
+    db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
+               'style, time_create integer)')
+    db.execute("insert into servertable values (?, '0 Fixture Server Song', 'Artist', 'Album', 1, 'http://server/0', 0, 0, '', 0)", (0x40000000,))
+    db.commit()
+    db.close()
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
+    _, _, _, (_, _, d) = script(binary, work, 60, ['rest', 'rows @songs.txt'] + menu_lines[1:], '--api-dir', '@vamp', '--api', 'auto', '--catalogue', cat,
+                                queue=True, before=start)
+    held['lib'].close()
+    menu = [r.split('\t')[0] for r in (d/'menu.txt').read_text().splitlines()] if (d/'menu.txt').exists() else []
+    songs = (d/'songs.txt').read_text().splitlines() if (d/'songs.txt').exists() else []
+    good &= check("a server song's hold menu has no lyrics rows", songs[1:2] == ['0 Fixture Server Song'] and
+                  menu == ['Play Next', 'Play Last', 'Go to Album', 'Go to Artist'], f'{songs[1:2]} {menu}')
+
+    # lyrics held as none for the playing song, then saved: the lyrics page asks again
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        sid = first_song(d)[0]
+        held['sid'] = sid
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now.replace('id=2', f'id={sid}')],
+                                                                 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {f'lyrics {sid}': [['err none'], LYRICS['line']],
+                                                             f'lyrics fetch {sid}': ['ok', f'lyrics id={sid} state=saved']})
+    to_lyrics = ['key centre', 'rest', 'swipe 300 160 100 160 200', 'rest', 'api', 'run 300', 'api', 'run 300', 'rest']
+    trace, _, _, _ = script(binary, work, 60, ['rest'] + to_lyrics + ['key return', 'rest', 'key return', 'rest', 'down centre', 'hold centre',
+                                                                      'rest', 'tick 4', 'rest', 'key centre', 'rest', 'api', 'rest'] + to_lyrics,
+                            '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start)
+    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+    for svc in ('play', 'lib'):
+        held[svc].close()
+    sid = held['sid']
+    good &= check('a song whose lyrics the page held as none, saved, is asked again: its lyrics show',
+                  asked == [f'lyrics {sid}', f'lyrics fetch {sid}', f'lyrics {sid}'] and bool(trace) and trace[-1].get('lines') == 3,
+                  f'{asked} {trace[-1:]}')
+    return good
+
+
+def lyrics_tap(binary, work):
+    """A tap on a timed line of the lyrics page other than the playing one seeks the song to its start, a whole second
+    (Q2PLAY/1 `seek`, patch/nav/now_playing.c np_lyric_line); a tap on the playing line seeks nothing. Four one-row
+    lines 51 px apart (page_lyrics.c: PITCH 30 and GAP 21), the second playing one second in, centred."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    answer = ['lyrics id=2 kind=line source=file lines=4'] + [f'line at={ms} text=Line%20{i} words=' for i, ms in enumerate((0, 1000, 3000, 5000))] + ['ok']
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': answer})
+    view_y, step = 36, 51
+    scroll = step + 30 / 2 - (320 - view_y) / 2  # the second line centred
+    mid = lambda i: int(view_y + i * step - scroll + 15)
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest', f'touch 100 {mid(1)}', 'lift', 'rest', 'api',
+                                               f'touch 100 {mid(2)}', 'lift', 'rest', 'api'],
+                            '--api-dir', '@vamp', '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+    seeks = [x for x in held['play'].lines if x.startswith('seek')]
+    for svc in held.values():
+        svc.close()
+    return check('a tap on the third line seeks to its 3 s, one on the playing line nothing',
+                 seeks == ['seek 3'] and [t.get('scroll') for t in trace if t.get('lines') == 4][:1] == [scroll], f'{seeks} {trace[-1:]}')
+
+
+def lyrics_server(binary, work):
+    """A server song's lyrics (an id from 0x40000000, docs/platform/library.md) are not asked of Q2LIB/1, which has
+    none for one: the page says it has none, as today's does while the song's app has not answered."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=1073741824'
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {})
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest'], '--api-dir', '@vamp', '--api', 'auto',
+                            '--page', 'lyrics', queue=True, before=start)
+    asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+    for svc in held.values():
+        svc.close()
+    return check("a server song's lyrics are not asked; the page says it has none", asked == [] and bool(trace) and
+                 trace[-1].get('kind') == 0 and trace[-1].get('lines') == 0, f'{asked} {trace[-1:]}')
+
+
 def api_checks(runs, sent, mode):
     good = True
     stats, fifo, ids, sock = runs['vamp']
@@ -4770,6 +4932,9 @@ def main():
             good &= pages(binary, work)
         if not only or 'lyrics' in only:
             good &= lyrics_page(binary, work)
+            good &= lyrics_fetch(binary, work)
+            good &= lyrics_tap(binary, work)
+            good &= lyrics_server(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
             good &= live_stats(binary, work)
