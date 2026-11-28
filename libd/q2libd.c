@@ -2495,12 +2495,13 @@ static void lyrics_server(struct lclient *c, sqlite3 *d, long long id) {
 }
 
 /* playlist add q2=N ID, or playlist add new ID: today's Add to Playlist (patch/playlists.c pick_done, playlist_add,
- * ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's library row copied whole
- * under an id above every row's and cd_num N, unless the song (its path and CUE span, stock's checkPlayListExist) is
- * there already; new makes "New Playlist K" first, K the playlists' count and one or the first free after it, at the
- * first free number, its header as today's (docs/platform/library.md#the-q2s-playlists) */
+ * ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's library row copied as stock's
+ * batch_add_file files it (demo 0x4ff344: the id max(100, the table's highest) + 1, cd_num N, then addPlayList's
+ * toolsInsertDbTable, which writes bitdepth and samprate 0), unless the song (its path and CUE span, stock's
+ * checkPlayListExist) is there already; new makes "New Playlist K" first, K the playlists' count and one or the first
+ * free after it, at the first free number, its header as today's (docs/platform/library.md#the-q2s-playlists) */
 #define PL_COLS "filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, %s, time, time_end," \
-                " time_create, Initial, bitdepth, samprate"
+                " time_create, Initial, %s, %s"
 static void playlist_add(struct lclient *c, char *rest) {
     char *sp = strchr(rest, ' '), *end, name[64] = "", q[1200], cols[300];
     long n = -1;
@@ -2571,9 +2572,9 @@ static void playlist_add(struct lclient *c, char *rest) {
         goto back;
     }
     sqlite3_finalize(st), st = 0;
-    snprintf(cols, sizeof cols, PL_COLS, "cd_num");
+    snprintf(cols, sizeof cols, PL_COLS, "cd_num", "bitdepth", "samprate");
     char from[300];
-    snprintf(from, sizeof from, PL_COLS, "?1");
+    snprintf(from, sizeof from, PL_COLS, "?1", "0", "0");
     snprintf(q, sizeof q, "insert into main.playlist(id, %s) select (select max(max(id), 100) + 1 from main.playlist), %s from %s where id = %lld",
              cols, from, table, id);
     if (sqlite3_prepare_v2(d, q, -1, &st, 0) != SQLITE_OK) goto fail;

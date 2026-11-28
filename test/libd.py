@@ -481,10 +481,11 @@ def test_q2lib_playlist_add_writes_today_s_playlists_in_stock_s_form(served, car
     db = sqlite3.connect(stock)
     lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
     beta = lib.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
-                       " time_end, time_create, Initial, bitdepth, samprate from songtable where id = 2").fetchone()
+                       " time_end, time_create, Initial, 0, 0 from songtable where id = 2").fetchone()
+    assert lib.execute('select samprate from songtable where id = 2').fetchone()[0] > 0, 'a row with a rate to leave out'
     assert db.execute("select filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time,"
                       " time_end, time_create, Initial, bitdepth, samprate from playlist where id = 102").fetchone() == beta, \
-        "Beta's row copied whole, under the next id"
+        "Beta's row copied under the next id, bitdepth and samprate 0 as stock's toolsInsertDbTable writes them"
     assert db.execute('select id, cd_num from playlist where id > 100 order by id').fetchall() == [
         (101, 0), (102, 0), (103, 1), (104, 0)], 'ids above every other, each under its playlist'
     assert db.execute('select * from playlist where id = 1').fetchone() == (
