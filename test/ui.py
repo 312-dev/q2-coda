@@ -2015,11 +2015,15 @@ def volume_bar_touch(binary, work):
         ends[name] = (sent[-1:], vol_shown(pics['after']))
     good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
                   ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
-    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+    sent, pics = walk(['tick 1', 'run 2600', 'shot @tick.ppm', 'run 600', 'shot @tickgone.ppm'])
+    good &= check('the bar a tick brings up stays 3 s, as stock\'s volume dialog does (time to reach from the wheel to the '
+                  'glass): up 2.6 s after the tick, gone at 3.2 s', vol_shown(pics['tick']) and not vol_shown(pics['tickgone']),
+                  f"2.6 s {vol_shown(pics['tick'])}, 3.2 s {vol_shown(pics['tickgone'])}")
+    sent, pics = walk(up + ['touch 150 231', 'run 3500', 'shot @held.ppm', 'lift', 'run 2600', 'shot @after.ppm', 'run 600',
                             'shot @gone.ppm'])
-    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+    good &= check('a finger held on the bar keeps it up past its 3 s; it goes 3 s after the lift',
                   vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
-                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+                  f"held {vol_shown(pics['held'])}, 2.6 s after the lift {vol_shown(pics['after'])}, 3.2 s {vol_shown(pics['gone'])}")
     sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
     good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
     sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])

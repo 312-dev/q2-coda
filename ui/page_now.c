@@ -33,7 +33,9 @@
 #define VOL_SPK_X 8
 #define VOL_SPK 16
 #define TIMES_Y 240
-#define VOLUME_SHOW_US 1500000u
+/* the volume bar's time on screen after the last change, stock's volume dialog's 3 s count (patch/volume.c,
+ * VOL_DIALOG_COUNT), which today's Now Playing shows: long enough to reach from the wheel to the glass and drag it */
+#define VOLUME_SHOW_US 3000000u
 /* the volume bar's fill eases to each new level on Control Center's spring (page_control.c LEVEL_EASE), as demo's
  * volume dialog eases its bar (patch/levels.c level_ease, VOL_EASE_MS): it comes up at the level it had and moves
  * over the frames of a turn rather than a tick's whole step at once */
