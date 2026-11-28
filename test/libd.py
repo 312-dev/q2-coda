@@ -595,6 +595,70 @@ def test_q2lib_media_names_the_card_s_podcasts_and_audiobooks_folders(served, ca
         'media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AudioBooks', 'ok', 'err argument']
 
 
+def test_q2lib_folder_lists_a_folder_as_stock_s_folder_view_orders_it(binary, card):
+    """Podcasts' Folder view (stock's toolsLoadDirectory, demo 0x5d4784, and its comparator 0x5c7234): folders, then
+    M3U playlists, then whole files, then CUE tracks, one file's in its order; within each, a number at the same place
+    after the same text (case kept) by its value, a leading number by its value, then the first byte's group (digits,
+    the rest, then '{', '_', '(' last) and the text case aside. The order below is stock's, its comparator run under
+    emulation on these names; the folders stock hides and other files are left out, and a song's folder is its own"""
+    m = card/'mnt/mmc/Podcasts'
+    for d in ('Season 2', 'season 10', 'Extras', '.hidden', 'lost+found'):
+        (m/d).mkdir(parents=True)
+    song(m/'Extras/deep.mp3')
+    for n in ('Ep 2', 'Ep 10', 'Ep 02 b', '10 Intro', '9 Outro', '_bonus', '(live)', 'alpha', 'Beta'):
+        song(m/f'{n}.mp3')
+    (m/'best.m3u').write_text('Ep 2.mp3\n')
+    (m/'._best.m3u').write_text('')
+    (m/'notes.txt').write_text('not music')
+    song(m/'live.flac', seconds=10)
+    (m/'live.cue').write_bytes(CUE.encode())
+    s = Served(binary, card)
+    try:
+        got = lines(s.sock, 'Q2LIB/1', 'folder /mnt/mmc/Podcasts', want=18)[1:]
+        assert got[:4] == ['folder name=Extras path=/mnt/mmc/Podcasts/Extras', 'folder name=season%2010 path=/mnt/mmc/Podcasts/season%2010',
+                           'folder name=Season%202 path=/mnt/mmc/Podcasts/Season%202', 'm3u name=best.m3u path=/mnt/mmc/Podcasts/best.m3u'], got
+        assert [g.split(' title=')[1].split(' ')[0] for g in got[4:16]] == [
+            '9%20Outro', '10%20Intro', 'alpha', 'Beta', 'Ep%2002%20b', 'Ep%202', 'Ep%2010', '_bonus', '(live)', 'One', 'Two', 'Three'], got
+        assert all(g.startswith('song id=') for g in got[4:16]) and got[16] == 'ok', got
+        assert lines(s.sock, 'Q2LIB/1', 'folder /mnt/mmc/Podcasts from=2 count=3', want=5)[1:] == got[2:5] + ['ok']
+        assert lines(s.sock, 'Q2LIB/1', 'folder /mnt/mmc/Podcasts/Extras', want=3)[2] == 'ok'
+        assert lines(s.sock, 'Q2LIB/1', 'folder /mnt/mmc/Nowhere', 'folder /mnt/mmc/Podcasts/../Music', 'folder /mnt/mmc/.hidden',
+                     'folder /tmp', 'folder', want=6)[1:] == ['err none'] + ['err argument'] * 4
+    finally:
+        s.stop()
+
+
+def test_q2lib_decades_and_a_decade_s_albums_as_today_s_years_page(binary, card):
+    """Years (patch/library_lists.c era_menu, era_open_decade): albums told apart as Cover Flow does (ALBUM_GROUP: the
+    name and album artist case aside, and with no album artist the folder), an album's year its tracks' latest, music
+    alone (no podcasts folder), undated albums in none; a decade's albums by year, then name case aside, each
+    with its song count and its first song (lowest disc, then track)"""
+    m = card/'mnt/mmc/Music'
+    song(m/'Hits/Cal/1.mp3', title='C1', artist='Cal', album='Hits', date='1994', track='2')
+    song(m/'Hits/Cal/2.mp3', title='C2', artist='Cal', album='Hits', date='1991', track='1')
+    song(m/'Hits/Dee/1.mp3', title='D1', artist='Dee', album='hits', date='1990')  # no album artist, its own folder: another album
+    song(m/'Span/a.mp3', title='S1', artist='Eve', album='Span', album_artist='Eve', date='1999', track='1')
+    song(m/'Span/more/b.mp3', title='S2', artist='Eve', album='span', album_artist='EVE', date='2003', track='2')  # one album: 2003
+    song(m/'Abc/x.mp3', title='A1', artist='Fay', album='abc', album_artist='Fay', date='1995')
+    song(m/'Undated/x.mp3', title='U1', artist='Gus', album='Undated', album_artist='Gus')
+    song(card/'mnt/mmc/Podcasts/p.mp3', title='P1', artist='Hal', album='Pod', album_artist='Hal', date='1992')
+    s = Served(binary, card)
+    try:
+        ids = dict(sqlite3.connect(card/'mnt/data/vamp/library.db').execute('select name, id from songtable'))
+        assert 'P1' in ids, 'the scan takes it: only the Years lists leave it out'
+        got = lines(s.sock, 'Q2LIB/1', 'decades', 'albums decade=1990', 'albums decade=2000', 'albums decade=1990 from=1 count=1',
+                    'albums decade=1990 artist=dee', 'albums decade=1980', 'albums decade=1995', 'decades x', want=19)
+        nineties = [f'album name=hits artist=Dee year=1990 songs=1 first={ids["D1"]}',
+                    f'album name=Hits artist=Cal year=1994 songs=2 first={ids["C2"]}',
+                    f'album name=abc artist=Fay year=1995 songs=1 first={ids["A1"]}',
+                    'album name=Live artist=Sam year=1999 songs=1 first=1073741824']
+        assert got[1:] == ['decade year=1990 albums=4', 'decade year=2000 albums=2', 'ok', *nineties, 'ok',
+                           f'album name=First artist=Ann year=2001 songs=1 first={ids["Alpha"]}', f'album name=Span artist=Eve year=2003 songs=2 first={ids["S1"]}',
+                           'ok', nineties[1], 'ok', nineties[0], 'ok', 'ok', 'err argument', 'err argument'], got
+    finally:
+        s.stop()
+
+
 # A card scan held at a chosen point, so a delete lands inside it every run: preloaded into q2libd, it stops the scan
 # when it reads the card's folder named Hold (walk's scandir, the old library attached and its new one half written) or
 # when it renames the new library over the old (the old one written by then, closed), while ROOT/hold-<point> exists:

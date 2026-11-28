@@ -2710,11 +2710,162 @@ out:
     lsay(c, "%s", said);
 }
 
+/* ---- Folder view (docs/libd.md#folder-view) ----
+ * A folder's rows as stock's toolsLoadDirectory (demo 0x5d4784) lists and sorts them, which today's Podcasts and
+ * Audiobooks rows open: its folders (stock's hidden ones left out), its M3U playlists, then its songs, the library's
+ * rows of its files. The order is algo_sort_if's with the comparator stock picks for every language but Japanese
+ * (0x5c7234, set_jplanguage's flag 0xa5011d clear), checked under emulation against the code (dir_less). */
+struct dentry { int rank, cue, start; long long id; char name[256]; };
+
+static long dir_atoi(const char *s) { /* glibc's atoi of a 32-bit long: the leading digits, held at LONG_MAX */
+    long long n = 0;
+    for (; *s >= '0' && *s <= '9'; ++s)
+        if ((n = n * 10 + (*s - '0')) > INT_MAX) n = INT_MAX;
+    return (long)n;
+}
+static int dir_group(unsigned char c) { /* the first byte's group, earliest first: digits, a CJK lead, the rest, ... */
+    return c >= '0' && c <= '9' ? 0 : c >= 0xe4 && c <= 0xe9 ? 1 : c < 0x30 ? 9 : c >= 0x3a && c <= 0x40 ? 8 : c >= 0x5b && c <= 0x60 ? 7
+         : c >= 0x7b && c <= 0x7e ? 6 : c == 0xe0 ? 5 : c >= 0xea && c <= 0xec ? 4 : c == 0xe3 ? 3 : 2;
+}
+static int dir_run(const char *s, char *d) { /* the first run of digits (10 at most) into d; where it starts, -1 for none */
+    int at = -1, n = 0;
+    for (int i = 0; s[i] && n < 10; ++i)
+        if (isdigit((unsigned char)s[i])) at = at < 0 ? i : at, d[n++] = s[i];
+        else if (at >= 0) break;
+    d[n] = 0;
+    return at;
+}
+/* stock's name comparator (0x5c7234 on two names, ASCII; a CJK name stock compares by its pinyin): the same text up
+ * to a first number at the same place compares that number; else the first bytes' groups, a leading number's value,
+ * then the text case aside */
+static int dir_name_less(const char *a, const char *b) {
+    char da[12], db[12];
+    int ia = dir_run(a, da), ib = dir_run(b, db);
+    long na, nb;
+    if (ia > 0 && ia == ib && !strncmp(a, b, (size_t)ia)) {
+        if ((na = dir_atoi(da)) != (nb = dir_atoi(db))) return na < nb;
+        return strcasecmp(a, b) < 0;
+    }
+    int x = dir_group((unsigned char)*a), y = dir_group((unsigned char)*b);
+    if (x != y) return x < y;
+    if (!x && (na = dir_atoi(a)) != (nb = dir_atoi(b))) return na < nb;
+    return strcasecmp(a, b) < 0;
+}
+/* folders, then playlists, then whole files, then CUE tracks; tracks by their file's path case aside, and one file's,
+ * which stock's comparator holds equal, in their order in it (docs/libd.md#folder-view) */
+static int dir_cmp(const void *pa, const void *pb) {
+    const struct dentry *a = pa, *b = pb;
+    if (a->rank != b->rank) return a->rank < b->rank ? -1 : 1;
+    if (a->cue != b->cue) return a->cue ? 1 : -1;
+    if (a->cue) {
+        int k = strcmp(a->name, b->name) ? strcasecmp(a->name, b->name) : 0;
+        if (k) return k < 0 ? -1 : 1;
+        return a->start != b->start ? (a->start < b->start ? -1 : 1) : (a->id > b->id) - (a->id < b->id);
+    }
+    return dir_name_less(a->name, b->name) ? -1 : dir_name_less(b->name, a->name) ? 1 : (a->id > b->id) - (a->id < b->id);
+}
+
+/* a folder of the card as the Q2 names it, its every name a plain one not starting with '.' (an app's or the system's) */
+static int dir_path(const char *p) {
+    if (strncmp(p, "/mnt/mmc", 8) || (p[8] && p[8] != '/') || strlen(p) > 1000) return 0;
+    for (const char *s = p + 8; *s; ) {
+        const char *e = strchr(++s, '/');
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        if (!n || *s == '.') return 0;
+        s += n;
+    }
+    return 1;
+}
+
+static void folder_list(struct lclient *c, sqlite3 *d, const char *at, const struct largs *a) {
+    /* the folders stock's listing leaves out, beside every name starting with '.' (demo 0x5d4af4 on) */
+    static const char *const hidden[] = {"lost+found", "System Volume Information", "RECYCLER", "$RECYCLE.BIN", "lockscreenimage", 0};
+    char full[1300];
+    snprintf(full, sizeof full, "%s%s", root, at);
+    DIR *dir = opendir(full);
+    if (!dir) return lsay(c, "err none");
+    struct dentry *v = 0;
+    size_t n = 0, cap = 0;
+    int bad = 0;
+    for (struct dirent *e; !bad && strcmp(at, "/mnt/mmc/Android/data") && (e = readdir(dir));) { /* stock lists that one empty */
+        int type = e->d_type;
+        if (type == DT_UNKNOWN) { /* stock's stat for a type the filesystem does not say */
+            struct stat st;
+            char f[1600];
+            snprintf(f, sizeof f, "%s/%s", full, e->d_name);
+            type = stat(f, &st) ? DT_UNKNOWN : S_ISDIR(st.st_mode) ? DT_DIR : S_ISREG(st.st_mode) ? DT_REG : DT_UNKNOWN;
+        }
+        int k = 0, rank = -1;
+        if (type == DT_DIR && e->d_name[0] != '.') {
+            while (hidden[k] && strcmp(hidden[k], e->d_name)) ++k;
+            rank = hidden[k] ? -1 : 0;
+        } else if (type == DT_REG && strncmp(e->d_name, "._", 2)) {
+            /* stock's M3U test: the name's last four bytes, or five for a five-byte extension, found in its list */
+            size_t len = strlen(e->d_name);
+            const char *dot = strrchr(e->d_name, '.');
+            size_t tail = dot && strlen(dot) == 5 ? 5 : 4;
+            if (len >= tail && strstr(".m3u .M3u .M3U .m3u8 .M3u8 .M3U8", e->d_name + len - tail)) rank = 1;
+        }
+        if (rank < 0 || strlen(e->d_name) >= sizeof v->name) continue;
+        if (n == cap && !(v = realloc(v, (cap = cap * 2 + 32) * sizeof *v))) bad = 1;
+        else v[n].rank = rank, v[n].cue = 0, v[n].start = 0, v[n].id = 0, snprintf(v[n].name, sizeof v[n].name, "%s", e->d_name), ++n;
+    }
+    closedir(dir);
+    /* the songs: the library's rows of the folder's files, a CUE track's name its file's path */
+    sqlite3_stmt *st = 0;
+    if (!bad && sqlite3_prepare_v2(d, "select t.id, t.fileurl, t.time, exists (select 1 from main.vamp_files f where f.id = t.id and"
+                                      " f.fileurl != t.fileurl) from main.songtable t where substr(t.fileurl, 1, length(?1) + 1) = ?1 || '/'"
+                                      " and instr(substr(t.fileurl, length(?1) + 2), '/') = 0", -1, &st, 0) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, at, -1, SQLITE_TRANSIENT);
+        while (!bad && sqlite3_step(st) == SQLITE_ROW) {
+            const char *u = col(st, 1);
+            int cue = sqlite3_column_int(st, 3);
+            if (strlen(u) >= sizeof v->name) continue;
+            if (n == cap && !(v = realloc(v, (cap = cap * 2 + 32) * sizeof *v))) { bad = 1; break; }
+            v[n].rank = 2, v[n].cue = cue, v[n].start = sqlite3_column_int(st, 2), v[n].id = sqlite3_column_int64(st, 0);
+            snprintf(v[n].name, sizeof v[n].name, "%s", cue ? u : u + strlen(at) + 1), ++n;
+        }
+    } else bad = 1;
+    sqlite3_finalize(st), st = 0;
+    if (!bad) qsort(v, n, sizeof *v, dir_cmp);
+    if (!bad && sqlite3_prepare_v2(d, "select " SONG_COLS " from s where s.id = ?", -1, &st, 0) != SQLITE_OK) bad = 1;
+    for (size_t i = (size_t)a->from; !bad && c->fd >= 0 && i < n && i < (size_t)(a->from + a->count); ++i) {
+        char nm[1200], p[1400], pe[2000];
+        if (v[i].rank == 2) {
+            sqlite3_reset(st), sqlite3_bind_int64(st, 1, v[i].id);
+            if (sqlite3_step(st) == SQLITE_ROW) song_line(c, st);
+            continue;
+        }
+        snprintf(p, sizeof p, "%s/%s", at, v[i].name);
+        lenc(nm, sizeof nm, v[i].name), lenc(pe, sizeof pe, p);
+        lsay(c, "%s name=%s path=%s", v[i].rank ? "m3u" : "folder", nm, pe);
+    }
+    sqlite3_finalize(st);
+    free(v);
+    lsay(c, bad ? "err library" : "ok");
+}
+
+/* ---- Years (docs/libd.md#years) ----
+ * Today's Years page (patch/library_lists.c era_menu, era_open_decade): albums grouped as Cover Flow tells them apart
+ * (patch/offsets.inc ALBUM_GROUP: the name and the album artist case aside, and with no album artist the folder), the
+ * music alone (MUSIC_WHERE: not the card's podcasts or audiobooks folders, not an .m4b), an album's year its tracks'
+ * latest (ALBUM_YEAR of TRACK_YEAR: a year tag's first four digits), undated albums in no decade. ERA_GROUPS is a row
+ * per album with its year, its song count and its first song (ALBUM_TRACK: the lowest disc, then track, then path). */
+#define ERA_DECADES 32 /* library_lists.c's: the oldest 32 decades */
+#define ERA_GROUPS                                                                                                                  \
+    "select album, aa, id, kb, kd, max(ty) over w as y, count(*) over w as n, row_number() over (w order by dk, tk, fileurl, id) as r"  \
+    " from (select s.album, s.aa, s.id, s.fileurl, lower(s.album) as ka, lower(ifnull(s.albumsonger, '')) as kb,"                   \
+    " case ifnull(s.albumsonger, '') when '' then rtrim(s.fileurl, replace(s.fileurl, '/', '')) end as kd,"                          \
+    " case when cast(s.year as text) glob '[1-9][0-9][0-9][0-9]*' then cast(substr(s.year, 1, 4) as integer) else 0 end as ty,"    \
+    " max(min(ifnull(s.cd_num, 0), 9999), 0) as dk, max(min(ifnull(s.track, 0), 9999), 0) as tk from s"                            \
+    " where s.fileurl not like '/mnt/mmc/audiobooks/%' and s.fileurl not like '/mnt/mmc/podcasts/%' and s.fileurl not like '%.m4b'" \
+    " and ifnull(s.album, '') != '') window w as (partition by ka, kb, kd)"
+
 static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "media")) { /* Library's Podcasts and Audiobooks rows: today's media_find (docs/libd.md#podcasts-and-audiobooks) */
         static const char *const kinds[] = {"podcasts", "Podcasts", "audiobooks", "Audiobooks"};
@@ -2734,10 +2885,11 @@ static void lib_command(struct lclient *c, char *line) {
         return lsay(c, "ok");
     }
     static const char *const SONG_KEYS[] = {"album", "artist", "genre", "source", 0}, *const NONE[] = {0},
-                             *const ALBUM_KEYS[] = {"artist", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
+                             *const ALBUM_KEYS[] = {"artist", "decade", 0}, *const PL_KEYS[] = {"id", "app", "pid", "q2", 0};
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
-                !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about");
+                !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
+                !strcmp(line, "folder") || !strcmp(line, "decades");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -2778,12 +2930,12 @@ static void lib_command(struct lclient *c, char *line) {
     if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "about")) {
         id = strtoll(rest, &end, 10);
         if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
-    } else if (!strcmp(line, "search")) {
+    } else if (!strcmp(line, "search") || !strcmp(line, "folder")) {
         char *sp = strchr(rest, ' ');
         if (sp) *sp++ = 0;
         snprintf(text, sizeof text, "%s", rest);
         ldec(text);
-        if (!*text || largs(sp ? sp : rest + strlen(rest), NONE, &a)) return lsay(c, "err argument");
+        if (!*text || largs(sp ? sp : rest + strlen(rest), NONE, &a) || (line[0] == 'f' && !dir_path(text))) return lsay(c, "err argument");
     } else if (largs(rest, !strcmp(line, "songs") ? SONG_KEYS : !strcmp(line, "albums") ? ALBUM_KEYS : !strcmp(line, "playlist") ? PL_KEYS : NONE, &a)) {
         return lsay(c, "err argument");
     }
@@ -2822,6 +2974,34 @@ static void lib_command(struct lclient *c, char *line) {
                       texts, 1, &a))
             lsay(c, "ok");
         else lsay(c, "err library");
+    } else if (!strcmp(line, "folder")) {
+        folder_list(c, d, text, &a);
+    } else if (!strcmp(line, "decades")) {
+        if (*rest) lsay(c, "err argument");
+        else if (sqlite3_prepare_v2(d, "select y / 10 * 10, count(*) from (" ERA_GROUPS ") where r = 1 and y > 0 group by 1 order by 1 limit ?",
+                                    -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int(st, 1, ERA_DECADES);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW)
+                lsay(c, "decade year=%d albums=%d", sqlite3_column_int(st, 0), sqlite3_column_int(st, 1));
+            lsay(c, "ok");
+        } else lsay(c, "err library");
+    } else if (!strcmp(line, "albums") && a.v[1]) {
+        /* a decade's albums, as its Years page lists them: by year, then name, album artist and folder, case aside */
+        long from = strtol(a.v[1], &end, 10);
+        if (*end || !isdigit((unsigned char)*a.v[1]) || from % 10) lsay(c, "err argument");
+        else if (sqlite3_prepare_v2(d, "select album, aa, y, n, id from (" ERA_GROUPS ") where r = 1 and y between ?1 and ?1 + 9"
+                                       " and (?2 is null or aa = ?2 collate nocase) order by y, album collate nocase, kb, kd limit ?3 offset ?4",
+                                    -1, &st, 0) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, from), sqlite3_bind_int64(st, 3, a.count), sqlite3_bind_int64(st, 4, a.from);
+            if (a.v[0]) sqlite3_bind_text(st, 2, a.v[0], -1, SQLITE_TRANSIENT);
+            while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
+                char al[1200], aa[1200];
+                lenc(al, sizeof al, col(st, 0)), lenc(aa, sizeof aa, col(st, 1));
+                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3),
+                     sqlite3_column_int64(st, 4));
+            }
+            lsay(c, "ok");
+        } else lsay(c, "err library");
     } else if (!strcmp(line, "albums")) {
         snprintf(q, sizeof q, "select s.album, s.aa, max(s.year), count(*) from s where coalesce(s.album, '') != ''%s"
                               " group by s.aa collate nocase, s.album collate nocase order by s.aa collate nocase, s.album collate nocase"
