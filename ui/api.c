@@ -21,6 +21,10 @@
  * Q2GUEST/1 (q2-guest, guest.sock) is watched for Guest Play (ui/guest.c): its status lines, its events and the
  * Trusted Guests (`trusted`, asked again at `trusted changed`); a guest playing is the status row's Bluetooth slot.
  *
+ * Q2NET/1's lines are also Settings > Wi-Fi's (ui/page_wifi.c): every status line, a scan's `ap` lines and the saved
+ * networks' `network` lines handed on as they come (wifi_net_line), and each answer's ok or err with what it answers
+ * (wifi_net_answer); a password's `add` is waited for (api_net_ask), so its err is the letter strip's toast.
+ *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
 #include <errno.h>
@@ -78,6 +82,27 @@ static char guest_paid(void) {
     if (guest_owing) memmove(guest_owed, guest_owed + 1, (size_t)--guest_owing);
     return head;
 }
+/* Q2NET/1's commands whose answers have not come, oldest first, as guest_owed: 's' status, 'a' scan (its ap lines,
+ * then ok), 'n' networks (its network lines, then ok), 'w' one api_net_ask waits for, anything else 'o'; net_paid_n
+ * counts the answers come, so a waiter knows its own */
+static char net_owed[32];
+static int net_owing;
+static unsigned net_paid_n, net_waited; /* net_waited: the answer's count api_net_ask waits for, 0 none */
+static char net_answer[64];            /* ... and its line once come */
+static void net_owe(char kind) {
+    if (net_owing < (int)sizeof net_owed) net_owed[net_owing++] = kind;
+}
+static char net_paid(void) {
+    char head = net_owing ? net_owed[0] : 0;
+    if (net_owing) memmove(net_owed, net_owed + 1, (size_t)--net_owing), ++net_paid_n;
+    return head;
+}
+/* whether a Q2NET/1 line answers a command (and so counts for api_wait): not a scan's or the saved networks' lines, nor
+ * a watch's events */
+static int net_answers(const char *line) {
+    if (!strncmp(line, "status ", 7)) return net_owing && net_owed[0] == 's';
+    return strncmp(line, "ap ", 3) && strncmp(line, "network ", 8) && strncmp(line, "radio ", 6) && strncmp(line, "time ", 5);
+}
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
 
 /* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection */
@@ -118,7 +143,7 @@ static void drop(service *s) {
     if (s == &play) pl.live = pl.rated = 0, now_read();
     if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1;
     if (s == &bt) *bt_status = 0;
-    if (s == &net) *net_status = 0;
+    if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s != &play) status_told_changed();
 }
@@ -139,6 +164,7 @@ static int command(service *s, const char *cmd) {
     ++s->outstanding;
     if (!strcmp(cmd, "now")) ++s->now_wait;
     if (s == &guest) guest_owe(!strcmp(cmd, "trusted") ? 't' : !strcmp(cmd, "status") ? 's' : 'o');
+    if (s == &net) net_owe(!strcmp(cmd, "status") ? 's' : !strcmp(cmd, "scan") ? 'a' : !strcmp(cmd, "networks") ? 'n' : 'o');
     return 0;
 }
 /* the lines that have come, each handed to the service's reader; 0 while the connection holds */
@@ -160,7 +186,7 @@ static int take(service *s) {
             /* an answer, not an event: a now line counts only for a `now` asked; a Trusted Guest's line is one of
              * `trusted`'s, whose answer is its closing ok */
             if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
-                strncmp(line, "event ", 6) && strcmp(line, "trusted changed"))
+                strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -192,6 +218,7 @@ static int connect_to(service *s) {
     snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto, s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : "status\n");
     if (send_raw(s, hello, strlen(hello))) return -1;
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
+    if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
@@ -260,9 +287,27 @@ static void bt_line(char *line) {
     if (common(&bt, line)) return;
     if (!strncmp(line, "status ", 7)) snprintf(bt_status, sizeof bt_status, "%s", line), status_told_changed();
 }
+/* Q2NET/1 (docs/platform/network.md): its status line kept (an answer or a watch's alike) and handed on with a scan's and
+ * the saved networks' lines; an answer's ok or err to the page, or to api_net_ask's wait */
 static void net_line(char *line) {
-    if (common(&net, line)) return;
-    if (!strncmp(line, "status ", 7)) snprintf(net_status, sizeof net_status, "%s", line), status_told_changed();
+    char owed = net_owing ? net_owed[0] : 0;
+    if (!strncmp(line, "status ", 7)) {
+        if (owed == 's') net_paid();
+        snprintf(net_status, sizeof net_status, "%s", line);
+        status_told_changed();
+        wifi_net_line('s', line);
+    } else if (!strncmp(line, "ap ", 3) && owed == 'a')
+        wifi_net_line('a', line);
+    else if (!strncmp(line, "network ", 8) && owed == 'n')
+        wifi_net_line('n', line);
+    else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2NET/1 ", 8)) {
+        char kind = net_paid();
+        if (kind == 'w' && net_paid_n == net_waited)
+            snprintf(net_answer, sizeof net_answer, "%s", line);
+        else if (kind && strncmp(line, "caps ", 5) && strncmp(line, "Q2NET/1 ", 8))
+            wifi_net_answer(kind == 'w' ? 'o' : kind, line); /* a wait that gave up: its answer as any other's */
+        common(&net, line);
+    }
 }
 
 /* Q2GUEST/1 (docs/platform/guest.md): its status line kept for ui/guest.c, which acts on each one; an event and the
@@ -347,6 +392,44 @@ const char *api_guest_status(void) {
 int api_guest_send(const char *verb) {
     if (!api_vamp || (guest.fd < 0 && connect_to(&guest))) return -1;
     return command(&guest, verb);
+}
+
+/* Q2NET/1's last status line ("" with none; api_told connects to it), and a command to it (connected first if it is
+ * not; 0 sent) */
+const char *api_net_status(void) { return net_status; } /* read from the line held: a draw may ask */
+int api_net_send(const char *verb) {
+    if (!api_vamp || (net.fd < 0 && connect_to(&net))) return -1;
+    return command(&net, verb);
+}
+/* A command to Q2NET/1 whose answer is waited for, up to ms (the lines before it handled as they come): its ok or err
+ * line into out, "" when none came in time (it is then the page's as any answer is); 0 sent */
+int api_net_ask(const char *verb, char *out, size_t room, unsigned ms) {
+    if (room) *out = 0;
+    if (!api_vamp || (net.fd < 0 && connect_to(&net))) return -1;
+    unsigned mine = net_paid_n + (unsigned)net_owing + 1;
+    if (command(&net, verb)) return -1;
+    net_owed[net_owing - 1] = 'w', net_waited = mine, *net_answer = 0;
+    for (uint64_t end = mono_us() + (uint64_t)ms * 1000u; net.fd >= 0 && net_paid_n < mine && mono_us() < end;) {
+        struct pollfd p = { net.fd, POLLIN, 0 };
+        if (poll(&p, 1, 5) > 0) take(&net);
+    }
+    if (net_paid_n >= mine && room) snprintf(out, room, "%s", net_answer);
+    net_waited = 0;
+    return 0;
+}
+
+/* text percent-encoded into out, as the services take free text (an SSID, a passphrase, a name): every byte but A-Z,
+ * a-z, 0-9 and -._~ */
+void api_pct(const char *s, char *out, size_t room) {
+    size_t n = 0;
+    for (; *s && n + 4 < room; ++s) {
+        unsigned char c = (unsigned char)*s;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-._~", c))
+            out[n++] = (char)c;
+        else
+            n += (size_t)snprintf(out + n, room - n, "%%%02X", c);
+    }
+    if (room) out[n] = 0;
 }
 
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */

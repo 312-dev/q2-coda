@@ -69,18 +69,6 @@ const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "tru
 
 /* ---- Name, Password and Rename, typed on the letter strip (ui/strip.c) ---- */
 
-/* text percent-encoded into out, as Q2GUEST/1 takes free text: every byte but A-Z, a-z, 0-9 and -._~ */
-static void pct(const char *s, char *out, size_t room) {
-    size_t n = 0;
-    for (; *s && n + 4 < room; ++s) {
-        unsigned char c = (unsigned char)*s;
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strchr("-._~", c))
-            out[n++] = (char)c;
-        else
-            n += (size_t)snprintf(out + n, room - n, "%%%02X", c);
-    }
-    out[n] = 0;
-}
 /* A byte the shell and dbus-send would take as other than itself (patch/bt_name.c bt_name_valid's) */
 static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' || c == '\\' || c == '`'; }
 /* Whether s can be a name: 1 to NAME_CHARS printable ASCII characters, none unsafe, not starting or
@@ -101,7 +89,7 @@ static const char *name_done(const char *text) {
     while (b > a && text[b - 1] == ' ') --b;
     snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
     if (*name && !name_ok(name)) return "Can't use that name";
-    pct(name, enc, sizeof enc);
+    api_pct(name, enc, sizeof enc);
     snprintf(verb, sizeof verb, "name %s", enc);
     api_guest_send(verb);
     notice_toast("Renamed");
@@ -119,7 +107,7 @@ static const char *pass_done(const char *text) {
     for (size_t i = 0; i < n; ++i)
         if (unsafe(text[i])) return "Can't use that password";
     if (n > PASS_MAX) return "Can't use that password";
-    pct(text, enc, sizeof enc);
+    api_pct(text, enc, sizeof enc);
     snprintf(verb, sizeof verb, "hotspot pass %s", enc);
     api_guest_send(verb);
     return 0;
@@ -128,7 +116,7 @@ static const char *pass_done(const char *text) {
 static const char *renamed(const char *text) {
     char enc[3 * NAME_MAX], verb[3 * NAME_MAX + 64];
     if (!name_ok(text)) return "Can't use that name";
-    pct(text, enc, sizeof enc);
+    api_pct(text, enc, sizeof enc);
     snprintf(verb, sizeof verb, "rename %s %s", picked, enc);
     api_guest_send(verb);
     notice_toast("Renamed");
