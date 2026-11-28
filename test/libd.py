@@ -673,11 +673,14 @@ def test_q2lib_about_gives_the_file_its_format_and_size_and_a_server_song_s_copy
                       f' kbps={size * 8 // 1000} size={size} copy='), got
     assert got[2] == 'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0 kbps=0 size=0 copy=', got
     beta = card/'mnt/mmc/Music/Bob/b.mp3'
+    w = Watch(served.sock)  # catalogue.db's change in place, the line applied, told before about is asked
     (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid1\t/mnt/mmc/Music/Bob/b.mp3\n')
-    end = time.monotonic() + 10
-    while time.monotonic() < end and 'copy=/' not in got[1]:
-        time.sleep(0.3)
-        got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
+    told = [w.read()]
+    while told[-1] != 'changed catalogue' and told[-1]:
+        told.append(w.read())
+    w.c.close()
+    assert told[-1] == 'changed catalogue', told
+    got = lines(served.sock, 'Q2LIB/1', 'about 1073741824', want=2)
     n = beta.stat().st_size
     assert got[1] == (f'about id=1073741824 path=/mnt/mmc/.subsonic/cat/alb1/sid1.flac format=flac bits=0 rate=0'
                       f' kbps={n * 8 // 200 // 1000} size={n} copy=/mnt/mmc/Music/Bob/b.mp3'), got
