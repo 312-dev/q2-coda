@@ -27,9 +27,10 @@
  *   to Home and the receiver plays on.
  * - The stations list (its own list page over the tuner, "radiolist"): each station's name and frequency, one with
  *   no stream dim, the one sounding marked playing; then Use My Location (`place here`) and Enter ZIP Code….
- *   Centre on a station tunes to it and goes back to the tuner, as Return does.
- * - ZIP entry: five digits, the wheel choosing, Centre or Next the next, the fifth asking `place zip Z`; Return or
- *   Previous a digit back, from the first the stations list.
+ *   Centre on a station tunes to it and goes back to the tuner, as Return does (the one sounding too: the list is not a
+ *   list of songs, so its playing row is chosen, not Now Playing's way in: ui/list.c choose).
+ * - ZIP entry: five digits from 60601 (the payload's start, whatever ZIP is saved), the wheel choosing, Centre or Next
+ *   the next, the fifth asking `place zip Z`; Return or Previous a digit back, from the first the stations list.
  * - No Wi-Fi: while Q2NET/1 says Wi-Fi is not connected, a toast that stays says so over every screen of the page.
  *
  * ponytail: the payload reads the touch wheel raw on the tuner (a step every 12 degrees, 30 a turn); here a step is
@@ -312,10 +313,9 @@ static void vol_turn(const input_t *e) {
     dirty();
 }
 
-static void zip_start(void) { /* the digits of the ZIP saved, else the payload's own start */
+static void zip_start(void) { /* on 60601 whatever ZIP is saved, as the payload's entry starts */
     static const int start[5] = { 6, 0, 6, 0, 1 };
-    for (int i = 0; i < 5; ++i) rd.zip[i] = strlen(sv.zip) == 5 && sv.zip[i] >= '0' && sv.zip[i] <= '9' ? sv.zip[i] - '0' : start[i];
-    rd.zi = 0;
+    memcpy(rd.zip, start, sizeof start), rd.zi = 0;
     screen(ZIP);
 }
 static void zip_find(void) {
@@ -421,10 +421,12 @@ static void event(void *st, const input_t *e) {
 static int marquee_runs(const char *text, int face, int px) { return *text && text_width(face, px, text) > WORDS_W; }
 
 /* the words due (the payload's words_due): once the needle's station sounds and its title has come, or NO_TITLE_US of
- * sound has passed with none; kept while the needle stays on it, paused or cut out included */
+ * sound has passed with none; kept while the needle stays on it and the receiver runs, paused or cut out included,
+ * the page shut and opened again too */
 static void words_step(void) {
     int current = sv.freq == rd.freq; /* the status line is about where the dial is (a tune's answer has come) */
-    if (rd.words && current && strcmp(rd.shown_call, sv.call)) rd.words = 0, dirty(); /* another station, or none */
+    int ended = !*sv.state || !strcmp(sv.state, "idle"); /* no receiver: the next start waits for the sound again */
+    if (rd.words && (ended || (current && strcmp(rd.shown_call, sv.call)))) rd.words = 0, dirty(); /* or another station */
     if (rd.words || !current || !*sv.call || strcmp(sv.state, "playing") || !rd.playing_at) return;
     if (!*sv.title && now() - rd.playing_at < NO_TITLE_US) return ui_wake_ms((unsigned)((rd.playing_at + NO_TITLE_US - now()) / 1000u) + 1);
     rd.words = 1, rd.words_at = now();
@@ -629,7 +631,7 @@ static void draw(void *st, rect_t r) {
 
 static void *open(void *arg) {
     (void)arg;
-    rd.open = 1, rd.vol = 0, rd.down_at = 0, rd.touch = 0, rd.tap_armed = 0, rd.volume = -1, rd.words = 0;
+    rd.open = 1, rd.vol = 0, rd.down_at = 0, rd.touch = 0, rd.tap_armed = 0, rd.volume = -1; /* the words kept (words_step) */
     rd.nowifi = 0;
     if (rd.freq < LO) rd.freq = 9310; /* q2tuner's own start with no place saved */
     int asked = !api_radio_send("stations"); /* connected first: the hello's status line is in by then */

@@ -5292,7 +5292,9 @@ def radio(binary, work):
     told with `tune`; the words waiting for the station's sound and title (or 4 s); the wheel's fine and fast steps, a
     station's detent and its capture; Next and Previous seeking; Play/Pause pausing and resuming; Centre's volume band
     (its wheel, its 3 s, a tap closing it, a double press turning the screen off) and Centre held opening the stations
-    list, whose rows tune, `place here` and open the ZIP entry, which asks `place zip`; a failed fetch's screen, Centre
+    list, whose rows tune (the station sounding too, back to the tuner), `place here` and open the ZIP entry on 60601,
+    which asks `place zip`; the words kept over a paused receiver when Radio is opened again, and held back over an
+    ended one; a failed fetch's screen, Centre
     trying again and Return opening the ZIP entry; "No Wi-Fi" standing while Q2NET/1 is not connected; a tap and a drag
     on the dial; Return leaving with the receiver playing on. Pictures to $Q2UI_PAGES/radio when set."""
     good = True
@@ -5383,6 +5385,17 @@ def radio(binary, work):
                                       'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
     good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
                   [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
+    # the words stay with the receiver: Radio left paused and opened again shows them at once (Paused under the name);
+    # left playing and found idle (the Library's Play took the player), they wait for its sound again
+    again = ['key return', 'api', 'rest', 'key centre', 'api', 'rest']
+    fr, _, _, _, stats, _, _ = run('reopen', TO_RADIO + ['key play', 'api', 'rest'] + again,
+                                   {'pause': ['ok', rstatus('paused', title='Ann%20-%20Alpha')]})
+    good &= check('Radio left paused and opened again is the tuner with the words up at once',
+                  stats.get('top') == 'radio' and fr[-1]['radio'] == '2' and fr[-1]['words'] == '1', fr[-1:])
+    fr, _, _, _, stats, _, _ = run('ended', TO_RADIO + again,
+                                   {'stations': [['err none'], RADIO_ST + ['ok'], [rstatus('idle')] + RADIO_ST + ['ok']]})
+    good &= check('Radio opened again on a receiver that has ended (idle) holds the words back',
+                  stats.get('top') == 'radio' and fr[-1]['words'] == '0', fr[-1:])
 
     # Centre's volume band: a tap shows it, the wheel sets the volume on Q2PLAY/1, 3 s after the last turn the dial is
     # back; a tap while it shows ends it; a double press turns the screen off
@@ -5411,15 +5424,20 @@ def radio(binary, work):
                   stats.get('top') == 'radio' and fr[-1]['freq'] == '10110', (sent[-2:], stats.get('top')))
     good &= check('Back from the list, a Centre tap on the tuner is a tap (the volume band), the hold having shown none',
                   fr[-1]['vol'] == '1' and all(f['vol'] == '0' for f in fr[:-20]), [f['vol'] for f in fr[-3:]])
-    # Use My Location, and Enter ZIP Code... from the status line's 12345: the first digit turned to 2, place zip 22345
     hold = ['down centre', 'run 700', 'up centre', 'rest']
+    # the list opens on the station sounding (marked playing); Centre on it is the tuner again, not Now Playing
+    fr, sent, _, _, stats, _, _ = run('listnow', TO_RADIO + hold + ['key centre', 'api', 'rest'])
+    good &= check("Centre on the list's station sounding goes back to the tuner on it (not to Now Playing)",
+                  stats.get('top') == 'radio' and fr[-1]['radio'] == '2' and fr[-1]['freq'] == '9990', (stats.get('top'), sent[-2:]))
+    # Use My Location, and Enter ZIP Code... on the payload's 60601 whatever ZIP is saved (the status line's 12345):
+    # the first digit turned to 7, place zip 70601
     _, sent, _, _, _, _, _ = run('here', TO_RADIO + hold + ['tick 2', 'rest', 'key centre', 'api', 'rest'])
     good &= check('Use My Location sends place here', 'place here' in sent, sent[-2:])
     fr, sent, _, _, _, pics, _ = run('zip', TO_RADIO + hold + ['tick 3', 'rest', 'key centre', 'rest', 'tick 1', 'shot @zip.ppm',
                                                                 'key centre', 'key centre', 'key return', 'key centre', 'key centre',
                                                                 'key centre', 'key centre', 'api', 'rest'])
-    good &= check('Enter ZIP Code opens the entry on the saved ZIP; the wheel turns a digit, Return goes back one, and the '
-                  'fifth Centre asks place zip 22345', [s for s in sent if s.startswith('place')] == ['place zip 22345'],
+    good &= check('Enter ZIP Code opens the entry on 60601 (the payload\'s start); the wheel turns a digit, Return goes back '
+                  'one, and the fifth Centre asks place zip 70601', [s for s in sent if s.startswith('place')] == ['place zip 70601'],
                   [s for s in sent if s.startswith('place')])
 
     # a fetch that brought nothing: the error screen, Centre trying again, Return opening the ZIP entry

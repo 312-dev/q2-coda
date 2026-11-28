@@ -1024,13 +1024,14 @@ void list_select(ui_list *l, int i, int animate) {
     }
 }
 
-/* Centre let go on the selected row, or a tap on it: a slider grabbed or set down, the playing song's Now Playing,
- * else the source's choice. */
+/* Centre let go on the selected row, or a tap on it: a slider grabbed or set down, the playing song's Now Playing in
+ * a list of songs (ui_source.song), else the source's choice (a source marking a row ROW_PLAYING itself, as Radio's
+ * stations list does, chooses it). */
 static void choose(ui_list *l) {
     if (row_text_flags(l, l->sel) & ROW_SLIDER) { /* Centre grabs a slider and sets it down */
         l->grab = l->grab == l->sel ? -1 : l->sel;
         ui_mark(l->focus_was);
-    } else if (row_text_flags(l, l->sel) & ROW_PLAYING) /* the song plays on: never sent again */
+    } else if (row_text_flags(l, l->sel) & ROW_PLAYING && l->src.song) /* the song plays on: never sent again */
         ui_push(&page_now, 0);
     else if (l->src.chosen)
         l->src.chosen(l->src.ctx, l->sel);
