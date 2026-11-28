@@ -13,6 +13,7 @@ BUILD is a `tools/vampos.py build --out` folder. Without --zip only the image an
   - every ELF file is stock's ABI: MIPS32R2 little-endian o32, NaN 2008, hard float with a 64-bit FPU,
     programs on /lib/ld-linux-mipsn8.so.1;
   - init's table: rcS as the one sysinit, then runsvdir over /etc/sv, which holds q2player and q2ui.
+  - no demo (stock's UI, which writes config.ini with no lock) and no boot or service script that runs one.
 With --zip it composes the image with the vendor set (tools/vampos.py compose), checks /vendor against the
 manifest, and (unless --no-boot) boots it: BusyBox init as PID 1 of a bwrap sandbox, every program run by
 QEMU_MIPSEL_STATIC (by default `tools/vampos.py qemu`'s, the pinned one for this machine), found through the
@@ -33,7 +34,7 @@ must be left alone.
 --perturb breaks one thing in the unpacked copy, to show the check that should catch it goes red: `stock-file`
 (a vendor file inside the base image), `abi` (one program's NaN bit cleared), `order` (rcS says it is done
 before the modules), `module` (the framebuffer's insmod dropped from the copy's module script), `adb-open` (the
-Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation), `drop-source` (q2ui's package taken out of contents.tsv: its files unaccounted for). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
+Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation), `drop-source` (q2ui's package taken out of contents.tsv: its files unaccounted for), `demo-start` (a service that runs stock's demo: the image check and, booted, the running-process check). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
 """
 import argparse
 import hashlib
@@ -168,6 +169,11 @@ def check_image(build, fs, manifest, perturb=None):
           f'every path in the image is a package\'s install, the overlay\'s or a build script\'s ({listed.name})'
           + (f': {len(extra)} not: {", ".join(extra[:8])}' if extra else '' if listed.is_file() else ': none, a build from before it'))
     check(not (fs/'vendor').exists(), 'no /vendor in the base image')
+    if perturb == 'demo-start':  # a service that runs stock's UI beside VampOS's
+        (fs/'etc/sv/demo').mkdir()
+        (fs/'etc/sv/demo/run').write_text('#!/bin/sh\nexec /usr/bin/demo\n')
+    demo = demo_starts(fs)
+    check(not demo, f"no demo in the image and nothing that starts one: it writes config.ini without q2ini.h's lock {demo}")
     rcs = (fs/'etc/init.d/rcS').read_text()
     check((fs/'usr/bin/q2splash').is_file() and elf_facts(fs/'usr/bin/q2splash') is not None and os.access(fs/'usr/bin/q2splash', os.X_OK)
           and (fs/'usr/share/vamp/boot-anim.q2a').is_file() and (fs/'usr/share/vamp/boot-anim.q2a').read_bytes() == (ROOT/'assets/boot-anim.q2a').read_bytes()
@@ -266,6 +272,38 @@ def check_image(build, fs, manifest, perturb=None):
     check(os.readlink(fs/'etc/localtime') == '/run/vamp/localtime' and zones == vamp_os.zone_names() and not missing,
           f"the clock: /etc/localtime a link into /run/vamp, q2sysd's {len(zones)} zones, each in the image's tzdata, and ntpd, hwclock and date"
           f"{': not ' + ', '.join(missing[:5]) if missing else ''}")
+
+
+DEMO_WORD = re.compile(r'(^|[\s;&|(`/])demo($|[\s;&|)`])')
+
+
+def demo_starts(fs):
+    """Stock's UI program in the image, or a script line that runs it (comments left out): demo writes config.ini with no
+    lock (docs/vamp-os.md#user-data), so it must never run beside VampOS's services"""
+    found = [str(p.relative_to(fs)) for p in fs.rglob('demo') if not p.is_dir()]
+    scripts = [fs/'etc/inittab', fs/'etc/init.d/rcS', *sorted((fs/'etc/sv').glob('*/*'))]
+    for s in scripts:
+        if s.is_file() and not s.is_symlink():
+            for n, l in enumerate(s.read_text(errors='replace').splitlines(), 1):
+                if DEMO_WORD.search(l.split('#', 1)[0]):
+                    found.append(f'{s.relative_to(fs)}:{n}')
+    return found
+
+
+def demo_pids():
+    """Running processes whose program is named demo: argv[0]'s last part, or the kernel's comm (a script's own name)"""
+    pids = []
+    for p in pathlib.Path('/proc').iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            argv0 = (p/'cmdline').read_bytes().split(b'\0', 1)[0]
+            comm = (p/'comm').read_bytes().strip()
+        except OSError:
+            continue
+        if b'demo' in (argv0.rsplit(b'/', 1)[-1], comm):
+            pids.append(int(p.name))
+    return pids
 
 
 def expected_modules(fs):
@@ -827,6 +865,12 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
     if perturb == 'carrd-card':  # q2carrd's run script waiting on any card boot: no Car Remote in a card boot
         r = fs/'etc/sv/q2carrd/run'
         r.write_text(r.read_text().replace("if grep -q '^ *[0-9]*: [0-9A-F]*:1E28", "if [ -e /run/vamp/card-boot ] || grep -q '^ *[0-9]*: [0-9A-F]*:1E28"))
+    if perturb == 'demo-start':  # a service that runs a program named demo (a shell loop: stock's own is not here)
+        (fs/'usr/bin/demo').write_text('#!/bin/sh\nwhile :; do sleep 1; done\n')
+        (fs/'usr/bin/demo').chmod(0o755)
+        (fs/'etc/sv/demo').mkdir()
+        (fs/'etc/sv/demo/run').write_text('#!/bin/sh\nexec /usr/bin/demo\n')
+        (fs/'etc/sv/demo/run').chmod(0o755)
     if perturb == 'adb-off':  # no Wi-Fi adbd at all
         (fs/'etc/sv/adb-wifi/run').write_text('#!/bin/sh\nexec sleep 3600\n')
     if perturb == 'module':
@@ -929,6 +973,7 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
             adb_checks(fs)
         if proc.poll() is None:
             lib_check(fs)
+            check(not demo_pids(), f'no process named demo after the boot, beside the services that lock config.ini ({demo_pids()})')
             stats_check(emu/'data' if card else fs/'mnt/data')
         if not card and proc.poll() is None:
             crashes = crash_check(fs, fb, emu/'record')
@@ -1080,7 +1125,7 @@ def main():
     ap.add_argument('--qemu', type=pathlib.Path)
     ap.add_argument('--keep', type=pathlib.Path)
     ap.add_argument('--no-boot', action='store_true')
-    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait', 'drop-source'])
+    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait', 'drop-source', 'demo-start'])
     ap.add_argument('--card-boot', action='store_true', help='boot as patch/q2vampos.sh starts it: /mnt/data mounted, modules loaded')
     ap.add_argument('--no-outer-adbd', action='store_true', help='with --card-boot: today\'s Vamp has no adbd running')
     a = ap.parse_args()
