@@ -22,6 +22,7 @@ static int open_guest_set(const char *n) { return (void)n, guest_set_push(), 1; 
 static int open_guest_trust(const char *n) { return (void)n, guest_trust_push(0); }
 static int open_hotspot(const char *n) { return (void)n, guest_hotspot_push(), 1; }
 static int open_guest_connect(const char *n) { return (void)n, guest_connect_push(), 1; }
+static int open_strip(const char *n) { return (void)n, guest_name_edit(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -36,6 +37,7 @@ const ui_named ui_pages[] = {
     { "guesttrust", open_guest_trust, 0, "guestset" },
     { "hotspot", open_hotspot, 1, "guestset" },
     { "guestconnect", open_guest_connect, 0, "guestset" },
+    { "strip", open_strip, 0, "guestset" }, /* the letter strip, as Guest Play's Name opens it */
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },

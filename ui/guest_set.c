@@ -13,6 +13,9 @@
  * - Hotspot: its switch (`hotspot on|off`), its name and password, and under them its code while it
  * runs, else a line saying when it does.
  *
+ * Name (on the settings and Hotspot), a Trusted Guest's Rename and the hotspot's Password are typed on
+ * the letter strip (ui/strip.c) and sent as `name TEXT`, `rename MAC TEXT` and `hotspot pass TEXT`.
+ *
  * Each row shows what the service's last line says (ui/guest.c guest_field, guest_trusted) and is
  * asked again at every line (guest_set_changed): a choice's check moves when the service has it,
  * not before. The QR code is made there too, so a draw reads and makes nothing. */
@@ -57,14 +60,87 @@ static int is(const char *key, const char *want) {
     return !strcmp(field(key, v, sizeof v), want);
 }
 static int enabled(void) { return is("enabled", "1"); }
+/* The name a phone sees (patch/guest_ui.c play_name): Guest Play's, else the Q2's Bluetooth name (Q2BT/1's alias=) */
+static const char *play_name(char *out, size_t room) {
+    return *field("name", out, room) ? out : api_bt_alias(out, room);
+}
 
 const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "trusted") ? "Trusted" : "Ask"; }
 
-/* Name, Password and Rename are typed on a keyboard, which q2ui has not got yet: until it does, these
- * rows show their values and choosing one does nothing (known gap; patch/guest_ui.c's search strip
- * sends `name TEXT`, `hotspot pass TEXT` and `rename MAC TEXT`). The keyboard replaces this. */
+/* ---- Name, Password and Rename, typed on the letter strip (ui/strip.c) ---- */
+
+/* A byte the shell and dbus-send would take as other than itself (patch/bt_name.c bt_name_valid's) */
+static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' || c == '\\' || c == '`'; }
+/* Whether s can be a name: 1 to NAME_CHARS printable ASCII characters, none unsafe, not starting or
+ * ending in a space (patch/bt_name.c bt_name_valid, which the payload's Guest Play names are held to) */
+#define NAME_CHARS 30
+static int name_ok(const char *s) {
+    size_t n = strlen(s);
+    if (!n || n > NAME_CHARS || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; ++i)
+        if (unsafe(s[i])) return 0;
+    return 1;
+}
+/* Guest Play's name, its edge spaces gone (empty: the Bluetooth name), as patch/guest_ui.c name_done */
+static const char *name_done(const char *text) {
+    char name[NAME_MAX], enc[3 * NAME_MAX], verb[3 * NAME_MAX + 8];
+    size_t a = 0, b = strlen(text);
+    while (text[a] == ' ') ++a;
+    while (b > a && text[b - 1] == ' ') --b;
+    snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
+    if (*name && !name_ok(name)) return "Can't use that name";
+    api_pct(name, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "name %s", enc);
+    api_guest_send(verb);
+    notice_toast("Renamed");
+    return 0;
+}
+/* The hotspot's password: guest.md's 8 to 63 printable bytes, none unsafe. ponytail: the payload's
+ * pass_done holds it to bt_name_valid too, which turns away one of more than 30 bytes or with a space
+ * at an end; the service's rule is the one kept here. */
+#define PASS_MIN 8
+#define PASS_MAX 63
+static const char *pass_done(const char *text) {
+    char enc[3 * PASS_MAX + 1], verb[3 * PASS_MAX + 16];
+    size_t n = strlen(text);
+    if (n < PASS_MIN) return "At least 8 characters";
+    for (size_t i = 0; i < n; ++i)
+        if (unsafe(text[i])) return "Can't use that password";
+    if (n > PASS_MAX) return "Can't use that password";
+    api_pct(text, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "hotspot pass %s", enc);
+    api_guest_send(verb);
+    return 0;
+}
+/* The Trusted Guest whose page is open renamed (patch/guest_ui.c trust_renamed) */
+static const char *renamed(const char *text) {
+    char enc[3 * NAME_MAX], verb[3 * NAME_MAX + 64];
+    if (!name_ok(text)) return "Can't use that name";
+    api_pct(text, enc, sizeof enc);
+    snprintf(verb, sizeof verb, "rename %s %s", picked, enc);
+    api_guest_send(verb);
+    notice_toast("Renamed");
+    return 0;
+}
 enum { EDIT_NAME, EDIT_PASS, EDIT_RENAME };
-static void edit_text(int what) { (void)what; }
+static const guest_trust_t *picked_guest(void);
+/* The strip over the row the wheel is on (the top page is this file's list), as patch/guest_ui.c's
+ * set_click, hot_click and trust_click open it: the name in its row after the label, with who sees it
+ * under; the password in a field of its own, dots, its return key the arrow */
+static void edit_text(int what) {
+    static char text[NAME_MAX];
+    const guest_trust_t *g = picked_guest();
+    strip_opts o = { .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
+    if (what == EDIT_PASS)
+        o = (strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = "Guests type it to join the Q2's Wi-Fi", .done = pass_done };
+    else if (what == EDIT_RENAME)
+        o = (strip_opts){ .ret = STRIP_SAVE, .max = NAME_CHARS, .label = "Rename", .done = renamed };
+    if (what == EDIT_RENAME && !g) return;
+    o.text = what == EDIT_RENAME ? g->name : what == EDIT_PASS ? field("hotspot_pass", text, sizeof text) : play_name(text, sizeof text);
+    if (what != EDIT_PASS) o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
+    strip_edit(&o);
+}
+void guest_name_edit(void) { edit_text(EDIT_NAME); }
 
 static void text_at(const char *s, int face, int px, float x, float mid, int max, int centred, uint32_t rgb) {
     run_t r;
@@ -136,7 +212,7 @@ static void set_row(void *ctx, int i, ui_row *out) {
     int guests = guest_trusted(&t), g = guest_of(i);
     switch (i < n_kinds ? kinds[i] : -1) {
     case R_SWITCH: out->title = "Guest Play", out->flags = ROW_SWITCH | (enabled() ? ROW_ON : 0); break;
-    case R_NAME: out->title = "Name", out->value = field("name", name, sizeof name); break;
+    case R_NAME: out->title = "Name", out->value = play_name(name, sizeof name); break;
     case R_CONNECT: out->title = "Let a Guest Connect", out->flags = ROW_CHEVRON; break;
     case R_ALLOW: out->title = "Allow", out->flags = ROW_HEADER; break;
     case R_ASK: out->title = "Ask Every Time", out->flags = is("allow", "trusted") ? 0 : ROW_CHECK; break;
@@ -289,17 +365,16 @@ void guest_hotspot_push(void) {
 
 static int conn_open_n; /* the page is open */
 static rectf_t done_rect(void) { return (rectf_t){ (SCREEN_W - GC_PILL_W) / 2.0f, GC_PILL_Y, GC_PILL_W, PILL_H }; }
-/* the name a phone sees: Guest Play's own. ponytail: the payload falls back to the Q2's Bluetooth name
- * when it is empty; q2ui is not told that name (Q2BT/1's status has none), so an empty one shows nothing. */
+/* the name a phone sees, play_name */
 static void conn_draw(void *st, rect_t r) {
     (void)st;
     char name[NAME_MAX], s[64], v[16];
     uint32_t primary = tok(TOK_PRIMARY), secondary = tok(TOK_SECONDARY), tertiary = tok(TOK_TERTIARY);
     fill(r, tok(TOK_CANVAS));
-    field("name", name, sizeof name);
+    play_name(name, sizeof name);
     text_at("On your phone, connect to", FACE_REGULAR, 16, GC_X, GC_LEAD_Y, 260, 0, secondary);
     text_at(name, FACE_MEDIUM, 30, GC_X, GC_NAME_Y, 250, 0, primary);
-    const image_t *bt = icon("bttoast_bt_off.");
+    const image_t *bt = icon("bttoast_bt_off."); /* tools/art.py's grey Bluetooth rune, in its own ink */
     if (bt) image_draw(bt, (rectf_t){ GC_X, GC_BT_Y - GLYPH / 2.0f, GLYPH, GLYPH }, 0, 0, 256, -1);
     text_at("in Bluetooth settings", FACE_REGULAR, 16, GC_X + GLYPH + 6, GC_BT_Y, 240, 0, secondary);
     /* the window's two minutes: a ring from the top, clockwise, emptying as they go, m:ss in it */
@@ -350,7 +425,8 @@ static void conn_close(void *st) {
 }
 static int conn_trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=0 gpage=4");
+    char name[NAME_MAX]; /* the name it shows, by its length: a trace's values are numbers */
+    return snprintf(out, room, "sel=0 gpage=4 gname=%zu", strlen(play_name(name, sizeof name)));
 }
 static const ui_page conn_page = { .name = "guestconnect",
                                    .open = conn_open,

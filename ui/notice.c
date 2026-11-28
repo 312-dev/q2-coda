@@ -732,16 +732,23 @@ int notice_up(void) { return card.on && !card.leaving; }
 
 /* the stats file's part: the question on the card (its id, who asked; "" once answered), whether the card is still
  * drawn (its fade out included) and the toast up, JSON */
-void notice_stats(char *out, size_t room) {
-    char from[100];
+/* s as a JSON string's inside, into out (room at least 7) */
+static void json_text(char *out, size_t room, const char *s) {
     size_t n = 0;
-    const char *f = card.on && !card.leaving ? card.a.from : "";
-    for (; *f && n < sizeof from - 7; ++f)
-        n += (unsigned char)*f < 0x20 || *f == '"' || *f == '\\' ? (size_t)sprintf(from + n, "\\u%04x", (unsigned char)*f)
-                                                                : (size_t)sprintf(from + n, "%c", *f);
-    from[n] = 0;
-    snprintf(out, room, "\"card\": \"%s\", \"card_from\": \"%s\", \"card_drawn\": %d, \"toast\": %d, \"toasts_waiting\": %d",
-             card.on && !card.leaving ? card.a.id : "", from, card.on, toast.on && !toast.leaving, n_toasts);
+    for (; *s && n < room - 7; ++s)
+        n += (unsigned char)*s < 0x20 || *s == '"' || *s == '\\' ? (size_t)sprintf(out + n, "\\u%04x", (unsigned char)*s)
+                                                                : (size_t)sprintf(out + n, "%c", *s);
+    out[n] = 0;
+}
+/* toast_text: the last toast shown, kept once it has gone (a script's check of what was said) */
+void notice_stats(char *out, size_t room) {
+    char from[100], said[TOAST_MAX * 6 + 7];
+    json_text(from, sizeof from, card.on && !card.leaving ? card.a.from : "");
+    json_text(said, sizeof said, toast.text);
+    snprintf(out, room,
+             "\"card\": \"%s\", \"card_from\": \"%s\", \"card_drawn\": %d, \"toast\": %d, \"toasts_waiting\": %d, "
+             "\"toast_text\": \"%s\"",
+             card.on && !card.leaving ? card.a.id : "", from, card.on, toast.on && !toast.leaving, n_toasts, said);
 }
 
 int notice_trace(char *out, size_t room) {
