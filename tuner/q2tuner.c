@@ -820,13 +820,16 @@ static void play_read(void) {
     pthread_mutex_unlock(&mu);
 }
 
+/* The socket is made under a second name, listened on and given its group, then renamed into place: a client that
+ * sees WHERE can connect at once and finds it 0660, never a socket bound but not yet listening */
 static int listen_on(const char *where) {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", where);
-    unlink(where);
+    if ((size_t)snprintf(a.sun_path, sizeof a.sun_path, "%s.new", where) >= sizeof a.sun_path) return say("%s: too long", where), -1;
+    unlink(a.sun_path);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, CLIENTS)) return say("%s: %s", where, strerror(errno)), -1;
-    q2perm_socket(where, path("/etc/group"), "playback"); /* 0660, the playback group's */
+    q2perm_socket(a.sun_path, path("/etc/group"), "playback"); /* 0660, the playback group's */
+    if (rename(a.sun_path, where)) return say("%s: %s", where, strerror(errno)), close(fd), -1;
     return fd;
 }
 
