@@ -735,7 +735,7 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page'}  # Battery's Vamp OS run is test/ui.py battery's
+    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page'}  # their Vamp OS runs are their groups'
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1254,6 +1254,131 @@ def playback(binary, work, home):
                                          code=3, queue=True)
         asked = (out/'ask').read_text() if (out/'ask').exists() else ''
         good &= check(f"its row {ticks + 1} opens demo's {page}", asked == page + '\n', repr(asked))
+    return good
+
+
+CONTROLS_ROWS = ['Wheel Sensitivity\t50%', 'Hold Return\tRecent', 'Clicker\tBoth', 'Buttons Lock', 'Wake\tAny Button']
+
+
+def controls(binary, work):
+    """Settings > Controls on Vamp OS, q2ui's own (ui/page_controls.c), as today's payload's (patch/nav/settings_display.c
+    ringnav_display, DISPLAY_CONTROLS), in its order: Wheel Sensitivity, an inline slider in tens; Hold Return, shown at
+    its Off and changing nothing (q2ui's Return held opens Control Center); the Clicker, Key Tone's row; Buttons Lock,
+    its Off and On page; and Wake, with today's captions. Each choice goes down q2ui's pipe as VampOS's docs/gate.md
+    (The pipe) words it (set wheel, set clicker, set lock, set wake) and shows at once. Today's Vamp opens demo's page.
+    q2ui's wheel ticks by Wheel Sensitivity on both systems, as the payload's (patch/playback.c wheel_apply)."""
+    good = True
+    held = []
+    base = '[IPOD]\nLIGHT=0\n[SYSSET]\nKEYTONE=1\nLOCKFLAG=0\nLOCKMODE=2\n[Q2POD]\nWAKEDOUBLE=0\n'
+
+    def services(config=base):
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'watch': ['ok']}))
+        return svc
+
+    def run(lines, config=base, api=True, code=0):
+        """q2ui on Home (Vamp OS's with api), then lines: (trace, stats, folder, said down the pipe)"""
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', 'home', *(('--api-dir', '@vamp') if api else ()),
+                                                      code=code, queue=True, ctl=True, before=services(config))
+            return trace, stats, d, said
+        finally:
+            for s in held:
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows):
+        return [f'tick {[r.split(chr(9))[0] for r in rows].index(label)}', 'rest']
+
+    lead = ['api', 'rest']
+    try:
+        _, _, d, _ = run(lead + ['rows @home.txt'])
+        lead += to('Settings', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _ = run(lead + ['rows @set.txt'])
+        sets = dumped(d, 'set.txt')
+        lead += to('Controls', sets) + ['key centre', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Controls is reached by its rows' titles", False, str(e))
+
+    trace, stats, d, said = run(lead + ['rows @rows.txt', 'captions @caps.txt'])
+    good &= check("On Vamp OS Settings > Controls is q2ui's own page, today's rows in its order at config.ini's values (no "
+                  'Wheel Sensitivity: 50%; no Clicker with Key Tone on: Both), nothing asked of demo, no toast',
+                  dumped(d, 'rows.txt') == CONTROLS_ROWS and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    good &= check("Hold Return's and Wake's captions are today's (patch/settings_pages.c pod_caption), the others have none",
+                  dumped(d, 'caps.txt') == ['', 'What holding Return opens: Now Playing or Home', '', '',
+                                            'Any Button: every button wakes it. Double Press: Center twice'], str(dumped(d, 'caps.txt')))
+
+    _, _, d, said = run(lead + to('Wheel Sensitivity', CONTROLS_ROWS) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50',
+                                                                           'rows @rows.txt', 'key centre', 'rest'])
+    good &= check("Wheel Sensitivity grabbed goes up two tens and back one, each down q2ui's pipe, shown at once",
+                  said == ['set wheel 60', 'set wheel 70', 'set wheel 60'] and dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t60%'],
+                  f"{said} {dumped(d, 'rows.txt')[:1]}")
+    _, _, d, said = run(lead + to('Wheel Sensitivity', CONTROLS_ROWS) + ['key centre', 'run 50', 'tick -9', 'run 50', 'rows @rows.txt'],
+                        config=base + 'WHEELSENSITIVITY=20\n')
+    good &= check('At 20% it stops at 10%, the payload\'s least, saying set wheel 10 once',
+                  said == ['set wheel 10'] and dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t10%'], f"{said} {dumped(d, 'rows.txt')[:1]}")
+    _, _, d, _ = run(lead + ['rows @rows.txt'], config=base + 'WHEELSENSITIVITY=55\n')
+    good &= check('A WHEELSENSITIVITY off its tens reads 50%, as the payload\'s wheel_pct', dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t50%'],
+                  str(dumped(d, 'rows.txt')[:1]))
+    _, stats, d, said = run(lead + to('Hold Return', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @rows.txt'])
+    good &= check('Hold Return pressed sends nothing and stays Recent, the page still Controls',
+                  not said and dumped(d, 'rows.txt') == CONTROLS_ROWS and not stats.get('toast_text'), f"{said} {dumped(d, 'rows.txt')}")
+    _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @a.txt', 'key centre', 'run 100', 'rows @b.txt'])
+    shown = [(dumped(d, f) + ['', '', ''])[2] for f in ('a.txt', 'b.txt')]
+    good &= check("the Clicker steps Both to Off and on to Speaker before q2gate has written it, as patch/clicker.c's cycle",
+                  said == ['set clicker 0', 'set clicker 1'] and shown == ['Clicker\tOff', 'Clicker\tSpeaker'], f'{said} {shown}')
+    _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['rows @rows.txt'], config=base + '[IPOD]\nCLICKER=2\n')
+    good &= check('Key Tone on with CLICKER 2 reads Headphones', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tHeadphones',
+                  str(dumped(d, 'rows.txt')))
+    _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1', 'KEYTONE=0') + '[IPOD]\nCLICKER=1\n')
+    good &= check('Key Tone off reads Off whatever CLICKER says', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff',
+                  str(dumped(d, 'rows.txt')))
+    _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1\n', ''))
+    good &= check('No Key Tone in config.ini reads Off (gate.md: a file without the key is silent)',
+                  (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff', str(dumped(d, 'rows.txt')))
+    trace, _, d, said = run(lead + to('Buttons Lock', CONTROLS_ROWS) + ['key centre', 'rest'], config=base.replace('LOCKFLAG=0', 'LOCKFLAG=1'))
+    opened = [(t['sel'], t['checked']) for t in trace if 'checked' in t]
+    good &= check('With LOCKFLAG 1 Buttons Lock opens on On, ticked', opened[-1:] == [(1, 1)] and not said, f'{opened[-1:]} {said}')
+    _, _, d, said = run(lead + to('Wake', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @rows.txt'])
+    good &= check('Wake goes Any Button to Double Press, set wake 1', said == ['set wake 1'] and dumped(d, 'rows.txt')[-1:] == ['Wake\tDouble Press'],
+                  f"{said} {dumped(d, 'rows.txt')[-1:]}")
+    trace, _, d, said = run(lead + to('Buttons Lock', CONTROLS_ROWS) + ['key centre', 'rest', 'rows @a.txt', 'tick 1', 'rest', 'key centre',
+                                                                      'run 100', 'rows @b.txt'])
+    a, b = dumped(d, 'a.txt'), dumped(d, 'b.txt')
+    marks = [t['checked'] for t in trace if 'checked' in t]
+    good &= check("Buttons Lock opens its page on its choice, Off and On, Off ticked (LOCKFLAG 0); On picked goes down "
+                  "q2ui's pipe as set lock 1, ticked at once, and the page stays", a == ['Off', 'On'] == b and said == ['set lock 1'] and
+                  marks[:1] == [0] and marks[-1:] == [1] and trace[-1]['sel'] == 1, f'{a} {b} {said} {marks[:1]} {marks[-1:]}')
+
+    # today's Vamp: the row is demo's page, through the gate (code 3), its name in ui/pages.c ui_demo_today
+    try:
+        _, _, d, _ = run(['rest', 'rows @home.txt'], api=False)
+        home = dumped(d, 'home.txt')
+        today = ['rest'] + to('Settings', home) + ['key centre', 'rest'] + to('Controls', sets) + ['key centre', 'rest']
+        _, _, d, said = run(today, api=False, code=3)
+        asked = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+        good &= check("On today's Vamp Settings > Controls is still demo's page (ask controls_page, exit 3)", asked == 'controls_page', repr(asked))
+    except (RuntimeError, ValueError) as e:
+        good &= check("On today's Vamp Settings > Controls is still demo's page (ask controls_page, exit 3)", False, str(e))
+
+    # q2ui's wheel follows the setting on both systems: the same slow turn, 56 units, is two ticks at 50% (no key),
+    # four at 100% and none at 20% (70 units a tick)
+    for api in (False, True):
+        moved = {}
+        for pct in (None, 100, 20):
+            trace, _, _, _ = run((['api', 'rest'] if api else ['rest']) + ['wheel 8 7', 'wheel lift', 'rest'],
+                                 config=base + (f'WHEELSENSITIVITY={pct}\n' if pct else ''), api=api)
+            moved[pct] = trace[-1]['sel'] - trace[0]['sel'] if trace else None
+        good &= check(f"On {'Vamp OS' if api else 'today' + chr(39) + 's Vamp'} q2ui's wheel ticks by Wheel Sensitivity as the payload's "
+                      '(patch/playback.c wheel_apply): 56 units are 2 ticks at 50%, 4 at 100%, none at 20%', moved == {None: 2, 100: 4, 20: 0}, str(moved))
     return good
 
 
@@ -3631,10 +3756,12 @@ class Service:
     run before its answer goes (another service's watch line, push).
     hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
-    held answer goes, at_release() (given) is called and what it returns kept in released."""
+    held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
+    has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first."""
 
-    def __init__(self, path, proto, answers, hold=None, at_release=None, on=None):
+    def __init__(self, path, proto, answers, hold=None, at_release=None, on=None, threads=False):
         self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
+        self.threads = threads
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
@@ -3647,7 +3774,7 @@ class Service:
                 c, _ = self.s.accept()
             except OSError:
                 return
-            if self.hold:
+            if self.hold or self.threads:
                 threading.Thread(target=self.talk, args=(c,), daemon=True).start()
             else:
                 self.talk(c)
@@ -6757,11 +6884,13 @@ def np_about(binary, work):
 
 def library_media_vamp(binary, work):
     """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
-    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
+    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps. media's
+    kind=root line (today's Folder Root) is no row of the Library's."""
     good = True
     said = lib_doc_said()
     good &= check("The stand-in's caps are library.md's, media among them", not said or LIB_CAPS in said, str(LIB_CAPS in said))
-    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok']}
+    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS',
+                                          'media kind=root path=/mnt/mmc/Music', 'ok']}
     for lib, want, what in ((both, ['Podcasts', 'Audiobooks'], 'both listed'),
                             (dict(both, media=['media kind=audiobooks path=/mnt/mmc/Audiobooks', 'ok']), ['Audiobooks'], 'audiobooks alone'),
                             (dict(both, media=['ok']), [], 'none listed'),
@@ -6994,6 +7123,115 @@ def decade_answer(decades, albums):
         at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
         return albums.get(d, [])[at:at + n] + ['ok']
     return answer
+
+
+def most_played_vamp(binary, work):
+    """Library > Most Played on Vamp OS (ui/page_mostplayed.c), today's most_played (patch/library_lists.c) over
+    Q2PLAY/1's plays (docs/platform/playback.md): a row a song in plays' order, titled from the library, "Artist · N
+    plays" under it ("1 play", the count alone with no artist), a song q2ui's library lacks left out; a server song
+    Q2LIB/1's song says away=1 dimmed and still selectable, Centre on it "Not available offline"; Centre on another
+    plays the list from it; No Plays Yet when nothing is counted; a failed plays toasts; without plays in caps,
+    demo's page as before; today's Vamp opens demo's mostplayed_page."""
+    good = True
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID: a server song's id
+    cat = pathlib.Path(tempfile.mkdtemp(dir=work))/'catalogue.db'
+    with sqlite3.connect(cat) as db:
+        db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
+                   'style, time_create integer)')
+        db.execute("insert into servertable values (?, 'Server Song', 'Sam', 'Live', 1, 'http://server/0', 200, 0, '', 0)", (server,))
+    held = {}
+    names = {}
+
+    def start(plays, caps=NP_CAPS, away=True, now=PLAY_IDLE):
+        def svc(d):
+            (d/'vamp').mkdir()
+            with sqlite3.connect(d/'library.db') as db:
+                db.execute("update songtable set songer = '' where id = 7")
+                names.update({i: (t, a) for i, t, a in db.execute('select id, name, songer from songtable where id in (3, 7)')})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [now], 'plays': plays}, threads=True)
+            line = (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 track=1 '
+                    f'disc=1 time=200 source=subsonic' + (' away=1' if away else ''))
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], f'song {server}': [line]})
+        return svc
+
+    def run(lines, plays, api=True, code=0, **kw):
+        held.clear()
+        opts = ('--api-dir', '@vamp', '--catalogue', cat) if api else ('--catalogue', cat)
+        try:
+            trace, _, stats, (_, _, d) = script(binary, work, 60, lines, '--page', 'home', *opts, code=code, queue=True,
+                                                before=start(plays, **kw))
+            return trace, stats, d, list(held['play'].lines) if held else [], list(held['lib'].lines) if held else []
+        finally:
+            for s in held.values():
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows):
+        return [f'tick {[r.split(chr(9))[0] for r in rows].index(label)}', 'rest']
+
+    counted = ['played id=3 plays=12', f'played id={server} plays=5', 'played id=7 plays=1', 'played id=999999 plays=1', 'ok']
+    lead = ['api', 'rest']
+    try:
+        _, _, d, _, _ = run(lead + ['rows @home.txt'], counted)
+        lead += to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _, _ = run(lead + ['rows @lib.txt'], counted)
+        lead += to('Most Played', dumped(d, 'lib.txt')) + ['key centre', 'api', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Library > Most Played is reached by its rows' titles", False, str(e))
+
+    trace, stats, d, said, asked = run(lead + ['rows @rows.txt', 'subs @subs.txt'], counted)
+    want = [names[3][0], 'Server Song', names[7][0]]
+    subs = [f'{names[3][1]} · 12 plays', 'Sam · 5 plays', '1 play']
+    good &= check("Most Played is q2ui's own: plays asked of Q2PLAY/1, a row a song in its order titled from the library, "
+                  '"Artist · 12 plays" under it, "1 play" alone with no artist, an id the library lacks left out, no toast',
+                  dumped(d, 'rows.txt') == want and dumped(d, 'subs.txt') == subs and 'plays' in said and not stats.get('toast_text'),
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')} {stats.get('toast_text')!r}")
+    dim = [t.get('dim') for t in trace if 'dim' in t]
+    good &= check('The server row Q2LIB/1 says away=1 is dimmed (song asked for it alone), the card rows not',
+                  [x for x in asked if x.startswith('song')] == [f'song {server}'] and dim[-1:] == [2], f'{asked} {dim[-1:]}')
+    trace, stats, d, said, _ = run(lead + ['rows @rows.txt'], counted, away=False)
+    dim = [t.get('dim') for t in trace if 'dim' in t]
+    good &= check('... and with no away=1 nothing is dimmed', dim[-1:] == [0], str(dim[-1:]))
+    playing = PLAY_IDLE.replace('state=0', 'state=1').replace('id=0', 'id=7')  # Home then has its Playing row: walked again
+    _, _, d, _, _ = run(['api', 'rest', 'rows @home.txt'], counted, now=playing)
+    walk = ['api', 'rest'] + to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+    _, _, d, _, _ = run(walk + ['rows @lib.txt'], counted, now=playing)
+    walk += to('Most Played', dumped(d, 'lib.txt')) + ['key centre', 'api', 'rest']
+    _, _, d, _, _ = run(walk + ['layout @lay.txt'], counted, now=playing)
+    bars = [float(r.split('\t')[4]) for r in dumped(d, 'lay.txt')]
+    good &= check("The playing song's row is marked, its bars at the right, as today's playing_mark: the third row's alone",
+                  len(bars) >= 3 and bars[2] > 0 and bars[0] == bars[1] == 0, str(bars))
+    trace, stats, d, said, _ = run(lead + ['tick 1', 'rest', 'key centre', 'run 200'], counted)
+    good &= check('Centre on the dimmed row toasts "Not available offline" and plays nothing, the row still selected',
+                  stats.get('toast_text') == 'Not available offline' and not any(x.startswith('play ') for x in said)
+                  and trace[-1]['sel'] == 1, f"{stats.get('toast_text')!r} {said} {trace[-1]['sel'] if trace else None}")
+    trace, stats, d, said, _ = run(lead + ['tick 2', 'rest', 'key centre', 'run 200'], counted)
+    played = said[said.index('play 2 0 3'):][:4] if 'play 2 0 3' in said else said
+    good &= check('Centre on a song plays the list from it (play 2 0 3, the ids in its order) and opens Now Playing',
+                  played == ['play 2 0 3', '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
+    _, stats, d, said, _ = run(lead + ['rows @rows.txt', 'subs @subs.txt'], ['ok'])
+    good &= check('Nothing counted: one greyed row, No Plays Yet, "Your most played songs show up here" under it',
+                  dumped(d, 'rows.txt') == ['No Plays Yet'] and dumped(d, 'subs.txt') == ['Your most played songs show up here'],
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')}")
+    _, stats, d, said, _ = run(lead + ['rows @rows.txt'], ['err plays count=0'])
+    good &= check('A failed plays toasts "Most Played unavailable" and the Library stays',
+                  stats.get('toast_text') == 'Most Played unavailable' and 'Most Played' in [r.split('\t')[0] for r in dumped(d, 'rows.txt')],
+                  f"{stats.get('toast_text')!r}")
+    _, stats, d, said, _ = run(lead + ['rows @rows.txt'], counted, caps=NP_CAPS.replace(' plays', ''))
+    good &= check("Without plays in Q2PLAY/1's caps the row is demo's page, as before: Not on VampOS yet, nothing asked",
+                  stats.get('toast_text') == 'Not on VampOS yet' and 'plays' not in said, f"{stats.get('toast_text')!r} {said}")
+    try:
+        _, _, d, _, _ = run(['rest', 'rows @home.txt'], counted, api=False)
+        today = ['rest'] + to('Library', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _, _ = run(today + ['rows @lib.txt'], counted, api=False)
+        _, _, d, _, _ = run(today + to('Most Played', dumped(d, 'lib.txt')) + ['key centre', 'rest'], counted, api=False, code=3)
+        asked = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    except (RuntimeError, ValueError) as e:
+        asked = str(e)
+    good &= check("On today's Vamp Most Played is still demo's page (ask mostplayed_page, exit 3)", asked == 'mostplayed_page', repr(asked))
+    return good
 
 
 def years_vamp(binary, work):
@@ -7653,11 +7891,13 @@ def cover_flow(binary, work):
     key = [art_key(first[i], albums[i]) for i in range(len(albums))]
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
 
-    def run(name, lines, art, vamp=True, cover=None, page='home', longer=''):
+    def run(name, lines, art, vamp=True, cover=None, page='home', longer='', config=''):
         held = {}
 
         def start(d):
             held['d'] = d
+            if config:
+                (d/'config.ini').write_text(config)
             if longer:  # every album's name made longer, its order kept
                 with sqlite3.connect(d/'library.db') as db:
                     db.execute('update songtable set album = album || ?', (longer,))
@@ -7760,6 +8000,10 @@ def cover_flow(binary, work):
                   "of shake is 10 albums, landed on and named", bool(fr) and fr[-1].get('goal') == 10 and fr[-1]['pos'] == 10
                   and fr[-1].get('named') == 10 and fr[-1].get('thumb') == 0,
                   (fr[-1].get('goal'), fr[-1]['pos'], fr[-1].get('named'), fr[-1].get('thumb')) if fr else None)
+    fr, _, _, _, _, _, _ = run('crawl100', TO_COVERFLOW + crawl + ['wheel lift', 'rest'], art, config='[Q2POD]\nWHEELSENSITIVITY=100\n')
+    good &= check("... and Wheel Sensitivity scales it as the payload's (coverflow_thumb.c): at 100% the same 60 units are 21 "
+                  "albums, (60 - 1) x 36 x 100 / 10000", bool(fr) and fr[-1].get('goal') == 21 and fr[-1]['pos'] == 21,
+                  (fr[-1].get('goal'), fr[-1]['pos']) if fr else None)
     fr, pics, _, _, _, _, _ = run('spin', TO_COVERFLOW + ['wheel 45 8', 'shot @arch.ppm', 'wheel lift', 'rest', 'shot @landed.ppm'], art)
     spun = [f for f in fr if f.get('thumb')]
     ticks = (45 * 8 - 1) * 36 * 50 // 10000
@@ -7979,6 +8223,8 @@ def main():
             good &= folders_vamp(binary, work)
         if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
             good &= years_vamp(binary, work)
+        if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays
+            good &= most_played_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
@@ -8027,6 +8273,8 @@ def main():
             good &= vamp_set(binary, work)
         if not only or 'battery' in only:  # Settings > Battery on Vamp OS
             good &= battery_vamp(binary, work)
+        if not only or 'controls' in only:  # Settings > Controls on Vamp OS
+            good &= controls(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

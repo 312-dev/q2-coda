@@ -232,6 +232,7 @@ int input_open(const char *dir);
 int input_fds(int *fds, int max);
 int input_read(input_t *out, int max); /* what has arrived, without waiting */
 int input_wheel_feed(int x, int touching, unsigned ms, input_t *out, int max); /* a script's wheel, read as the device's */
+float input_tick_units(void); /* the wheel's travel a tick (200 a turn), by Wheel Sensitivity */
 extern uint64_t input_at_us;            /* when the first event the last input_read took happened (mono_us) */
 int wheel_steps(int speed); /* a level's steps for a tick at speed: demo's volume curve (patch/volume.c vol_accel) */
 int input_wait_ms(void);               /* until a held key's hold is due; -1: no key is down */
@@ -519,6 +520,11 @@ enum { SONG_ARTIST_INLINE, SONG_ARTIST_SELECTED, SONG_ARTIST_RIGHT, SONG_ARTIST_
 enum { SONG_LENGTH_ALBUMS, SONG_LENGTH_ALL, SONG_LENGTH_OFF };
 int config_song_artist(void); /* [IPOD] SONGARTIST */
 int config_song_length(void); /* [IPOD] SONGLENGTH */
+/* Wheel Sensitivity's range and step (patch/playback.h WHEEL_PCT_MIN, patch/crossfade.c's slider steps) */
+enum { WHEEL_PCT_MIN = 10, WHEEL_PCT_MAX = 200, WHEEL_PCT_STEP = 10, WHEEL_PCT_DEFAULT = 50 };
+int config_wheel_pct(void); /* [Q2POD] WHEELSENSITIVITY: WHEEL_PCT_MIN to _MAX in tens, else WHEEL_PCT_DEFAULT */
+void controls_push(void);     /* Settings > Controls (page_controls.c) */
+void buttons_lock_push(void); /* ... and its Buttons Lock */
 void fb_warm(int kelvin);        /* Night Shift's warming of every pixel turned to the panel; 0 off (fb.c) */
 void display_push(void);         /* Settings > Display (page_display.c) */
 /* ---- page_battery.c: Settings > Battery on Vamp OS, its Standby page and Battery History ---- */
@@ -728,6 +734,8 @@ int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0
 int lib_asking(void);                                     /* asks whose answers have not ended */
 void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
+int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
+void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
