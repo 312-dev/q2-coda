@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Library > Most Played is the new UI's own: your 100 most played songs, most plays first, each with its artist and play count, as the old page shows them. A server song that can't play right now is dimmed and says "Not available offline"; with nothing played yet it says No Plays Yet.
   - New UI (preview): on VampOS, Settings > Controls is the new UI's own, with the old page's rows in its order: Wheel Sensitivity (10% to 200%, which the wheel and Cover Flow now follow in the new UI on both systems), Hold Return (shown, not yet changeable), Clicker, Buttons Lock and Wake.
   - New UI (preview): on VampOS, Library > Years is the new UI's own: your decades (60s, 90s, 2000s) with how many albums each has, then a decade's albums with Play All and Shuffle, as on today's Vamp.
   - New UI (preview): on VampOS, Folders on Home is the new UI's own: your card's folders, then its playlists, then its songs with their track numbers and lengths, as on today's Vamp. Press Center to open a folder or a playlist file, or to play the folder or playlist from a song.

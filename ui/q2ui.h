@@ -734,6 +734,8 @@ int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0
 int lib_asking(void);                                     /* asks whose answers have not ended */
 void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
+int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
+void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */

@@ -262,7 +262,8 @@ static const struct {
                          { 'P', "Podcasts", "podcasts_page" }, { 'A', "Audiobooks", "audiobooks_page" } };
 /* Years, Ratings and Most Played are demo's pages, opened through the gate (page_home.c), and so are Podcasts and
  * Audiobooks, demo's folder page on the card's folder of that name, each row there only while the card has it; on
- * Vamp OS Podcasts and Audiobooks open q2ui's own Folder view (page_folder.c), and Years its own page (page_years.c).
+ * Vamp OS Podcasts and Audiobooks open q2ui's own Folder view (page_folder.c), Years its own page (page_years.c) and
+ * Most Played its own (page_mostplayed.c).
  * Playlists, Genres and Recently Added are q2ui's own, read from stock's tables.
  * ponytail: My Favorites, Recent and Long Songs are reached through Home's Old Menus until each has
  * a page here or an opener the gate is seen to run; demo's Library has no Composers row. */
@@ -337,6 +338,8 @@ static void l_chosen(void *ctx, int i) {
     int k = lib_shown[i];
     if (api_vamp && lib_rows[k].letter == 'e' && lib_has("decades"))
         years_push(); /* Years q2ui's own over Q2LIB/1's decades (page_years.c) */
+    else if (api_vamp && lib_rows[k].letter == 'm' && api_play_has("plays"))
+        mostplayed_push(); /* Most Played q2ui's own over Q2PLAY/1's plays (page_mostplayed.c) */
     else if (api_vamp && (k == LIB_PODCASTS || k == LIB_AUDIOBOOKS))
         folder_push(media_path[k - LIB_PODCASTS], k == LIB_PODCASTS ? FOLDER_PODCASTS : FOLDER_AUDIOBOOKS);
     else if (lib_rows[k].demo)

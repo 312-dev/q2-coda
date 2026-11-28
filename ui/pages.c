@@ -84,7 +84,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
-    "mostplayed_page", "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
+    "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
@@ -97,6 +97,7 @@ const char *const ui_demo_today[] = {
     "podcasts_page",   /* the Library's Podcasts and Audiobooks: page_folder.c at media's folder */
     "audiobooks_page",
     "era_page", /* the Library's Years: page_years.c */
+    "mostplayed_page", /* the Library's Most Played: page_mostplayed.c over Q2PLAY/1's plays */
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
