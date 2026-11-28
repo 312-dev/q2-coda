@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Library > Years is the new UI's own: your decades (60s, 90s, 2000s) with how many albums each has, then a decade's albums with Play All and Shuffle, as on today's Vamp.
   - New UI (preview): on VampOS, Folders on Home is the new UI's own: your card's folders, then its playlists, then its songs with their track numbers and lengths, as on today's Vamp. Press Center to open a folder or a playlist file, or to play the folder or playlist from a song.
   - New UI (preview): on VampOS, Now Playing's More has About, last before Delete Song: the song's cover, title, artist and length, its quality (Lossless, Hi-Res Lossless or DSD, and the format), then Album, Year, Genre, Bit Rate, Size and where it is, as the old menus show them.
   - New UI (preview): on VampOS the Library shows Podcasts and Audiobooks when the card has those folders, as before, and opens them in the new UI's Folders.

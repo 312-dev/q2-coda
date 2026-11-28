@@ -1,6 +1,6 @@
 /* Short asks of Q2LIB/1 on lib.sock (docs/platform/library.md#q2lib1-the-library-socket on feat/vamp-os-base) that a
  * page's action waits on: Now Playing More's Add to Playlist (`playlists`, `playlist add`) and About (`song`,
- * `about`), the Library's playlists of the Q2's own, Folder view's folders (`folder`, page_folder.c). Each ask is a connection of its own, as ui/lyrics.c's and
+ * `about`), the Library's playlists of the Q2's own, Folder view's folders and playlists (`folder`, `m3u`, page_folder.c), Years' decades and albums (`decades`, `albums decade=D`, page_years.c). Each ask is a connection of its own, as ui/lyrics.c's and
  * page_search.c's are, read as its lines come (ui_watch), so nothing waits on the service: each line after the hello's
  * answer goes to the asker's reader, which says when the answer is whole, and the connection is closed. A connection
  * that fails or ends before that tells the reader a null line once. Caps are asked once, the first time a word is

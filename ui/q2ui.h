@@ -569,6 +569,7 @@ ui_list *list_page_list(void *st);
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
 int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
+int list_subs_dump(const char *path);     /* ... their second lines, a line each, empty for none (subs FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */
@@ -884,6 +885,8 @@ void coverflow_push(void); /* the selected row's top on the screen where the bar
 /* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
 enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
 void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+/* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
+void years_push(void);
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */

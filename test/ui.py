@@ -733,7 +733,8 @@ def vamp_missing(binary, work):
                   named and named <= listed | today and not listed & today, str(sorted(named - listed - today) + sorted(listed & today)))
     # ui_demo_today's pages: on Vamp OS the row that names one opens q2ui's own page, no toast (each one is tried here)
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
-             'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib())}
+             'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
+             'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     good &= check('Each page in ui_demo_today has its Vamp OS run here', today == set(opens), str(sorted(today ^ set(opens))))
     for name, (path, lib) in sorted(opens.items()):
         if name not in today:
@@ -6556,7 +6557,7 @@ def library_media_vamp(binary, work):
 
 def lib_walk(binary, work, path, lib, then=(), icons=()):
     """lib_home's walk (Vamp OS's Home, then the rows named by path opened in turn, each found by its label), then the
-    script lines then: the last page's rows and layout, Q2LIB/1's lines, Q2PLAY/1's and the stats. icons: the theme's
+    script lines then: the last page's rows, layout and second lines, Q2LIB/1's lines, Q2PLAY/1's and the stats. icons: the theme's
     glyphs (oled_NAME_w.png) put in the icons folder, so a row's leading glyph takes its room."""
     def start(d):
         (d/'vamp').mkdir()
@@ -6569,10 +6570,10 @@ def lib_walk(binary, work, path, lib, then=(), icons=()):
     for name in list(path) + [None]:
         held = {}
         tail = list(then) if name is None else []
-        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest'] + tail + ['rows @rows.txt', 'layout @layout.txt'],
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest'] + tail + ['rows @rows.txt', 'layout @layout.txt', 'subs @subs.txt'],
                                     '--page', 'home', '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
         read = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
-        out = {'rows': read('rows.txt'), 'layout': [r.split('\t') for r in read('layout.txt')], 'lib': held['lib'].lines[1:],
+        out = {'rows': read('rows.txt'), 'subs': read('subs.txt'), 'layout': [r.split('\t') for r in read('layout.txt')], 'lib': held['lib'].lines[1:],
                'play': held['play'].lines, 'stats': json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}}
         held['play'].close(), held['lib'].close()
         titles = [r.split('\t')[0] for r in out['rows']]
@@ -6757,6 +6758,101 @@ def media_folders_vamp(binary, work):
         toast = f'No {row} folder on the card'
         good &= check(f'... with the folder gone since (err none) it toasts "{toast}" and the Library stays',
                       out['stats'].get('toast_text') == toast and row in titles(out), f"{out['stats'].get('toast_text')} {titles(out)}")
+    return good
+
+
+def decade_answer(decades, albums):
+    """A stand-in Q2LIB/1's `decades` and `albums decade=D [from=N] [count=N]` (library.md): decades the lines given;
+    albums decade=D a decade's album lines, paged, err argument for a D that is not a whole decade"""
+    def answer(line):
+        if line == 'decades':
+            return decades + ['ok']
+        opts = dict(w.split('=', 1) for w in line.split(' ')[1:] if '=' in w)
+        if 'decade' not in opts:
+            return ['ok']
+        d = int(opts['decade'])
+        if d % 10:
+            return ['err argument']
+        at, n = int(opts.get('from', 0)), int(opts.get('count', 1 << 30))
+        return albums.get(d, [])[at:at + n] + ['ok']
+    return answer
+
+
+def years_vamp(binary, work):
+    """Library > Years on Vamp OS (ui/page_years.c), today's era_menu and era_open_decade over Q2LIB/1's decades and
+    albums decade=D: a row a decade titled as era_name titles it ("60s", "90s", "2000s") with its album count under it;
+    No Dated Albums Yet; a decade's Play All (its album count), Shuffle ("Every song, shuffled"), then its albums with
+    "Artist \u2022 Year" under each; Centre on an album opens its songs, Play All plays the albums' songs in the page's
+    order, Shuffle shuffles them in the library's order; "Years unavailable" for a failed answer, "Album not found"
+    for an album q2ui has not got. A decade's albums are read 200 at a time."""
+    good = True
+    page = vamp_page('library')
+    q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
+    db = pathlib.Path(tempfile.mkdtemp(dir=work))/'library.db'
+    fixture.make(20, db)  # the library lib_walk's q2ui reads (script's folder(work, 20))
+    with sqlite3.connect(db) as c:
+        songs = c.execute('select id, name, album, albumsonger from songtable order by id').fetchall()
+    album = lambda s, year: f'album name={q(s[2])} artist={q(s[3])} year={year} songs=1 first={s[0]}'  # noqa: E731
+    if page:
+        said = lib_doc_said()
+        doc = [x for x in said if x.startswith(('decade ', 'album name=Live'))]
+        good &= check("The decades stand-in's lines are library.md's: decade year= albums=, err argument for 1995",
+                      decade_answer([x for x in said if x.startswith('decade ')], {})('albums decade=1995') == ['err argument']
+                      and all(x.split(' ')[0] in ('decade', 'album') for x in doc) and 'decade year=1990 albums=1' in said
+                      and 'decades' in LIB_CAPS.split(), str(doc))
+    else:
+        print('  (no pinned Vamp OS docs here: the decades stand-in is not checked against library.md)')
+    nineties = [album(songs[0], 1994), album(songs[1], 1997).replace(f'artist={q(songs[1][3])}', 'artist=')]
+    many = [album(songs[2 + k % 3], 2000 + k % 10) for k in range(450)]
+    lib = {'caps': [LIB_CAPS], 'decades': ['decade year=1960 albums=1', 'decade year=1990 albums=2', 'decade year=2000 albums=450'],
+           'albums': None}
+    lib['albums'] = decade_answer(lib['decades'], {1960: [album(songs[3], 1969)], 1990: nineties, 2000: many})
+    lib['decades'] = lib['albums']
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+
+    out = lib_walk(binary, work, ['Library', 'Years'], lib)
+    good &= check('Years asks Q2LIB/1 decades and lists each decade oldest first as today\'s titles them, its count under it',
+                  titles(out) == ['60s', '90s', '2000s'] and out['subs'] == ['1 album', '2 albums', '450 albums']
+                  and 'decades' in out['lib'], f"{titles(out)} {out['subs']}")
+    out = lib_walk(binary, work, ['Library', 'Years'], dict(lib, decades=['ok']))
+    good &= check('No decade: one greyed row, No Dated Albums Yet, "Albums need a year tag" under it',
+                  titles(out) == ['No Dated Albums Yet'] and out['subs'] == ['Albums need a year tag'], f"{titles(out)} {out['subs']}")
+    out = lib_walk(binary, work, ['Library', 'Years'], dict(lib, decades=['err permission']))
+    good &= check('A failed decades toasts "Years unavailable" and the Library stays',
+                  out['stats'].get('toast_text') == 'Years unavailable' and 'Years' in titles(out), f"{out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Library', 'Years', '90s'], lib)
+    good &= check("A decade asks albums decade=1990, 200 at most: Play All, Shuffle, then its albums, each with "
+                  "\"Artist \u2022 Year\" under it (the year alone with no artist)",
+                  titles(out) == ['Play All', 'Shuffle', songs[0][2], songs[1][2]]
+                  and out['subs'] == ['2 albums', 'Every song, shuffled', f'{songs[0][3]} \u2022 1994', '1997']
+                  and 'albums decade=1990 from=0 count=200' in out['lib'], f"{titles(out)} {out['subs']} {out['lib'][-1:]}")
+    out = lib_walk(binary, work, ['Library', 'Years', '2000s'], lib)
+    asked = [x for x in out['lib'] if x.startswith('albums decade=2000')]
+    good &= check('A decade of 450 albums is read 200 at a time: all 450 rows after Play All and Shuffle',
+                  asked == [f'albums decade=2000 from={k} count=200' for k in (0, 200, 400)] and len(out['rows']) == 452
+                  and out['subs'][0] == '450 albums', f"{asked} {len(out['rows'])}")
+    out = lib_walk(binary, work, ['Library', 'Years', '90s', songs[1][2]], lib)
+    good &= check("Centre on an album opens its songs: the Library's own page of the album its first song is in",
+                  songs[1][1] in titles(out) and out['stats'].get('top') != 'now', f"{titles(out)}")
+    for row, shuffle in (('Play All', 0), ('Shuffle', 1)):
+        out = lib_walk(binary, work, ['Library', 'Years', '90s', row], lib)
+        at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
+        ids = out['play'][at[0] + 1:at[0] + 3] if at else []
+        want = [str(songs[0][0]), str(songs[1][0])]
+        good &= check(f"{row} plays the decade's songs from the first (play 0 {shuffle} 2), "
+                      + ('in the page\'s order' if not shuffle else 'shuffled by the player'),
+                      len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 2' and (ids == want if not shuffle else sorted(ids) == sorted(want))
+                      and out['stats'].get('top') == 'now', f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
+    gone = dict(lib, albums=decade_answer(lib['decades'], {1990: [album((99999, 'x', 'Nowhere', 'Nobody'), 1990)]}))
+    gone['decades'] = lib['decades']
+    out = lib_walk(binary, work, ['Library', 'Years', '90s', 'Nowhere'], gone)
+    good &= check('Centre on an album q2ui has not got toasts "Album not found" and the decade stays',
+                  out['stats'].get('toast_text') == 'Album not found' and 'Play All' in titles(out), f"{out['stats'].get('toast_text')}")
+    bad = dict(lib, albums=lambda line: ['err argument'])
+    out = lib_walk(binary, work, ['Library', 'Years', '90s'], bad)
+    good &= check('A failed albums decade=D toasts "Years unavailable" and opens no page: the decades stay',
+                  out['stats'].get('toast_text') == 'Years unavailable' and titles(out) == ['60s', '90s', '2000s'],
+                  f"{out['stats'].get('toast_text')} {titles(out)}")
     return good
 
 
@@ -7558,6 +7654,8 @@ def main():
             good &= media_folders_vamp(binary, work)
         if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
             good &= folders_vamp(binary, work)
+        if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
+            good &= years_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

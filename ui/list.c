@@ -1298,6 +1298,16 @@ int list_captions_dump(const char *path) {
     }
     return fclose(f);
 }
+int list_subs_dump(const char *path) {
+    FILE *f = traced ? fopen(path, "w") : 0;
+    if (!f) return -1;
+    for (int i = 0; i < traced->n; ++i) {
+        ui_row r = { 0 };
+        get_row(traced, i, &r);
+        fprintf(f, "%s\n", r.sub ? r.sub : "");
+    }
+    return fclose(f);
+}
 int list_layout_dump(const char *path) {
     FILE *f = traced ? fopen(path, "w") : 0;
     if (!f) return -1;
