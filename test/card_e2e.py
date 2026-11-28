@@ -63,6 +63,22 @@ exec bwrap --unshare-user --uid 0 --gid 0 --bind "$new" / --bind /proc /proc --d
 REC = '#!/bin/sh\necho "$(basename "$0") $*" >> "$E/q2vampos.record"\n'
 
 
+def outliving(work):
+    """Processes whose root or working folder is under work, as `pid comm cmdline`: what would still write there"""
+    found = []
+    for p in pathlib.Path('/proc').iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            places = [os.readlink(p/'root'), os.readlink(p/'cwd')]
+            if any(x.startswith(str(work)) for x in places):
+                cmd = (p/'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace').strip()
+                found.append(f'{p.name} {(p/"comm").read_text().strip()} {cmd[:120]}')
+        except OSError:
+            continue
+    return found
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('build', type=pathlib.Path)
@@ -147,6 +163,9 @@ def main():
             handoff.kill()
             subprocess.run(['pkill', '-KILL', '-P', str(handoff.pid)], capture_output=True)
             handoff.wait()
+            time.sleep(1)
+            left = outliving(w)
+            check(not left, f'nothing of the booted image outlives the hand-off\'s kill ({left})')
         # the next boot: boot-once spent, so the usual one, nothing mounted
         (E/'q2vampos.record').write_text('')
         r = subprocess.run(['sh', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
