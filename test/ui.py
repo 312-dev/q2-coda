@@ -31,6 +31,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -3403,14 +3404,18 @@ def vamp_docs_drift(strict):
 class Service:
     """A stand-in for one of Vamp OS's services on its socket (docs/platform/README.md's common shape): the hello, an
     answer a line from answers (a command's first word, or the whole command, to its lines; 'ok' otherwise), and a
-    command's id lines taken after it when its last word is their count (play, queue). Every line kept in order."""
+    command's id lines taken after it when its last word is their count (play, queue); an answer may be a function of
+    the command, called for its lines. Every line kept in order.
+    hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
+    30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
+    held answer goes, at_release() (given) is called and what it returns kept in released."""
 
-    def __init__(self, path, proto, answers):
+    def __init__(self, path, proto, answers, hold=None, at_release=None):
         self.proto, self.answers, self.lines = proto, answers, []
+        self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
         self.s.listen(4)
-        import threading
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -3419,24 +3424,38 @@ class Service:
                 c, _ = self.s.accept()
             except OSError:
                 return
-            f = c.makefile('rb')
-            try:
-                for raw in f:
-                    line = raw.decode().rstrip('\n')
-                    self.lines.append(line)
-                    if len(self.lines) == 1 or line.startswith('Q2'):
-                        c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
-                        continue
-                    word = line.split(' ')[0]
-                    if word in ('play', 'queue'):
-                        for _ in range(int(line.split()[-1])):
-                            self.lines.append(f.readline().decode().rstrip('\n'))
-                    out = self.answers.get(line, self.answers.get(word, ['ok']))
-                    if out and isinstance(out[0], list):  # answers in turn, the last kept
-                        out = out.pop(0) if len(out) > 1 else out[0]
-                    c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
-            except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
-                pass
+            if self.hold:
+                threading.Thread(target=self.talk, args=(c,), daemon=True).start()
+            else:
+                self.talk(c)
+
+    def talk(self, c):
+        f = c.makefile('rb')
+        try:
+            for raw in f:
+                line = raw.decode().rstrip('\n')
+                self.lines.append(line)
+                if len(self.lines) == 1 or line.startswith('Q2'):
+                    c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
+                    continue
+                word = line.split(' ')[0]
+                if word in ('play', 'queue'):
+                    for _ in range(int(line.split()[-1])):
+                        self.lines.append(f.readline().decode().rstrip('\n'))
+                if line in self.hold:
+                    for _ in range(3000):
+                        if os.path.exists(self.hold[line]):
+                            break
+                        time.sleep(0.01)
+                    self.released.append(self.at_release() if self.at_release else None)
+                out = self.answers.get(line, self.answers.get(word, ['ok']))
+                if callable(out):  # an answer that depends on what was said before
+                    out = out(line)
+                if out and isinstance(out[0], list):  # answers in turn, the last kept
+                    out = out.pop(0) if len(out) > 1 else out[0]
+                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+        except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
+            pass
 
     def close(self):
         self.s.close()
@@ -4952,7 +4971,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -5416,11 +5435,14 @@ def notices(binary, work):
     failed = [f'block {k}: {why}' for k, b in enumerate(blocks) if (why := replay(sock, b))]
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
                   f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
-    for _ in range(80):  # the transcripts' toasts gone, one after another
-        time.sleep(0.1)
-        if not r.stats()['toast'] and not r.stats()['toasts_waiting']:
-            break
-    r.rest()
+    r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)  # the last of the transcripts' toasts leaving
+    # a loaded machine, made to happen: q2ui held stopped from the last toast's leaving for longer than rest() looks
+    # (the complete run's "page back False" on the card check below, which compared the page under the card with a
+    # picture that still had the toast's pill); so the picture is taken once q2ui says it rests (nothing due, the
+    # pill's fade done) with no toast up or waiting
+    r.proc.send_signal(signal.SIGSTOP)
+    threading.Timer(2.2, r.proc.send_signal, (signal.SIGCONT,)).start()
+    r.settle(lambda st: st['resting'] == 1 and not st['toast'] and not st['toasts_waiting'], 30)
     wakes()
     before = r.picture()
     a = Client(sock)
@@ -6059,10 +6081,12 @@ def ns_keep(pictures, name):
             save_png(picture, out/f'{name}-{shot_name}.png')
 
 
-def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto')):
+def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto'), hold=None, seen=None):
     """Now Playing on Vamp OS (--page now) over a stand-in Q2PLAY/1 saying now, and a Q2LIB/1 given lib's answers (demo's
     now file says the same song, for --api demo): the trace, the pictures, the play socket's lines and the lib socket's
-    (each after the hello), and the run's folder."""
+    (each after the hello), and the run's folder. hold maps a Q2LIB/1 command to a file in the run's folder ('@go.txt'),
+    its answer held until the script makes it (Service's hold); seen, a list, is given the play socket's lines as each
+    held answer goes."""
     held = {}
 
     def start(d):
@@ -6070,7 +6094,9 @@ def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'aut
         got = {'caps': [NS_CAPS], 'now': [now], 'rating 0': ['err none']}
         got.update(answers or {})
         held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', got)
-        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {},
+                              {k: v.replace('@', str(d) + '/') for k, v in (hold or {}).items()},
+                              lambda: seen.append(held['play'].lines[1:]) if seen is not None else None)
     trace, pictures, _, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', *opts, queue=True,
                                            now=PLAY_FILE, before=start, code=None)
     play, lib_lines = held['play'].lines[1:], held['lib'].lines[1:]
@@ -6132,27 +6158,415 @@ def np_more(binary, work):
     song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
     speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
-    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+    _, _, _, _, d = ns_run(binary, work, song, held + ['rows @more.txt'], {k: list(v) for k, v in speed.items()})  # answers are used up
+    more = (d/'more.txt').read_text().splitlines() if (d/'more.txt').exists() else []
+    at = [r.split('\t')[0] for r in more].index('Speed') if any(r.startswith('Speed') for r in more) else 0
+    lines = held + [f'tick {at}', 'rest', 'run 1000', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
                     'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
     _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
     ns_keep(pics, 'speed')
     rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
-    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
-    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
-                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
-                  str(more))
+    pick, after = rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More in today\'s order: Get Lyrics, Get Album Lyrics, Look up Album, Look up '
+                  'Artist, then Speed at its answer\'s value',
+                  [r.split('\t')[0] for r in more] == ['Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'Speed']
+                  and more[-1:] == ['Speed\t1.25x'], str(more))
     good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
     verbs = [v for v in play if v.split(' ')[0] == 'speed']
     good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
                   verbs == ['speed', 'speed 2', 'speed'], str(verbs))
-    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
-    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[-1:] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['key centre', 'rest', 'api'], speed,
                              {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
-    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2',
+                  [x for x in lib if x not in ('caps', 'Q2LIB/1')] == ['watch', 'lyrics fetch 2'], str(lib))  # caps: More's rows ask
     _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
     asked = (d/'ask').read_text() if (d/'ask').exists() else ''
     good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
                   f'{asked!r} {play}')
+    return good
+
+
+# Q2PLAY/1's caps and now line as docs/platform/playback.md (at test/vamp_docs.pin) gives them: every verb, and the now
+# line's fields in its order. np_doc_keys checks the stand-ins against the page.
+NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
+           'like album click eq queue mode speed retry ab')
+
+
+def np_now(**over):
+    """A Q2PLAY/1 now line in playback.md's field order: a made-up card song playing, each field overridable"""
+    f = dict(title='Made-Up%20Song', artist='Ann', album='First', state=1, pos=12, len=200, volume=40, id=2, shuffle=0,
+             repeat=0, wait=0, down=0, ab_a=-1, ab_b=-1, source='', have=0, total=0, reason='', speaker='')
+    f.update(over)
+    return 'now ' + ' '.join(f'{k}={v}' for k, v in f.items())
+
+
+def np_doc_keys():
+    """The stand-in's caps and now line against playback.md's at the pin: the same verbs, the now fields in its order"""
+    page = vamp_page('playback')
+    if not page:
+        print('  (no pinned Vamp OS docs here: the Q2PLAY/1 stand-in is not checked against playback.md)')
+        return True
+    said = [text for b in transcripts(page) for kind, text in b if kind == '<'] + \
+        [line[2:] for line in page.splitlines() if line.startswith('< ')]
+    doc_now = next((t.lstrip('~ ') for t in said if t.lstrip('~ ').startswith('now ')), '')
+    keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+    return check("The Q2PLAY/1 stand-in's caps and now line are playback.md's, the now fields in its order",
+                 NP_CAPS in said and keys(doc_now) == keys(np_now()), (keys(doc_now), keys(np_now())))
+
+
+def np_more_rows(binary, work):
+    """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
+    while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
+    Repeat while caps name ab, Speed. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
+    Centre turns it on, and then each scrub's end marks a point (ab a at the second playing, then ab b S at the second
+    the scrub moved to), the points drawn on the bar as stock's repeat_dot (3 by 10 px, #4D4519); Centre on the row
+    again sends ab off. Look up Album opens the song's album."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    caps = {'caps': [NP_CAPS], 'speed': ['speed mode=0 folder=1']}
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    _, _, _, _, d = ns_run(binary, work, np_now(speaker='Kitchen'), held + ['rows @more.txt'], caps)
+    more = rows(d, 'more.txt')
+    names = [r.split('\t')[0] for r in more]
+    first = names
+    good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
+                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed',
+                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
+                  and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat' in more, str(more))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('... no AirPlay row with no speaker, no AB Repeat without ab in caps', 'AirPlay' not in names and
+                  'AB Repeat' not in names and 'Speed' in names, str(names))
+    scrub = ['key centre', 'run 300', 'key centre', 'rest', 'api', 'rest']  # a scrub begun and ended where it is
+    _, _, play, _, _ = ns_run(binary, work, np_now(), ['api', 'rest'] + scrub, caps)
+    good &= check('AB Repeat off (as q2ui starts): a scrub\'s end on Now Playing sends no ab', not [v for v in play if v.startswith('ab')],
+                  str(play))
+    at = first.index('AB Repeat') - first.index('AirPlay') - 1  # its place with no speaker, and so no AirPlay row
+    steps = {'ab': [['ok', np_now(ab_a=12)], ['ok', np_now(ab_a=12, ab_b=40)], ['ok', np_now()]]}
+    lines = held + [f'tick {at}', 'rest', 'key centre', 'rest', 'shot @on.ppm', 'key return', 'rest'] + scrub + \
+        ['key centre', 'run 300', 'tick 3', 'run 300', 'key centre', 'rest', 'api', 'rest', 'shot @marks.ppm'] + \
+        held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest']
+    trace, pics, play, _, d = ns_run(binary, work, np_now(), lines, dict(caps, **steps))
+    ab = [v for v in play if v.startswith('ab')]
+    tos = [f['to'] for f in trace if f.get('scrub') == 1]
+    good &= check('AB Repeat\'s Centre turns it on, sending nothing; then a scrub\'s end sends ab a (the second playing), '
+                  'the next, moved, ab b at the second it moved to; Centre on the row again sends ab off',
+                  len(ab) == 3 and ab[0] == 'ab a' and bool(tos) and ab[1] == f'ab b {int(tos[-1])}' and tos[-1] != 12 and
+                  ab[2] == 'ab off', f'{ab} {tos[-1:]}')
+    marks = pics.get('marks')
+    dot = (0x4d, 0x45, 0x19)
+    xs = [x for x in range(0, W) if marks and marks.at(x, 227) == dot]  # 2 px above the bar (y 229), inside a 10 px mark
+    good &= check('... A at 0:12 and B at 0:40 of 3:20 drawn on the bar as stock\'s repeat_dot: 3 px wide in #4D4519, '
+                  'centred at x 44 and x 89', xs == [43, 44, 45, 88, 89, 90], str(xs))
+    at = names.index('Look up Album')
+    trace, _, _, _, d = ns_run(binary, work, np_now(), held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest',
+                                                                  'rows @album.txt'], {'caps': [NS_CAPS]})
+    good &= check('Look up Album opens a page of the song\'s album (its rows the album\'s songs)', bool(rows(d, 'album.txt'))
+                  and rows(d, 'album.txt') != rows(d, 'more.txt'), str(rows(d, 'album.txt')[:3]))
+    return good
+
+
+# Q2LIB/1's playlists answer as library.md's conformance gives it: a card playlist, today's Gym, a server's Mix
+LIB_PLAYLISTS = ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=1',
+                 'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok']
+
+
+def lib_doc_said():
+    """library.md's lines at the pin, as a client is answered them ('<' lines), [] without the pinned docs"""
+    page = vamp_page('library')
+    return [line[2:] for line in page.splitlines() if line.startswith('< ')] if page else []  # its schema blocks are no transcript
+
+
+def lib_home(binary, work, path, lib):
+    """Vamp OS's Home, then its rows named by path (Library, Playlists, ...) opened in turn, each found by its label;
+    the last page's rows, Q2LIB/1's lines and the toast the stats last held"""
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [PLAY_IDLE + ' wait=0 down=0'],
+                                                                'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: list(v) for k, v in lib.items()})
+    lines, rows = ['api', 'rest'], []
+    for name in path + [None]:
+        held = {}
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + ['api', 'rest', 'rows @rows.txt'], '--page', 'home',
+                                    '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        rows = (d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else []
+        said, stats = held['lib'].lines[1:], json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in rows]
+        if name is None or name not in titles:
+            return rows, said, stats
+        lines += [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return rows, said, stats
+
+
+def np_playlists(binary, work):
+    """Add to Playlist on Vamp OS (ui/page_now.c, ui/q2lists.c over Q2LIB/1's playlists and playlist add, patch/
+    playlists.c's words): More's row, first with no speaker, while caps name playlist-add; its picker New Playlist and
+    the Q2's own playlists by name (not the card's or a server's); a pick sends playlist add q2=N ID or new ID once and
+    toasts "Added to Gym", "Already in Gym", "Could not save playlist" for err unwritable, never asking again. The
+    Library's Playlists shows the Q2's own after the card's, and Gym opens its songs (playlist q2=0)."""
+    said = lib_doc_said()
+    good = check("The Q2LIB/1 stand-in's caps and playlists lines are library.md's", not said or
+                 (LIB_CAPS in said and all(x in said for x in LIB_PLAYLISTS[:3])), str(LIB_CAPS in said))
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS], 'playlists': LIB_PLAYLISTS}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('More has Add to Playlist first (no speaker) while Q2LIB/1 caps name playlist-add',
+                  names[:2] == ['Add to Playlist', 'Get Lyrics'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, {'caps': ['caps songs']})
+    good &= check('... and none without it', 'Add to Playlist' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    for answer, toast in ((['added q2=0 name=Gym'], 'Added to Gym'), (['err had'], 'Already in Gym'),
+                          (['err unwritable'], 'Could not save playlist')):
+        lines = held + ['key centre', 'rest', 'api', 'rest', 'rows @pick.txt', 'tick 1', 'rest', 'run 1000', 'key centre',
+                        'rest', 'api', 'rest']
+        _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]}, dict(lib, **{'playlist add q2=0 2': answer}))
+        stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+        pick = [r.split('\t')[0] for r in rows(d, 'pick.txt')]
+        adds = [x for x in said if x.startswith('playlist add')]
+        good &= check(f'{answer[0]}: the picker is New Playlist and the Q2\'s Gym, Gym sends playlist add q2=0 2 once, '
+                      f'toast "{toast}"', pick == ['New Playlist', 'Gym'] and adds == ['playlist add q2=0 2'] and
+                      stats.get('toast_text') == toast, f'{pick} {adds} {stats.get("toast_text")}')
+    lines = held + ['key centre', 'rest', 'api', 'rest', 'key centre', 'rest', 'api', 'rest']
+    _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]},
+                              dict(lib, **{'playlist add new 2': ['added q2=1 name=New%20Playlist%202']}))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('New Playlist sends playlist add new 2 and toasts the name the service gave',
+                  [x for x in said if x.startswith('playlist add')] == ['playlist add new 2'] and
+                  stats.get('toast_text') == 'Added to New Playlist 2', f'{said} {stats.get("toast_text")}')
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists'], lib)
+    good &= check("The Library's Playlists shows the Q2's own Gym (after the card's)", 'Gym' in [r.split('\t')[0] for r in got],
+                  str(got))
+    got, said, _ = lib_home(binary, work, ['Library', 'Playlists', 'Gym'], dict(lib, **{'playlist q2=0': [
+        'song id=3 title=x artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card', 'ok']}))
+    good &= check('... and Gym opens its songs, asked with playlist q2=0', 'playlist q2=0' in said and len(got) == 1, f'{said} {got}')
+    return good
+
+
+def np_delete(binary, work):
+    """Delete Song on Vamp OS (ui/page_now.c MORE_DELETE, today's confirm in patch/feedback.c, library.md's delete and
+    playback.md's queue drop), over stand-ins only: last in More for a card song while Q2LIB/1's caps name delete and
+    Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete, then the card opened and
+    confirmed again while the first delete is unanswered, sends exactly one delete 2 and, on its ok, one queue drop 2;
+    the switch row "Also delete source file" above Cancel, off, a stop up from it, gray when lit; the words for the
+    Library and the Q2's playlist with the switch off and on (delete 2, delete 2 file, delete 3 q2=0, delete 3 file
+    q2=0); err cue for file says "Can't delete a track from a CUE album" and drops nothing."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS]}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('Delete Song is More\'s last row while caps name delete and queue', names[-1:] == ['Delete Song'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]},
+                           {'caps': [LIB_CAPS.replace(' delete', '')]})
+    good &= check('... and none without delete in Q2LIB/1\'s caps', 'Delete Song' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    to = held + [f'tick {len(names) - 1}', 'rest', 'run 1000', 'key centre', 'rest', 'api', 'rest']
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['key centre', 'rest', 'api', 'rest'], {'caps': [NP_CAPS]}, dict(lib))
+    good &= check('The card opens on Cancel: Centre at once sends no delete and no queue drop',
+                  not [x for x in said if x.startswith('delete')] and not [x for x in play if x.startswith('queue')],
+                  f'{said} {play}')
+    # the first delete's answer held until the script says `told @go.txt`: meanwhile More > Delete Song is opened and
+    # confirmed again, which must send nothing (del.busy); the queue drop waits for the first answer
+    seen = []
+    again = ['down centre', 'hold centre', 'rest', 'run 50', 'rest', f'tick {len(names) - 1}', 'rest', 'run 1000',
+             'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest'] + again +
+                                 ['told @go.txt', 'api', 'rest'], {'caps': [NP_CAPS]}, dict(lib), hold={'delete 2': '@go.txt'},
+                                 seen=seen)
+    good &= check('Delete, then More > Delete Song > Delete again while the first is unanswered: exactly one delete 2 '
+                  '(no file), no queue drop before its answer, and one queue drop 2 after',
+                  [x for x in said if x.startswith('delete')] == ['delete 2'] and len(seen) == 1 and
+                  not [x for x in seen[0] if x.startswith('queue')] and
+                  [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {seen} {play}')
+    # the switch row "Also delete source file" above Cancel (patch/feedback.c's msg_delcheckbutton row): off as the card
+    # opens on Cancel, a wheel stop up from it that Centre turns without answering, lit on the danger card's gray
+    # (a card up wakes q2ui each second, so `rest` would run its 900 frames: steps on it run 300 ms, past its 200 ms fade)
+    _, pics, _, _, d = ns_run(binary, work, np_now(), to + ['shot @ask.ppm', 'tick -1', 'run 300', 'shot @lit.ppm', 'key centre',
+                                                            'run 300', 'shot @on.ppm'], {'caps': [NP_CAPS]}, dict(lib))
+    cards = [dict(kv.split('=', 1) for kv in line.split(' ')[1:] if '=' in kv) for line in
+             ((d/'trace').read_text().splitlines() if (d/'trace').exists() else []) if ' notice card=q2ui-' in line]
+    states = [(c.get('lit'), c.get('switch')) for c in cards]
+    good &= check('The card has the switch row above Cancel: it opens on Cancel (lit 0) with the switch off, a tick up '
+                  'lights the switch row (lit -1), and Centre there turns it on with the card still asking',
+                  bool(states) and states[0] == ('0', '0') and ('-1', '0') in states and states[-1] == ('-1', '1'), str(states[:1] + states[-1:]))
+    ask, lit, on = pics.get('ask'), pics.get('lit'), pics.get('on')
+    gray = [y for y in range(44, 302) if lit and lit.at(55, y) == (0x3a, 0x3a, 0x3c)]
+    cancel = [y for y in range(44, 302) if ask and ask.at(55, y) == (0x3a, 0x3a, 0x3c)]
+    switch = lambda pic, y0: {pic.at(x, y) for y in range(y0 + 6, y0 + 26) for x in range(270, 324)}  # noqa: E731
+    good &= check('... lit, the switch row sits on the danger card\'s gray platter (#3A3A3C) 32 px above Cancel\'s, no accent '
+                  'on it but the switch; turned on, the switch\'s track is the accent',
+                  len(gray) >= 28 and len(cancel) >= 28 and gray[0] == cancel[0] - 32 and
+                  ACCENT not in {lit.at(x, gray[0] + 16) for x in range(55, 260)} and ACCENT not in switch(lit, gray[0]) and
+                  ACCENT in switch(on, gray[0]), f'{gray[:1]} {cancel[:1]}')
+    # the four words: from the Library or from the Q2's playlist 0, the switch off or on (library.md's order: delete ID
+    # [file] [q2=N]); the switch on is a tick up, Centre, then two ticks down to Delete
+    sw_on = ['tick -1', 'run 300', 'key centre', 'run 300', 'tick 2', 'run 300', 'key centre', 'rest', 'api', 'rest']
+    sw_off = ['tick 1', 'run 300', 'key centre', 'rest', 'api', 'rest']
+    for how, tail, want in (('off', sw_off, 'delete 2'), ('on', sw_on, 'delete 2 file')):
+        _, _, play, said, _ = ns_run(binary, work, np_now(), to + tail, {'caps': [NP_CAPS]}, dict(lib))
+        good &= check(f'From the Library, the switch {how}: exactly {want}, then queue drop 2',
+                      [x for x in said if x.startswith('delete')] == [want] and
+                      [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {play}')
+    for how, tail, want in (('off', sw_off, 'delete 3 q2=0'), ('on', sw_on, 'delete 3 file q2=0')):
+        said, play = np_delete_q2(binary, work, lib, tail)
+        good &= check(f'Played from the Q2\'s Gym (playlist q2=0), the switch {how}: exactly {want}, then queue drop 3',
+                      [x for x in said if x.startswith('delete')] == [want] and
+                      [x for x in play if x.startswith('queue')] == ['queue drop 3'], f'{said} {play}')
+    _, _, play, said, d = ns_run(binary, work, np_now(), to + sw_on, {'caps': [NP_CAPS]}, dict(lib, **{'delete 2 file': ['err cue']}))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('err cue for delete 2 file (the switch on, a CUE track): the toast says "Can\'t delete a track from a CUE '
+                  'album" and no queue drop is sent', [x for x in said if x.startswith('delete')] == ['delete 2 file'] and
+                  stats.get('toast_text') == "Can't delete a track from a CUE album" and
+                  not [x for x in play if x.startswith('queue')], f'{said} {stats.get("toast_text")} {play}')
+    return good
+
+
+def np_delete_q2(binary, work, lib, tail):
+    """Home > Library > Playlists > Gym (the Q2's playlist 0) > its song x played, so q2ui's queue is that playlist's
+    (page_library.c s_chosen; Q2PLAY/1 says nothing plays until q2ui sends play), then on Now Playing More's Delete
+    Song card opened and tail's lines: Q2LIB/1's and
+    Q2PLAY/1's lines (each after the hello). Each row is found by its label, the song by the title the library
+    gives id 3 (Gym's one row)."""
+    gym = dict(lib, playlists=LIB_PLAYLISTS, **{'playlist q2=0': [
+        'song id=3 title=x artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card', 'ok']})
+    lines, said, play = ['api', 'rest'], [], []
+    # nothing plays until q2ui sends play, then the song does, as the watch tells it (Centre on a song already playing
+    # would only open Now Playing: list.c choose)
+    played = []
+    answers = {'caps': [NP_CAPS], 'rating 0': ['err none'], 'play': lambda line: played.append(line) or ['ok', np_now(id=3, title='x')],
+               'now': lambda line: [np_now(id=3, title='x') if played else PLAY_IDLE + ' wait=0 down=0']}
+    for name in ['Library', 'Playlists', 'Gym', 'song', 'Delete Song', None]:
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            played.clear()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', answers)
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: list(v) for k, v in gym.items()})
+        more = ['down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest'] if name == 'Delete Song' else []
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + more + (tail if name is None else ['api', 'rest', 'rows @rows.txt']),
+                                    '--page', 'home', '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        said, play = held['lib'].lines[1:], held['play'].lines[1:]
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in ((d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else [])]
+        if name is None:
+            break
+        if name == 'song' and len(titles) == 1:
+            name = titles[0]
+        if name not in titles:
+            return [f'no {name} in {titles}'], play
+        lines += more + [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return said, play
+
+
+def np_about(binary, work):
+    """Now Playing More's About on Vamp OS (ui/page_about.c, today's patch/np_about.c,
+    docs/oled-design.md#track-details) over the stand-ins: the row last before Delete Song while Q2LIB/1's caps name about, none without; it asks
+    song ID and about ID and shows today's header, quality line and grid: a card FLAC at 24-bit / 96 kHz is Hi-Res
+    Lossless, its cells Album, Year, Genre, Bit Rate ("1,978 kbps"), Size ("38.3 MB") and Location ("SD Card ·
+    FOLDER"); a server MP3 with no offline copy no badge, "MP3 · 320 kbps", no Size, "Server · Streaming"; with about
+    refused (err none) the song's cells alone, no quality line and no Location."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    song = 'song id={id} title=Made-Up%20Song artist=Ann albumartist=Ann album=First genre=Rock composer= year=2001 track=1 ' \
+           'disc=0 time=200 source={src}'
+    card = {'caps': [LIB_CAPS], 'song 2': [song.format(id=2, src='card')],
+            'about 2': ['about id=2 path=/mnt/mmc/Music/Ann/First/02%20Song.flac format=flac bits=24 rate=96000 kbps=1978 '
+                        'size=40160000 copy=']}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(card))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('More has About last before Delete Song while Q2LIB/1\'s caps name about', names[-2:] == ['About', 'Delete Song'],
+                  str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]},
+                           dict(card, caps=[LIB_CAPS.replace(' about', '')]))
+    good &= check('... and none without about', 'About' not in [r.split('\t')[0] for r in rows(d, 'more.txt')], str(rows(d, 'more.txt')))
+    if 'About' not in names:
+        return False  # no row to open
+
+    def about(now, lib, at):
+        trace, pics, _, said, d = ns_run(binary, work, now, held + [f'tick {at}', 'rest', 'run 1000', 'key centre', 'rest', 'api',
+                                                                    'rest', 'shot @about.ppm'], {'caps': [NP_CAPS]}, lib)
+        line = next((x for x in reversed((d/'trace').read_text().splitlines() if (d/'trace').exists() else [])
+                     if ' about=' in x), '')
+        f = {k: urllib.parse.unquote(v) for k, v in (p.split('=', 1) for p in line.split(' ')[1:] if '=' in p)}
+        return f, pics.get('about'), [x for x in said if x.split(' ')[0] in ('song', 'about')]
+    f, pic, said = about(np_now(), dict(card), names.index('About'))
+    good &= check('About asks song 2 and about 2, and shows the header "Made-Up Song", "Ann", "3:20"',
+                  sorted(said) == ['about 2', 'song 2'] and f.get('head') == 'Made-Up Song|Ann|3:20', f'{said} {f.get("head")}')
+    good &= check('... a 24-bit / 96 kHz FLAC: Hi-Res Lossless, "FLAC · 24-bit / 96 kHz"',
+                  f.get('badge') == 'Hi-Res Lossless' and f.get('spec') == 'FLAC \u00b7 24-bit / 96 kHz', f'{f.get("badge")} {f.get("spec")}')
+    want = 'Album:First|Year:2001|Genre:Rock|Bit Rate:1,978 kbps|Size:38.3 MB|Location:SD Card \u00b7 Music/Ann/First'
+    good &= check(f'... and the grid in today\'s order and words: {want}', f.get('cells') == want, str(f.get('cells')))
+    good &= check('... painted: ink in the title\'s line beside the cover, the badge\'s row and the first cell\'s value',
+                  pic is not None and ns_ink(pic, 92, 300, 48, 64) > 20 and ns_ink(pic, 24, 200, 112, 132) > 20 and
+                  ns_ink(pic, 24, 174, 156, 172) > 20, '')
+    sid = 0x40000000  # a server song (LIB_SERVER_ID, docs/platform/library.md)
+    server = {'caps': [LIB_CAPS], f'song {sid}': [song.format(id=sid, src='subsonic')],
+              f'about {sid}': [f'about id={sid} path=.subsonic/cat/alb1/sid1.mp3 format=mp3 bits=0 rate=0 kbps=320 size=0 copy=']}
+    _, _, _, _, d = ns_run(binary, work, np_now(id=sid), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(server))
+    snames = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    f, _, _ = about(np_now(id=sid), dict(server), snames.index('About') if 'About' in snames else 0)
+    good &= check('A server MP3 with no offline copy: no badge, "MP3 · 320 kbps", no Size, Location "Server · Streaming"',
+                  f.get('badge') == '-' and f.get('spec') == 'MP3 \u00b7 320 kbps' and
+                  f.get('cells') == 'Album:First|Year:2001|Genre:Rock|Bit Rate:320 kbps|Location:Server \u00b7 Streaming',
+                  f'{snames} {f.get("badge")} {f.get("spec")} {f.get("cells")}')
+    f, _, _ = about(np_now(), dict(card, **{'about 2': ['err none']}), names.index('About'))
+    good &= check('about refused (err none): the song\'s cells alone, no quality line, no Location',
+                  f.get('badge') == '-' and f.get('spec') == '' and f.get('cells') == 'Album:First|Year:2001|Genre:Rock',
+                  f'{f.get("badge")} {f.get("spec")!r} {f.get("cells")}')
+    return good
+
+
+def library_media_vamp(binary, work):
+    """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
+    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
+    good = True
+    said = lib_doc_said()
+    good &= check("The stand-in's caps are library.md's, media among them", not said or LIB_CAPS in said, str(LIB_CAPS in said))
+    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok']}
+    for lib, want, what in ((both, ['Podcasts', 'Audiobooks'], 'both listed'),
+                            (dict(both, media=['media kind=audiobooks path=/mnt/mmc/Audiobooks', 'ok']), ['Audiobooks'], 'audiobooks alone'),
+                            (dict(both, media=['ok']), [], 'none listed'),
+                            ({'caps': [LIB_CAPS.replace(' media', '')]}, [], 'no media in caps')):
+        got, said_lines, _ = lib_home(binary, work, ['Library'], lib)
+        titles = [r.split('\t')[0] for r in got]
+        good &= check(f'media with {what}: the Library\'s rows end {want or "with neither"}',
+                      [t for t in titles if t in ('Podcasts', 'Audiobooks')] == want and bool(titles), f'{titles} {said_lines}')
+    return good
+
+
+def np_loading(binary, work):
+    """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
+    reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
+    always in tenths); a reason gives why in
+    np_stream.c's words ("Server error 502 · trying again", then alone) and, 10 s on, Retry and Skip, as down=1 does."""
+    good = np_doc_keys()
+    words = lambda trace: [urllib.parse.unquote(str(f.get('ns', ''))) for f in trace if 'spin' in f]  # noqa: E731
+    caps = {'caps': [NP_CAPS]}
+    for over, want in ((dict(wait=1, have=7000000, total=20000000), '7.0 of 20 MB'),
+                       (dict(wait=1, have=12345678), '12.3 MB'),
+                       (dict(wait=0, have=150000000, total=200000000), '150.0 of 200 MB')):
+        trace, _, _, _, _ = ns_run(binary, work, np_now(**over), ['api', 'rest', 'run 200'], caps)
+        said = words(trace)
+        good &= check(f'loading ({", ".join(f"{k}={v}" for k, v in over.items())}): the spinner turns with "{want}" beside it',
+                      said[-1:] == [want] and any(f.get('spin', 0) > 0 for f in trace), str(said[-1:]))
+    for reason, why in (('http-502', 'Server error 502'), ('no-answer', 'Server not answering'),
+                        ('not-found', 'Server not found'), ('unreachable', "Can't reach the server")):
+        trace, _, play, _, _ = ns_run(binary, work, np_now(wait=1, have=7000000, total=20000000, reason=reason),
+                                      ['api', 'rest', 'run 2000', 'run 9000', 'key centre', 'api', 'rest'], caps)
+        said = words(trace)
+        err = [f['t'] for f in trace if f.get('err') == 1]
+        good &= check(f'reason={reason} (down=0): "{why} · trying again" in the bytes\' place, then "{why}" alone with '
+                      'Retry and Skip, and Centre sends retry',
+                      f'{why} · trying again' in said and said[-1:] == [why] and err and
+                      [v for v in play if v.split(' ')[0] == 'retry'] == ['retry'], f'{sorted(set(said))} {bool(err)}')
     return good
 
 
@@ -6166,11 +6580,11 @@ PLAY_IDLE = 'now title= artist= album= state=0 pos=0 len=0 volume=40 id=0'  # no
 TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Home's second row with nothing playing
 
 
-def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
+def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345', receiver=None):
     """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order; the receiver running
-    (receiver=1) in every state but idle."""
+    (receiver=1) in every state but idle, unless receiver says otherwise."""
     who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
-    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle")} zip={zip_} near=Springfield'
+    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle") if receiver is None else receiver} zip={zip_} near=Springfield'
 
 
 def radio(binary, work):
@@ -6272,11 +6686,16 @@ def radio(binary, work):
                                       'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
     good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
                   [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
-    # a receiver that could not take the player (state=error, q2tuner's until the next tune): Play/Pause tunes again
+    # a receiver that could not take the player (error with receiver=0, until the next tune): Play/Pause tunes again
     _, sent, _, _, _, _, _ = run('refused', TO_RADIO + ['key play', 'api', 'rest'],
-                                 {'tune 9990': [['ok', rstatus('error')], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
-    good &= check('Play/Pause over a receiver in error (the player refused) tunes again, as pause would do nothing',
+                                 {'tune 9990': [['ok', rstatus('error', receiver=0)], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
+    good &= check('Play/Pause over a receiver in error (the player refused, receiver=0) tunes again, as pause would do nothing',
                   sent.count('tune 9990') == 2 and 'pause' not in sent, sent)
+    # a running receiver whose stream will not open (error with receiver=1, retried by the service): Play/Pause pauses
+    _, sent, _, _, _, _, _ = run('noopen', TO_RADIO + ['key play', 'api', 'rest'],
+                                 {'tune 9990': ['ok', rstatus('error', receiver=1)], 'pause': ['ok', rstatus('paused')]})
+    good &= check('Play/Pause over a stream that will not open (receiver=1) pauses it and tunes nothing more',
+                  sent.count('tune 9990') == 1 and 'pause' in sent, sent)
     # the words stay with the receiver: Radio left paused and opened again shows them at once (Paused under the name);
     # left playing and found idle (the Library's Play took the player), they wait for its sound again
     again = ['key return', 'api', 'rest', 'key centre', 'api', 'rest']
@@ -6359,7 +6778,7 @@ def radio(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
@@ -6541,6 +6960,9 @@ def search_page(binary, work):
 
 CF_TOP_Y = 71  # the centre cover's top on the screen: the frame under the status row (58) and the shelf's top (13)
 CF_FOLLOW_TAU = 0.081  # docs/internals.md#coverflow-step's follow, seconds
+# the caption's lines' ink rows: the album's 27 px line centred in its 32 px box at the frame's 58 + text_y 173, the
+# artist's 22 px line in its 28 px box artist_y 27 under (assets/themes/oled/theme.xml coverflow.caption, offsets.inc CF_*)
+CF_NAME_ROWS, CF_ARTIST_ROWS = (233, 258), (262, 284)
 TO_COVERFLOW = ['api', 'rest', 'tick 4', 'rest', 'key centre', 'api', 'rest']  # Home's fifth row with nothing playing
 
 
@@ -6578,7 +7000,9 @@ def cover_flow(binary, work):
     """Cover Flow, q2ui's own (ui/page_coverflow.c, docs/ui-rewrite.md#cover-flow-plan), step 1: on Vamp OS Home's Cover
     Flow row opening it (off Vamp OS still asking demo for coverflow_page); the shelf, the centre cover its texture
     pixel for pixel at rest between its neighbours mirrored; a tick moving the covers by the follow (an 81 ms time
-    constant, exactly its curve) and a tick mid-run carrying the speed on; Centre opening the album's songs as the
+    constant, exactly its curve) and a tick mid-run carrying the speed on; the caption naming the centre album over its
+    artist, a long name the house marquee; the thumb (step 2): the wheel's own travel, 36 ticks a turn, the lists'
+    momentum, the arch at speed, a turn back and a lift landing on a whole album; Centre opening the album's songs as the
     Library's Albums row does, Return going back; covers made on Vamp OS from Q2LIB/1's `art` written into the shared
     cache as today's payload reads them, never over a file there; and a held spin turning only the shelf's band, with
     no frame dropped or late by q2ui's own stats. Pictures to $Q2UI_PAGES/coverflow when set."""
@@ -6592,11 +7016,14 @@ def cover_flow(binary, work):
     key = [art_key(first[i], albums[i]) for i in range(len(albums))]
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
 
-    def run(name, lines, art, vamp=True, cover=None, page='home'):
+    def run(name, lines, art, vamp=True, cover=None, page='home', longer=''):
         held = {}
 
         def start(d):
             held['d'] = d
+            if longer:  # every album's name made longer, its order kept
+                with sqlite3.connect(d/'library.db') as db:
+                    db.execute('update songtable set album = album || ?', (longer,))
             if not vamp:
                 return
             (d/'vamp').mkdir()
@@ -6645,6 +7072,32 @@ def cover_flow(binary, work):
                   t and pics.get('next') and t.rgb != p.rgb and t.rgb != pics['next'].rgb and pics['next'].at(187, 151) == colours[1],
                   pics['next'].at(187, 151) if pics.get('next') else None)
 
+    # the caption (patch/coverflow.c titles): the centre album's name over its artist under the covers, centred, named
+    # again as the covers pass an album
+    def inked(pic, y0, y1, least=90):
+        return [(x, y) for y in range(y0, y1) for x in range(W) if pic and max(pic.at(x, y)) >= least]
+    name0, artist0, name2 = inked(p, *CF_NAME_ROWS), inked(p, *CF_ARTIST_ROWS), inked(pics.get('next'), *CF_NAME_ROWS)
+    whitest = max((max(p.at(x, y)) for x, y in name0), default=0), max((max(p.at(x, y)) for x, y in artist0), default=0)
+    good &= check("At rest the caption names the centre album over its artist, centred under the covers: the album in "
+                  "Text Primary, the artist quieter",
+                  bool(name0) and bool(artist0) and abs((min(x for x, _ in name0) + max(x for x, _ in name0)) / 2 - 187.5) <= 3
+                  and abs((min(x for x, _ in artist0) + max(x for x, _ in artist0)) / 2 - 187.5) <= 3
+                  and whitest[0] >= 240 and 90 <= whitest[1] < 220 and fr[0].get('named') == 0,
+                  (len(name0), len(artist0), whitest, fr[0].get('named') if fr else None))
+    good &= check("... named again as the covers move: each frame names the album nearest the middle, the next album's "
+                  "name another", bool(fr) and all(f.get('named') == round(f['pos']) % f['albums'] for f in fr)
+                  and set(name2) != set(name0) and bool(name2),
+                  [(f['pos'], f.get('named')) for f in fr if f.get('named') != round(f['pos']) % f['albums']][:3])
+    _, pics, _, _, _, _, _ = run('marquee', TO_COVERFLOW + ['tick 1', 'run 300', 'shot @held.ppm', 'run 500', 'shot @still.ppm',
+                                                            'run 1500', 'shot @ran.ppm'], art,
+                                 longer=' and a name that goes on well past the width of the box')
+    held, still, ran = (inked(pics.get(k), *CF_NAME_ROWS) for k in ('held', 'still', 'ran'))
+    good &= check("A name wider than its box is the house marquee: held at the box's left edge for 1.5 s from being named, "
+                  "then running, never drawn outside the box",
+                  bool(held) and held == still and set(ran) != set(held) and 36 <= min(x for x, _ in held) <= 40
+                  and all(36 <= x < 339 for x, _ in held + ran),
+                  (min((x for x, _ in held), default=None), max((x for x, _ in ran), default=None), held == still))
+
     # the follow: one tick from rest, the position frame by frame on 1 - (1 + t / tau) e^(-t / tau), never past the goal
     fr, _, _, _, _, _, _ = run('follow', TO_COVERFLOW + ['tick 1', 'run 900'], art)
     moving = [f for f in fr if f['goal'] == 1]
@@ -6662,6 +7115,38 @@ def cover_flow(binary, work):
                   bool(steps) and min(steps) >= 0 and steps[at - 1] >= steps[at - 2] and pos[-1] == 2 and max(pos) <= 2,
                   [round(s, 3) for s in steps[max(0, at - 3):at + 2]])
 
+    # the thumb (patch/coverflow_thumb.c, docs/internals.md#coverflow-thumb): the wheel's own travel, 36 ticks a turn at
+    # Wheel Sensitivity's 50%, an album a tick while slow, the lists' momentum as a spin goes on, the arch at speed
+    crawl = ['wheel 6 1', 'run 150'] * 10  # 60 units, each 6 a pause past WA_RUN_MS: no run, an album a tick
+    fr, _, _, _, _, _, _ = run('crawl', TO_COVERFLOW + crawl + ['wheel lift', 'rest'], art)
+    good &= check("A slow thumb moves the covers an album each tick of its travel, 36 ticks a turn: 60 units less the one "
+                  "of shake is 10 albums, landed on and named", bool(fr) and fr[-1].get('goal') == 10 and fr[-1]['pos'] == 10
+                  and fr[-1].get('named') == 10 and fr[-1].get('thumb') == 0,
+                  (fr[-1].get('goal'), fr[-1]['pos'], fr[-1].get('named'), fr[-1].get('thumb')) if fr else None)
+    fr, pics, _, _, _, _, _ = run('spin', TO_COVERFLOW + ['wheel 45 8', 'shot @arch.ppm', 'wheel lift', 'rest', 'shot @landed.ppm'], art)
+    spun = [f for f in fr if f.get('thumb')]
+    ticks = (45 * 8 - 1) * 36 * 50 // 10000
+    good &= check("A fast thumb gains the lists' momentum: more than an album a tick once the spin has gone on, at most "
+                  "eight, and the covers land on a whole album", bool(spun) and ticks * 1.3 < fr[-1].get('goal', 0) <= 8 * ticks
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']), (ticks, fr[-1].get('goal') if fr else None))
+    good &= check("... the caption naming the album the wheel has got to, ahead of the covers, never behind them",
+                  bool(spun) and all(f['named'] == round(f['goal']) % f['albums'] for f in spun if abs(f['vel']) < 4)
+                  and all((f['named'] - round(f['pos'])) % f['albums'] <= f['albums'] // 2 for f in spun)
+                  and any((f['named'] - round(f['pos'])) % f['albums'] >= 2 for f in spun),
+                  [(f['pos'], f['goal'], f['named']) for f in spun[-3:]])
+    a = pics.get('arch')
+    good &= check("... and at speed the covers arch: formed fully, the middle cover pushed back to the side covers' depth, "
+                  "then gone as they land, the landing the shelf at rest to the byte",
+                  bool(spun) and max(f['arch'] for f in spun) > .9 and fr[-1]['arch'] == 0 and a
+                  and a.at(187, CF_TOP_Y + 2) == (0, 0, 0) and pics.get('landed') and max(pics['landed'].at(187, CF_TOP_Y + 2)) > 0,
+                  (max((f['arch'] for f in spun), default=None), a.at(187, CF_TOP_Y + 2) if a else None))
+    fr, _, _, _, _, _, _ = run('back', TO_COVERFLOW + ['wheel 30 8', 'wheel 1 -3', 'wheel lift', 'rest'], art)
+    turn = next((i for i, f in enumerate(fr) if f.get('dir') == -1), None)
+    good &= check("Turning back drops what the wheel had queued past half an album of the covers, and they come to rest "
+                  "on a whole album", turn is not None and fr[turn]['goal'] <= fr[turn]['pos'] + .5
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(fr[-1]['goal']),
+                  (fr[turn]['pos'], fr[turn]['goal'], fr[-1]['goal']) if turn is not None else None)
+
     # Centre: the album's songs, as the Library's Albums row opens them; Return goes back
     _, _, stats, rows, _, _, _ = run('centre', TO_COVERFLOW + ['tick 2', 'rest', 'key centre', 'rest', 'rows @songs.txt', 'key return',
                                                             'rest', 'key return', 'rest'], art)
@@ -6670,6 +7155,31 @@ def cover_flow(binary, work):
     good &= check("Centre opens the centre album's songs, those the Library's Albums row opens; Return twice is Home again",
                   rows.get('songs') and rows.get('songs') == lib_rows.get('songs') and stats.get('top') == 'home',
                   (rows.get('songs', [])[:2], lib_rows.get('songs', [])[:2], stats.get('top')))
+
+    # touch (patch/coverflow.c touch, docs/internals.md#coverflow-touch): a drag moves the covers with the finger, 90 px
+    # an album; a release glides on at its speed; a tap brings a side cover to the middle or opens the middle one
+    fr, _, _, _, _, _, _ = run('drag', TO_COVERFLOW + ['touch 300 150', 'move 290 150', 'move 200 150', 'move 110 150',
+                                                       'run 100', 'lift', 'rest'], art)
+    held = [f['pos'] for f in fr if f.get('touch')]
+    good &= check('A drag moves the covers with the finger from where it passed the slop, an album each 90 px, and a '
+                  'finger at rest before it lifts throws nothing', set(held) == {0.0, 1.0, 2.0} and fr[-1]['pos'] == 2
+                  and fr[-1].get('named') == 2, (sorted(set(held)), fr[-1]['pos'] if fr else None))
+    fr, _, _, _, _, _, _ = run('flick', TO_COVERFLOW + ['swipe 300 150 120 150 200', 'rest'], art)
+    after = [f['pos'] for f in fr if not f.get('touch') and f['pos'] > 0]
+    # 165 px dragged past the slop at 900 px/s: 1.83 albums under the finger, then 10 albums a second for 400 ms
+    good &= check('... a flick glides on past the finger at its speed, never back against it, to a whole album',
+                  bool(after) and fr[-1]['pos'] == round(fr[-1]['pos']) >= after[0] + 3 and all(b >= a for a, b in zip(after, after[1:])),
+                  (after[:1], fr[-1]['pos'] if fr else None))
+    _, _, stats, rows2, _, _, _ = run('tap', TO_COVERFLOW + ['touch 300 150', 'lift', 'rest', 'touch 300 150', 'lift', 'rest',
+                                                            'touch 187 150', 'lift', 'rest', 'rows @songs.txt'], art)
+    good &= check("A tap on a side cover brings it to the middle, one on the middle cover opens its songs, as Centre does",
+                  rows2.get('songs') and rows2.get('songs') == rows.get('songs'), (rows2.get('songs', [])[:1], rows.get('songs', [])[:1]))
+    fr, _, _, _, _, _, _ = run('catch', TO_COVERFLOW + ['tick 4', 'run 50', 'touch 187 150', 'run 300', 'lift', 'rest'], art)
+    caught = [f['pos'] for f in fr if f.get('touch')]
+    at = caught[0] if caught else None
+    good &= check('A touch catches the moving covers where they are, held there while it stays, and its lift settles them '
+                  'on the nearest album', at is not None and 0 < at < 3 and set(caught) == {at}
+                  and fr[-1]['pos'] == fr[-1]['goal'] == round(at), (sorted(set(caught))[:3], fr[-1]['pos'] if fr else None))
 
     # covers made on Vamp OS: album 0 has the payload's empty "no art" marker, album 1 a cover of its own; album 2 none
     art = pathlib.Path(tempfile.mkdtemp(dir=work))
@@ -6816,6 +7326,17 @@ def main():
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
+        if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
+            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+            good &= np_about(binary, work)
+        if 'npmorerows' in only:  # More's rows, AB Repeat among them, alone ('npmore' runs it too)
+            good &= np_more_rows(binary, work)
+        if 'npabout' in only:  # About alone ('npmore' runs it too)
+            good &= np_about(binary, work)
+        if 'npdelete' in only:  # Delete Song alone ('npmore' runs it too)
+            good &= np_delete(binary, work)
+        if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
+            good &= library_media_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

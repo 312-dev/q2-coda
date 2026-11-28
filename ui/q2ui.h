@@ -398,6 +398,10 @@ void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* the same with a switch row labelled toggle above the answers (Delete Song's "Also delete source file"), on as it
+ * opens; Centre on it turns it, and done is told the answer and the switch's state then */
+int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                      const char *toggle, int on, void (*done)(int n, int on));
 /* one that counts its timeout down (Guest Play's): from as the card names who asks ("" no one), a code shown large
  * (0 none), secs counted on the row of answer timed (from 0), the asker's for done's 0; opens on the first answer.
  * Its serial, -1 full */
@@ -604,6 +608,13 @@ typedef struct {
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
     int wait, down; /* Q2PLAY/1's: the queue waits for an app's song not there yet; that app says its server is down */
     int stream;     /* Q2PLAY/1's now names a source (a URL, or pcm for the tuner): a held Previous or Next skips */
+    /* Q2PLAY/1's loading row: the bytes of an app's song there and its whole size (0 and 0 while nothing loads, a total
+     * of 0 not known), and reason, why the list's app cannot reach its server (http-N, no-answer, not-found or
+     * unreachable; empty while it can) */
+    int have, total;
+    char reason[16];
+    int ab_a, ab_b; /* A-B Repeat's points in seconds, -1 for one not set (Q2PLAY/1's ab_a, ab_b) */
+    char speaker[64]; /* the AirPlay speaker playing (Q2PLAY/1's speaker=), "" with none */
     uint64_t read_us; /* when this was read: the position is that old */
 } ui_now;
 void now_open(void);              /* watch for changes; a change wakes the loop */
@@ -699,6 +710,22 @@ void lyrics_fetch_album(const char *album); /* Get Album Lyrics: every card song
 int lyrics_fetching(void);          /* the fetches whose outcome has not come */
 int lyrics_line_at(const lyrics_t *l, int ms);
 
+/* ---- libask.c: short asks of Q2LIB/1, each on a connection of its own, read as the lines come ---- */
+/* a reader of an ask's answer: each line after the hello's (0 once when the connection failed or ended first); 1 when
+ * the answer is whole, which closes the connection */
+typedef int (*lib_reader)(void *ctx, const char *line);
+int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0 asked, -1 not (the reader not told) */
+int lib_asking(void);                                     /* asks whose answers have not ended */
+void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
+int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
+/* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
+#define Q2LISTS_MAX 100 /* q2=0 to 99 */
+int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
+int q2lists_count(void);               /* the Q2's playlists the last answer listed, by name */
+int q2lists_num(int i);                /* the i-th's number, q2=N */
+const char *q2lists_name(int i);
+int q2lists_add(int i, int id); /* song id added to the i-th, or a new one (i -1); the outcome a toast; 0 asked */
+
 /* ---- player.c: the player, through demo while demo owns it ---- */
 int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
 int player_send(const char *verb);                           /* toggle, next, previous, ...; 0 sent */
@@ -707,6 +734,8 @@ extern const char *player_queue, *player_list;               /* the FIFO and the
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
+/* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
+extern int player_q2list;
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */
 
 /* ---- sidekeys.c: Play/Pause, Previous and Next, q2ui's on Vamp OS (api_vamp), demo's otherwise ---- */
@@ -765,7 +794,7 @@ typedef struct {
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);
 int library_route(const char *name); /* open the Library's page of that route name; 1 when it was one */
-extern const ui_page page_home, page_now, page_lyrics;
+extern const ui_page page_home, page_now, page_lyrics, page_about;
 void home_guest_changed(void); /* a guest came or went: Home's first row reads Guest Play while one plays */
 /* ---- guest.c: Guest Play over Q2GUEST/1 (docs/platform/guest.md) ---- */
 extern const ui_page page_guest_np, page_guest_fail;

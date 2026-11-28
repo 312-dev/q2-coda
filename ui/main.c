@@ -609,6 +609,7 @@ static int script(const char *path) {
             api_wait(2000); /* every answer from Vamp OS's services in, a script's clock stopped meanwhile */
             lyrics_wait(2000);
             search_wait(2000);
+            lib_ask_wait(2000);
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

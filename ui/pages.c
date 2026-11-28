@@ -8,6 +8,7 @@
 static int open_home(const char *n) { return (void)n, ui_push(&page_home, 0), 1; }
 static int open_now(const char *n) { return (void)n, ui_push(&page_now, 0), 1; }
 static int open_lyrics(const char *n) { return (void)n, ui_push_still(&page_lyrics, 0), 1; }
+static int open_np_about(const char *n) { return (void)n, ui_push(&page_about, 0), 1; }
 static int open_control(const char *n) { return (void)n, control_push(), 1; }
 static int open_guest_np(const char *n) { return (void)n, guest_np_push(), 1; }
 static int open_guest_fail(const char *n) { return (void)n, ui_push(&page_guest_fail, 0), 1; }
@@ -34,6 +35,7 @@ const ui_named ui_pages[] = {
     { "home", open_home, 0, 0 },
     { "now", open_now, 1, 0 },
     { "lyrics", open_lyrics, 1, "now" },
+    { "npabout", open_np_about, 1, "now" }, /* Now Playing More's About (page_about.c) */
     { "settings", settings_route, 1, 0 },
     { "wifi", settings_route, 1, 0 },
     { "bluetooth", settings_route, 1, 0 },
