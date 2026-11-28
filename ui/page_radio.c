@@ -32,14 +32,17 @@
  * - ZIP entry: five digits from 60601 (the payload's start, whatever ZIP is saved), the wheel choosing, Centre or Next
  *   the next, the fifth asking `place zip Z`; Return or Previous a digit back, from the first the stations list.
  * - No Wi-Fi: while Q2NET/1 says Wi-Fi is not connected, a toast that stays says so over every screen of the page.
+ * - Radio as Now Playing (docs/internals.md#radio-home, patch/now_source.c now_owner): while Q2RADIO/1's status says a
+ *   receiver holds the player (receiver=1), Radio is what plays, the page open or not (radio_owner): Home's first row
+ *   reads Playing or Paused by it, that row, Return on Home and Control Center's Now Playing open this page
+ *   (now_push), and Home's art pane is Radio's (ui/radio_pane.c). It ends with the receiver: a song's `play` takes the
+ *   player and q2tuner says idle. Now Playing's radio pill (ui_now.radio, patch/np_bar.c) is a song's radio, not this.
  *
  * ponytail: the payload reads the touch wheel raw on the tuner (a step every 12 degrees, 30 a turn); here a step is
  * a tick of the toolkit's wheel. Lifting it needs the wheel's travel from input.c, not only its ticks.
  * ponytail: the payload's click is louder and duller on a station, softer on a held detent and a scrub (`k` and a
  * loudness to its receiver); Q2RADIO/1 has no word for the click's loudness, so each step here is the house tick
- * click (ui_click), which q2gate sends on as Q2PLAY/1 `click wheel`, heard over the receiver too.
- * ponytail: Now Playing while Radio plays (the payload's Radio as Now Playing: its pill, Home's first row, the art
- * pane) is ui/page_now.c's and ui/page_home.c's, not here; ui_now.radio is not set from Q2RADIO/1 yet. */
+ * click (ui_click), which q2gate sends on as Q2PLAY/1 `click wheel`, heard over the receiver too. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -225,11 +228,13 @@ static void list_landed(void) {
 
 void radio_said(char kind, const char *line) {
     if (kind == 's') {
-        if (!*line) { /* the service went */
-            *sv.state = 0, sv.freq = -1;
-            return dirty();
-        }
-        status_take(line);
+        int owner = radio_owner();
+        if (!*line) /* the service went, and its receiver with it */
+            *sv.state = 0, sv.freq = -1, sv.receiver = 0;
+        else
+            status_take(line);
+        if (radio_owner() != owner) ui_again(); /* Home's first row and pane follow it (page_home.c), the page open or not */
+        if (!*line) return dirty();
     } else if (kind == 't')
         station_take(line);
     else if (kind == 'v') { /* stations' end: its list is the list; err none, no list yet */
@@ -670,6 +675,20 @@ static int trace(void *st, char *out, size_t room) {
 const ui_page page_radio = { .name = "radio", .open = open, .event = event, .step = step, .draw = draw, .close = close,
                              .shown = shown, .where = where, .trace = trace };
 void radio_push(void) { ui_push(&page_radio, 0); }
+
+/* Radio as Now Playing (patch/now_source.c now_owner, radio_tuner.c tuner_state): 1 while a receiver holds the player
+ * (connecting, between stations or stalled read playing too), 2 while it is paused, 0 with none. It ends when the
+ * receiver does: a song's `play` takes the player (Q2PLAY/1's focus lost), and q2tuner says idle. */
+int radio_owner(void) { return !sv.receiver ? 0 : !strcmp(sv.state, "paused") ? 2 : 1; }
+int radio_freq(void) { return sv.freq; }
+/* Now Playing's ways in (Home's first row and Return there, Control Center's Now Playing): Radio's page while Radio
+ * owns it, as the payload's (home_np.c hn_click, playback.c playback_np_open), else Now Playing */
+void now_push(void) {
+    if (radio_owner())
+        radio_push();
+    else
+        ui_push(&page_now, 0);
+}
 
 /* ---- the stations list ---- */
 

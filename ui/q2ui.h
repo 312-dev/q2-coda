@@ -837,6 +837,13 @@ void radio_list_push(void); /* its stations list, over it */
 /* a Q2RADIO/1 line (ui/api.c): 's' status ("" the service gone), 't' a station, 'v' stations' end, 'l' a list event,
  * 'k' seek's answer, 'z' place's */
 void radio_said(char kind, const char *line);
+int radio_owner(void); /* Radio as Now Playing: 1 its receiver holds the player, 2 paused, 0 none (Q2RADIO/1's status) */
+int radio_freq(void);  /* the status line's needle, 10 kHz, -1 with none */
+void now_push(void);   /* Now Playing's ways in: Radio's page while Radio owns it, else Now Playing */
+/* ---- radio_pane.c: Home's art pane while Radio is Now Playing (docs/oled-design.md#homes-art-pane-while-radio-plays) ---- */
+void radio_pane_enter(int in); /* the pane became Radio's: 1 sliding in over the cover, 0 there at once; -1 it went */
+int radio_pane_moving(void);   /* 2 its way in, 1 its rings while Radio plays, 0 still */
+void radio_pane_draw(rect_t part, rectf_t pane, const image_t *cover); /* part of it, the cover under its way in */
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */

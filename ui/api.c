@@ -31,8 +31,9 @@
  *
  * Q2RADIO/1 (q2tuner, radio.sock: docs/platform/radio.md on feat/vamp-os-base) is the Radio page's (ui/page_radio.c):
  * its status lines (an answer or a watch's), `stations`' station lines and their end, the `list` events, `seek`'s
- * `tuned` and `place`'s answer, each handed on as it comes (radio_said). It is connected at the start and then only
- * when the page speaks to it, not every second as the status row's services are: nothing but the page reads it.
+ * `tuned` and `place`'s answer, each handed on as it comes (radio_said); its status also says whether Radio is Now
+ * Playing for Home and Control Center (page_radio.c radio_owner). It is connected at the start and then only when the
+ * page speaks to it, not every second as the status row's services are.
  *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
@@ -673,7 +674,8 @@ int api_now_overlay(ui_now *n) {
 int api_play_live(void) { return play.fd >= 0; }
 int api_play_speed(void) { return pl_speed; }
 
-/* A script's wait for the answers to everything sent (main.c's `api`): up to ms of real time */
+/* A script's wait for the answers to everything sent (main.c's `api`): up to ms of real time; then every line a
+ * service has already sent between answers (a watch's), as the loop's ui_watch would have read it by then */
 void api_wait(unsigned ms) {
     for (uint64_t end = mono_us() + (uint64_t)ms * 1000u; mono_us() < end;) {
         int busy = 0;
@@ -685,5 +687,9 @@ void api_wait(unsigned ms) {
             if (poll(&p, 1, 5) > 0) take(s);
         }
         if (!busy) break;
+    }
+    for (int i = 0; i < SERVICES; ++i) {
+        struct pollfd p = { services[i]->fd, POLLIN, 0 };
+        if (services[i]->fd >= 0 && poll(&p, 1, 0) > 0) take(services[i]);
     }
 }

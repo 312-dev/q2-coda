@@ -3405,13 +3405,14 @@ class Service:
     """A stand-in for one of Vamp OS's services on its socket (docs/platform/README.md's common shape): the hello, an
     answer a line from answers (a command's first word, or the whole command, to its lines; 'ok' otherwise), and a
     command's id lines taken after it when its last word is their count (play, queue); an answer may be a function of
-    the command, called for its lines. Every line kept in order.
+    the command, called for its lines. Every line kept in order. on, given, maps a command's first word to a function
+    run before its answer goes (another service's watch line, push).
     hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released."""
 
-    def __init__(self, path, proto, answers, hold=None, at_release=None):
-        self.proto, self.answers, self.lines = proto, answers, []
+    def __init__(self, path, proto, answers, hold=None, at_release=None, on=None):
+        self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
@@ -3430,6 +3431,7 @@ class Service:
                 self.talk(c)
 
     def talk(self, c):
+        self.conn = c
         f = c.makefile('rb')
         try:
             for raw in f:
@@ -3453,15 +3455,22 @@ class Service:
                     out = out(line)
                 if out and isinstance(out[0], list):  # answers in turn, the last kept
                     out = out.pop(0) if len(out) > 1 else out[0]
+                if word in self.on:
+                    self.on[word]()
                 c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
         except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
             pass
+
+    def push(self, line):
+        """A line between answers, as a watch sends one, to the last connection"""
+        if self.conn:
+            self.conn.sendall((line + '\n').encode())
 
     def close(self):
         self.s.close()
 
 
-PLAY_CAPS = 'caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click'
+PLAY_CAPS ='caps play toggle pause resume next previous seek volume stop now watch source focus output rating rate like album click'
 PLAY_NOW = 'now title=Alpha%20One%25 artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2'
 # the same song in the now file q2playd and demo write (ui/now.c), under another title: Q2PLAY/1's word is taken over it
 PLAY_FILE = 'title=File Title\nartist=Ann\nalbum=First\nstate=1\npos=12000\nlen=200\nvolume=40\nid=2\nshuffle=0\nrepeat=0\nhearts=3\nliked=1\n'
@@ -6777,6 +6786,111 @@ def radio(binary, work):
     return good
 
 
+# Q2PLAY/1's now while q2tuner holds the player (docs/tuner.md: `source pcm title=Radio`; playback.md's field order)
+PLAY_TUNER = ('now title=Radio artist= album= state={} pos=0 len=0 volume=40 id=0 shuffle=0 repeat=0 wait=0 down=0 ab_a=-1 '
+              'ab_b=-1 source=pcm have=0 total=0 reason= speaker=')
+RADIO_BADGE = (262, 138)  # Home's pane while Radio plays: the badge, left of its tower (screen x 196 + 89 - 23, y 138)
+
+
+def radio_follow(binary, work):
+    """Radio as Now Playing on Vamp OS (patch/now_source.c now_owner, home_np.c hn_click, coverflow.c SHOW_RADIO,
+    radio_pane.c; docs/internals.md#radio-home): while Q2RADIO/1 says a receiver holds the player, Home's first row reads
+    Playing or Paused by the receiver, it and Return on Home and Control Center's Now Playing open the Radio page, not
+    Now Playing, and Split's art pane is Radio's (the red badge, the frequency under it, rings moving while it plays
+    and still while paused). A song picked from the Library takes the player (focus lost: the receiver idle): the song's
+    Now Playing comes up, and Home's pane and first row are the Library's again."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, state='playing', on_play=None, now=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['radio'] = Service(d/'vamp/radio.sock', 'Q2RADIO/1', {'caps': [RADIO_CAPS], 'stations': [RADIO_ST + ['ok']],
+                                                                       'status': [rstatus(state, title='Ann%20-%20Alpha')]})
+            play = {'caps': [PLAY_CAPS], 'now': [now or PLAY_TUNER.format(2 if state == 'paused' else 1)],
+                    'play': ['ok', PLAY_NOW]}
+            ends = {'play': lambda: held['radio'].push(rstatus('idle'))}  # the Library's play takes the player: focus lost
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', play, on=ends if on_play else None)
+            held['sys'] = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY],
+                                                                  'jack': ['jack po=0 bal=0'], 'screen': ['screen on']})
+            held['d'] = d
+        trace, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', before=start, code=None)[:3]
+        for k in ('radio', 'play', 'sys'):
+            held[k].close()
+        if keep:
+            (pathlib.Path(keep)/'radiofollow').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'radiofollow'/f'{name}-{pic}.png')
+        rows = {p.stem: p.read_text().splitlines() for p in held['d'].glob('*.txt')}
+        return trace, pics, stats, held['play'].lines, rows
+
+    def to(walk, label, rows_name):
+        """walk, then the ticks from where it left the selection to the row titled label, read from a probe's rows"""
+        trace, _, _, _, rows = run('probe', walk + [f'rows @{rows_name}.txt'])
+        titles = [r.split('\t')[0] for r in rows.get(rows_name, [])]
+        sel = trace[-1]['sel'] if trace else 0
+        if label not in titles:
+            raise RuntimeError(f'no row {label} in {titles}')
+        return walk + [f'tick {titles.index(label) - sel}', 'rest', 'key centre', 'api', 'rest']
+
+    red = lambda p, xy: p.at(*xy)[0] > 100 and p.at(*xy)[1] < 70 and p.at(*xy)[0] > 2 * p.at(*xy)[2]  # noqa: E731
+    ink = lambda p: sum(1 for x in range(240, 330) for y in range(180, 212) if min(p.at(x, y)) > 200)  # noqa: E731
+
+    # a receiver holding the player when q2ui starts: Home's first row, the pane, the rings moving
+    # (its way in over by 1.2 s: the badge from 300 ms, the frequency from 380 ms)
+    _, pics, _, _, rows = run('owns', ['api', 'run 1300', 'rows @home.txt', 'shot @a.ppm', 'run 300', 'shot @b.ppm'])
+    home = [r.split('\t')[0] for r in rows.get('home', [])]
+    good &= check("While Radio's receiver plays, Home's first row reads Playing", home[:1] == ['Playing'], home[:3])
+    good &= check("Home's art pane is Radio's: the red badge at y 138, the frequency in white under it",
+                  'a' in pics and red(pics['a'], RADIO_BADGE) and ink(pics['a']) > 30,
+                  (pics['a'].at(*RADIO_BADGE), ink(pics['a'])) if 'a' in pics else None)
+    pane = lambda p: [p.at(x, y) for x in range(200, 375, 3) for y in range(0, 320, 3)]  # noqa: E731
+    good &= check("The pane's rings move while Radio plays (two pictures 300 ms apart differ)",
+                  'b' in pics and pane(pics['a']) != pane(pics['b']), '')
+
+    # paused: Home's row reads Paused, the pane stays with its rings still
+    _, pics, _, _, rows = run('paused', ['api', 'rest', 'rows @home.txt', 'shot @a.ppm', 'run 500', 'rest', 'shot @b.ppm'], 'paused')
+    home = [r.split('\t')[0] for r in rows.get('home', [])]
+    good &= check("While Radio is paused, Home's first row reads Paused and the pane is Radio's, its rings still once at rest",
+                  home[:1] == ['Paused'] and 'b' in pics and red(pics['a'], RADIO_BADGE) and pane(pics['a']) == pane(pics['b']),
+                  (home[:2], pics['a'].at(*RADIO_BADGE) if 'a' in pics else None))
+
+    # the row is the receiver's, Q2RADIO/1's word, before Q2PLAY/1 has said anything of it (its now still idle)
+    _, _, _, _, rows = run('ahead', ['api', 'rest', 'rows @home.txt'], 'paused', now=PLAY_IDLE)
+    home = [r.split('\t')[0] for r in rows.get('home', [])]
+    good &= check("Home's first row follows Q2RADIO/1's receiver, Paused while Q2PLAY/1's now is still idle", home[:1] == ['Paused'],
+                  home[:2])
+
+    # the ways into Now Playing open Radio while it holds the player: Home's first row, Return on Home, Control Center's
+    _, _, stats, _, _ = run('row', ['api', 'run 100', 'key centre', 'api', 'run 600'])
+    good &= check("Home's first row opens the Radio page while Radio plays, not Now Playing", stats.get('top') == 'radio',
+                  stats.get('top'))
+    _, _, stats, _, _ = run('return', ['api', 'run 100', 'key return', 'api', 'run 600'], 'paused')
+    good &= check('Return on Home opens the Radio page while Radio is paused', stats.get('top') == 'radio', stats.get('top'))
+    _, _, stats, _, _ = run('control', ['api', 'run 100', 'hold return', 'run 600', 'touch 300 60', 'lift', 'api', 'run 600'])
+    good &= check("Control Center's Now Playing opens the Radio page while Radio plays", stats.get('top') == 'radio',
+                  stats.get('top'))
+
+    # a song picked: Q2PLAY/1's play takes the player, the receiver goes idle; the song's Now Playing, then Home the Library's
+    walk = to(['api', 'run 100'], 'Library', 'home')
+    walk = to(walk, 'Songs', 'library')
+    rows_at = lambda w: run('probe', w + ['rows @songs.txt'])[4].get('songs', [])  # noqa: E731
+    first = next(i for i, r in enumerate(rows_at(walk)) if r.split('\t')[0] not in ('Shuffle', 'Shuffle All', 'Shuffle Songs'))
+    walk += [f'tick {first}', 'rest', 'key centre', 'api', 'run 600']
+    _, pics, stats, plines, rows = run('pick', walk + ['key return', 'api', 'key return', 'api', 'key return', 'api', 'run 900',
+                                                       'rows @home.txt', 'shot @home.ppm'], on_play=True)
+    home = [r.split('\t')[0] for r in rows.get('home', [])]
+    good &= check('A song picked while Radio plays is sent (play) and the receiver going idle hands Home back to the Library: '
+                  "its first row Playing, the pane no longer Radio's",
+                  any(x.startswith('play ') for x in plines) and home[:1] == ['Playing'] and 'home' in pics
+                  and not red(pics['home'], RADIO_BADGE), (home[:2], pics['home'].at(*RADIO_BADGE) if 'home' in pics else None))
+    _, _, stats, _, _ = run('picked', walk, on_play=True)
+    good &= check("The song picked opens its Now Playing, not Radio's page", stats.get('top') == 'now', stats.get('top'))
+    return good
+
+
 # library.md's caps
 LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
@@ -7343,6 +7457,8 @@ def main():
             good &= guest_play(binary, work)
         if not only or 'radio' in only:
             good &= radio(binary, work)
+        if not only or 'radiofollow' in only:
+            good &= radio_follow(binary, work)
         if not only or 'search' in only:
             good &= search_page(binary, work)
         if not only or 'coverflow' in only:

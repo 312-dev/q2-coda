@@ -271,7 +271,7 @@ static void act(struct cc_st *s, int i) {
     } else if (i == NOW) {
         if (!loaded()) return;
         close_for();
-        ui_push(&page_now, 0);
+        now_push(); /* Radio's page while Radio is Now Playing */
     } else if (i <= EQ) {
         int on = !switch_on(s, i);
         if (player_set(stops[i].set, on)) return; /* not sent (no pipe): the circle stays as demo has it */
