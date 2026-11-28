@@ -5278,6 +5278,116 @@ def pages_listed(engine):
     return ok
 
 
+NS_CAPS = PLAY_CAPS + ' queue mode speed retry'  # playback.md's caps: speed and retry among them
+NS_FRAME_US = 16667  # a script's frame (ui/main.c FRAME_US)
+
+
+def ns_keep(pictures, name):
+    """Q2UI_PAGES=DIR keeps a run's pictures as DIR/npstream/NAME-SHOT.png."""
+    if os.environ.get('Q2UI_PAGES'):
+        out = pathlib.Path(os.environ['Q2UI_PAGES'])/'npstream'
+        out.mkdir(parents=True, exist_ok=True)
+        for shot_name, picture in pictures.items():
+            save_png(picture, out/f'{name}-{shot_name}.png')
+
+
+def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto')):
+    """Now Playing on Vamp OS (--page now) over a stand-in Q2PLAY/1 saying now, and a Q2LIB/1 given lib's answers (demo's
+    now file says the same song, for --api demo): the trace, the pictures, the play socket's lines and the lib socket's
+    (each after the hello), and the run's folder."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        got = {'caps': [NS_CAPS], 'now': [now], 'rating 0': ['err none']}
+        got.update(answers or {})
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', got)
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {})
+    trace, pictures, _, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', *opts, queue=True,
+                                           now=PLAY_FILE, before=start, code=None)
+    play, lib_lines = held['play'].lines[1:], held['lib'].lines[1:]
+    held['play'].close(), held['lib'].close()
+    return trace, pictures, play, lib_lines, d
+
+
+def ns_ink(picture, x0, x1, y0, y1):
+    """How many pixels in the box are lit above the ground (text, the spinner's spokes)."""
+    return sum(1 for y in range(y0, y1) for x in range(x0, x1) if max(picture.at(x, y)) > 40)
+
+
+def np_stream(binary, work):
+    """A server song the queue waits for on Vamp OS (ui/page_now.c NS_*, patch/np_stream.c, playback.md's now wait= and
+    down=): waiting, the spinner turns alone in the times row's middle; with the server down, why beside it, then
+    exactly NS_TRYING_MS (10 s) later by q2ui's own clock why alone and Retry (selected, the accent, ringed) and Skip
+    (grey) in the modes row's place; Centre at rest and a tap on Retry's half send `retry`, a tap on Skip's `next`,
+    and the wheel stays the volume's."""
+    good = True
+    song = 'now title=Made-Up%20Stream artist=Ann album=First state=1 pos=0 len=0 volume=40 id=2 shuffle=0 repeat=0'
+    trace, pics, _, _, _ = ns_run(binary, work, song + ' wait=1 down=0', ['api', 'run 600', 'shot @load.ppm'])
+    ns_keep(pics, 'loading')
+    spins = {f['spin'] for f in trace if 'spin' in f}
+    load = pics.get('load')
+    good &= check('waiting (wait=1), the spinner turns: a new head spoke every 83 ms, no Retry, no why',
+                  len(spins - {0}) >= 6 and all(f.get('err', 0) == 0 and f.get('stuck', 0) == 0 for f in trace), f'{sorted(spins)}')
+    good &= check('... drawn alone in the times row\'s middle (ink at x 180-194, none from x 205)',
+                  load is not None and ns_ink(load, 179, 196, 240, 258) > 6 and ns_ink(load, 205, 300, 240, 258) == 0,
+                  load and f'{ns_ink(load, 179, 196, 240, 258)} {ns_ink(load, 205, 300, 240, 258)}')
+    lines = ['api', 'run 2000', 'shot @trying.ppm', 'run 9000', 'shot @retry.ppm', 'key centre', 'api', 'run 100',
+             'touch 120 286', 'lift', 'api', 'run 100', 'touch 260 286', 'lift', 'api', 'run 100', 'tick 1', 'api', 'run 100']
+    trace, pics, play, _, _ = ns_run(binary, work, song + ' wait=1 down=1', lines)
+    ns_keep(pics, 'down')
+    stuck = [f['t'] for f in trace if f.get('stuck') == 1]
+    err = [f['t'] for f in trace if f.get('err') == 1]
+    gap = err[0] - stuck[0] if stuck and err else None
+    good &= check('with the server down (down=1), Retry and Skip come 10 s after the page saw it, by q2ui\'s clock (one frame)',
+                  gap is not None and 10_000_000 <= gap < 10_000_000 + NS_FRAME_US, f'{gap} us')
+    trying, retry = pics.get('trying'), pics.get('retry')
+    good &= check('... meanwhile why goes beside the spinner (ink from x 205)',
+                  trying is not None and ns_ink(trying, 205, 300, 240, 258) > 20, trying and str(ns_ink(trying, 205, 300, 240, 258)))
+    ring = retry and max(max(retry.at(x, 286)) for x in range(55, 61))
+    good &= check('... then Retry in the accent, ringed, and Skip grey, in the modes row\'s place',
+                  retry is not None and retry.platter(75, 286) and ring > 200 and
+                  max(retry.at(300, 286)) - min(retry.at(300, 286)) < 6 and 20 < retry.at(300, 286)[0] < 120,
+                  retry and f'{retry.at(75, 286)} {ring} {retry.at(300, 286)}')
+    verbs = [v for v in play if v.split(' ')[0] not in ('caps', 'now', 'watch', 'rating')]
+    good &= check('Centre at rest and a tap on Retry send retry, a tap on Skip next, and the wheel stays the volume\'s',
+                  verbs == ['retry', 'retry', 'next', 'volume 41'], str(verbs))
+    return good
+
+
+def np_more(binary, work):
+    """Now Playing's More on Vamp OS (ui/page_now.c more_open, patch/menu_modal.c's): Centre held opens q2ui's own sheet
+    with Speed, its value `speed`'s answer, and a card song's Get Lyrics and Get Album Lyrics; Speed opens the picker
+    of the four on the current one, a pick sends `speed M`, `speed` is asked again and More's value follows the
+    answer; Get Lyrics sends Q2LIB/1's `lyrics fetch ID`; off Vamp OS the hold still opens demo's More."""
+    good = True
+    song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
+    speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
+    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+                    'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
+    _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
+    ns_keep(pics, 'speed')
+    rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
+                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
+                  str(more))
+    good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
+    verbs = [v for v in play if v.split(' ')[0] == 'speed']
+    good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
+                  verbs == ['speed', 'speed 2', 'speed'], str(verbs))
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+                             {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
+    asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+    good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
+                  f'{asked!r} {play}')
+    return good
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -5365,6 +5475,8 @@ def main():
             good &= abs_seeded(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
+        if not only or 'npstream' in only:
+            good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

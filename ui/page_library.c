@@ -174,7 +174,7 @@ void song_menu(int song) {
     snprintf(sm.line, sizeof sm.line, "%s \xc2\xb7 %s", lib_artist(song), lib_album(song));
     int card = api_vamp && lib_ids()[song] > 0 && lib_ids()[song] < LIB_SERVER_ID;
     int rows = card ? (*lib_album(song) ? 6 : 5) : 4;
-    sm.m = (menu_t){ lib_title(song), sm.line, g >= 0 ? album_cover(g) : 0, song_rows, rows, sm_picked, 0 };
+    sm.m = (menu_t){ lib_title(song), sm.line, g >= 0 ? album_cover(g) : 0, song_rows, rows, sm_picked, 0, 0, 0 };
     menu_push(&sm.m);
 }
 static void groups_push(int kind) {

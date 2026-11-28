@@ -105,13 +105,15 @@ static int net_answers(const char *line) {
 }
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
 
-/* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection */
+/* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection; speed,
+ * `speed`'s last answer (mode=, -1 before one) */
 static struct {
     int live, rated;
     char title[256], artist[256], album[256];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down;
     uint64_t at_us;
 } pl;
+static int pl_speed = -1;
 
 static int hex(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 /* the value of key=... among line's space-separated fields, percent-decoded into out; 0 when absent */
@@ -257,10 +259,16 @@ static void play_line(char *line) {
         pl.state = num(line, "state", 0), pl.pos = num(line, "pos", 0), pl.len = num(line, "len", 0);
         pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
+        pl.wait = num(line, "wait", 0), pl.down = num(line, "down", 0);
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
         status_told_changed(); /* the volume Control Center shows */
+        return;
+    }
+    if (!strncmp(line, "speed ", 6)) { /* `speed`'s answer: Now Playing's More shows it (page_now.c) */
+        pl_speed = num(line, "mode", -1);
+        list_rows_changed();
         return;
     }
     if (!strncmp(line, "rating ", 7)) {
@@ -490,10 +498,12 @@ int api_now_overlay(ui_now *n) {
     if (pl.shuffle != -2) n->shuffle = pl.shuffle;
     if (pl.repeat != -2) n->repeat = pl.repeat;
     n->hearts = pl.rated ? pl.stars : 0, n->liked = pl.rated ? pl.liked : -1;
+    n->wait = pl.wait, n->down = pl.down;
     n->read_us = pl.at_us;
     return 1;
 }
 int api_play_live(void) { return play.fd >= 0; }
+int api_play_speed(void) { return pl_speed; }
 
 /* A script's wait for the answers to everything sent (main.c's `api`): up to ms of real time */
 void api_wait(unsigned ms) {
