@@ -434,7 +434,11 @@ static int time_set(long long s) {
 
 static void light_poll(void) {
     struct stat st;
-    long long stamp = stat(path("/mnt/data/config.ini"), &st) ? 0 : (long long)st.st_mtime * 1000003 + (long long)st.st_size;
+    /* the file's inode too: q2ini_set renames a new file into place, so an on then off within a second (the same
+     * size, the same second) is still another file */
+    long long stamp = stat(path("/mnt/data/config.ini"), &st)
+                          ? 0
+                          : ((long long)st.st_mtime * 1000003 + st.st_mtim.tv_nsec) * 31 + (long long)st.st_size * 7919 + (long long)st.st_ino;
     if (stamp == light_stamp) return;
     light_stamp = stamp;
     int v = config_int("SYSSET", "LIGHTTIME", 1);

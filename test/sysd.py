@@ -402,6 +402,30 @@ def test_charge_limit_follows_a_change_of_its_setting(run):
     assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 4), 'off again: handed back'
 
 
+def test_a_setting_changed_twice_in_a_second_is_followed(run):
+    """q2ini_set writes config.ini beside itself and renames it (ini/q2ini.h), so an on then off within one second
+    leaves a file of the same size and the same second's time: it is still a change (a new file), and followed"""
+    root, _ = run
+    put(root, '/sys/class/gpio/export', '')
+    put(root, '/sys/class/gpio/gpio150/direction', 'in')
+    put(root, '/sys/class/gpio/gpio150/value', '0')
+    put(root, '/sys/devices/i2c-0/0-0062/cw2015_capacity', '81\n')
+    assert ask_sys(root, 'battery').startswith('battery level=81')
+    ini = root/'mnt/data/config.ini'
+    ini.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(text, ns):
+        new = root/'mnt/data/config.ini.new'
+        new.write_text(text)
+        os.utime(new, ns=(ns, ns))
+        os.rename(new, ini)
+    ns = int(time.time()) * 10**9
+    write('[Q2POD]\nCHARGELIMIT=1\n', ns)
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '1', 4), 'on: held'
+    write('[Q2POD]\nCHARGELIMIT=0\n', ns)  # the same size, the same time, another file
+    assert until(lambda: read(root, '/sys/class/gpio/gpio150/value') == '0', 4), 'off: handed back'
+
+
 # ---- Battery History (patch/battery.c, docs/sysd.md#battery-history): today's record on the card ----
 BH_MAGIC = 0x31484251  # "QBH1"
 
