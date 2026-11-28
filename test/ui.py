@@ -4909,7 +4909,7 @@ def pages_listed(engine):
     return ok
 
 
-NS_CAPS = PLAY_CAPS + ' queue mode speed retry'  # playback.md's caps: retry among them
+NS_CAPS = PLAY_CAPS + ' queue mode speed retry'  # playback.md's caps: speed and retry among them
 NS_FRAME_US = 16667  # a script's frame (ui/main.c FRAME_US)
 
 
@@ -4983,6 +4983,39 @@ def np_stream(binary, work):
     verbs = [v for v in play if v.split(' ')[0] not in ('caps', 'now', 'watch', 'rating')]
     good &= check('Centre at rest and a tap on Retry send retry, a tap on Skip next, and the wheel stays the volume\'s',
                   verbs == ['retry', 'retry', 'next', 'volume 41'], str(verbs))
+    return good
+
+
+def np_more(binary, work):
+    """Now Playing's More on Vamp OS (ui/page_now.c more_open, patch/menu_modal.c's): Centre held opens q2ui's own sheet
+    with Speed, its value `speed`'s answer, and a card song's Get Lyrics and Get Album Lyrics; Speed opens the picker
+    of the four on the current one, a pick sends `speed M`, `speed` is asked again and More's value follows the
+    answer; Get Lyrics sends Q2LIB/1's `lyrics fetch ID`; off Vamp OS the hold still opens demo's More."""
+    good = True
+    song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
+    speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
+    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+                    'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
+    _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
+    ns_keep(pics, 'speed')
+    rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
+                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
+                  str(more))
+    good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
+    verbs = [v for v in play if v.split(' ')[0] == 'speed']
+    good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
+                  verbs == ['speed', 'speed 2', 'speed'], str(verbs))
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+                             {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
+    asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+    good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
+                  f'{asked!r} {play}')
     return good
 
 
@@ -5074,7 +5107,7 @@ def main():
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'npstream' in only:
-            good &= np_stream(binary, work)
+            good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

@@ -622,6 +622,7 @@ int api_play_send(const char *verb);                  /* a verb to Q2PLAY/1; 0 s
 int api_play_list(const char *head, const int *ids, int n); /* play or queue and its N id lines; 0 sent */
 int api_now_overlay(ui_now *n);                       /* Q2PLAY/1's now over the file's; 1 when it said one */
 int api_play_live(void);                              /* connected to Q2PLAY/1 */
+int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 normal to 3 2x), -1 none yet */
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
@@ -705,6 +706,10 @@ typedef struct {
     int n;
     void (*picked)(void *ctx, int i); /* Centre on row i, once the sheet has gone and the page is on top again */
     void *ctx;
+    /* given, row i as the list draws it after the sheet's own words (a setting's value, a picker's check); it reads no
+     * file */
+    void (*rowed)(void *ctx, int i, ui_row *out);
+    int sel; /* the row it opens on */
 } menu_t;
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);

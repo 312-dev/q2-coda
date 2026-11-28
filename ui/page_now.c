@@ -1,7 +1,7 @@
 /* Now Playing (docs/oled-design.md#now-playing): the cover as a card at the left, the title, artist
  * and album beside it, the progress bar and the times under them. The wheel is the volume, Return
  * leaves, and Centre held opens demo's More (its page of actions on the song, which demo opens from
- * the dots at the art's foot). Centre is demo's iPod Centre cycle (patch/nav/now_playing.c
+ * the dots at the art's foot), on Vamp OS q2ui's own (more_open). Centre is demo's iPod Centre cycle (patch/nav/now_playing.c
  * np_centre, docs/internals.md#now-playing-ipod): a press starts the scrub (the wheel moves the
  * place by SCRUB_STEP seconds a tick, more on a fast spin, a playing song following it at most
  * every SCRUB_SEEK_MS); the next ends it there and rings Shuffle; the wheel walks the ring over
@@ -272,6 +272,70 @@ static void centre(struct now_st *s) {
         stage_set(s, s->stage);
     }
 }
+/* Now Playing's More on Vamp OS, which has no demo to open its own (patch/menu_modal.c, docs/oled-design.md#menus):
+ * a menu sheet headed by the song, with the rows of today's More that Vamp API 1 serves. Speed, a setting, while
+ * Q2PLAY/1's caps name `speed`: its symbol before the label and its value at the right, `speed` asked as the sheet
+ * opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four in the sheet, the
+ * current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More once more, its
+ * value following the answer. A card song's Get Lyrics and, with an album, Get Album Lyrics: Q2LIB/1's `lyrics fetch`
+ * (ui/lyrics.c), as a card song's hold menu has them (page_library.c). Today's A-B Repeat, Add to Up Next, Add to
+ * Playlist, Delete Song, AirPlay and About have no word in Vamp API 1 yet and are left out. */
+enum { MORE_SPEED, MORE_LYRICS, MORE_ALBUM_LYRICS };
+static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
+static struct {
+    menu_t m, pick;
+    menu_row rows[3], picks[4];
+    int kind[3], id;
+    char title[160], album[160], line[330];
+} nm;
+static void more_open(void);
+static void more_rowed(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    if (nm.kind[i] != MORE_SPEED) return;
+    int m = api_play_speed();
+    out->value = m >= 0 && m < 4 ? speeds[m] : "", out->icon = icon("menu_speedometer_d."), out->marks[0] = 0;
+}
+static void pick_rowed(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    if (i == api_play_speed()) out->flags |= ROW_CHECK;
+}
+static void speed_picked(void *ctx, int i) {
+    (void)ctx;
+    char verb[16];
+    snprintf(verb, sizeof verb, "speed %d", i);
+    api_play_send(verb);
+    more_open(); /* which asks `speed` again: the row's value is the answer's */
+}
+static void more_picked(void *ctx, int i) {
+    (void)ctx;
+    if (nm.kind[i] == MORE_LYRICS) lyrics_fetch(nm.id);
+    else if (nm.kind[i] == MORE_ALBUM_LYRICS) lyrics_fetch_album(nm.album);
+    else {
+        int m = api_play_speed();
+        nm.pick = (menu_t){ nm.title, nm.line, now_cover(), nm.picks, 4, speed_picked, 0, pick_rowed, m > 0 && m < 4 ? m : 0 };
+        menu_push(&nm.pick);
+    }
+}
+static void more_open(void) {
+    const ui_now *n = now_get();
+    int k = 0;
+    nm.id = n->id;
+    snprintf(nm.title, sizeof nm.title, "%s", n->title);
+    snprintf(nm.album, sizeof nm.album, "%s", n->album);
+    snprintf(nm.line, sizeof nm.line, "%s \xc2\xb7 %s", n->artist, n->album);
+    if (api_play_has("speed")) {
+        nm.kind[k] = MORE_SPEED, nm.rows[k++] = (menu_row){ "Speed", 0 };
+        api_play_send("speed");
+        icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
+    }
+    if (n->id > 0 && n->id < LIB_SERVER_ID) {
+        nm.kind[k] = MORE_LYRICS, nm.rows[k++] = (menu_row){ "Get Lyrics", "menu_download-simple" };
+        if (*n->album) nm.kind[k] = MORE_ALBUM_LYRICS, nm.rows[k++] = (menu_row){ "Get Album Lyrics", "menu_cloud-arrow-down" };
+    }
+    for (int i = 0; i < 4; ++i) nm.picks[i] = (menu_row){ speeds[i], 0 };
+    nm.m = (menu_t){ nm.title, nm.line, now_cover(), nm.rows, k, more_picked, 0, more_rowed, 0 };
+    if (k) menu_push(&nm.m);
+}
 /* how high the volume may go: demo's vol_cap (Max Volume and a Bluetooth device's Volume Limit), told as volmax, as
  * Control Center's Volume stops at it (page_control.c set_level). Read in input and steps, never in a draw. */
 static int vol_top(void) {
@@ -391,8 +455,10 @@ static void n_event(void *st, const input_t *e) {
             seek_to(to), s->seek_at = ui_time();
         cycle_mark();
     } else if (e->type == IN_KEY_HOLD && e->value == KEY_UI_CENTRE && *now_get()->title) {
-        ui_demo_page(
-            "playermore_page"); /* a dialog over demo's page under q2ui (patch/onlinematch.c) */
+        if (api_vamp)
+            more_open(); /* q2ui's own: Vamp OS has no demo */
+        else
+            ui_demo_page("playermore_page"); /* a dialog over demo's page under q2ui (patch/onlinematch.c) */
     } else if (e->type == IN_TICK) {
         char verb[24];
         /* clockwise (a tick down a list) is louder, by the wheel's speed, as on demo's Now Playing
