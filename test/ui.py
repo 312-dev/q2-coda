@@ -1907,6 +1907,58 @@ def recorded(binary, work, walk, now=NOW):
     return [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))], [int(s.split()[-1]) for s in sent if ' volume ' in f' {s} '], box[0]
 
 
+def vol_shown(p):
+    """Now Playing's volume is up: its track starts VOL_INSET in, so the song bar's first 24 px (filled from the left,
+    the song under way) are bare, and its track is drawn."""
+    return all(max(p.at(x, VOL_Y)) < 30 for x in range(26, 44)) and max(p.at(VOL_X0 + VOL_W - 10, VOL_Y)) > 30
+
+
+def vol_level_at(x):
+    """The level a finger at x sets on Now Playing's volume track (ui/page_now.c vol_at), rounded."""
+    return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
+
+
+def volume_bar_touch(binary, work):
+    """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
+    control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
+    sideways it follows the finger (to 0 and 100 past either end), a tap sets the level where it lands, the bar stays
+    while the finger is down and goes VOLUME_SHOW_US after the lift. Its touch target is 36 px tall round the 4 px
+    track. Not shown, the same drag is not the volume's, and a drag up or down on it is never the volume's."""
+    good = True
+
+    def walk(lines):
+        trace, pics, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=NOW, queue=True)
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], pics
+
+    up = ['tick 1', 'run 200']  # the bar up at 41
+    sent, pics = walk(up + ['swipe 150 231 300 231 300', 'run 100', 'shot @after.ppm'])
+    good &= check('a finger dragged along the shown volume bar sets the level under it, sent as it goes, and the bar stays',
+                  sent[:1] == [41] and len(sent) > 3 and sent == sorted(sent) and sent[-1] == vol_level_at(300) and vol_shown(pics['after']),
+                  f'{sent}, wanted ...{vol_level_at(300)}, shown {vol_shown(pics["after"])}')
+    ends = {}
+    for name, x in (('right', 372), ('left', 2)):
+        sent, pics = walk(up + [f'swipe 150 231 {x} 231 200', 'run 100', 'shot @after.ppm'])
+        ends[name] = (sent[-1:], vol_shown(pics['after']))
+    good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
+                  ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
+    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+                            'shot @gone.ppm'])
+    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+                  vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
+                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+    sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
+    good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
+    sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])
+    good &= check('the touch target is taller than the drawn bar: a tap 15 px above the track sets the level', sent == [41, vol_level_at(200)], str(sent))
+    sent, _ = walk(up + ['touch 200 250', 'lift', 'run 100'])
+    good &= check('a tap 19 px below the track is not the volume', sent == [41], str(sent))
+    sent, _ = walk(['swipe 150 231 300 231 300', 'run 100'])
+    good &= check('with the bar not shown, the same drag over the song bar sends no volume', sent == [], str(sent))
+    sent, _ = walk(up + ['swipe 150 231 156 300 200', 'run 100'])
+    good &= check('a drag down from the shown bar is not the volume', sent == [41], str(sent))
+    return good
+
+
 def volume_bar_motion(binary, work):
     """The owner's report (2026-11-28): Now Playing's volume bar was "very jumpy, not smooth like" Control Center's
     sliders. Measured frame by frame over a paced turn it held still between ticks and jumped the whole step at each
@@ -3808,6 +3860,7 @@ def main():
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
             good &= volume_bar_motion(binary, work)
+            good &= volume_bar_touch(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:

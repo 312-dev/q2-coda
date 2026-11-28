@@ -13,8 +13,8 @@
  * of the release that started a scrub with the wheel still, ends the cycle unseeked and turns the screen
  * off, as demo's does (Q2SYS/1 `screen off` on Vamp OS, else "screenoff" down demo's pipe). Play and pause are the Play/Pause key's, which stays demo's. While the volume changes, by
  * the wheel here or the side buttons, its level takes the bar's place for VOLUME_SHOW_US, white on
- * the same track, and the times stand aside (demo shows its own volume window then, which q2ui's
- * page is over). The cover is a card of layers (docs/ui-rewrite.md#cards): it lifts as the page
+ * the same track, easing to each level, and the times stand aside (demo shows its own volume window then, which
+ * q2ui's page is over); a finger on it then drags or taps the level (vol_touch). The cover is a card of layers (docs/ui-rewrite.md#cards): it lifts as the page
  * opens, settles smaller on pause, and each wheel tick pushes it. A swipe to the left opens the song's lyrics
  * (ui/page_lyrics.c). */
 #include <stdio.h>
@@ -81,6 +81,13 @@ enum { STAGE_REST, STAGE_SHUFFLE, STAGE_REPEAT, STAGE_HEART };
 #define NP_HOLD_US 400000u
 #define DOUBLE_US 250000u
 #define LYRICS_SWIPE 60 /* px a finger travels left to open the lyrics */
+/* while the volume shows, a finger on it sets the level as Control Center's slider takes one (page_control.c touch):
+ * a touch that goes VOL_SLIDE_PX sideways before it goes as far up or down drags it, a tap sets the level where it is,
+ * the level goes to the player at most every VOL_WRITE_MS while dragged, and the bar stays while the finger is down.
+ * Its touch target is VOL_TOUCH_H tall round the 4 px track and the speakers' width, the track drawn as it was */
+#define VOL_SLIDE_PX 10
+#define VOL_WRITE_MS 30
+#define VOL_TOUCH_H 36
 #define MODE_BOX 22 /* a mode's glyph's box (tools/art.py MODE_PX), the row's spacing's unit */
 
 struct now_st {
@@ -112,12 +119,16 @@ struct now_st {
     int radio;
     uint64_t radio_at;
     int touch_x, touch_y, touching; /* a finger down: where, for the swipe to the lyrics */
+    /* a finger on the volume (VOL_TOUCH_H): 1 down on it, 2 dragging it; the level it wants sent (-1 none) and when the
+     * last went */
+    int vol_touch, vol_want;
+    uint64_t vol_sent_at;
 };
 
 static void *n_open(void *arg) {
     (void)arg;
     struct now_st *s = calloc(1, sizeof *s);
-    s->seen = ~0u, s->t = ui_time() - fb_refresh_us(), s->volume = -1, s->radio = now_get()->radio;
+    s->seen = ~0u, s->t = ui_time() - fb_refresh_us(), s->volume = s->vol_want = -1, s->radio = now_get()->radio;
     s->lift.to = now_get()->paused ? 0 : 1;
     ui_again();
     return s;
@@ -204,9 +215,58 @@ static void centre(struct now_st *s) {
         stage_set(s, s->stage);
     }
 }
+static int vol_hit(const struct now_st *s, int x, int y) {
+    return s->volume_at && x >= BAR_X && x < BAR_X + BAR_W && abs(y - (BAR_Y + BAR_H / 2)) < VOL_TOUCH_H / 2;
+}
+/* the level under a finger at x on the track, 0 to 100, as Control Center's level_at reads its slider */
+static float vol_at(int x) {
+    return clampf((float)(x - (BAR_X + VOL_INSET)) / (float)(BAR_W - 2 * VOL_INSET), 0, 1) * 100;
+}
+static void vol_send(struct now_st *s, int force) {
+    if (s->vol_want < 0 || (!force && ui_time() - s->vol_sent_at < VOL_WRITE_MS * 1000u)) return;
+    if (s->vol_want != s->volume) {
+        char verb[24];
+        snprintf(verb, sizeof verb, "volume %d", s->vol_want);
+        player_send(verb);
+        s->volume = s->vol_want;
+    }
+    s->vol_want = -1, s->vol_sent_at = ui_time();
+}
+/* a finger on the volume while it shows; 1 when it was the volume's */
+static int vol_touch(struct now_st *s, const input_t *e) {
+    if (e->type == IN_TOUCH_DOWN) {
+        s->vol_touch = vol_hit(s, e->x, e->y), s->vol_want = -1;
+        if (s->vol_touch) s->volume_at = ui_time();
+        return s->vol_touch;
+    }
+    if (!s->vol_touch) return 0;
+    if (e->type == IN_TOUCH_UP && e->value) return s->vol_touch = 0, 1; /* the pull took the touch (ui.c pulled) */
+    int dx = e->x - s->touch_x, dy = e->y - s->touch_y;
+    if (s->vol_touch == 1 && (abs(dx) >= VOL_SLIDE_PX || abs(dy) >= VOL_SLIDE_PX)) {
+        if (abs(dx) <= abs(dy)) return s->vol_touch = 0, 0; /* up or down first: not the volume's */
+        s->vol_touch = 2;
+    }
+    s->volume_at = ui_time(); /* the bar stays while the finger is down, and VOLUME_SHOW_US from its lift */
+    if (s->vol_touch == 2 || e->type == IN_TOUCH_UP) {
+        /* the fill under the finger in this frame (direct manipulation: no ease while it is down), the level sent at
+         * VOL_WRITE_MS's pace and on the lift; a tap sets the level where it is */
+        float at = vol_at(e->x);
+        if (s->vol_touch == 2) spring_set(&s->vol, at);
+        s->vol_want = (int)(at + 0.5f);
+        vol_send(s, e->type == IN_TOUCH_UP);
+        if (s->vol_want >= 0) ui_wake_ms(VOL_WRITE_MS);
+        ui_mark((rect_t){ 0, BAR_Y - 6, SCREEN_W, 44 });
+    }
+    if (e->type == IN_TOUCH_UP) s->vol_touch = 0, ui_wake_ms(VOLUME_SHOW_US / 1000u);
+    return 1;
+}
 static void n_event(void *st, const input_t *e) {
     struct now_st *s = st;
     if (e->type == IN_TICK) s->dc_armed = 0; /* the wheel turned between: no double (np_key) */
+    if (e->type >= IN_TOUCH_DOWN && vol_touch(s, e)) {
+        if (e->type == IN_TOUCH_DOWN) s->touching = 0, s->touch_x = e->x, s->touch_y = e->y;
+        return;
+    }
     if (e->type == IN_TOUCH_DOWN) s->touching = 1, s->touch_x = e->x, s->touch_y = e->y;
     if (e->type == IN_TOUCH_UP && s->touching) { /* a swipe to the left: the lyrics (ui/page_lyrics.c) */
         int dx = s->touch_x - e->x, dy = e->y - s->touch_y;
@@ -330,8 +390,11 @@ static void n_step(void *st) {
     if (s->radio_at && ui_time() - s->radio_at < PILL_US) cycle_mark(), ui_again();
     /* a level set from rest eases from this frame on: dt is the time since the page last stepped, which at rest can be
      * seconds and would land the spring at once */
+    if (s->vol_want >= 0) vol_send(s, 0); /* a dragging finger's level held back by VOL_WRITE_MS */
+    if (s->vol_touch) /* a finger on it holds the bar, however still */
+        s->volume_at = ui_time(), ui_wake_ms(VOLUME_SHOW_US / 1000u);
     int was = spring_moving(&s->vol);
-    if (s->volume >= 0) s->vol.to = s->volume;
+    if (s->volume >= 0 && s->vol_touch != 2) s->vol.to = s->volume; /* dragged: the fill is the finger's */
     float vdt = was ? dt : (float)fb_refresh_us() / 1e6f;
     int easing = spring_step(&s->vol, vdt, VOL_EASE, 1);
     if (easing) ui_again();
