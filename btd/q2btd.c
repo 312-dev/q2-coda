@@ -18,7 +18,8 @@
  *     while a headset's A2DP PCM is up (the address: q2playd holds that device's Volume Limit) and `output dac` when
  *     it goes (a pause first, so a dropped headset does not move the
  *     song to the jack still playing). Headphones and headsets (by their Class) get absolute volume: q2playd's level
- *     is written to the PCM's Volume on the Even curve (127 v / 100) and a level the headset sets is sent back as
+ *     is written to the PCM's Volume on the device's Volume Curve (Even, 127 v / 100, or Gentle, read from today's
+ *     /mnt/data/q2-btvollimit) and a level the headset sets is sent back as
  *     `volume V`; anything else gets `output bluetooth soft`, the player's own gain.
  *   - The headset's buttons and its track display: an org.mpris.MediaPlayer2.Player registered with BlueZ's Media1,
  *     whose Play, Pause, Next and Previous become q2playd's verbs and whose Metadata is q2playd's `now`.
@@ -568,14 +569,51 @@ static void route(void) {
     vol_sync();
 }
 
-/* Absolute volume on the Even curve (docs/internals.md#headset-controls-and-volume): 127 v / 100, at least 1 above 0 */
-static int level_of(int v) { return v <= 0 ? 0 : (127 * v + 50) / 100 < 1 ? 1 : (127 * v + 50) / 100; }
-static int volume_of(int level) { return (level * 100 + 63) / 127; }
+/* The device's Volume Curve, today's Vamp's (patch/bt_vol_limit.c): Even, the default and never stored, or Gentle, an
+ * "AA:BB:CC:DD:EE:FF gentle" line in the file that also holds the Volume Limits (which q2playd reads), its address
+ * matched in any case and any other line passed over. Read, never written, at each level written or read back, so a
+ * curve set on today's Vamp is the one used. */
+#define BTLIM_FILE "/mnt/data/q2-btvollimit"
+static int gentle(const struct pcm *m) {
+    const struct dev *d = m ? dev_by_path(m->dev, 0) : 0;
+    FILE *f = d && d->addr[0] ? fopen(path(BTLIM_FILE), "r") : 0;
+    char l[64];
+    int g = 0;
+    while (f && fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (strlen(l) > 18 && l[17] == ' ' && !strncasecmp(l, d->addr, 17) && !strcmp(l + 18, "gentle")) g = 1;
+    }
+    if (f) fclose(f);
+    return g;
+}
+/* Absolute volume (docs/internals.md#headset-controls-and-volume). Even: 127 v / 100, at least 1 above 0. Gentle:
+ * patch/nav/playback_power.c's bt_vol_gentle table, a 40 dB curve for a headset that takes the value as a plain gain,
+ * each step 0.4 dB, rising no slower than 127 v / 400 at the bottom. */
+static const unsigned char GENTLE[101] = {
+    0,  1,  1,  1,  2,  2,  2,  2,  3,  3,  3,  3,  4,  4,  4,  5,  5,  5,   6,   6,   6,   7,   7,   7,  8,  8,
+    8,  9,  9,  9,  10, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14,  14,  14,  15,  15,  15,  16, 16, 16,
+    17, 17, 17, 17, 18, 18, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30,  32,  33,  35,  37,  38,  40, 42, 44,
+    46, 48, 51, 53, 55, 58, 61, 64, 67, 70, 73, 77, 80, 84, 88, 92, 96, 101, 106, 111, 116, 121, 127};
+static int level_of(int v, int g) {
+    if (g) return GENTLE[v < 0 ? 0 : v > 100 ? 100 : v];
+    return v <= 0 ? 0 : (127 * v + 50) / 100 < 1 ? 1 : (127 * v + 50) / 100;
+}
+/* The volume a headset's level reads as. Gentle: bt_vol_q2's, the volume whose level is nearest, the lowest of those as
+ * near, so on the low steps where several volumes share a level it is the lowest of them. Even: 100 L / 127 rounded. */
+static int volume_of(int level, int g) {
+    if (!g) return (level * 100 + 63) / 127;
+    int best = 0, off = 256;
+    for (int v = 0; v <= 100; ++v) {
+        int d = GENTLE[v] > level ? GENTLE[v] - level : level - GENTLE[v];
+        if (d < off) best = v, off = d;
+    }
+    return best;
+}
 
 static void vol_sync(void) {
     struct pcm *m = the_pcm();
     if (!m || !np.have || !absolute(dev_by_path(m->dev, 0)) || strcmp(out_sent, "bluetooth")) return;
-    int want = level_of(np.volume);
+    int want = level_of(np.volume, gentle(m));
     if (m->vol == want || m->vol_set == want) return;
     m->vol_set = want;
     call_logged(set_prop("org.bluealsa", m->path, "org.bluealsa.PCM1", "Volume", DBUS_TYPE_BYTE, want), CALL_MS, "Volume");
@@ -586,9 +624,10 @@ static void pcm_volume(struct pcm *m, int was) {
     if (m != the_pcm() || m->vol < 0 || !absolute(dev_by_path(m->dev, 0))) return;
     if (m->vol == m->vol_set) return;
     m->vol_set = m->vol;
-    if (np.have && level_of(np.volume) == m->vol) return;
-    say("the headset's volume: level %d, volume %d", m->vol, volume_of(m->vol));
-    play_say("volume %d", volume_of(m->vol));
+    int g = gentle(m);
+    if (np.have && level_of(np.volume, g) == m->vol) return;
+    say("the headset's volume: level %d, volume %d", m->vol, volume_of(m->vol, g));
+    play_say("volume %d", volume_of(m->vol, g));
 }
 
 /* ---- Q2GUEST/1: Guest Play's q2-guest, whose guest's song the car shows and whose phone takes the car's keys ----

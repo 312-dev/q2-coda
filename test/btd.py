@@ -213,12 +213,14 @@ class Guest:
 
 class Q2:
     def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=(),
-                 guest=False):
+                 guest=False, btlim=None):
         self.tmp, self.binary = tmp, binary
         for d in ('mnt/data', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
         if state is not None:
             (tmp/'mnt/data/q2btd.state').write_text(state)
+        if btlim is not None:  # today's Vamp's per-device Volume Limit and Volume Curve file (patch/bt_vol_limit.c)
+            (tmp/'mnt/data/q2-btvollimit').write_text(btlim)
         (tmp/'bus.conf').write_text(BUS_CONFIG.format(path=tmp/'bus'))
         self.bus = subprocess.Popen(['dbus-daemon', '--nofork', '--config-file', str(tmp/'bus.conf')], stderr=subprocess.DEVNULL)
         end = time.monotonic() + 5
@@ -553,6 +555,31 @@ def test_absolute_volume_both_ways(q2):
     q.play.push(volume=79)
     time.sleep(0.8)
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, 'the headset\'s own level was written back to it'
+
+
+# patch/nav/playback_power.c's bt_vol_gentle: the Gentle curve's level for each volume 0 to 100
+GENTLE = [0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11,
+          12, 12, 12, 13, 13, 13, 14, 14, 14, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 19, 20, 21, 22, 23, 24, 25, 27,
+          28, 29, 30, 32, 33, 35, 37, 38, 40, 42, 44, 46, 48, 51, 53, 55, 58, 61, 64, 67, 70, 73, 77, 80, 84, 88, 92, 96, 101,
+          106, 111, 116, 121, 127]
+
+
+def test_the_gentle_volume_curve_both_ways(q2):
+    """a device with today's `gentle` line in /mnt/data/q2-btvollimit (its address in any case, beside another device's
+    limit line) gets the Q2's volume on the Gentle curve (bt_vol_avrcp), and a level it sets reads back as the lowest
+    volume nearest it (bt_vol_q2)"""
+    q = q2(btlim=f'{SPEAKER} 60\n{BUDS.lower()} gentle\n')
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    q.play.push(volume=50)
+    q.out.wait(lambda l: l == f'set {BUDS} Volume {GENTLE[50]}')
+    for level, volume in ((40, 75), (2, 4), (101, 95), (127, 100)):
+        n = len(q.play.got.lines)
+        q.tell(f'hvol {BUDS} {level}')
+        q.play.got.wait(lambda l, v=volume: l == f'volume {v}', start=n)
+        q.play.push(volume=volume)  # q2playd follows: the level it gives is the headset's own, not written back
+    time.sleep(0.8)
+    assert len(q.out.has(f'set {BUDS} Volume')) == 1, "the headset's own level was written back to it"
 
 
 def test_headset_buttons_and_track_display(q2):
