@@ -707,8 +707,8 @@ static void route(void) {
 
 /* The device's Volume Curve, today's Vamp's (patch/bt_vol_limit.c): Even, the default and never stored, or Gentle, an
  * "AA:BB:CC:DD:EE:FF gentle" line in the file that also holds the Volume Limits (which q2playd reads), its address
- * matched in any case and any other line passed over. Read, never written, at each level written or read back, so a
- * curve set on today's Vamp is the one used. */
+ * matched in any case and any other line passed over. Read at each level written or read back, so a curve set on
+ * today's Vamp is the one used; written by Q2BT/1's `limit` and `curve` (btlim_set), in today's format. */
 #define BTLIM_FILE "/mnt/data/q2-btvollimit"
 static int gentle(const struct pcm *m) {
     const struct dev *d = m ? dev_by_path(m->dev, 0) : 0;
@@ -722,6 +722,70 @@ static int gentle(const struct pcm *m) {
     if (f) fclose(f);
     return g;
 }
+/* A line of the file: 'l' a Volume Limit of addr's (bt_vol_limit.c's load: 1 to 3 digits, under 100), 'c' its Gentle
+ * curve, 0 anything else (another device's line, a cut one). l is the line, n its length without the newline. */
+static int btlim_kind(const char *l, size_t n, const char *addr, int *value) {
+    if (n <= 18 || l[17] != ' ' || strncasecmp(l, addr, 17)) return 0;
+    size_t d = 18;
+    int v = 0;
+    while (d < n && d < 21 && isdigit((unsigned char)l[d])) v = v * 10 + l[d++] - '0';
+    if (d > 18 && d == n && v < 100) return value ? *value = v : 0, 'l';
+    return n == 24 && !memcmp(l + 18, "gentle", 6) ? 'c' : 0;
+}
+/* addr's Volume Limit (100, No Limit, for none) and whether its curve is Gentle, from the file */
+static void btlim_of(const char *addr, int *limit, int *g) {
+    char *t = read_all(path(BTLIM_FILE));
+    *limit = 100, *g = 0;
+    for (char *l = t; l && *l;) {
+        size_t n = strcspn(l, "\n"), m = n && l[n - 1] == '\r' ? n - 1 : n; /* q2playd's reader takes a CR too */
+        int v, k = btlim_kind(l, m, addr, &v);
+        if (k == 'l') *limit = v;
+        else if (k == 'c') *g = 1;
+        l += n + (l[n] == '\n');
+    }
+    free(t);
+}
+/* addr's line of a kind ('l' its limit, 'c' its curve) made `line`, or dropped for "": the first such line rewritten
+ * where it is and any later one dropped, else the line added at the end; every other line byte for byte. A device new
+ * to a file that holds today's 16 (BTLIM_MAX, past which today's reader passes a device over) takes the place of the
+ * file's first, as bt_vol_limit.c's slot does. Written whole, a .tmp renamed into place. 0 when written. */
+#define BTLIM_MAX 16
+static int btlim_set(const char *addr, int kind, const char *line) {
+    char *t = read_all(path(BTLIM_FILE)), tmp[620], macs[BTLIM_MAX + 1][18], drop[18] = "";
+    if (!t) return -1;
+    int nmacs = 0, have = 0;
+    for (char *l = t; *l;) { /* the devices the file names, in order */
+        size_t n = strcspn(l, "\n");
+        int v;
+        char a[18];
+        snprintf(a, sizeof a, "%.17s", l);
+        if (is_addr(a) && (btlim_kind(l, n && l[n - 1] == '\r' ? n - 1 : n, a, &v))) {
+            int seen = !strcasecmp(a, addr);
+            for (int i = 0; i < nmacs && !seen; ++i) seen = !strcasecmp(macs[i], a);
+            have |= !strcasecmp(a, addr);
+            if (!seen && nmacs < BTLIM_MAX + 1) snprintf(macs[nmacs++], sizeof macs[0], "%s", a);
+        }
+        l += n + (l[n] == '\n');
+    }
+    if (*line && !have && nmacs >= BTLIM_MAX) snprintf(drop, sizeof drop, "%s", macs[0]);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path(BTLIM_FILE));
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return free(t), say("%s: %s", tmp, strerror(errno)), -1;
+    int done = 0;
+    for (char *l = t; *l;) {
+        size_t n = strcspn(l, "\n"), m = n && l[n - 1] == '\r' ? n - 1 : n, whole = n + (l[n] == '\n');
+        int k = btlim_kind(l, m, addr, 0);
+        if (*drop && (btlim_kind(l, m, drop, 0))) {} /* the oldest device out */
+        else if (k == kind && !done && *line) fprintf(f, "%s\n", line), done = 1;
+        else if (k != kind) fwrite(l, 1, whole, f);
+        l += whole;
+    }
+    if (!done && *line) fprintf(f, "%s%s\n", *t && t[strlen(t) - 1] != '\n' ? "\n" : "", line);
+    free(t);
+    if (fclose(f) || rename(tmp, path(BTLIM_FILE))) return say("%s not written: %s", BTLIM_FILE, strerror(errno)), unlink(tmp), -1;
+    return 0;
+}
+
 /* Absolute volume (docs/internals.md#headset-controls-and-volume). Even: 127 v / 100, at least 1 above 0. Gentle:
  * patch/nav/playback_power.c's bt_vol_gentle table, a 40 dB curve for a headset that takes the value as a plain gain,
  * each step 0.4 dB, rising no slower than 127 v / 400 at the bottom. */
@@ -1098,9 +1162,11 @@ static void status_line(char *out, size_t room) {
 }
 static void device_text(char *out, size_t room, const struct dev *d) {
     char name[400];
+    int limit, g;
     enc(name, sizeof name, d->name);
-    snprintf(out, room, "device addr=%s name=%s kind=%s paired=%d connected=%d battery=%d", d->addr, name, kind(d->cls), d->paired,
-             d->connected, d->battery);
+    btlim_of(d->addr, &limit, &g);
+    snprintf(out, room, "device addr=%s name=%s kind=%s paired=%d connected=%d battery=%d limit=%d curve=%s", d->addr, name,
+             kind(d->cls), d->paired, d->connected, d->battery, limit, g ? "gentle" : "even");
 }
 static void device_line(struct client *c, const struct dev *d) {
     char l[sizeof d->told];
@@ -1686,7 +1752,7 @@ static void client_line(struct client *c, char *line) {
     struct dev *d = 0;
     if (sscanf(line, "%*s %63s", b) == 1) dec(b), d = dev_by_addr(b);
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps status power scan devices pair connect disconnect forget codec alias rename relay watch");
+        client_say(c, "caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch");
     } else if (!strcmp(line, "status")) {
         status_line(a, sizeof a);
         client_say(c, "%s", a);
@@ -1767,6 +1833,27 @@ static void client_line(struct client *c, char *line) {
         if (!d) { client_say(c, "err no such device"); return; }
         if (!name_valid(a)) { client_say(c, "err name"); return; }
         call(set_str(d->path, "org.bluez.Device1", "Alias", a), CALL_MS, answered, waiter(c, "rename", d->path));
+    } else if (!strncmp(line, "limit ", 6) || !strncmp(line, "curve ", 6)) { /* the device page's two rows (bt_detail.c) */
+        int lim = line[0] == 'l', v = -1;
+        char *arg = strchr(line + 6, ' '), up[18], l[40], *e = 0;
+        if (!d) { client_say(c, "err no such device"); return; }
+        if (lim && arg && isdigit((unsigned char)arg[1])) v = (int)strtol(arg + 1, &e, 10);
+        if (lim ? !e || *e || v > 100 : !arg || (strcmp(arg + 1, "even") && strcmp(arg + 1, "gentle"))) {
+            client_say(c, lim ? "err limit" : "err curve");
+            return;
+        }
+        for (int i = 0; i < 18; ++i) up[i] = (char)toupper((unsigned char)d->addr[i]);
+        *l = 0; /* No Limit and Even are never stored */
+        if (lim && v < 100) snprintf(l, sizeof l, "%s %d", up, v);
+        else if (!lim && !strcmp(arg + 1, "gentle")) snprintf(l, sizeof l, "%s gentle", up);
+        if (btlim_set(d->addr, lim ? 'l' : 'c', l)) { client_say(c, lim ? "err limit" : "err curve"); return; }
+        say("%s %s: %s", lim ? "the volume limit of" : "the volume curve of", d->addr, arg + 1);
+        client_say(c, "ok");
+        device_tell(d);
+        struct pcm *m = the_pcm();
+        if (!lim && m && dev_by_path(m->dev, 0) == d) vol_sync(); /* the headset's level on its new curve */
+        if (lim && out_sent[0] && strcmp(out_sent, "dac") && !strcasecmp(out_dev, d->addr)) /* q2playd reads it again */
+            play_say("output %s dev=%s", out_sent, out_dev);
     } else if (!strcmp(line, "relay on") || !strcmp(line, "relay off")) {
         int on = line[7] == 'n';
         if (on == relay) { client_say(c, "ok"); return; }

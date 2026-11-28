@@ -864,6 +864,68 @@ def test_the_gentle_volume_curve_both_ways(q2):
     assert len(q.out.has(f'set {BUDS} Volume')) == 1, "the headset's own level was written back to it"
 
 
+def test_a_volume_limit_set_is_todays_file_and_q2playd_is_told_at_once(q2):
+    """`limit ADDR N` writes today's /mnt/data/q2-btvollimit (patch/bt_vol_limit.c: `MAC N` for 0 to 99, No Limit, 100,
+    never stored), the device's other line and every other device's kept byte for byte, through a temp file renamed; the
+    device line says limit= and curve=; while the device is q2playd's output, `output bluetooth dev=MAC` is sent again,
+    on which q2playd reads its limit at once"""
+    btlim = f'{SPEAKER} 60\n{BUDS.lower()} gentle\nnot a line\n'
+    q = q2(btlim=btlim)
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    f = q.tmp/'mnt/data/q2-btvollimit'
+    a = q.api()
+    assert a.ask('watch') == 'ok'
+    ino = f.stat().st_ino
+    n = len(q.play.got.lines)
+    assert a.ask(f'limit {BUDS} 30') == 'ok'
+    assert f.read_text() == btlim + f'{BUDS} 30\n'
+    assert f.stat().st_ino != ino, 'written in place, not renamed into place'
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}', start=n, timeout=1)
+    a.wait_event(lambda e: e.startswith(f'device addr={BUDS} ') and e.endswith(' limit=30 curve=gentle'))
+    assert a.ask(f'limit {BUDS} 45') == 'ok'
+    assert f.read_text() == btlim + f'{BUDS} 45\n'
+    assert a.ask(f'limit {BUDS} 100') == 'ok'
+    assert f.read_text() == btlim
+    for bad in ('101', '-1', 'none', '', '4x'):
+        assert a.ask(f'limit {BUDS} {bad}'.rstrip()) == 'err limit', bad
+    assert a.ask('limit AA:BB:CC:DD:EE:09 30') == 'err no such device'
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} ') and l.endswith(' limit=100 curve=gentle')]
+
+
+def test_a_new_devices_line_past_todays_16_takes_the_oldest_ones_place(q2):
+    """bt_vol_limit.c holds 16 devices and passes over a 17th in the file: a new one takes the first device's place"""
+    others = [f'AA:BB:CC:DD:F0:{i:02X}' for i in range(16)]  # made up
+    btlim = ''.join(f'{m} {50 + i}\n' for i, m in enumerate(others)) + f'{others[0]} gentle\n'
+    q = q2(btlim=btlim)
+    connected(q)
+    assert q.api().ask(f'limit {BUDS} 30') == 'ok'
+    assert (q.tmp/'mnt/data/q2-btvollimit').read_text() == ''.join(f'{m} {50 + i}\n' for i, m in enumerate(others) if i) + f'{BUDS} 30\n'
+
+
+def test_a_volume_curve_set_is_written_and_the_headset_moved_to_it_at_once(q2):
+    """`curve ADDR even|gentle`: today's `MAC gentle` line written or dropped (Even never stored) beside the device's
+    limit line, and the connected headset's level written on the new curve at once"""
+    q = q2(btlim=f'{BUDS} 70\n')
+    connected(q)
+    q.play.got.wait(lambda l: l == f'output bluetooth dev={BUDS}')
+    q.play.push(volume=50)
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64')
+    f = q.tmp/'mnt/data/q2-btvollimit'
+    a = q.api()
+    n = len(q.out.lines)
+    assert a.ask(f'curve {BUDS} gentle') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Volume {GENTLE[50]}', start=n, timeout=1)
+    assert f.read_text() == f'{BUDS} 70\n{BUDS} gentle\n'
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} ') and l.endswith(' limit=70 curve=gentle')]
+    n = len(q.out.lines)
+    assert a.ask(f'curve {BUDS} even') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Volume 64', start=n, timeout=1)
+    assert f.read_text() == f'{BUDS} 70\n'
+    assert a.ask(f'curve {BUDS} steep') == 'err curve'
+    assert a.ask('curve AA:BB:CC:DD:EE:09 gentle') == 'err no such device'
+
+
 def test_headset_buttons_and_track_display(q2):
     q = q2()
     connected(q)
