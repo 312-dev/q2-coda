@@ -627,6 +627,18 @@ def test_q2lib_media_names_the_card_s_podcasts_and_audiobooks_folders(served, ca
         'media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AudioBooks', 'ok', 'err argument']
 
 
+def test_q2lib_m3u_lists_a_folder_s_playlist_in_its_own_order(served, card):
+    """Folder view's M3U row opened: the playlist's songs in the file's order, a relative line from the playlist's own
+    folder (as the playlists folder's are), the library's songs only, paged as folder pages"""
+    m = card/'mnt/mmc'
+    (m/'Music/mix.m3u').write_text('﻿#EXTM3U\nBob/b.mp3\r\n/mnt/mmc/loose.wav\n# a note\nAnn\\First\\01 Alpha.flac\ngone.mp3\n')
+    got = lines(served.sock, 'Q2LIB/1', 'm3u /mnt/mmc/Music/mix.m3u', want=5)[1:]
+    assert [g.split(' title=')[1].split(' ')[0] for g in got[:3]] == ['Beta', 'loose', 'Alpha'] and got[3] == 'ok', got
+    assert lines(served.sock, 'Q2LIB/1', 'm3u /mnt/mmc/Music/mix.m3u from=1 count=1', want=3)[1:] == [got[1], 'ok']
+    assert lines(served.sock, 'Q2LIB/1', 'm3u /mnt/mmc/Music/none.m3u', 'm3u /mnt/mmc/Music/../x.m3u', 'm3u /tmp/x.m3u',
+                 'm3u /mnt/mmc/Music/Bob/b.mp3', 'm3u', want=6)[1:] == ['err none'] + ['err argument'] * 4
+
+
 def test_q2lib_folder_lists_a_folder_as_stock_s_folder_view_orders_it(binary, card):
     """Podcasts' Folder view (stock's toolsLoadDirectory, demo 0x5d4784, and its comparator 0x5c7234): folders, then
     M3U playlists, then whole files, then CUE tracks, one file's in its order; within each, a number at the same place

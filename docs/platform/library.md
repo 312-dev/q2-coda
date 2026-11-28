@@ -75,6 +75,7 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `delete ID [file] [q2=N]` | `ok`: Now Playing More's Delete Song of the song playing, as today's ([q2libd: Delete Song](../libd.md#delete-song)): card song ID out of the library, and with `file` (the confirm's "Also delete source file") its file off the card first. With `q2=N`, when the queue was played from the Q2's playlist N, the song's row leaves that playlist instead, and the library and the card change only with `file`. `err none` for no such card song (a server song too) or with `q2=N` no such row in playlist N, `err argument` for another word or a `q2=` past 99, `err cue` for `file` on a CUE track (its file holds the other tracks), `err permission` without `library-write`, or without `music-files` for `file`, `err unwritable` when the file or `library.db` cannot be changed. The queue's side is [Q2PLAY/1](playback.md)'s `queue drop ID` |
 | `media` | Library's Podcasts and Audiobooks rows, as today's: `media kind=podcasts\|audiobooks path=P` for each of the card's top-level folders of that name, case aside, the folder's own spelling, then `ok` ([q2libd: Podcasts and Audiobooks](../libd.md#podcasts-and-audiobooks)); none without the folder |
 | `folder PATH [from=N] [count=N]` | Folder view of the card's folder PATH (`/mnt/mmc/...`, percent-encoded), the page today's Podcasts and Audiobooks rows open, in stock's order ([q2libd: Folder view](../libd.md#folder-view)): its folders, `folder name=N path=P`, then its M3U playlists, `m3u name=N path=P`, then its songs, a `song` line each, then `ok`. Folders stock hides are left out (a name starting with `.`, `lost+found`, `System Volume Information`, `RECYCLER`, `$RECYCLE.BIN`, `lockscreenimage`), and a song is the library's row of a file in the folder itself (a CUE track its row). `err none` for no such folder, `err argument` for a path off the card or with a name that is empty or starts with `.` |
+| `m3u PATH [from=N] [count=N]` | Folder view's M3U row opened ([q2libd: Folder view](../libd.md#folder-view)): the playlist file PATH's songs (`/mnt/mmc/...`, percent-encoded, an `.m3u` or `.m3u8`) in the file's order, a `song` line each, then `ok`: each line read as the playlists folder's are (a BOM, `#` lines and blank ones passed over, `\` as `/`, a relative line from the playlist's own folder), a line naming no library song left out. `err none` for no such file, `err argument` for a path off the card, through a `.` name, or not a playlist |
 | `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
@@ -113,7 +114,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -281,7 +282,7 @@ Delete Song while today's Gym plays: the song leaves Gym and stays in the librar
 < err argument
 ```
 
-Folder view of the stand-in card's `Music` and of a folder of songs:
+Folder view of the stand-in card's `Music` and of a folder of songs, and an M3U that is not there:
 
 ```conformance
 > Q2LIB/1
@@ -296,6 +297,10 @@ Folder view of the stand-in card's `Music` and of a folder of songs:
 > folder /mnt/mmc/Music/Cleo
 < err none
 > folder /mnt/mmc/.vamp
+< err argument
+> m3u /mnt/mmc/Music/none.m3u
+< err none
+> m3u /mnt/mmc/Music/Bob
 < err argument
 ```
 

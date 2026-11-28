@@ -2849,6 +2849,39 @@ static int dir_path(const char *p) {
     return 1;
 }
 
+/* Folder view's M3U row (an `m3u` line of folder_list) opened: its songs in the file's order, each line read as the
+ * playlists folder's are (playlists: a BOM, # lines and blank ones passed over, backslashes as slashes, a relative line
+ * from the playlist's own folder), a line not naming a library song left out, paged as folder pages.
+ * ponytail: stock plays an M3U's line whose file is on the card but not yet scanned; here it is left out until a scan. */
+static void m3u_list(struct lclient *c, sqlite3 *d, const char *at, const struct largs *a) {
+    char full[1300], line[1100], url[1300];
+    snprintf(full, sizeof full, "%s%s", root, at);
+    struct stat st;
+    FILE *f = !stat(full, &st) && S_ISREG(st.st_mode) ? fopen(full, "r") : 0;
+    if (!f) return lsay(c, "err none");
+    sqlite3_stmt *st1 = 0;
+    if (sqlite3_prepare_v2(d, "select " SONG_COLS " from s where s.fileurl = ?1 limit 1", -1, &st1, 0) != SQLITE_OK)
+        return fclose(f), lsay(c, "err library");
+    const char *slash = strrchr(at, '/');
+    long n = 0;
+    for (int first = 1; c->fd >= 0 && fgets(line, sizeof line, f); first = 0) {
+        char *l = line;
+        if (first && !strncmp(l, "\xef\xbb\xbf", 3)) l += 3;
+        l[strcspn(l, "\r\n")] = 0;
+        if (!*l || *l == '#') continue;
+        for (char *ch = l; *ch; ++ch)
+            if (*ch == '\\') *ch = '/';
+        if (*l == '/') snprintf(url, sizeof url, "%s", l);
+        else snprintf(url, sizeof url, "%.*s/%s", (int)(slash - at), at, l);
+        tidy(url);
+        sqlite3_bind_text(st1, 1, url, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st1) == SQLITE_ROW && n++ >= a->from && n <= a->from + a->count) song_line(c, st1);
+        sqlite3_reset(st1);
+    }
+    fclose(f), sqlite3_finalize(st1);
+    lsay(c, "ok");
+}
+
 static void folder_list(struct lclient *c, sqlite3 *d, const char *at, const struct largs *a) {
     /* the folders stock's listing leaves out, beside every name starting with '.' (demo 0x5d4af4 on) */
     static const char *const hidden[] = {"lost+found", "System Volume Information", "RECYCLER", "$RECYCLE.BIN", "lockscreenimage", 0};
@@ -2986,7 +3019,7 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "media")) { /* Library's Podcasts and Audiobooks rows: today's media_find (docs/libd.md#podcasts-and-audiobooks) */
         static const char *const kinds[] = {"podcasts", "Podcasts", "audiobooks", "Audiobooks"};
@@ -3010,7 +3043,7 @@ static void lib_command(struct lclient *c, char *line) {
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
-                !strcmp(line, "folder") || !strcmp(line, "decades");
+                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -3051,12 +3084,12 @@ static void lib_command(struct lclient *c, char *line) {
     if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "about")) {
         id = strtoll(rest, &end, 10);
         if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
-    } else if (!strcmp(line, "search") || !strcmp(line, "folder")) {
+    } else if (!strcmp(line, "search") || !strcmp(line, "folder") || !strcmp(line, "m3u")) {
         char *sp = strchr(rest, ' ');
         if (sp) *sp++ = 0;
         snprintf(text, sizeof text, "%s", rest);
         ldec(text);
-        if (!*text || largs(sp ? sp : rest + strlen(rest), NONE, &a) || (line[0] == 'f' && !dir_path(text))) return lsay(c, "err argument");
+        if (!*text || largs(sp ? sp : rest + strlen(rest), NONE, &a) || (line[0] != 's' && !dir_path(text)) || (line[0] == 'm' && !m3u(strrchr(text, '/') + 1))) return lsay(c, "err argument");
     } else if (largs(rest, !strcmp(line, "songs") ? SONG_KEYS : !strcmp(line, "albums") ? ALBUM_KEYS : !strcmp(line, "artists") ? ARTIST_KEYS : !strcmp(line, "playlist") ? PL_KEYS : NONE,
                      &a) || (a.v[2] && !strcmp(line, "albums") && (a.v[0] || a.v[1] || !*a.v[2])) || (a.v[0] && !strcmp(line, "artists") && !*a.v[0])) {
         return lsay(c, "err argument");
@@ -3087,6 +3120,8 @@ static void lib_command(struct lclient *c, char *line) {
         search_say(c, d, pat, &a);
     } else if (!strcmp(line, "folder")) {
         folder_list(c, d, text, &a);
+    } else if (!strcmp(line, "m3u")) {
+        m3u_list(c, d, text, &a);
     } else if (!strcmp(line, "decades")) {
         if (*rest) lsay(c, "err argument");
         else if (sqlite3_prepare_v2(d, "select y / 10 * 10, count(*) from (" ERA_GROUPS ") where r = 1 and y > 0 group by 1 order by 1 limit ?",
