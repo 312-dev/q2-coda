@@ -6757,11 +6757,13 @@ def np_about(binary, work):
 
 def library_media_vamp(binary, work):
     """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
-    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
+    media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps. media's
+    kind=root line (today's Folder Root) is no row of the Library's."""
     good = True
     said = lib_doc_said()
     good &= check("The stand-in's caps are library.md's, media among them", not said or LIB_CAPS in said, str(LIB_CAPS in said))
-    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok']}
+    both = {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS',
+                                          'media kind=root path=/mnt/mmc/Music', 'ok']}
     for lib, want, what in ((both, ['Podcasts', 'Audiobooks'], 'both listed'),
                             (dict(both, media=['media kind=audiobooks path=/mnt/mmc/Audiobooks', 'ok']), ['Audiobooks'], 'audiobooks alone'),
                             (dict(both, media=['ok']), [], 'none listed'),
