@@ -469,7 +469,7 @@ def test_q2play1_free_text_is_percent_encoded_and_cannot_forge_a_field(run):
     pl.pump()
     a.say('now')
     line = a.line()
-    assert '\n' not in line and line.count(' state=') == 1 and line.count('=') == 12  # one per field
+    assert '\n' not in line and line.count(' state=') == 1 and line.count('=') == len(line.split(' ')) - 1  # one per field
     got = fields(line)
     assert (got['title'], got['artist'], got['album']) == ('Cut state=2 id=9 50%\nsecond line', 'A "B" C', 'x=y')
     assert (got['state'], got['id']) == ('1', '6')
@@ -998,15 +998,15 @@ def test_retry_asks_the_app_of_the_song_waited_for_while_its_server_is_down(run)
     answer(root, one, two)
     pl.pump(1.0)
     a.say('now')
-    assert re.search(r' wait=0 down=0$', a.line()), 'playing a song that is there: not waiting'
+    assert re.search(r' wait=0 down=0( |$)', a.line()), 'playing a song that is there: not waiting'
     a.say('next')
     assert a.line() == 'ok'
     pl.pump(0.5)
     a.say('now')
-    assert re.search(r' wait=1 down=0$', a.line()), 'waiting for the next song, its server up'
+    assert re.search(r' wait=1 down=0( |$)', a.line()), 'waiting for the next song, its server up'
     (root/'tmp/q2-navi.state').write_text('server=down\n')
     a.say('now')
-    assert re.search(r' wait=1 down=1$', a.line()), "... and the app's server down"
+    assert re.search(r' wait=1 down=1( |$)', a.line()), "... and the app's server down"
     a.say('retry')
     assert a.line() == 'ok'
     assert (root/'tmp/q2-navi.retry').read_text() == '1\n', "the app's retry file, as np_stream_retry writes it"
@@ -1015,7 +1015,7 @@ def test_retry_asks_the_app_of_the_song_waited_for_while_its_server_is_down(run)
     pl.pump(1.0)
     assert pl.songs()[-1] == ('set-songurl', two)
     a.say('now')
-    assert re.search(r' wait=0 down=1$', a.line()), 'it landed: no longer waiting'
+    assert re.search(r' wait=0 down=1( |$)', a.line()), 'it landed: no longer waiting'
     a.say('retry')
     assert a.line() == 'err retry'
     sock.close()
@@ -3765,3 +3765,63 @@ def test_a_scan_with_nothing_playing_or_a_bad_word_is_refused(run):
     pl.pump(0.5)
     assert wait_for_value(lambda: acks(root)[:2], [(2, 1), (1, 1)]), acks(root)
     assert scanned(pl) == []
+
+
+# ---- A-B Repeat (docs/playd.md#a-b-repeat) ----
+
+def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run):
+    """Now Playing's More > A-B Repeat (stock's g_repeatinfo, check_abrepeatmode): A and B set at the second playing,
+    in that order; each media-info past B seeks back to A; ab off, another song or a stop clears them; now tells them"""
+    root, pl = run
+    a = api(root)
+    a.say('ab a')
+    assert a.line() == 'err ab a', 'nothing loaded'
+    a.say('play 0 0 2')
+    a.say('1')
+    a.say('2')
+    assert a.line() == 'ok'
+    pl.info = '900000|44100|200|12|FLAC|16'
+    pl.pump(1.5)
+    a.say('now')
+    assert fields(a.line())['ab_a'] == '-1'
+    a.say('ab b')
+    assert a.line() == 'err ab b', 'B before A'
+    a.say('ab a')
+    assert a.line() == 'ok'
+    a.say('ab b')
+    assert a.line() == 'err ab b', 'B at A'
+    pl.info = '900000|44100|200|20|FLAC|16'
+    pl.pump(1.5)
+    a.say('ab b')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('12', '20')
+    pl.got.clear()
+    pl.info = '900000|44100|200|21|FLAC|16'
+    pl.pump(1.5)
+    assert ('mcl-seek', '12') in pl.got, f'past B: back to A, {pl.got}'
+    a.say('ab off')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('-1', '-1')
+    pl.got.clear()
+    pl.pump(1.5)
+    assert ('mcl-seek', '12') not in pl.got, 'cleared: no loop'
+    a.say('ab a 5')
+    assert a.line() == 'ok'
+    a.say('ab b 9')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['ab_a'], f['ab_b']) == ('5', '9'), 'points named in seconds'
+    a.say('next')
+    assert a.line() == 'ok'
+    a.say('now')
+    f = fields(a.line())
+    assert (f['id'], f['ab_a'], f['ab_b']) == ('2', '-1', '-1'), "another song: the points were the last one's"
+    pl.pump(1.5)  # its length, from media-info
+    a.say('ab a 300')
+    assert a.line() == 'err ab a 300', 'past the length'
+

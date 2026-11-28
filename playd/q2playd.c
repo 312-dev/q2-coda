@@ -433,7 +433,16 @@ static void path_lookup_want(void) {
 
 /* The queue's song at `at` from ss seconds (a queue given back after a source starts where it was put aside). */
 static void resume_leave(void), dac_ready(void);
+/* A-B Repeat (docs/playd.md#a-b-repeat): stock's g_repeatinfo, A and B in seconds of the song playing (a CUE track's
+ * own), -1 not set; media_info past B seeks back to A, as check_abrepeatmode does. A song's start, a stop and a source
+ * clear both. */
+static struct { int a, b; } ab = {-1, -1};
+static void ab_clear(void) {
+    if (ab.a >= 0 || ab.b >= 0) ab.a = ab.b = -1, ++q.seq;
+}
+
 static int start_from(int at, int ss) {
+    ab_clear();
     resume_leave(); /* the song read before keeps its place; the one started is read anew */
     gapless_forget();
     while (at >= 0 && at < q.n) {
@@ -470,6 +479,7 @@ static void source_drop(void);
 
 static void stop(void) {
     gapless_forget();
+    ab_clear();
     if (q.loaded) {
         player_send("mcl-stop", "null");
         q.expect_cut = 1;
@@ -540,9 +550,17 @@ static void player_message(const char *name, const char *arg) {
                 if (pos < 0) pos = 0;
             }
             if (len != q.len_s) q.len_s = len, ++q.seq;
+            if (ab.b >= 0 && pos >= ab.b && !src.on && !scan_holds()) { /* past B: back to A */
+                char s[16];
+                snprintf(s, sizeof s, "%d", q.cue_start + ab.a);
+                player_send("mcl-seek", s);
+                q.pos_ms = ab.a * 1000, ++q.seq;
+                return;
+            }
             if (pos * 1000 != q.pos_ms && !scan_holds()) q.pos_ms = pos * 1000, ++q.seq;
             listen_tick(pos, len), resume_tick(pos, len);
-            if (!q.cue_end) gapless_tick(pos, len); /* a preload would play only at the file's end, past the track's */
+            if (!q.cue_end && ab.b < 0) gapless_tick(pos, len); /* a preload would play only at the file's end, past the track's,
+                                                              * or never, looped short of it */
         }
     }
 }
@@ -3399,6 +3417,20 @@ static int command(const char *verb, const int *ids, int n_ids) {
         return 0;
     }
     if (sscanf(verb, "scan %d", &a) == 1 && a >= -1 && a <= 1) return scan_cmd(a);
+    if (!strcmp(verb, "ab off")) return ab_clear(), 0;
+    if (!strncmp(verb, "ab a", 4) || !strncmp(verb, "ab b", 4)) { /* [ S]: the point, else the second playing */
+        int n = 0, s = q.pos_ms / 1000;
+        if (verb[4] && (sscanf(verb + 4, " %d%n", &s, &n) != 1 || verb[4 + n] || s < 0)) return -1;
+        if (!q.loaded || src.on || (q.len_s > 0 && s >= q.len_s)) return -1;
+        if (verb[3] == 'a') {
+            ab.a = s, ab.b = -1, ++q.seq;
+            return 0;
+        }
+        if (ab.a < 0 || s <= ab.a) return -1;
+        gapless_forget(); /* a song sent ahead would never be reached */
+        ab.b = s, ++q.seq;
+        return 0;
+    }
     if (sscanf(verb, "volume %d", &a) == 1 && a >= 0 && a <= 100) {
         if (a > volume_top()) a = volume_top(); /* Max Volume's cap, and a Bluetooth device's Volume Limit */
         if (a != q.volume) q.volume = a, ++q.seq, volume_dirty_at = now_ms() | 1, lim.pulled = 0; /* the owner's level now */
@@ -3541,11 +3573,11 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
                      sep, q.state, sep, encode ? q.pos_ms / 1000 : q.pos_ms, sep, q.len_s, sep, q.volume, sep, id);
     /* Q2PLAY/1's: the play mode as the now file has it after these (now_write), then Now Playing's Retry and Skip
      * (patch/np_stream.c): wait, the queue waits for an app's song (docs/playd.md#the-answer-as-it-grows); down, that
-     * app's state says server=down */
+     * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat) */
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
-        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d", q.shuffle != 0 || pm_shuffle(),
-                 pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app));
+        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d", q.shuffle != 0 || pm_shuffle(),
+                 pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b);
     }
 }
 
@@ -3764,6 +3796,7 @@ static int source_take(int slot, const char *args) {
         src.paths = q.paths, src.np = q.np, q.paths = 0, q.np = 0;
     } else if (src.holder != slot) tell_holder("taken");
     src.on = 1, src.holder = slot, cp.on = 0;
+    ab_clear(); /* the points were the song's put aside */
     q.n = 0, q.at = 0, ++q.list;
     snprintf(q.file, sizeof q.file, "%s", url);
     const char *base = strrchr(url, '/');
@@ -3827,7 +3860,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
