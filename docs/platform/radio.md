@@ -17,7 +17,7 @@ Frequencies are in 10 kHz, as today's `rt->freq` (9990 is 99.9 MHz), so a fine s
 | Command | Answer |
 | --- | --- |
 | `caps` | `caps status stations place refresh tune seek pause resume stop watch` |
-| `status` | `status state=S freq=F call=C name=N city=T title=X zip=Z near=T` (below) |
+| `status` | `status state=S freq=F call=C name=N city=T title=X receiver=R zip=Z near=T` (below) |
 | `stations` | a `station freq=F band=FM call=C name=N city=T km=K db=D stream=0\|1` line each, in frequency order, then `ok`; `err none` before the first list has come. `name` is the call sign when no source named it; `stream` 0 for a station no source gave a stream (the needle on it hears hiss) |
 | `place zip Z` | `ok`: Z (five digits) saved, the list fetched again for it; `err zip` for anything else |
 | `place here` | `ok`: the saved ZIP cleared, the list fetched again for where the network says the Q2 is |
@@ -28,7 +28,7 @@ Frequencies are in 10 kHz, as today's `rt->freq` (9990 is 99.9 MHz), so a fine s
 | `stop` | `ok`: the receiver ended and the player given back (Q2PLAY/1's `focus release`) |
 | `watch` | `ok`; then `status ...` whenever `state`, `freq`, the station or `title` changes (`zip` and `near` ride along, their changes told by the `list` lines), and `list state=loading\|ready\|failed stations=N why=W` as a fetch starts and ends |
 
-**`state`**: `idle` (no receiver), `loading` (no list yet), `hiss` (the needle on no station, or on one with no stream), `connecting`, `playing` (the station's sound), `stalled` (its stream ran dry: the carrier drops, as a lost signal), `paused`, or `error` (a stream that will not open: it is tried again as above while the needle stays). `call`, `name` and `city` are the station the needle is on, empty on none; `title` is the song as the stream names it (iHeart's `title=..,artist=..` made "Artist - Song" as `tuner_title` does), empty until it comes. `zip` is the saved ZIP, empty for `place here`; `near` the nearest station's city of licence (the status row's "Near ..."). The UI holds the words back until `playing` and a title, or 4 s of `playing` with none, as today.
+**`state`**: `idle` (no receiver), `loading` (no list yet), `hiss` (the needle on no station, or on one with no stream), `connecting`, `playing` (the station's sound), `stalled` (its stream ran dry: the carrier drops, as a lost signal), `paused`, or `error`: with `receiver=1` a stream that will not open (it is tried again as above while the needle stays), with `receiver=0` the player not given (Q2PLAY/1 refused `source pcm`; the next `tune` asks again). **`receiver`** is 1 while the receiver runs (the player taken), 0 when idle or refused. `call`, `name` and `city` are the station the needle is on, empty on none; `title` is the song as the stream names it (iHeart's `title=..,artist=..` made "Artist - Song" as `tuner_title` does), empty until it comes. `zip` is the saved ZIP, empty for `place here`; `near` the nearest station's city of licence (the status row's "Near ..."). The UI holds the words back until `playing` and a title, or 4 s of `playing` with none, as today.
 
 **`why`** on a failed fetch: `offline` (no network: the UI's "No internet connection"), `place` (no location found and no ZIP), `empty` (nothing reaches the place).
 
@@ -49,15 +49,15 @@ The stand-ins a suite would use: a list of two stations, 99.9 `WXYZ` (Example 99
 < ok
 > tune 9992
 < ok
-< status state=connecting freq=9992 call=WXYZ name=Example%2099 city=Springfield title= zip=12345 near=Springfield
-< status state=playing freq=9992 call=WXYZ name=Example%2099 city=Springfield title= zip=12345 near=Springfield
-< status state=playing freq=9992 call=WXYZ name=Example%2099 city=Springfield title=Ann%20-%20Alpha zip=12345 near=Springfield
+< status state=connecting freq=9992 call=WXYZ name=Example%2099 city=Springfield title= receiver=1 zip=12345 near=Springfield
+< status state=playing freq=9992 call=WXYZ name=Example%2099 city=Springfield title= receiver=1 zip=12345 near=Springfield
+< status state=playing freq=9992 call=WXYZ name=Example%2099 city=Springfield title=Ann%20-%20Alpha receiver=1 zip=12345 near=Springfield
 > seek up
 < tuned freq=9990
-< status state=playing freq=9990 call=WXYZ name=Example%2099 city=Springfield title=Ann%20-%20Alpha zip=12345 near=Springfield
+< status state=playing freq=9990 call=WXYZ name=Example%2099 city=Springfield title=Ann%20-%20Alpha receiver=1 zip=12345 near=Springfield
 > tune 10050
 < ok
-< status state=hiss freq=10050 call= name= city= title= zip=12345 near=Springfield
+< status state=hiss freq=10050 call= name= city= title= receiver=1 zip=12345 near=Springfield
 > place zip 1234
 < err zip
 > place zip 54321
@@ -66,7 +66,7 @@ The stand-ins a suite would use: a list of two stations, 99.9 `WXYZ` (Example 99
 < list state=ready stations=2 why=
 > stop
 < ok
-< status state=idle freq=10050 call= name= city= title= zip=54321 near=Springfield
+< status state=idle freq=10050 call= name= city= title= receiver=0 zip=54321 near=Springfield
 ```
 
 (`seek up` from 99.92 wraps past 101.1, which has no stream, round the top of the band to 99.9.)

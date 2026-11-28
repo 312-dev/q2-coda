@@ -3860,8 +3860,8 @@ static void client_line(struct client *c, char *line) {
         client_say(c, album_cmd(a, b) ? "err album" : "ok");
     } else if (!strcmp(line, "click wheel") || !strcmp(line, "click button") || !strcmp(line, "click beep")) {
         /* the Clicker's click mixed into what the player plays (clicker.c's {mcl-click\KIND}, docs/playd.md#key-tone):
-         * only while the queue's player owns the output, as clicker.c sends it only while the Library's does */
-        if (player < 0 || src.on) client_say(c, "err click");
+         * the queue's song or a source's, which plays through the same q2player */
+        if (player < 0) client_say(c, "err click");
         else player_send("mcl-click", line + 6), client_say(c, "ok");
     } else if (sscanf(line, "mode %d %d%n", &a, &b, &n) == 2 && !line[n]) { /* the FIFO's mode */
         client_say(c, set_mode(a, b) ? "err %s" : "ok", line);
