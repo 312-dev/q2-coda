@@ -2031,6 +2031,33 @@ def test_a_listen_counts_once_half_the_song_is_heard_and_a_repeat_counts_again(r
     assert plays(root)[0] == (listen_key('/mnt/mmc/Music/a.flac'), 2), 'played again from its start'
 
 
+def test_q2play1_plays_is_today_s_most_played_from_the_same_counts(run):
+    """patch/library_lists.c most_played (mp_rank): the library's music, card and server songs, by the card's
+    .q2pod/ringnav-plays as today's Vamp wrote it, most plays first and among equal counts the most recently counted
+    (the table's first) first, at most 100; a podcast, an audiobook's .m4b and a key no song has left out"""
+    root, pl = run
+    card_in(root)
+    catalogue(root, listening=False)
+    db = sqlite3.connect(root/'mnt/data/database.db')
+    db.executemany('insert into songtable values (?, ?, ?, ?, ?, 0)', [(7, '/mnt/mmc/Podcasts/p.mp3', 'Pod', 'Hal', 'P'),
+                                                                     (8, '/mnt/mmc/Books/b.m4b', 'Book', 'Ida', 'B')])
+    db.commit()
+    table = [(listen_key('/mnt/mmc/Music/b.mp3'), 2), (listen_key('/mnt/mmc/Podcasts/p.mp3'), 9), (listen_key('/mnt/mmc/Music/a.flac'), 5),
+             (listen_key('/mnt/mmc/Books/b.m4b'), 8), (12345, 7), (listen_key('/mnt/mmc/Music/c}d.flac'), 2),
+             (listen_key('/mnt/mmc/.navi/cat/al1/s2.flac'), 1)]
+    (root/'mnt/mmc/.q2pod').mkdir()
+    (root/'mnt/mmc/.q2pod/ringnav-plays').write_bytes(
+        b''.join(struct.pack('<II', k, n) for k, n in table + [(0, 0)] * (512 - len(table))))
+    a = Api(root)
+    assert a.line() == 'Q2PLAY/1 ok'
+    got = []
+    for cmd, n in (('plays', 5), ('plays count=2', 3), ('plays count=0', 1), ('plays count=101', 1), ('plays x', 1)):
+        a.say(cmd)
+        got += [a.line() for _ in range(n)]
+    assert got == ['played id=1 plays=5', 'played id=2 plays=2', 'played id=3 plays=2', f'played id={SERVER + 2} plays=1', 'ok',
+                   'played id=1 plays=5', 'played id=2 plays=2', 'ok', 'err plays count=0', 'err plays count=101', 'err plays x'], got
+
+
 def test_seeks_pauses_and_short_songs_count_nothing(run):
     root, pl = run
     card_in(root)
