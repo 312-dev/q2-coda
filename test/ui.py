@@ -132,7 +132,8 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
     whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
-    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service)."""
+    settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service). A
+    line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row)."""
     d = folder(work, n)
     if before:
         before(d)
@@ -142,6 +143,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     if queue:
         os.mkfifo(d/'cmdq')
         fifo = os.open(d/'cmdq', os.O_RDWR | os.O_NONBLOCK)
+    lines = [x for line in lines for x in (bt_row(binary, work, line[6:]) if line.startswith('btrow ') else [line])]
     text = '\n'.join(lines).replace('@', str(d) + '/') + '\n'
     options = [o.replace('@', str(d) + '/', 1) if isinstance(o, str) and o.startswith('@') else o for o in options]
     (d/'script').write_text(text)
@@ -3346,12 +3348,56 @@ def replay(path, block):
 
 
 
-def vamp_page(name):
-    """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
+VAMP_BRANCH = 'feat/vamp-os-base'
+VAMP_PIN_FILE = ROOT/'test/vamp_docs.pin'
+
+
+def git(*args):
     # safe.directory: the Mac's container (tools/mac/q2env) runs git as a user that does not own the mounted tree
-    got = subprocess.run(['git', '-c', 'safe.directory=*', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
-                         text=True)
+    return subprocess.run(['git', '-c', 'safe.directory=*', *args], cwd=ROOT, capture_output=True, text=True)
+
+
+def vamp_pin():
+    """The feat/vamp-os-base commit test/vamp_docs.pin names: the one the stand-ins below are written against"""
+    return next(w for w in (x.split('#')[0].strip() for x in VAMP_PIN_FILE.read_text().splitlines()) if w)
+
+
+_vamp_missing = []
+
+
+def vamp_page(name):
+    """A Vamp API 1 protocol page (docs/platform/NAME.md) at the pinned commit (test/vamp_docs.pin), not the branch's tip,
+    so a push to feat/vamp-os-base changes no result here until the pin is moved with the stand-ins. None, said once,
+    when this repository lacks that commit."""
+    pin = vamp_pin()
+    if git('cat-file', '-e', f'{pin}^{{commit}}').returncode != 0:
+        if not _vamp_missing:
+            _vamp_missing.append(pin)
+            print(f'  (test/vamp_docs.pin names {pin[:12]}, not in this repository: fetch {VAMP_BRANCH} to check the '
+                  'stand-ins against its protocol pages)')
+        return None
+    got = git('show', f'{pin}:docs/platform/{name}.md')
     return got.stdout if got.returncode == 0 else None
+
+
+def vamp_docs_drift(strict):
+    """How far feat/vamp-os-base's tip is past the pin and which of its docs/platform pages differ from the pin's: a
+    notice, failing only with --docs-latest (strict), so another branch's push never turns an unrelated change red"""
+    pin = vamp_pin()
+    have_pin = git('cat-file', '-e', f'{pin}^{{commit}}').returncode == 0
+    tip = git('rev-parse', '--verify', '-q', f'{VAMP_BRANCH}^{{commit}}').stdout.strip()
+    if not have_pin or not tip:
+        print(f'  (vampdocs: {"no " + VAMP_BRANCH if not tip else "the pin " + pin[:12] + " is not"} in this repository: '
+              'drift not measured)')
+        return not strict
+    ahead = int(git('rev-list', '--count', f'{pin}..{tip}').stdout.strip() or 0)
+    behind = int(git('rev-list', '--count', f'{tip}..{pin}').stdout.strip() or 0)
+    pages = git('diff', '--name-only', pin, tip, '--', 'docs/platform').stdout.split()
+    print(f'  vampdocs: pin {pin[:12]}, {VAMP_BRANCH} at {tip[:12]}: {ahead} commit{"" if ahead == 1 else "s"} past it'
+          + (f', {behind} of the pin\'s not on it' if behind else '')
+          + (f'; pages that differ: {", ".join(p.removeprefix("docs/platform/") for p in pages)}' if pages
+             else '; no protocol page differs'))
+    return check(f'The pinned Vamp OS docs are {VAMP_BRANCH}\'s latest (test/vamp_docs.pin)', not pages, pages) if strict else True
 
 
 class Service:
@@ -3420,7 +3466,7 @@ def api_play(binary, work):
         good &= check("The stand-in's now line has playback.md's now fields, in their order",
                       keys and all(k == [part.split('=')[0] for part in play_now.split(' ')[1:]] for k in keys), keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against playback.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against playback.md)')
         sent, play_caps, play_now = None, PLAY_CAPS, PLAY_NOW
     answers = {'caps': [play_caps], 'now': [play_now], 'rating 0': ['rating id=2 stars=3 liked=1']}
     lines = ['api', 'rest', 'tick 2', 'rest', 'key centre', 'api', 'rest', 'run 600',
@@ -3487,7 +3533,7 @@ def guest_play(binary, work):
         good &= check("The stand-in's caps and status fields are guest.md's, in their order",
                       GUEST_CAPS in said and doc_keys == [p.split('=')[0] for p in GUEST_IDLE.split(' ')[1:]], doc_keys)
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against guest.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against guest.md)')
     keep = os.environ.get('Q2UI_PAGES')  # the pictures for the owner, under this folder
     told = []
 
@@ -3573,7 +3619,43 @@ def guest_play(binary, work):
 
 SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
 GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
-GS_TO_BT = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'tick 1', 'rest']  # Settings > Bluetooth, on Guest Play
+BT_PAGE = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Settings > Bluetooth, on its switch
+GS_TO_BT = BT_PAGE + ['btrow Guest Play', 'rest']  # ... on Guest Play
+_bt_rows = {}
+
+
+def bt_row(binary, work, label):
+    """A script's `btrow LABEL` (script() expands it; q2ui has no such line): the ticks from the Bluetooth page's switch
+    to the row titled LABEL, so a row Q2BT/1's caps add above it (Name, selectable once caps say alias) moves no test
+    that goes there. One probe run per label, with the services the pages' tests hold (BT_CAPS, no devices, Q2GUEST/1
+    idle), ticks down the page a row at a time; the page's trace (its sel=, its frames the ones with relay=) is read
+    against the rows file's titles."""
+    if label not in _bt_rows:
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', {'caps': [GUEST_CAPS], 'status': [GUEST_IDLE],
+                                                                       'watch': ['ok'], 'trusted': [SAM, 'ok']})
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        trace = script(binary, work, 20, BT_PAGE + ['rows @bt.txt'] + ['tick 1', 'rest'] * 12, '--page', 'home',
+                       '--api-dir', '@vamp', now=PLAY_FILE, before=start, code=None)[0]
+        for k in ('guest', 'bt', 'play'):
+            held[k].close()
+        rows = (held['d']/'bt.txt').read_text().splitlines() if (held['d']/'bt.txt').exists() else []
+        sels = []
+        for f in trace:
+            if 'relay' in f and 'limit' not in f and (not sels or sels[-1] != f['sel']):
+                sels.append(f['sel'])
+        at = next((i for i, r in enumerate(rows) if r.split('\t')[0] == label), None)
+        if at in sels:
+            _bt_rows[label] = [f'tick {sels.index(at)}'] if sels.index(at) else []
+        else:  # the tests that go there fail on the rows they find; this says why
+            print(f'  (btrow: no row {label!r} reached on the Bluetooth page: rows {rows}, selected in turn {sels})')
+            _bt_rows[label] = []
+    return _bt_rows[label]
 GS_ROWS_ON = ['Guest Play', 'Name\tTest Q2', 'Let a Guest Connect', 'Allow', 'Ask Every Time', 'Trusted Guests Only',
               'When a Guest Leaves', 'Resume My Music', 'Stay Paused', 'Trusted Guests', "Sam's iPhone", 'Hotspot\tOff',
               'Guests play through the Q2 to what it plays to.']
@@ -3802,7 +3884,7 @@ def bt_device(binary, work):
     relay=. Pictures to $Q2UI_PAGES/bluetooth when set."""
     good = True
     keep = os.environ.get('Q2UI_PAGES')
-    to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
+    to_bt = BT_PAGE
 
     def run(name, lines, status=BTD_STATUS, limits=None, relay=None, devices=BTD_DEVICES, light=0, caps=BTD_CAPS_OLD,
             answers=None):
@@ -4195,8 +4277,7 @@ def strip_entry(binary, work):
     return good
 
 
-# Q2NET/1's caps with join (network.md from 3b09f775, not yet on feat/vamp-os-base, whose caps NET_CAPS below holds
-# api_status's stand-in to), and without it
+# Q2NET/1's caps with join (network.md's since 3b09f775, as NET_CAPS below), and a Q2NET/1's from before join
 NET_CAPS_JOIN = 'caps status scan networks add forget join wake hold off smart time watch'
 NET_CAPS_NO_JOIN = 'caps status scan networks add forget wake hold off smart time watch'
 NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
@@ -4867,13 +4948,13 @@ def api_window(binary, work, caps):
 
 
 SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/platform/system.md's stand-in
-BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 '
-           'output=bluetooth alias=Vamp')  # docs/platform/bt.md's stand-in
+BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC rate=48000 kbps=0 '
+           'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
-BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec watch'
-NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
+NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
 
 def told_text(out, bt, btbatt, wifi, bton, cable, vol):
@@ -5329,12 +5410,12 @@ def notices(binary, work):
             return []
     r.rest()
     blocks = transcripts((ROOT/'docs/ui-rewrite.md').read_text())
-    spec = subprocess.run(['git', '-C', str(ROOT), 'show', 'feat/vamp-os-base:docs/platform/notices.md'], capture_output=True, text=True)
-    if spec.returncode == 0:
-        blocks += transcripts(spec.stdout)
+    spec = vamp_page('notices')
+    if spec:
+        blocks += transcripts(spec)
     failed = [f'block {k}: {why}' for k, b in enumerate(blocks) if (why := replay(sock, b))]
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
-                  f'{"among them" if spec.returncode == 0 else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
+                  f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
     for _ in range(80):  # the transcripts' toasts gone, one after another
         time.sleep(0.1)
         if not r.stats()['toast'] and not r.stats()['toasts_waiting']:
@@ -6086,9 +6167,10 @@ TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Hom
 
 
 def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
-    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order."""
+    """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order; the receiver running
+    (receiver=1) in every state but idle."""
     who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
-    return f'status state={state} freq={freq} {who} title={title} zip={zip_} near=Springfield'
+    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle")} zip={zip_} near=Springfield'
 
 
 def radio(binary, work):
@@ -6115,7 +6197,7 @@ def radio(binary, work):
                       (keys(doc_station), keys(doc_status)))
         good &= check("The stand-in's stations are radio.md's own", all(st in said for st in RADIO_ST), RADIO_ST[0])
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against radio.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against radio.md)')
     keep = os.environ.get('Q2UI_PAGES')
 
     def run(name, lines, answers=None, net=None, status=None):
@@ -6276,7 +6358,8 @@ def radio(binary, work):
     return good
 
 
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch'  # library.md's
+# library.md's caps
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
@@ -6356,7 +6439,7 @@ def search_page(binary, work):
                       LIB_CAPS in said and keys(doc_song) == keys(Library.line((1, 'a', 'b', 'c', 'd', 'e', 0, 0, 0))),
                       keys(doc_song))
     else:
-        print('  (no feat/vamp-os-base here: the stand-in is not checked against library.md)')
+        print('  (no pinned Vamp OS docs here: the stand-in is not checked against library.md)')
     keep = os.environ.get('Q2UI_PAGES')
 
     def run(name, lines, vamp=True):
@@ -6639,6 +6722,13 @@ def cover_flow(binary, work):
 
 
 def main():
+    flags = ('--allow-skip', '--docs-latest')
+    only = [a for a in sys.argv[1:] if a not in flags]
+    docs_good = True
+    if not only or 'vampdocs' in only:  # the pinned protocol pages against the branch's tip; needs no q2ui
+        docs_good = vamp_docs_drift('--docs-latest' in sys.argv[1:])
+        if only == ['vampdocs']:
+            return 0 if docs_good else 1
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
         if not ui.HOST_SQLITE.exists():
@@ -6646,12 +6736,11 @@ def main():
     except (SystemExit, OSError) as e:
         if '--allow-skip' in sys.argv[1:]:
             print(f'skipped: q2ui cannot be built here ({e})')
-            return 0
+            return 0 if docs_good else 1
         print(f'test/ui.py: q2ui cannot be built here, missing {e} (--allow-skip to pass without it)')
         return 2
     binary, engine = ui.build('host'), ui.build('host', 'q2ui-test')
-    only = [a for a in sys.argv[1:] if a != '--allow-skip']
-    good = True
+    good = docs_good
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
             d = folder(work, 1)
