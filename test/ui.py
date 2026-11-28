@@ -5679,7 +5679,8 @@ def lock_card_dark(r, d, play, sys_svc):
 
     def near(got, want, tol):
         return all(abs(a - b) <= tol for a, b in zip(got, want))
-    fill, glyph = shot.pixel(pic, x0 + 5, y0 + 70), shot.pixel(pic, x0 + w // 2, 140)
+    fill = shot.pixel(pic, x0 + 5, y0 + 70)
+    glyph = [y for y in range(y0, y0 + h) if near(shot.pixel(pic, x0 + w // 2, y), LOCK_GLYPH, 2)]  # its column's rows
     title = sum(1 for x in range(x0, x0 + w) for y in range(183, 202) if min(shot.pixel(pic, x, y)) > 0xe0)
     hint = [shot.pixel(pic, x, y) for x in range(x0, x0 + w) for y in range(204, 221)]
     grey = sum(1 for c in hint if min(c) >= 0x80 and max(c) - min(c) <= 4)  # Text Secondary's #ABABAB, a 13 px stem's core
@@ -5690,9 +5691,9 @@ def lock_card_dark(r, d, play, sys_svc):
     dim_ok = bool(dimmed) and all(near(a, tuple(v * LOCK_KEEP // 255 for v in b), 6) for b, a in dimmed)
     good &= check('The card: #1C1C1E 185 x 140 at (95, 92), its padlock centred on y 140, "Buttons Locked" in white on '
                   'y 192, the hint in Text Secondary on y 212, the page round it at 45% of its light',
-                  near(fill, (0x1c, 0x1c, 0x1e), 2) and near(glyph, LOCK_GLYPH, 2) and title > 20 and grey > 10 and
+                  near(fill, (0x1c, 0x1c, 0x1e), 2) and glyph[:1] + glyph[-1:] == [112, 167] and title > 20 and grey > 10 and
                   bright < 0xb8 and dim_ok,
-                  f'fill {fill} glyph {glyph} title px {title} hint grey {grey} brightest {bright} dim {dimmed[:3]}')
+                  f'fill {fill} glyph rows {glyph[:1]}-{glyph[-1:]} title px {title} hint grey {grey} brightest {bright} dim {dimmed[:3]}')
 
     st = lock(n_ends=1)
     verbs, screen = since(at)
