@@ -47,6 +47,7 @@
  * times N times faster, for test/sysd.py. */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <ftw.h>
 #include <pthread.h>
 #include <sys/wait.h>
 #include <errno.h>
@@ -61,6 +62,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -1172,6 +1174,97 @@ static void tell(const char *fmt, ...) {
         if (cl[i].fd >= 0 && cl[i].watch) client_say(&cl[i], "%s", line);
 }
 
+/* ---- About (docs/sysd.md#about) ----
+ * General > About's values that are the system's: the release the image was built from (/etc/vamp-release, written by
+ * os/board/q2/post-build.sh: VERSION, tools/build.py's with its beta; FIRMWARE, the stock version the vendor set is
+ * checked against; VAMP_COMMIT) and the room on the card and on /mnt/data. Free text percent-encoded as Vamp API 1's
+ * fields are; a key the file lacks is "none". The card counts only while it is mounted (/proc/mounts), so a missing
+ * card is not read as the root's file system. */
+static void pct(char *out, size_t room, const char *s) {
+    size_t n = 0;
+    for (; *s && n + 4 < room; ++s) {
+        unsigned char b = (unsigned char)*s;
+        if (b < 0x21 || b == '%' || b == '"' || b == '=' || b == 0x7f) n += (size_t)snprintf(out + n, room - n, "%%%02X", b);
+        else out[n++] = (char)b;
+    }
+    out[n] = 0;
+}
+static void release_value(const char *key, char *out, size_t room) {
+    char line[200];
+    size_t k = strlen(key);
+    snprintf(out, room, "none");
+    FILE *f = fopen(path("/etc/vamp-release"), "r");
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, key, k) && line[k] == '=') {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[k + 1]) pct(out, room, line + k + 1);
+            break;
+        }
+    if (f) fclose(f);
+}
+static void room_of(const char *rel, int mounted, unsigned long long *total, unsigned long long *free_) {
+    struct statvfs fs;
+    *total = *free_ = 0;
+    if (mounted && !statvfs(path(rel), &fs))
+        *total = (unsigned long long)fs.f_blocks * fs.f_frsize, *free_ = (unsigned long long)fs.f_bavail * fs.f_frsize;
+}
+static void about_say(struct client *c) {
+    char version[96], firmware[48], commit[96];
+    unsigned long long ct, cf, dt, df;
+    release_value("VERSION", version, sizeof version), release_value("FIRMWARE", firmware, sizeof firmware);
+    release_value("VAMP_COMMIT", commit, sizeof commit);
+    room_of("/mnt/mmc", card_up(), &ct, &cf), room_of("/mnt/data", 1, &dt, &df);
+    client_say(c, "about product=Vamp version=%s firmware=%s commit=%s card_total=%llu card_free=%llu data_total=%llu data_free=%llu",
+               version, firmware, commit, ct, cf, dt, df);
+}
+
+/* ---- Reset (docs/sysd.md#reset) ----
+ * General > Reset Settings' three rows as stock's reset_page row click runs them (systemset_powermanager_page_init,
+ * 0x4ce558 on): Reset Settings Only is init_usersetting (0x501c28), Reset Database init_database (0x501ed4), Full
+ * Factory Reset both, each then device_reboot. Today's Vamp runs stock's, unhooked. Its files are removed here only
+ * once every service has stopped, so none writes one back on its way down (q2playd's volume into config.ini, BlueZ's
+ * pairings): "reset KIND" leaves the kind in /run/vamp/reset and restarts, and rcK, after stopping the services and
+ * before unmounting, runs "q2sysd reset-files KIND". A config.ini gone is today's too: stock copies its default at
+ * the next start, and VampOS reads a missing key as that default (docs/vamp-os.md#user-data). */
+static const char *const RESET_SETTINGS[] = { /* init_usersetting's rm -rf, in its order */
+    "/mnt/mmc/.sldp", "/mnt/data/musichistory", "/mnt/data/tidalhistory", "/mnt/data/memoryfile", "/mnt/data/bluetooth",
+    "/mnt/data/config.ini", "/mnt/data/wpa_supplicant.conf", "/mnt/data/userequalizer", "/mnt/data/bta2dpfile",
+    "/mnt/data/repeatinfo", "/mnt/data/service.ini"};
+static const char *const RESET_DATABASE[] = {"/mnt/data/database.db"}; /* init_database's */
+static int reset_kind(const char *k) { /* 1 settings, 2 database, 3 all; 0 another word */
+    return !strcmp(k, "settings") ? 1 : !strcmp(k, "database") ? 2 : !strcmp(k, "all") ? 3 : 0;
+}
+static int rm_one(const char *p, const struct stat *sb, int flag, struct FTW *ftw) {
+    (void)sb, (void)flag, (void)ftw;
+    if (remove(p)) say("reset: %s: %s", p, strerror(errno));
+    return 0;
+}
+static void rm_tree(const char *rel) {
+    struct stat sb;
+    if (!lstat(path(rel), &sb)) nftw(path(rel), rm_one, 16, FTW_DEPTH | FTW_PHYS);
+}
+static int reset_files(const char *k) {
+    int kind = reset_kind(k);
+    if (!kind) return fprintf(stderr, "q2sysd reset-files: settings, database or all\n"), 2;
+    for (size_t i = 0; kind & 1 && i < sizeof RESET_SETTINGS / sizeof *RESET_SETTINGS; ++i) rm_tree(RESET_SETTINGS[i]);
+    if (kind & 2) rm_tree(RESET_DATABASE[0]);
+    unlink(path("/run/vamp/reset"));
+    say("reset: %s removed", k);
+    return 0;
+}
+static int reset_ask(const char *k) {
+    if (!reset_kind(k)) return -1;
+    FILE *f = fopen(path("/run/vamp/reset"), "w");
+    if (!f) return -1;
+    int bad = fprintf(f, "%s\n", k) < 0;
+    if (fclose(f) || bad) return -1;
+    say("reset %s: restarting", k);
+    tell("reset %s", k);
+    tell("reboot");
+    shut(reboot_cmd);
+    return 0;
+}
+
 static void client_line(struct client *c, const char *line) {
     int v;
     if (!c->hello) {
@@ -1186,7 +1279,7 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
@@ -1243,6 +1336,13 @@ static void client_line(struct client *c, const char *line) {
         long long s = line[8] ? strtoll(line + 9, &end, 10) : 0;
         if (!line[8] || *end || end == line + 9 || s <= 0) { client_say(c, "err time"); return; }
         client_say(c, time_set(s) ? "err time" : "ok");
+    } else if (!strcmp(line, "about")) { /* General > About's system values (docs/sysd.md#about) */
+        about_say(c);
+    } else if (!strncmp(line, "reset ", 6) && reset_kind(line + 6)) { /* Reset Settings' three (docs/sysd.md#reset) */
+        client_say(c, "ok"); /* answered first: the restart follows */
+        if (reset_ask(line + 6)) say("reset %s: /run/vamp/reset not written", line + 6);
+    } else if (!strncmp(line, "reset", 5) && (!line[5] || line[5] == ' ')) {
+        client_say(c, "err reset");
     } else if (!strcmp(line, "standby")) {
         client_say(c, "ok"); /* answered first: the write that suspends returns only at the resume */
         standby();
@@ -1626,6 +1726,7 @@ static void ui_read(void) {
 }
 
 static int zone_only;
+static const char *reset_only;
 static volatile sig_atomic_t stopping;
 static void on_term(int s) { (void)s, stopping = 1; }
 
@@ -1637,9 +1738,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--reboot") && i + 1 < argc) snprintf(reboot_cmd, sizeof reboot_cmd, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--card-boot")) card_boot = 1;
         else if (!strcmp(argv[i], "zone")) zone_only = 1;
+        else if (!strcmp(argv[i], "reset-files") && i + 1 < argc) reset_only = argv[++i];
         else if (!strcmp(argv[i], "--time-scale") && i + 1 < argc && atoi(argv[i + 1]) > 0) time_scale = atoi(argv[++i]);
-        else return fprintf(stderr, "usage: q2sysd [--root DIR] [--poweroff COMMAND] [--reboot COMMAND] [--card-boot] [--time-scale N] [--heat-file F] [zone]\n"), 2;
+        else return fprintf(stderr, "usage: q2sysd [--root DIR] [--poweroff COMMAND] [--reboot COMMAND] [--card-boot] [--time-scale N] [--heat-file F] [zone | reset-files KIND]\n"), 2;
     }
+    if (reset_only) return reset_files(reset_only); /* rcK, the services stopped (docs/sysd.md#reset) */
     if (zone_only) { /* rcS, before any service: the zone set once (docs/sysd.md#the-clock) */
         mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
         zone_apply();
