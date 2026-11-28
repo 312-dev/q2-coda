@@ -1,7 +1,8 @@
 /* q2ui's start: options, the library, the panel, the first page, then the loop (ui.c).
  *
  *     q2ui [--db FILE] [--catalogue FILE] [--fb FILE] [--input DIR] [--fonts DIR] [--icons DIR]
- *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
+ *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--touch-slop N] [--touch-catchup on|off]
+ *          [--edge-give F] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
  *          [--panel-bits 8|6|5|565]
  *          [--panel-mode 24|keep] [--panel-mem FILE]
  *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card|coverflow] [--stats FILE] [--bench] [--pan-blocks]
@@ -174,6 +175,12 @@ static void parse(int argc, char **argv) {
             list_motion = atoi(v) != 0, ++i;
         else if (!strcmp(a, "--wheel-scroll"))
             list_wheel_follow = strcmp(v, "tick") != 0, ++i;
+        else if (!strcmp(a, "--touch-slop"))
+            list_touch_slop = atoi(v) > 0 ? atoi(v) : 1, ++i;
+        else if (!strcmp(a, "--touch-catchup"))
+            list_touch_catchup = !strcmp(v, "on"), ++i;
+        else if (!strcmp(a, "--edge-give"))
+            list_edge_give = (float)atof(v), ++i;
         else if (!strcmp(a, "--living"))
             list_living = atoi(v) != 0, ++i;
         else if (!strcmp(a, "--living-fps"))
