@@ -3470,6 +3470,12 @@ static int command(const char *verb, const int *ids, int n_ids) {
         if (ab.a < 0 || s <= ab.a) return -1;
         gapless_forget(); /* a song sent ahead would never be reached */
         ab.b = s, ++q.seq;
+        if (q.pos_ms / 1000 < ab.a) { /* playing before A: to A at once, as stock's open_repeatmode (demo 0x51d4e0) */
+            char at[16];
+            snprintf(at, sizeof at, "%d", q.cue_start + ab.a);
+            player_send("mcl-seek", at);
+            q.pos_ms = ab.a * 1000;
+        }
         return 0;
     }
     if (sscanf(verb, "volume %d", &a) == 1 && a >= 0 && a <= 100) {

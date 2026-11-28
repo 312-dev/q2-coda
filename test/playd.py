@@ -3831,6 +3831,16 @@ def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run
     pl.got.clear()
     pl.pump(1.5)
     assert ('mcl-seek', '12') not in pl.got, 'cleared: no loop'
+    a.say('ab a 30')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    assert ('mcl-seek', '30') not in pl.got, 'A alone moves nothing'
+    a.say('ab b 40')
+    assert a.line() == 'ok'
+    pl.pump(0.5)
+    assert ('mcl-seek', '30') in pl.got, f"B set while playing before A: to A at once, as open_repeatmode does, {pl.got}"
+    a.say('ab off')
+    assert a.line() == 'ok'
     a.say('ab a 5')
     assert a.line() == 'ok'
     a.say('ab b 9')
