@@ -20,7 +20,7 @@
  *   CAPTURE of it or pass it, holding the next HOLD steps the same way; every step that moves the dial clicks. A tap
  *   on the dial (y DIAL_TOUCH down) tunes to the frequency under it, landing on a station within TAP_SNAP; a drag
  *   scrubs, a station within CAPTURE pulling it in. Next and Previous `seek up` and `seek down`; Play/Pause pauses
- *   and resumes (a receiver ended by someone else's Play starts again with `tune`). Centre tapped swaps the dial for
+ *   and resumes (a receiver ended by someone else's Play, or in error, starts again with `tune`). Centre tapped swaps the dial for
  *   Now Playing's volume band, the wheel setting the volume (Q2PLAY/1's `volume`) until SCRUB_US after the last turn
  *   or press; a tap while it shows ends it; a second tap within DOUBLE_US, the wheel not turned between, undoes the
  *   first and turns the screen off. Centre held HOLD_US opens the stations list on the station heard. Return leaves
@@ -328,8 +328,12 @@ static void zip_find(void) {
 static void play_pause(void) {
     if (!strcmp(sv.state, "paused"))
         api_radio_send("resume");
-    else if (!*sv.state || !strcmp(sv.state, "idle"))
-        rd.sent = -1, tune(rd.freq); /* the receiver ended (the Library's Play took the player): started again */
+    /* the receiver ended (the Library's Play took the player), or could not take the player (error, q2tuner's until
+     * the next tune): started again.
+     * ponytail: error is also a running receiver's stream that will not open, which pause would silence; Q2RADIO/1
+     * has no word telling the two apart (a `receiver=0|1` on the status line would), so both tune again here. */
+    else if (!*sv.state || !strcmp(sv.state, "idle") || !strcmp(sv.state, "error"))
+        rd.sent = -1, tune(rd.freq);
     else
         api_radio_send("pause");
 }
@@ -680,7 +684,10 @@ static void l_row(void *ctx, int i, ui_row *out) {
     const station *s = &sv.st[i];
     snprintf(freq, sizeof freq, "%d.%d", s->freq / 100, s->freq / 10 % 10);
     out->title = s->name, out->value = freq;
-    /* the station sounding: its stream on, the needle on it */
+    /* the station sounding: its stream on, the needle on it.
+     * ponytail: it is the house list's playing row (its name in the accent, the bars right of the frequency), where
+     * the payload keeps the name in Text Primary with the bars left of the frequency; a ui/list.c flag for the bars
+     * alone, placed before the value, would lift it. */
     int sounding = s->stream && !strcmp(sv.state, "playing") && sv.freq >= 0 && abs(sv.freq - s->freq) <= CAPTURE;
     out->flags = (!s->stream ? ROW_DIM : 0) | (sounding ? ROW_PLAYING : 0);
 }

@@ -5370,8 +5370,8 @@ def radio(binary, work):
     fr, sent, _, _, _, _, _ = run('wheel', lines, {'seek up': ['tuned freq=9990', rstatus('playing', title='Ann%20-%20Alpha')],
                                                   'seek down': ['err none']})
     tunes = [int(t.split()[1]) for t in sent if t.startswith('tune ')]
-    good &= check("Six slow ticks from 99.9: three held by its detent, then 99.92, 99.94, 99.96 told (the spin's first next, 99.98)",
-                  tunes[1:5] == [9992, 9994, 9996, 9998], tunes[:6])
+    good &= check("Six slow ticks from 99.9: three held by its detent, then 99.92, 99.94, 99.96 told and no more (the spin's "
+                  "first two next, 99.98 and 100.04)", tunes[1:6] == [9992, 9994, 9996, 9998, 10004], tunes[:6])
     fast = tunes[4:]
     good &= check('A fast spin steps 0.06 a tick, lands on 101.1 from 101.06 (within 0.04), holds three, then 101.16',
                   fast[:2] == [9998, 10004] and 10110 in fast and 10106 not in fast and fast[-1] == 10116,
@@ -5385,6 +5385,11 @@ def radio(binary, work):
                                       'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
     good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
                   [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
+    # a receiver that could not take the player (state=error, q2tuner's until the next tune): Play/Pause tunes again
+    _, sent, _, _, _, _, _ = run('refused', TO_RADIO + ['key play', 'api', 'rest'],
+                                 {'tune 9990': [['ok', rstatus('error')], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
+    good &= check('Play/Pause over a receiver in error (the player refused) tunes again, as pause would do nothing',
+                  sent.count('tune 9990') == 2 and 'pause' not in sent, sent)
     # the words stay with the receiver: Radio left paused and opened again shows them at once (Paused under the name);
     # left playing and found idle (the Library's Play took the player), they wait for its sound again
     again = ['key return', 'api', 'rest', 'key centre', 'api', 'rest']
