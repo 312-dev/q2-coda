@@ -3686,6 +3686,121 @@ def strip_entry(binary, work):
     return good
 
 
+NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
+NET_ON = 'status state=connected ssid=Fixture%20Home ip=10.0.0.2 smart=1 held=300'
+NET_OFF = 'status state=off ssid= ip= smart=1 held=0'
+NET_SEARCH = 'status state=searching ssid= ip= smart=1 held=300'  # on, joined to none
+# a scan: Fixture Net heard twice (its stronger kept), an open network, the connected one, a name with a space and a %
+NET_SCAN = ['ap ssid=Fixture%20Cafe signal=-70 secure=0', 'ap ssid=Fixture%20Home signal=-50 secure=1',
+            'ap ssid=Fixture%20Net signal=-80 secure=1', 'ap ssid=Fixture%20Net signal=-60 secure=1', 'ok']
+NET_SAVED = ['network ssid=Fixture%20Home', 'ok']
+TO_WIFI = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'api', 'rest', 'api', 'rest']  # Settings > Wi-Fi
+
+
+def wifi_net(binary, work):
+    """Settings > Wi-Fi on Vamp OS over Q2NET/1 (ui/page_wifi.c, docs/platform/network.md): the page asks for the saved
+    networks and a scan as it opens; the rows are the switch, the networks heard (a name once, at its strongest) with
+    the connected one first and its state, each signal's glyph and a lock for secure=1, and Search Again (scan); the
+    switch stands as status says and sends off and wake; Centre on an open network sends add SSID; on a secure one not
+    saved the letter strip opens for its password (dots, a field of its own) and its submit sends add SSID PASSPHRASE,
+    an err kept on the strip as its toast and an ok closing it with the network joining first; Centre held on a saved
+    network asks Forget on the danger card (its lit row gray, never the accent), forget SSID sent only at its Forget.
+    Pictures to $Q2UI_PAGES/wifi when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, answers=None, status=NET_ON):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [NET_CAPS], 'status': [status], 'watch': ['ok'], 'scan': NET_SCAN, 'networks': NET_SAVED}
+            got.update(answers or {})
+            held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', got)
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                            code=None)[:3]
+        for k in ('net', 'bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'wifi').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'wifi'/f'{name}-{pic}.png')
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        text = (d/'trace').read_text()
+        strip = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()) if k != 't'} for f in text.splitlines()
+                 if ' strip=' in f]
+        verbs = [v for v in held['net'].lines[1:] if v.split(' ')[0] not in ('caps', 'status', 'watch')]
+        return rows, pics, verbs, strip, text
+
+    # the rows; Search Again; then the switch off, its rows, and on again
+    rows, pics, verbs, _, _ = run('networks', TO_WIFI + [
+        'rows @rows.txt', 'shot @rows.ppm', 'tick 4', 'rest', 'key centre', 'api', 'rest', 'tick -9', 'rest', 'key centre', 'api',
+        'rest', 'rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'], {'off': ['ok', NET_OFF], 'wake': ['ok', NET_ON]})
+    want = ['Wi-Fi', 'Networks', 'Fixture Home\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1',
+            'Fixture Net\t\t\twifi_2 lock', 'Search Again']
+    good &= check("Wi-Fi's rows from Q2NET/1: the switch, the connected network first with its state, each network once with "
+                  'its signal and a lock for secure=1, then Search Again', rows.get('rows') == want, rows.get('rows'))
+    good &= check('Opening the page asks for the saved networks and a scan; Search Again scans; the switch sends off, then '
+                  'wake and a scan', verbs == ['networks', 'scan', 'scan', 'off', 'wake', 'scan'], verbs)
+    good &= check('Off (status state=off), the page is the switch', rows.get('off') == ['Wi-Fi'], rows.get('off'))
+    rows, _, verbs, _, _ = run('off', TO_WIFI + ['rows @off.txt'], status=NET_OFF)
+    good &= check('Opened while status says state=off, the page is the switch, standing off, and nothing is scanned',
+                  rows.get('off') == ['Wi-Fi'] and verbs == ['networks'], f"{rows.get('off')} {verbs}")
+
+    # joined to none (Cafe, Home saved, Net): Centre on the open network saves it, joining first; a secure one's password
+    # on the strip, an err staying on it as the toast, then ok closing it with that network joining; Centre on the saved
+    # one asks for the radio, it joining
+    pw = TO_WIFI + ['rows @none.txt', 'tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @added.txt', 'tick 2', 'rest',
+                    'key centre', 'run 400', 'tick 1', 'run 400'] + ['key centre'] * 8 + ['key prev'] * 8 + [
+        'run 100', 'shot @dots.ppm', 'key play', 'api', 'run 200', 'shot @err.ppm', 'key play', 'api', 'rest', 'rows @joining.txt',
+        'tick 2', 'rest', 'key centre', 'api', 'rest', 'rows @saved.txt']
+    rows, pics, verbs, strip, text = run('password', pw, {'add': [['ok'], ['err network'], ['ok']]}, status=NET_SEARCH)
+    joining = '\t\tConnecting…\t'
+    good &= check("Joined to none, the networks in the scan's order, none with a state", rows.get('none') ==
+                  ['Wi-Fi', 'Networks', 'Fixture Cafe\t\t\twifi_1', 'Fixture Home\t\t\twifi_3 lock', 'Fixture Net\t\t\twifi_2 lock',
+                   'Search Again'], rows.get('none'))
+    good &= check('Centre on an open network sends add SSID and asks for the saved networks again; it is joining, first',
+                  verbs[2:4] == ['add Fixture%20Cafe', 'networks'] and
+                  rows.get('added', [''] * 3)[2:3] == [f'Fixture Cafe{joining}wifi_1'], f"{verbs} {rows.get('added')}")
+    good &= check('Centre on a secure network not saved opens the strip for its password and each submit sends add SSID '
+                  'PASSPHRASE percent-encoded', verbs[4:7] == ['add Fixture%20Net bbbbbbbb', 'add Fixture%20Net bbbbbbbb',
+                                                               'networks'] and bool(strip), f'{verbs} {strip[:1]}')
+    after = text[text.index('strip=1'):] if 'strip=1' in text else ''
+    good &= check("The err answer keeps the strip open (a second submit) with its toast; the ok closes it and the network "
+                  'is joining, first', 'toast=on' in after and verbs.count('add Fixture%20Net bbbbbbbb') == 2 and
+                  ' strip=' not in text.splitlines()[-1] and
+                  rows.get('joining', [''] * 3)[2:3] == [f'Fixture Net{joining}wifi_2 lock'], rows.get('joining'))
+    good &= check('Centre on a saved network sends wake (Q2NET/1 has no join verb), it joining first',
+                  verbs[7:] == ['wake'] and rows.get('saved', [''] * 3)[2:3] == [f'Fixture Home{joining}wifi_3 lock'],
+                  f"{verbs} {rows.get('saved')}")
+    dots = pics.get('dots')
+    if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
+        ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
+        good &= check("The password shows as dots: ink on the dots' line, none where b's ascenders rise",
+                      ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
+    else:
+        good &= check('The password picture was taken', False, sorted(pics))
+
+    # Centre held on the saved network: the danger card, its lit row gray; Cancel forgets nothing, Forget Network does
+    rows, pics, verbs, _, text = run('forget', TO_WIFI + [
+        'tick 1', 'rest', 'down centre', 'hold centre', 'rest', 'shot @cancel.ppm', 'key centre', 'rest',
+        'down centre', 'hold centre', 'rest', 'tick 1', 'rest', 'shot @forget.ppm', 'key centre', 'api', 'rest'],
+        {'forget': ['ok'], 'networks': [NET_SAVED, ['ok']]})
+    good &= check('Centre held on a saved network asks first: Cancel sends nothing, Forget Network sends forget SSID and '
+                  'asks for the saved networks again', verbs[2:] == ['forget Fixture%20Home', 'networks'], verbs)
+    lit = pics.get('forget')
+    platter = (0x3a, 0x3a, 0x3c)
+    grey = [y for y in range(44, 302) if lit and lit.at(55, y) == platter]
+    accent = lit and any(lit.at(x, y) == ACCENT for y in range(44, 302, 2) for x in range(42, 333, 3))
+    good &= check("On the danger card the lit row, Forget Network, is the gray platter, never the accent",
+                  len(grey) >= 28 and not accent, f'{len(grey)} gray rows, accent {accent}')
+    return good
+
+
 def save_png(picture, path):
     """A script's picture as a PNG (no Pillow here)."""
     import zlib
@@ -4707,6 +4822,8 @@ def main():
             good &= guest_settings(binary, engine, work)
         if not only or 'strip' in only:
             good &= strip_entry(binary, work)
+        if not only or 'wifinet' in only:
+            good &= wifi_net(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
