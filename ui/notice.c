@@ -24,7 +24,9 @@
  * a toast never does.
  *
  * q2ui asks its own questions on the same card (notice_ask_local: Forget This Device), queued with the
- * rest; one may be destructive (docs/oled-design.md#confirmation-card): it opens on Cancel, its verb
+ * rest. One may count its timeout down (notice_ask_timed: Guest Play's question, docs/oled-design.md#pairing): a
+ * code large under the body, the seconds left on the answer its asker takes a timeout for and a 2 px bar along the
+ * card's foot emptying toward it. One may be destructive (docs/oled-design.md#confirmation-card): it opens on Cancel, its verb
  * has the trash before it in Negative, and the lit row, the verb or Cancel, is on a gray platter in
  * Text Primary, never the accent, so red on the card marks only the verb.
  *
@@ -54,7 +56,8 @@
 #define ID_MAX 32
 #define TITLE_MAX 40
 #define BODY_MAX 160
-#define CHOICE_MAX 16
+#define CHOICE_MAX 16       /* a connection's answer; q2ui's own may run to LOCAL_CHOICE ("Keep Alex's Pixel") */
+#define LOCAL_CHOICE 40
 #define TOAST_MAX 160
 #define UID_APPS 10000 /* a package's first uid (perm/q2perm.h Q2PERM_UID_MIN on Vamp OS) */
 
@@ -77,6 +80,11 @@
 #define ANSWER_H 32
 #define PAD_FOOT 8
 #define BAR_INSET 8
+#define CODE_GAP 6              /* a pairing's code: Inter Medium 30 on a 40 px line, 6 px under the body */
+#define CODE_H 40
+#define COUNT_IN 12             /* the seconds left, right-aligned this far in from the answer's bar */
+#define TIMER_H 2               /* the bar along the foot, PAD_FOOT / 2 up from the card's foot */
+#define TIMER_MS 100            /* how often a timed card is drawn again: the bar moves a pixel in about 120 ms */
 #define DANGER_TRASH 18         /* the destructive verb's trash (tools/art.py CARD_TRASH_PX, oled_cardtrash_d/_l) */
 #define DANGER_GAP 8            /* its right to the verb */
 #define DANGER_SEL_L 0xe5e5ea   /* the lit platter in Light (Dark's is Off, RGB_OFF) */
@@ -112,10 +120,12 @@ static unsigned gens;
 typedef struct {
     int client; /* -1: a script's */
     unsigned gen, serial;
-    char id[ID_MAX + 1], title[TITLE_MAX + 1], body[BODY_MAX + 1], choice[3][CHOICE_MAX + 1], from[48];
+    char id[ID_MAX + 1], title[TITLE_MAX + 1], body[BODY_MAX + 1], choice[3][LOCAL_CHOICE + 1], from[48], code[12];
     int n;
     int initial, danger;   /* the answer lit as it opens; the destructive one, -1 none (q2ui's own asks) */
-    void (*done)(int n);   /* q2ui's own ask's answer: the choice from 1, or 0 (Return, dark, the timeout, gone) */
+    int secs, timed;       /* its timeout (0: TIMEOUT_S), and the answer counting it down (its asker's 0), -1 none */
+    /* q2ui's own ask's answer: the choice from 1, 0 (Return, dark, the timeout), or -1 withdrawn */
+    void (*done)(int n);
 } ask_t;
 static ask_t asks[ASKS];
 static int n_asks;
@@ -129,7 +139,7 @@ static struct {
     unsigned changed_at; /* the frame count when it changed last (ui_stats.frames) */
     uint64_t t0, until; /* the fade's start; when it answers itself */
     char line[BODY_LINES][BODY_MAX + 1];
-    run_t from, title, body[BODY_LINES], answer[3];
+    run_t from, title, body[BODY_LINES], answer[3], code;
     int made;
 } card;
 
@@ -258,23 +268,24 @@ static void wrap(void) {
             break;
         }
         for (;;) {
-            size_t w = strcspn(s + n, " ");
+            size_t w = strcspn(s + n, " \n");
             char trial[BODY_MAX + 1];
             snprintf(trial, sizeof trial, "%.*s", (int)(n + w), s);
             if (fit && text_width(FACE_REGULAR, TYPE(15), trial) > TEXT_W) break;
             fit = n + w;
             n = fit;
-            if (!s[n]) break;
+            if (!s[n] || s[n] == '\n') break; /* the end, or a line the asker broke */
             ++n; /* the space */
         }
         snprintf(line, BODY_MAX + 1, "%.*s", (int)fit, s);
         s += fit;
+        if (*s == '\n') ++s;
         ++card.lines;
     }
 }
 static float card_h(void) {
-    return PAD_TOP + FROM_H + TITLE_H + (card.lines ? BODY_GAP + card.lines * BODY_LINE : 0) + ANSWER_GAP +
-           card.a.n * ANSWER_H + PAD_FOOT;
+    return PAD_TOP + (*card.a.from ? FROM_H : 0) + TITLE_H + (card.lines ? BODY_GAP + card.lines * BODY_LINE : 0) +
+           (*card.a.code ? CODE_GAP + CODE_H : 0) + ANSWER_GAP + card.a.n * ANSWER_H + PAD_FOOT;
 }
 static float card_y(void) {
     float h = card_h(), y = CARD_MID - h / 2;
@@ -287,7 +298,7 @@ static void card_show(void) {
     card.on = 1, card.leaving = 0, card.sel = card.a.initial, card.made = 0, card.lit_seen = 0, card.pressed = 0, card.told = 0;
     card.changed_at = ui_stats.frames;
     card.t0 = ui_time();
-    card.until = card.t0 + (uint64_t)TIMEOUT_S * 1000000u;
+    card.until = card.t0 + (uint64_t)(card.a.secs > 0 ? card.a.secs : TIMEOUT_S) * 1000000u;
     wrap();
     ui_mark_all(), ui_again();
     if (ui_dark() && notice_wake) notice_wake(); /* a question is seen: the screen lights as a wake would */
@@ -310,7 +321,7 @@ static void ask_end(int i, const char *answer) {
         say(a->client, "answer %s %s", a->id, answer);
     int shown = card.on && !card.leaving && card.a.serial == a->serial;
     ask_drop(i);
-    if (done) done(answer ? atoi(answer) : 0); /* "gone" reads 0 */
+    if (done) done(!answer ? 0 : !strcmp(answer, "gone") ? -1 : atoi(answer));
     if (shown) card.leaving = 1, card.t0 = ui_time(), ui_mark_all(), ui_again();
     changed();
 }
@@ -375,7 +386,7 @@ static void command(int c, char *line) {
         snprintf(a.from, sizeof a.from, "%s", c < 0 ? "Vamp" : cl[c].from);
         if (decode(w[2], a.title, sizeof a.title) || decode(w[3], a.body, sizeof a.body)) REPLY(c, "err text");
         for (int k = 0; k < a.n; ++k)
-            if (decode(w[4 + k], a.choice[k], sizeof a.choice[k])) REPLY(c, "err text");
+            if (decode(w[4 + k], a.choice[k], CHOICE_MAX + 1)) REPLY(c, "err text");
         asks[n_asks++] = a;
         say(c, "ok");
         if (!card.on) card_show();
@@ -399,23 +410,42 @@ static void command(int c, char *line) {
     say(c, "err %s", w[0]);
 }
 
-/* q2ui's own question, on the card as a connection's would be (queued, its card naming "Vamp"): title,
- * body and n answers as they read, the one lit as it opens, the destructive one (-1 none), and done
- * told the answer. 0 asked, -1 with ASKS waiting. */
-int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
-                     void (*done)(int n)) {
+/* q2ui's own question, on the card as a connection's would be (queued): who asks as the card names it ("": no
+ * one, the line left out), title, body (a \n in it breaks the line) and n answers as they read, the one lit as it
+ * opens, the destructive one (-1 none), a code shown large (0 none), its timeout in seconds (0 TIMEOUT_S) and the
+ * answer whose row counts it down (-1 none: the asker's done takes 0 as that answer), and done told the answer. Its
+ * serial, or -1 with ASKS waiting. */
+static int ask_local(const char *from, const char *title, const char *body, const char *const *choices, int n, int initial,
+                     int danger, const char *code, int secs, int timed, void (*done)(int n)) {
     if (n_asks == ASKS || n < 1 || n > 3) return -1;
     ask_t a = { .client = -1, .serial = ++serials, .n = n, .initial = initial >= 0 && initial < n ? initial : 0,
-                .danger = danger, .done = done };
+                .danger = danger, .secs = secs, .timed = timed >= 0 && timed < n ? timed : -1, .done = done };
     snprintf(a.id, sizeof a.id, "q2ui-%u", a.serial);
-    snprintf(a.from, sizeof a.from, "Vamp");
+    snprintf(a.from, sizeof a.from, "%s", from);
     snprintf(a.title, sizeof a.title, "%s", title);
     snprintf(a.body, sizeof a.body, "%s", body);
+    snprintf(a.code, sizeof a.code, "%s", code ? code : "");
     for (int k = 0; k < n; ++k) snprintf(a.choice[k], sizeof a.choice[k], "%s", choices[k]);
     asks[n_asks++] = a;
     if (!card.on) card_show();
     else changed();
-    return 0;
+    return (int)a.serial;
+}
+/* the card naming "Vamp", no code, TIMEOUT_S answering 0; 0 asked, -1 full */
+int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                     void (*done)(int n)) {
+    return ask_local("Vamp", title, body, choices, n, initial, danger, 0, 0, -1, done) < 0 ? -1 : 0;
+}
+/* a question that answers itself: opens on its first answer, counts secs down on the answer timed (from 0), and
+ * answers 0 at the end, as Return does; its serial, -1 full */
+int notice_ask_timed(const char *from, const char *title, const char *body, const char *code, int secs, int timed,
+                     const char *const *choices, int n, void (*done)(int n)) {
+    return ask_local(from, title, body, choices, n, 0, -1, code, secs, timed, done);
+}
+/* q2ui's own question serial taken back (its asker settled it): off the card, done told -1 */
+void notice_withdraw_local(int serial) {
+    int i = serial > 0 ? ask_find((unsigned)serial) : -1;
+    if (i >= 0 && asks[i].client < 0) ask_end(i, "gone");
 }
 
 void notice_line(const char *text) {
@@ -567,7 +597,10 @@ void notice_step(void) {
         else {
             if (!card.told && ui_stats.frames != card.changed_at) /* a frame has shown it: the stats name its page */
                 changed(), card.told = 1;
-            ui_wake_ms(1000); /* the screen's state and the timeout are looked at each second */
+            if (card.a.timed >= 0) /* its count and its bar move */
+                ui_mark((rect_t){ CARD_X, (int)card_y(), CARD_W, (int)(card_h() + 1) }), ui_wake_ms(TIMER_MS);
+            else
+                ui_wake_ms(1000); /* the screen's state and the timeout are looked at each second */
         }
     }
     if (card.on && card.leaving) {
@@ -625,19 +658,28 @@ static void card_draw_in(rect_t r) {
         run_make(&card.title, FACE_MEDIUM, TYPE(20), card.a.title, TEXT_W);
         for (int k = 0; k < card.lines; ++k) run_make(&card.body[k], FACE_REGULAR, TYPE(15), card.line[k], TEXT_W);
         for (int k = 0; k < card.a.n; ++k) run_make(&card.answer[k], FACE_REGULAR, TYPE(20), card.a.choice[k], TEXT_W);
+        if (*card.a.code) run_make(&card.code, FACE_MEDIUM, TYPE(30), card.a.code, TEXT_W);
         card.made = 1;
     }
     unsigned ink = (unsigned)(a * 256);
     fill_round((rectf_t){ CARD_X, y, CARD_W, h }, CARD_R, 0, ui_light ? 0xffffff : tok(TOK_RAISED), a, 0);
     float at = y + PAD_TOP;
-    run_draw(&card.from, SCREEN_W / 2.0f - card.from.w / 2, at, tok(TOK_TERTIARY), ink);
-    at += FROM_H;
+    if (*card.a.from) { /* who asks; q2ui's own pairing card names no one, so the code fits under the glass's top */
+        run_draw(&card.from, SCREEN_W / 2.0f - card.from.w / 2, at, tok(TOK_TERTIARY), ink);
+        at += FROM_H;
+    }
     run_draw(&card.title, SCREEN_W / 2.0f - card.title.w / 2, at, tok(TOK_PRIMARY), ink);
     at += TITLE_H;
     if (card.lines) at += BODY_GAP;
     for (int k = 0; k < card.lines; ++k, at += BODY_LINE)
         run_draw(&card.body[k], SCREEN_W / 2.0f - card.body[k].w / 2, at, tok(TOK_SECONDARY), ink);
+    if (*card.a.code) {
+        run_draw(&card.code, SCREEN_W / 2.0f - card.code.w / 2, at + CODE_GAP + (CODE_H - TYPE(30)) / 2.0f, tok(TOK_PRIMARY), ink);
+        at += CODE_GAP + CODE_H;
+    }
     at += ANSWER_GAP;
+    uint64_t now = ui_time();
+    float left = card.a.timed >= 0 && card.until > now ? (float)(card.until - now) / 1e6f : 0;
     for (int k = 0; k < card.a.n; ++k, at += ANSWER_H) {
         int lit = k == card.sel, danger = k == card.a.danger;
         rectf_t bar = { CARD_X + BAR_INSET, at, CARD_W - 2 * BAR_INSET, ANSWER_H };
@@ -645,6 +687,14 @@ static void card_draw_in(rect_t r) {
         if (!danger && card.a.danger < 0) {
             if (lit) fill_round(bar, 8, 0, RGB_ACCENT, a, 0);
             run_draw(&card.answer[k], SCREEN_W / 2.0f - card.answer[k].w / 2, ty, lit ? 0xffffff : tok(TOK_PRIMARY), ink);
+            if (k == card.a.timed) { /* the seconds left on the answer the card gives by itself, 15 px */
+                char t[12];
+                run_t count;
+                snprintf(t, sizeof t, "%d s", (int)ceilf(left));
+                run_make(&count, FACE_REGULAR, TYPE(15), t, -1);
+                run_draw(&count, bar.x + bar.w - COUNT_IN - count.w, at + (ANSWER_H - TYPE(15)) / 2.0f,
+                         lit ? 0xffffff : tok(TOK_TERTIARY), ink);
+            }
             continue;
         }
         if (!danger) { /* Cancel on a destructive card: lit on the same gray, so red marks only the verb */
@@ -661,6 +711,13 @@ static void card_draw_in(rect_t r) {
             image_draw(trash, (rectf_t){ roundf(left), roundf(at + (ANSWER_H - (float)trash->h) / 2), (float)trash->w, (float)trash->h },
                        0, 0, ink, -1);
         run_draw(&card.answer[k], left + DANGER_TRASH + DANGER_GAP, ty, lit ? tok(TOK_PRIMARY) : tok(TOK_NEGATIVE), ink);
+    }
+    if (card.a.timed >= 0) { /* 2 px along the foot, emptying toward the answer it gives */
+        int secs = card.a.secs > 0 ? card.a.secs : TIMEOUT_S;
+        rect_t track = { TEXT_X, (int)(y + h) - PAD_FOOT / 2 - 1, TEXT_W, TIMER_H }, part = track;
+        part.w = (int)((float)TEXT_W * clampf(left / (float)secs, 0, 1) + 0.5f);
+        fill_alpha(track, tok(TOK_OFF), (unsigned)(a * 255));
+        if (part.w > 0) fill_alpha(part, tok(TOK_TERTIARY), (unsigned)(a * 255));
     }
 }
 
