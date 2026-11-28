@@ -35,21 +35,68 @@ except FileNotFoundError: pass
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 s.bind(path)
 open(root + '/wpa-started', 'a').write(' '.join(sys.argv[2:]) + '\n')
+current = 'Home'  # the network joined, None for none
+monitors = set()  # ATTACHed sockets, which events go to
+
+
+def txt(name):  # wpa_ssid_txt's printf_encode: printable ASCII as it is, '"' and '\\' escaped, other bytes \\xNN
+    return ''.join(chr(b) if 32 <= b <= 126 and b not in (34, 92) else '\\' + chr(b) if b in (34, 92) else f'\\x{b:02x}'
+                   for b in name.encode())
+
+
+def saved():  # the conf's networks as wpa_supplicant numbers them, in the file's order: (ssid, psk)
+    nets = []
+    for block in open(root + '/mnt/data/wpa_supplicant.conf').read().split('network={')[1:]:
+        f = dict(l.strip().split('=', 1) for l in block.split('}')[0].splitlines() if '=' in l)
+        nets.append((f.get('ssid', '').strip('"'), f.get('psk', '').strip('"')))
+    return nets
+
+
+def event(text):
+    for m in list(monitors):
+        try: s.sendto(('<3>' + text).encode(), m)
+        except OSError: monitors.discard(m)
+
+
 while True:
     data, peer = s.recvfrom(4096)
     cmd = data.decode()
     open(root + '/wpa-log', 'a').write(cmd + '\n')
+    out = 'OK\n'
     if cmd == 'STATUS':
         ip = 'ip_address=192.168.1.5\n' if os.path.exists(root + '/dhcp-ran') else ''
         state = open(root + '/wpa-state').read().strip() if os.path.exists(root + '/wpa-state') else 'COMPLETED'
-        out = f'wpa_state={state}\nssid=Home\n' + ip
+        out = f'wpa_state={state}\nssid={txt(current)}\n' + ip if current else 'wpa_state=SCANNING\n'
     elif cmd == 'SCAN_RESULTS':
         out = ('bssid / frequency / signal level / flags / ssid\n'
                '00:11:22:33:44:55\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\tMy Net\n'
                '66:77:88:99:aa:bb\t2437\t-70\t[ESS]\tCafe=Free\n')
-    else:
-        out = 'OK\n'
-    s.sendto(out.encode(), peer)
+    elif cmd == 'LIST_NETWORKS':
+        out = 'network id / ssid / bssid / flags\n' + ''.join(
+            f'{i}\t{txt(n)}\tany\t{"[CURRENT]" if n == current else ""}\n' for i, (n, _) in enumerate(saved()))
+    elif cmd == 'ATTACH':
+        monitors.add(peer)
+    elif cmd == 'DETACH':
+        monitors.discard(peer)
+    elif cmd.startswith('SELECT_NETWORK '):
+        # a join's outcome by the network: psk wrongkey1 refused in the handshake (WRONG_KEY), Refuser rejecting the
+        # association (CONN_FAILED), Faraway never heard (nothing at all); any other joined
+        n = int(cmd.split()[1])
+        ssid, psk = saved()[n]
+        if current:  # leaving the network joined, as wpa_supplicant's select does
+            event('CTRL-EVENT-DISCONNECTED bssid=00:11:22:33:44:55 reason=3 locally_generated=1')
+        current = None
+        if psk == 'wrongkey1':
+            event('CTRL-EVENT-DISCONNECTED bssid=66:77:88:99:aa:bb reason=15')
+            event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={n} ssid="{txt(ssid)}" auth_failures=1 duration=10 reason=WRONG_KEY')
+        elif ssid == 'Refuser':
+            event('CTRL-EVENT-ASSOC-REJECT bssid=66:77:88:99:aa:bb status_code=17')
+            event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={n} ssid="{txt(ssid)}" auth_failures=1 duration=10 reason=CONN_FAILED')
+        elif ssid != 'Faraway':
+            current = ssid
+            event(f'CTRL-EVENT-CONNECTED - Connection to 66:77:88:99:aa:bb completed [id={n} id_str=]')
+    try: s.sendto(out.encode(), peer)
+    except OSError: pass  # its socket gone already: wpa_supplicant logs that and goes on
 '''
 
 # ntpd -q's stand-in: logs the server it was given; exits 0 for the one named in ntp-answer, hangs with ntp-hang
@@ -248,6 +295,76 @@ def test_a_scan_as_the_radio_comes_on_waits_for_wpa_supplicant(run, tmp_path, de
         assert 4.5 < time.monotonic() - start < 7, 'given up after 5 s'
 
 
+# ---- joining a saved network (docs/netd.md#joining) ----
+
+def told(a, prefix):
+    """the next watched line starting prefix, the status, radio and time lines before it passed over"""
+    while (l := a.line()).startswith(('status', 'radio', 'time')):
+        pass
+    assert l.startswith(prefix), l
+    return l
+
+
+def wpa_log(root):
+    return (root/'wpa-log').read_text().splitlines() if (root/'wpa-log').exists() else []
+
+
+def after(log, first, then):
+    """whether then is in log after first"""
+    return first in log and then in log[log.index(first) + 1:]
+
+
+def watcher(root):
+    w = Api(root)
+    assert w.line() == 'Q2NET/1 ok'
+    w.say('watch')
+    assert w.line() == 'ok'
+    return w
+
+
+def test_join_switches_to_another_saved_network_and_enables_the_rest_after(run):
+    root = run('--boot-hold', '60', '--join-timeout', '2')
+    a = Api(root)
+    a.line()
+    for add in ('add Caf%C3%A9%20Two secret123', 'add Attic%20Room secret456'):
+        a.say(add)
+        assert a.line() == 'ok'
+    assert wait_for(lambda: status(a)['ssid'] == 'Home')
+    w = watcher(root)
+    a.say('join Caf%C3%A9%20Two')  # found by its name as LIST_NETWORKS writes it, Caf\xc3\xa9 Two
+    assert a.line() == 'ok'
+    assert wait_for(lambda: after(wpa_log(root), 'SELECT_NETWORK 1', 'ENABLE_NETWORK all')), wpa_log(root)
+    a.say('join Attic%20Room')
+    assert a.line() == 'ok'
+    assert wait_for(lambda: after(wpa_log(root), 'SELECT_NETWORK 2', 'ENABLE_NETWORK all')), wpa_log(root)
+    assert wait_for(lambda: status(a)['ssid'] == 'Attic%20Room')
+    a.say('join Nowhere')
+    assert a.line() == 'err no such network'
+    a.say('join Attic%20Room')  # the network joined already: nothing asked of wpa_supplicant, nothing failed
+    assert a.line() == 'ok'
+    time.sleep(3)  # past the join's timeout
+    assert wpa_log(root).count('SELECT_NETWORK 2') == 1
+    w.s.settimeout(0.5)
+    with pytest.raises(socket.timeout):
+        told(w, 'join')
+
+
+def test_join_with_the_radio_off_turns_it_on_first(run):
+    root = run('--boot-hold', '60')
+    a = Api(root)
+    a.line()
+    a.say('add Attic%20Room secret456')
+    assert a.line() == 'ok'
+    a.say('smart off')  # the join's hold is the idle time, 3 s here: kept on to see where it went
+    assert a.line() == 'ok'
+    a.say('off')
+    assert a.line() == 'ok' and status(a)['state'] == 'off'
+    a.say('join Attic%20Room')
+    assert a.line() == 'ok'
+    assert wait_for(lambda: 'SELECT_NETWORK 1' in wpa_log(root)), wpa_log(root)
+    assert wait_for(lambda: status(a)['ssid'] == 'Attic%20Room')
+
+
 @pytest.fixture
 def outer(tmp_path):
     """today's Vamp's wpa_supplicant on a card boot: a process of that name (sleep under another name)"""
@@ -270,7 +387,7 @@ def test_a_card_boot_leaves_today_s_wifi_exactly_as_it_is(run, outer):
     st = status(a)
     assert st['state'] == 'external' and st['smart'] == '0'
     assert not (root/'wpa-started').exists() and not (root/'ifconfig').exists() and not (root/'dhcp-ran').exists()
-    for line in ('off', 'smart on'):
+    for line in ('off', 'smart on', 'join Home'):
         a.say(line)
         assert a.line() == 'err card boot'
     a.say('wake')

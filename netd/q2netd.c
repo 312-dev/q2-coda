@@ -9,6 +9,8 @@
  *     hold it too, so a Q2 just started is reachable. `smart off` keeps it on.
  *   - The saved networks: q2netd edits the conf itself (a network={} block added or removed, the rest of the file kept)
  *     and asks wpa_supplicant to read it again (RECONFIGURE), so no update_config line is needed in a file stock wrote.
+ *   - A join (docs/netd.md#joining): Q2NET/1's `join SSID` selects one saved network (SELECT_NETWORK, which disables the
+ *     rest), watches wpa_supplicant's events for its end and enables the rest again (ENABLE_NETWORK all).
  *
  * On a card boot (--card-boot: VampOS run in a chroot by today's Vamp, docs/vamp-os-base.md#card-boot) Wi-Fi is how the
  * developer reaches today's adbd outside the chroot, so it is never turned off: a wpa_supplicant already running
@@ -43,11 +45,12 @@
 #define STATUS_EVERY_MS 3000
 #define WPA_READY_MS 5000 /* a scan as the radio comes on waits this long for wpa_supplicant's control socket */
 #define RESPAWN_MS 10000 /* a wpa_supplicant that ended is started again at most this often (no wlan0: it ends at once) */
+#define JOIN_S 30 /* a join not joined by then failed: stock's longest (network_checkstatus: 15 s, 15 more while associated) */
 #define CLIENTS 8
 
 static char root[256], wpa_cmd[1200], dhcp_cmd[512], up_cmd[256], down_cmd[256], ctrl_dir[256] = "/var/run/wpa_supplicant";
 static const char *iface = "wlan0";
-static int idle_s = IDLE_S, boot_hold_s = BOOT_HOLD_S, smart = 1, card_boot, external;
+static int idle_s = IDLE_S, boot_hold_s = BOOT_HOLD_S, join_s = JOIN_S, smart = 1, card_boot, external;
 
 static char *path(const char *rel) {
     static char b[4][600];
@@ -102,8 +105,9 @@ static int run_cmd(const char *cmd) {
 
 /* ---- wpa_supplicant's control socket ---- */
 
-static int ctrl = -1;
-static char ctrl_local[600];
+/* ctrl: commands and their answers; mon: a second socket ATTACHed for events, open while a join is watched */
+static int ctrl = -1, mon = -1;
+static char ctrl_local[600], mon_local[600];
 
 /* a socket's path into its address; -1 when it is longer than an address holds */
 static int sun(struct sockaddr_un *a, const char *p) {
@@ -113,24 +117,29 @@ static int sun(struct sockaddr_un *a, const char *p) {
     return 0;
 }
 
-static void ctrl_close(void) {
-    if (ctrl >= 0) close(ctrl), unlink(ctrl_local);
-    ctrl = -1;
+static void wpa_sock_close(int *fd, const char *local) {
+    if (*fd >= 0) close(*fd), unlink(local);
+    *fd = -1;
 }
-static int ctrl_open(void) {
-    if (ctrl >= 0) return 0;
+static void ctrl_close(void) { wpa_sock_close(&ctrl, ctrl_local); }
+/* a datagram socket at local (q2netd-PID and tag under /tmp) connected to wpa_supplicant's; -1 when there is none */
+static int wpa_sock(char *local, size_t room, const char *tag) {
     struct sockaddr_un l = {.sun_family = AF_UNIX}, r = {.sun_family = AF_UNIX};
     char remote[600];
-    snprintf(ctrl_local, sizeof ctrl_local, "%s/q2netd-%d", path("/tmp"), (int)getpid());
+    snprintf(local, room, "%s/q2netd-%d%s", path("/tmp"), (int)getpid(), tag);
     snprintf(remote, sizeof remote, "%s%s/%s", root, ctrl_dir, iface);
-    if (sun(&l, ctrl_local) || sun(&r, remote)) return -1;
-    unlink(ctrl_local);
-    ctrl = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (ctrl < 0 || bind(ctrl, (struct sockaddr *)&l, sizeof l) || connect(ctrl, (struct sockaddr *)&r, sizeof r)) {
-        ctrl_close();
+    if (sun(&l, local) || sun(&r, remote)) return -1;
+    unlink(local);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&l, sizeof l) || connect(fd, (struct sockaddr *)&r, sizeof r)) {
+        wpa_sock_close(&fd, local);
         return -1;
     }
-    return 0;
+    return fd;
+}
+static int ctrl_open(void) {
+    if (ctrl < 0) ctrl = wpa_sock(ctrl_local, sizeof ctrl_local, "");
+    return ctrl < 0 ? -1 : 0;
 }
 /* cmd's answer in out (room bytes), "" with no answer within 2 s */
 static int wpa(const char *cmd, char *out, size_t room) {
@@ -157,6 +166,7 @@ static struct { char state[32], ssid[128], ip[48]; } st;
 static unsigned st_seq;
 
 static void tell(const char *fmt, ...);
+static void join_end(const char *reason);
 
 static void radio(int on) {
     if (external || (card_boot && !on)) return; /* a card boot's Wi-Fi is never taken down */
@@ -167,6 +177,7 @@ static void radio(int on) {
         snprintf(st.state, sizeof st.state, "searching"), st.ssid[0] = st.ip[0] = 0, ++st_seq;
         say("radio on");
     } else {
+        join_end(0); /* a join the radio's off ends is not told: it was ended, not refused */
         stop_child(&dhcp_pid), stop_child(&wpa_pid);
         ctrl_close();
         run_cmd(down_cmd);
@@ -443,6 +454,97 @@ static void status_line(char *out, size_t room) {
              smart, held);
 }
 
+/* ---- a join (docs/netd.md#joining) ----
+ * `join SSID` names a saved network; the main loop then selects it once the control socket answers (the radio may
+ * have just come on), with an event socket ATTACHed first so its end is seen: CTRL-EVENT-CONNECTED with its id joined,
+ * CTRL-EVENT-SSID-TEMP-DISABLED with its id failed (reason=WRONG_KEY is wpa_supplicant's own verdict on the passphrase,
+ * events.c could_be_psk_mismatch: the AP dropped it in the 4-way handshake; CONN_FAILED and the rest are other), and
+ * nothing by join_s failed too (not heard, no answer). SELECT_NETWORK disables every other network, so at the end,
+ * either way, ENABLE_NETWORK all lets wpa_supplicant go back to them. */
+static struct { char ssid[128], txt[512]; int id; unsigned long long until; } jn; /* ssid "" for none; id -1 until selected */
+
+/* wpa_supplicant's text for a name (wpa_ssid_txt's printf_encode), as its LIST_NETWORKS and STATUS write one */
+static void ssid_txt(char *out, size_t room, const char *s) {
+    size_t j = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && j + 5 < room; ++p)
+        if (*p == '"' || *p == '\\') out[j++] = '\\', out[j++] = (char)*p;
+        else if (*p >= 32 && *p <= 126) out[j++] = (char)*p;
+        else j += (size_t)snprintf(out + j, room - j, "\\x%02x", *p);
+    out[j] = 0;
+}
+
+static void join_end(const char *reason) {
+    char a[64];
+    if (!jn.ssid[0]) return;
+    if (jn.id >= 0) wpa("ENABLE_NETWORK all", a, sizeof a); /* the others free again */
+    /* DETACH's answer awaited (events queued before it passed over), so the socket is still there to take it */
+    struct pollfd p = {.fd = mon, .events = POLLIN};
+    if (mon >= 0 && send(mon, "DETACH", 6, MSG_DONTWAIT) == 6)
+        while (poll(&p, 1, 500) > 0 && recv(mon, a, sizeof a - 1, 0) > 0 && a[0] == '<') {}
+    wpa_sock_close(&mon, mon_local);
+    if (reason) say("join %s failed: %s", jn.ssid, reason);
+    jn.ssid[0] = 0;
+}
+
+static void join_start(const char *ssid) {
+    join_end(0); /* a join asked while another tries replaces it */
+    snprintf(jn.ssid, sizeof jn.ssid, "%.127s", ssid), ssid_txt(jn.txt, sizeof jn.txt, ssid); /* a saved name: 32 bytes at most */
+    jn.id = -1, jn.until = now_ms() + (unsigned long long)join_s * 1000;
+    hold((unsigned)idle_s);
+}
+
+/* the join's network selected, once wpa_supplicant answers; already joined to it, nothing to do */
+static void join_select(void) {
+    char a[8192], v[512], cmd[64];
+    if (!wpa("STATUS", a, sizeof a)) {
+        field(v, sizeof v, a, "ssid"), field(cmd, sizeof cmd, a, "wpa_state");
+        if (!strcmp(cmd, "COMPLETED") && !strcmp(v, jn.txt)) { join_end(0); return; }
+    }
+    if (wpa("LIST_NETWORKS", a, sizeof a)) return; /* tried again next pass, until join_s */
+    int id = -1;
+    for (char *l = strchr(a, '\n'); l && *++l && id < 0;) { /* network id / ssid / bssid / flags, after a header */
+        char *nl = strchr(l, '\n'), *tab = strchr(l, '\t');
+        if (nl) *nl = 0;
+        if (tab) {
+            char *end = strchr(tab + 1, '\t');
+            if (end) *end = 0;
+            if (!strcmp(tab + 1, jn.txt)) id = atoi(l);
+        }
+        l = nl;
+    }
+    if (id < 0) { join_end("other"); return; } /* saved but not wpa_supplicant's (a RECONFIGURE not read yet) */
+    mon = wpa_sock(mon_local, sizeof mon_local, "-ev");
+    if (mon >= 0 && (send(mon, "ATTACH", 6, 0) != 6 || poll(&(struct pollfd){.fd = mon, .events = POLLIN}, 1, 2000) <= 0 ||
+                     recv(mon, a, sizeof a - 1, 0) <= 0))
+        wpa_sock_close(&mon, mon_local); /* no events: the join ends by status or join_s */
+    snprintf(cmd, sizeof cmd, "SELECT_NETWORK %d", id);
+    if (wpa(cmd, a, sizeof a)) { join_end("other"); return; }
+    jn.id = id;
+    say("join %s: network %d selected", jn.ssid, id);
+}
+
+/* from the main loop: select once wpa_supplicant answers, then the events, the status and the time */
+static void join_poll(void) {
+    char a[2048], v[32];
+    if (!jn.ssid[0]) return;
+    if (jn.id < 0 && !ctrl_open()) join_select();
+    while (jn.ssid[0] && jn.id >= 0 && mon >= 0) {
+        ssize_t n = recv(mon, a, sizeof a - 1, MSG_DONTWAIT);
+        if (n <= 0) break;
+        a[n] = 0;
+        const char *msg = a[0] == '<' && strchr(a, '>') ? strchr(a, '>') + 1 : a, *id;
+        if (!strncmp(msg, "CTRL-EVENT-CONNECTED", 20) && (id = strstr(msg, "[id=")) && atoi(id + 4) == jn.id) {
+            join_end(0);
+        } else if (!strncmp(msg, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) && (id = strstr(msg, " id=")) && atoi(id + 4) == jn.id) {
+            const char *r = strstr(msg, " reason=");
+            snprintf(v, sizeof v, "%.*s", r ? (int)strcspn(r + 8, " \n") : 0, r ? r + 8 : "");
+            join_end(!strcmp(v, "WRONG_KEY") ? "key" : "other");
+        }
+    }
+    if (jn.ssid[0] && jn.id >= 0 && !strcmp(st.state, "connected") && !strcmp(st.ssid, jn.txt)) join_end(0);
+    if (jn.ssid[0] && now_ms() >= jn.until) join_end("other");
+}
+
 /* scan's answer: wpa_supplicant's last results, an ap line each, then ok; err scan when it does not answer */
 static void scan(struct client *c) {
     char a[8192], b[400], e[400];
@@ -478,7 +580,7 @@ static void client_line(struct client *c, char *line) {
         c->hello = 1;
         client_say(c, "Q2NET/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps status scan networks add forget wake hold off smart time watch");
+        client_say(c, "caps status scan networks add forget join wake hold off smart time watch");
     } else if (!strcmp(line, "status")) {
         status_line(a, sizeof a);
         client_say(c, "%s", a);
@@ -517,6 +619,17 @@ static void client_line(struct client *c, char *line) {
     } else if (!strncmp(line, "forget ", 7)) {
         snprintf(b, sizeof b, "%s", line + 7), dec(b);
         client_say(c, forget_network(b) ? "err no such network" : "ok");
+    } else if (!strncmp(line, "join ", 5)) { /* begun here, selected and watched from the main loop (join_poll) */
+        snprintf(b, sizeof b, "%s", line + 5), dec(b);
+        size_t n;
+        char *t = read_all(path("/mnt/data/wpa_supplicant.conf"), &n), names[64][128];
+        int k = t ? networks(t, names, 0, 0, 64) : 0, saved = 0;
+        for (int i = 0; i < k; ++i) saved |= !strcmp(names[i], b);
+        free(t);
+        if (external) { client_say(c, "err card boot"); return; } /* today's Vamp's wpa_supplicant: nothing changed beside it */
+        if (!saved) { client_say(c, "err no such network"); return; }
+        join_start(b);
+        client_say(c, "ok");
     } else if (!strcmp(line, "time")) { /* network time (docs/netd.md#network-time) */
         client_say(c, "time auto=%d state=%s synced=%lld server=%s", autosync == 1, card_boot ? "external" : ntp_try >= 0 ? "syncing" : "idle", synced_at,
                    *synced_by ? synced_by : "none");
@@ -576,8 +689,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ntp") && v) snprintf(ntp_cmd, sizeof ntp_cmd, "%s", v), ++i;
         else if (!strcmp(argv[i], "--idle") && v) idle_s = atoi(v), ++i;
         else if (!strcmp(argv[i], "--boot-hold") && v) boot_hold_s = atoi(v), ++i;
+        else if (!strcmp(argv[i], "--join-timeout") && v) join_s = atoi(v), ++i;
         else if (!strcmp(argv[i], "--card-boot")) card_boot = 1;
-        else return fprintf(stderr, "usage: q2netd [--root DIR] [--wpa CMD] [--dhcp CMD] [--up CMD] [--down CMD] [--ntp CMD] [--idle S] [--boot-hold S]\n"), 2;
+        else return fprintf(stderr, "usage: q2netd [--root DIR] [--wpa CMD] [--dhcp CMD] [--up CMD] [--down CMD] [--ntp CMD] [--idle S] [--boot-hold S] [--join-timeout S]\n"), 2;
     }
     if (!*wpa_cmd)
         snprintf(wpa_cmd, sizeof wpa_cmd, "exec /usr/sbin/wpa_supplicant -Dnl80211 -i%s -c%s/mnt/data/wpa_supplicant.conf -O%s%s", iface,
@@ -620,7 +734,7 @@ int main(int argc, char **argv) {
     int was_connected = 0;
     autosync_poll();
     while (!stopping) {
-        struct pollfd p[1 + CLIENTS];
+        struct pollfd p[2 + CLIENTS];
         int n = 0;
         p[n++] = (struct pollfd){.fd = api, .events = POLLIN};
         int waiting = 0;
@@ -628,7 +742,8 @@ int main(int argc, char **argv) {
             p[n++] = (struct pollfd){.fd = cl[i].scan_until ? -1 : cl[i].fd, .events = POLLIN};
             waiting |= cl[i].fd >= 0 && cl[i].scan_until;
         }
-        poll(p, (nfds_t)n, waiting || ntp_try >= 0 ? 100 : 1000); /* a round's next server as soon as one ends */
+        p[n++] = (struct pollfd){.fd = mon, .events = POLLIN}; /* a join's events, at once */
+        poll(p, (nfds_t)n, waiting || ntp_try >= 0 || (jn.ssid[0] && jn.id < 0) ? 100 : 1000); /* a round's next server as soon as one ends, a join's select as soon as wpa_supplicant answers */
         if (p[0].revents & POLLIN) {
             int fd = accept4(api, 0, 0, SOCK_CLOEXEC), i = 0;
             while (fd >= 0 && i < CLIENTS && cl[i].fd >= 0) ++i;
@@ -650,6 +765,7 @@ int main(int argc, char **argv) {
         }
         unsigned long long t = now_ms();
         if (radio_on && t >= polled + STATUS_EVERY_MS) poll_status(), polled = t;
+        join_poll();
         if (t >= autosync_at + 1000) autosync_poll(), autosync_at = t;
         int connected = radio_on && !strcmp(st.state, "connected");
         if (connected && !was_connected && autosync == 1) ntp_due = 1; /* a connect: a round, as network_checkstatus asks */
