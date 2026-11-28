@@ -34,6 +34,10 @@
 #define VOL_SPK 16
 #define TIMES_Y 240
 #define VOLUME_SHOW_US 1500000u
+/* the volume bar's fill eases to each new level on Control Center's spring (page_control.c LEVEL_EASE), as demo's
+ * volume dialog eases its bar (patch/levels.c level_ease, VOL_EASE_MS): it comes up at the level it had and moves
+ * over the frames of a turn rather than a tick's whole step at once */
+#define VOL_EASE 0.06f
 /* a title too long for its column: at rest for MQ_REST_US, then slid left at MQ_SPEED until its end
  * meets the column's, held MQ_END_US, and back (docs/oled-design.md#motion) */
 #define MQ_REST_US 2750000u
@@ -85,6 +89,8 @@ struct now_st {
     unsigned seen, cover_seen;
     int pos_s, volume;  /* volume: the level last shown, -1 before the first read */
     uint64_t volume_at; /* when it last changed, 0: the bar is the song's */
+    spring_t vol;       /* the volume bar's drawn level, 0 to 100, easing to volume (VOL_EASE): in levels, not shares,
+                         * as spring_step's rest test is in whole units and a step is 0.01 of a share */
     run_t title, artist, album, left, right,
         whole;      /* whole: the title uncut, when it is too long */
     uint64_t mq_at; /* when the title's turn began, 0: it fits */
@@ -260,7 +266,8 @@ static void n_event(void *st, const input_t *e) {
         char verb[24];
         /* clockwise (a tick down a list) is louder, by the wheel's speed, as on demo's Now Playing
          * (patch/volume.c vol_next) */
-        int to = (s->volume < 0 ? now_get()->volume : s->volume) + e->value * wheel_steps(e->speed);
+        if (s->volume < 0) s->volume = now_get()->volume, spring_set(&s->vol, s->volume);
+        int to = s->volume + e->value * wheel_steps(e->speed);
         to = to < 0 ? 0 : to > 100 ? 100 : to;
         snprintf(verb, sizeof verb, "volume %d", to);
         player_send(verb);
@@ -305,7 +312,7 @@ static void n_step(void *st) {
             ui_mark((rect_t){ TEXT_X, 140, SCREEN_W - TEXT_X, 76 }); /* the heart and More */
         }
         if (s->volume < 0)
-            s->volume = n->volume; /* the level the page opened at: nothing changed */
+            s->volume = n->volume, spring_set(&s->vol, n->volume); /* the level the page opened at: nothing changed */
         else if (n->volume != s->volume && ui_time() - s->volume_at > 600000u) {
             /* changed from elsewhere (the side buttons); a wheel tick's own echo arrives within the
              * 600 ms */
@@ -321,6 +328,15 @@ static void n_step(void *st) {
     }
     if (n->radio != s->radio) s->radio = n->radio, s->radio_at = ui_time(), cycle_mark();
     if (s->radio_at && ui_time() - s->radio_at < PILL_US) cycle_mark(), ui_again();
+    /* a level set from rest eases from this frame on: dt is the time since the page last stepped, which at rest can be
+     * seconds and would land the spring at once */
+    int was = spring_moving(&s->vol);
+    if (s->volume >= 0) s->vol.to = s->volume;
+    float vdt = was ? dt : (float)fb_refresh_us() / 1e6f;
+    int easing = spring_step(&s->vol, vdt, VOL_EASE, 1);
+    if (easing) ui_again();
+    if ((was || easing) && s->volume_at) /* the frame it lands on drawn too */
+        ui_mark((rect_t){ BAR_X, BAR_Y - 1, BAR_W, BAR_H + 2 });
     if (s->volume_at && ui_time() - s->volume_at >= VOLUME_SHOW_US)
         s->volume_at = 0, ui_mark((rect_t){ 0, BAR_Y - 6, SCREEN_W, 44 });
     if (s->title.n && s->title.cut && !s->mq_at)
@@ -485,7 +501,7 @@ static void n_draw(void *st, rect_t r) {
          * VOL_INSET in from each end, the level in white, and demo's quiet and loud speakers
          * (tools/art.py vol_lo, vol_hi), VOL_SPK px, centred VOL_SPK_X in from each end of the bar
          */
-        float level = (float)s->volume / 100, x0 = BAR_X + VOL_INSET, w = BAR_W - 2 * VOL_INSET,
+        float level = clampf((float)s->vol.x / 100, 0, 1), x0 = BAR_X + VOL_INSET, w = BAR_W - 2 * VOL_INSET,
               cy = BAR_Y + BAR_H / 2.0f;
         fill_round((rectf_t){ x0, BAR_Y, w, BAR_H }, 2, 0, tok(TOK_TRACK), 1, 0);
         if (level > 0)

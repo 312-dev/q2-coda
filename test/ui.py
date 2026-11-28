@@ -1884,6 +1884,63 @@ def wheel_volume(binary, work):
     return good
 
 
+VOL_X0, VOL_Y, VOL_W = 48, 231, W - 96  # Now Playing's volume track (ui/page_now.c BAR_X + VOL_INSET, BAR_Y + 2)
+VOL_UNIT = (VOL_W - 4) / 100  # the fill's pixels a volume step (its length BAR_H + (w - BAR_H) * level)
+
+
+def vol_fill(p):
+    """The volume bar's drawn length on Now Playing, in pixels to a tenth: each pixel of the track's middle row counted
+    by how far it is from the track's grey to white, so an eased fill's soft end reads between pixels."""
+    track = p.at(VOL_X0 + VOL_W - 1, VOL_Y)[0]
+    return sum(max(0, min(1, (p.at(x, VOL_Y)[0] - track) / max(1, 255 - track))) for x in range(VOL_X0, VOL_X0 + VOL_W))
+
+
+def recorded(binary, work, walk, now=NOW):
+    """Now Playing over walk with every shown frame saved from its 'record @rec' on: the pictures in order, the volumes
+    sent and the folder."""
+    box = []
+
+    def before(d):
+        (d/'rec').mkdir()
+        box.append(d)
+    _, _, _, (sent, _, _) = script(binary, work, 5, walk, '--page', 'now', now=now, queue=True, before=before)
+    return [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))], [int(s.split()[-1]) for s in sent if ' volume ' in f' {s} '], box[0]
+
+
+def volume_bar_motion(binary, work):
+    """The owner's report (2026-11-28): Now Playing's volume bar was "very jumpy, not smooth like" Control Center's
+    sliders. Measured frame by frame over a paced turn it held still between ticks and jumped the whole step at each
+    (2.7 px a volume step, 8 px at three), and it came up snapped to the new level. It eases now as Control Center's
+    fills do (page_control.c LEVEL_EASE): it comes up short of the tick's level and goes on to it over the next frames,
+    each tick of a steady turn moves it over several frames, no frame takes more than three quarters of a tick's change,
+    and at rest it is the exact picture of its level (as the same level set from elsewhere and settled draws it)."""
+    good = True
+    walk = ['rest', 'record @rec', 'wheel 60 4', 'wheel lift', 'run 500', 'record off']
+    pics, sent, _ = recorded(binary, work, walk)
+    fills = [vol_fill(p) for p in pics]
+    song = fills[0]  # the song's bar before the first tick
+    shown = [f for f in fills if f > song + 20]
+    steps = [b - a for a, b in zip(shown, shown[1:])]
+    biggest = max([b - a for a, b in zip([40] + sent, sent)] or [0]) * VOL_UNIT
+    rim = fills[-1] - (4 + sent[-1] * VOL_UNIT) if sent else 0  # what vol_fill reads past the length: the round end's soft pixels
+    good &= check('the volume bar comes up short of the level the tick set and goes on to it on the next frames',
+                  len(shown) > 2 and shown[0] < shown[1] < shown[2] and shown[0] < 4 + sent[0] * VOL_UNIT + rim,
+                  f'first {[round(f, 1) for f in shown[:3]]} px, sent {sent[:1]}, that level {4 + sent[0] * VOL_UNIT + rim:.1f} px')
+    moving = sum(1 for d in steps if abs(d) > 0.05)
+    good &= check(f'a steady turn ({len(sent)} ticks) moves the volume bar over several frames a tick, each frame within '
+                  "three quarters of a tick's change", len(sent) >= 6 and moving > 2 * len(sent) and max(steps or [0]) < 0.75 * biggest,
+                  f'{moving} of {len(steps)} frames move, the largest {max(steps or [0]):.1f} px, a tick up to {biggest:.1f} px; '
+                  f'{[round(d, 1) for d in steps[:28]]}')
+    # at rest: the same pixels as the level set from elsewhere (the side buttons) and left to settle
+    loud = pathlib.Path(work)/'loud-now'
+    loud.write_text(NOW.replace('seq=3', 'seq=4').replace('volume=40', f'volume={sent[-1]}'))
+    _, pics_b, _ = script(binary, work, 5, ['rest', f'plays {loud}', 'run 1000', 'shot @still.ppm'], '--page', 'now', now=NOW)
+    row = lambda p: [p.at(x, y) for y in range(229, 233) for x in range(VOL_X0, VOL_X0 + VOL_W)]  # noqa: E731
+    good &= check('at rest after the turn the bar is the exact picture of its level', row(pics[-1]) == row(pics_b['still']),
+                  f'{fills[-1]:.1f} px against {vol_fill(pics_b["still"]):.1f} px at volume {sent[-1]}')
+    return good
+
+
 def playing_row(binary, work):
     """The playing song's row (docs/oled-design.md): in a song list the song playing or paused, known by its id (demo's
     now file's id=, never its title), has its title in the accent and four level bars on the right column; Centre on it
@@ -3750,6 +3807,7 @@ def main():
             good &= song_rows(binary, work, ('--page', 'home'))
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
+            good &= volume_bar_motion(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
