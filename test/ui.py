@@ -6135,6 +6135,10 @@ def search_page(binary, work):
     fr, _, stats, _, _, _, _, _ = run('hold', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick 1', 'rest', 'down centre',
                                                                  'hold centre', 'rest'])
     good &= check('Centre held on a song result opens its hold menu', stats.get('top') == 'menu', stats.get('top'))
+    _, _, stats, _, _, plays, _, _ = run('playhold', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'down play', 'run 760',
+                                                                        'hold play', 'run 100', 'let play', 'rest'])
+    good &= check('Play/Pause held on a song result opens its hold menu too, and toggles nothing',
+                  stats.get('top') == 'menu' and 'toggle' not in plays, (stats.get('top'), [x for x in plays if x == 'toggle']))
     fr, _, stats, _, rows, _, _, d = run('artist', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'key next',
                                                                        'key next', 'rest', 'key centre', 'rest', 'key centre', 'rest',
                                                                        'rows @songs.txt'])
