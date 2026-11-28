@@ -31,6 +31,9 @@
 #define BAR_Y 229
 #define BAR_W (SCREEN_W - 48)
 #define BAR_H 4
+#define AB_DOT_W 3 /* an A-B Repeat point: stock's repeat_dot.png, a 3 by 10 px bar in #4D4519 */
+#define AB_DOT_H 10
+#define AB_DOT 0x4d4519
 #define VOL_INSET 24 /* patch/offsets.inc VOL_SPK_INSET, VOL_SPK_X, VOL_SPK_PX */
 #define VOL_SPK_X 8
 #define VOL_SPK 16
@@ -217,10 +220,23 @@ static void seek_to(int sec) {
 }
 /* The scrub over: its place sought once more when the wheel moved it on the song it began on
  * (scrub_end). */
+static int ab_on; /* the AB Repeat switch (MORE_AB): points are marked from the bar while it is on */
+/* AB Repeat on, a scrub's end marks a point as stock's playing_page_commit_seek hands set_repeatpoint the bar's second:
+ * the second it was moved to, else the second playing (no S); A when none is set or both are (a new A takes B away),
+ * else B */
+static void ab_mark(struct now_st *s) {
+    const ui_now *n = now_get();
+    char verb[24];
+    const char *point = n->ab_a < 0 || n->ab_b >= 0 ? "a" : "b";
+    if (s->scrub_moved) snprintf(verb, sizeof verb, "ab %s %d", point, s->scrub_to);
+    else snprintf(verb, sizeof verb, "ab %s", point);
+    api_play_send(verb);
+}
 static void scrub_end(struct now_st *s) {
     if (!s->scrub) return;
     s->scrub = 0;
     if (s->scrub_moved && s->scrub_id == now_get()->id) seek_to(s->scrub_to);
+    if (ab_on && s->scrub_id == now_get()->id && api_play_has("ab")) ab_mark(s);
     s->scrub_moved = 0;
     cycle_mark();
 }
@@ -287,10 +303,13 @@ static void centre(struct now_st *s) {
  * - a card song's Get Lyrics and, with an album, Get Album Lyrics: Q2LIB/1's `lyrics fetch` (ui/lyrics.c), as a card
  *   song's hold menu has them (page_library.c);
  * - Look up Album and Look up Artist, the song's album or artist page as the Library opens them (group_songs_push);
- * - AB Repeat while Q2PLAY/1's caps name `ab`, a setting whose value is its points as now's ab_a and ab_b say them
- *   (Off, "A 0:12", "0:12 to 0:40"; today's row is a switch and the points are marks on the bar); Centre on it marks the
- *   next point at the second playing, `ab a` then `ab b`, and with both set `ab off`, and opens More again on it, its
- *   value following now's answer;
+ * - AB Repeat while Q2PLAY/1's caps name `ab`, a switch as today's row is (patch/menu_modal.c, stock's g_repeatinfo
+ *   switch, docs/playd.md#a-b-repeat on Vamp OS): Centre turns it, on, or off with `ab off`, and opens More again on
+ *   it (a pick closes the sheet, where today's switch turns in its open menu); while it is on, each
+ *   scrub's end on Now Playing marks a point as stock's playing_page_commit_seek does (ab_mark): A, then B, then a new
+ *   A; the points are marks on the bar (ab_marks). The switch is q2ui's (Q2PLAY/1 keeps only the points), stays on
+ *   from song to song as stock's does while the service clears the points, and reads on while now says a point is
+ *   set;
  * - Speed, a setting, while Q2PLAY/1's caps name `speed`: its symbol before the label and its value at the right, `speed`
  *   asked as the sheet opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
@@ -312,7 +331,7 @@ static struct {
     menu_t m, pick, lists;
     menu_row rows[MORE_KINDS], picks[4], to[1 + Q2LISTS_MAX];
     int kind[MORE_KINDS], id, song, sel;
-    char title[160], album[160], line[330], ab[32];
+    char title[160], album[160], line[330];
 } nm;
 static void more_open(void);
 static void more_rowed(void *ctx, int i, ui_row *out) {
@@ -325,13 +344,7 @@ static void more_rowed(void *ctx, int i, ui_row *out) {
     } else if (nm.kind[i] == MORE_AIRPLAY) {
         out->value = n->speaker;
     } else if (nm.kind[i] == MORE_AB) {
-        if (n->ab_a >= 0 && n->ab_b >= 0)
-            snprintf(nm.ab, sizeof nm.ab, "%d:%02d to %d:%02d", n->ab_a / 60, n->ab_a % 60, n->ab_b / 60, n->ab_b % 60);
-        else if (n->ab_a >= 0)
-            snprintf(nm.ab, sizeof nm.ab, "A %d:%02d", n->ab_a / 60, n->ab_a % 60);
-        else
-            snprintf(nm.ab, sizeof nm.ab, "Off");
-        out->value = nm.ab;
+        out->flags |= ROW_SWITCH | (ab_on || n->ab_a >= 0 ? ROW_ON : 0);
     }
 }
 static void pick_rowed(void *ctx, int i, ui_row *out) {
@@ -405,9 +418,9 @@ static void more_picked(void *ctx, int i) {
     else if (kind == MORE_ALBUM || kind == MORE_ARTIST) {
         int g = nm.song >= 0 ? lib_group_of(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, nm.song) : -1;
         if (g >= 0) group_songs_push(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, g);
-    } else if (kind == MORE_AB) {
-        /* the next point at the second playing: A, then B, then off (Q2PLAY/1 ab) */
-        api_play_send(n->ab_a < 0 ? "ab a" : n->ab_b < 0 ? "ab b" : "ab off");
+    } else if (kind == MORE_AB) { /* the switch turned (off takes both points away), and More open again on it */
+        if (ab_on || n->ab_a >= 0) api_play_send("ab off"), ab_on = 0;
+        else ab_on = 1;
         nm.sel = MORE_AB;
         more_open();
     } else if (kind == MORE_SPEED) {
@@ -941,6 +954,11 @@ static void n_draw(void *st, rect_t r) {
           end = BAR_H + (BAR_W - BAR_H) * share;
     fill_round((rectf_t){ BAR_X, BAR_Y, BAR_W, BAR_H }, 2, 0, tok(TOK_TRACK), 1, 0);
     if (share > 0) fill_round((rectf_t){ BAR_X, BAR_Y, end, BAR_H }, 2, 0, RGB_ACCENT, 1, 0);
+    for (int k = 0; k < 2 && n->len_s; ++k) { /* A-B Repeat's points: stock's repeat_dot, 3 by 10 px, centred on the bar */
+        int at = k ? n->ab_b : n->ab_a;
+        float x = BAR_X + (float)BAR_W * clampf((float)at / (float)n->len_s, 0, 1);
+        if (at >= 0) fill((rect_t){ (int)lroundf(x) - AB_DOT_W / 2, BAR_Y + BAR_H / 2 - AB_DOT_H / 2, AB_DOT_W, AB_DOT_H }, AB_DOT);
+    }
     if (s->scrub) { /* the scrub's white knob on the fill's end, kept on the bar (patch/np_bar.c
                        paint_scrubber) */
         float kx = clampf(BAR_X + end, BAR_X + KNOB / 2.0f, BAR_X + BAR_W - KNOB / 2.0f);

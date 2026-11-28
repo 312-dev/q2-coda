@@ -6218,8 +6218,10 @@ def np_doc_keys():
 def np_more_rows(binary, work):
     """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
     while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
-    Repeat while caps name ab, Speed. AB Repeat's Centre sends ab a, then ab b, then ab off, each opening More again
-    on it with the points now's answer says (Off, "A 0:12", "0:12 to 0:40"); Look up Album opens the song's album."""
+    Repeat while caps name ab, Speed. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
+    Centre turns it on, and then each scrub's end marks a point (ab a at the second playing, then ab b S at the second
+    the scrub moved to), the points drawn on the bar as stock's repeat_dot (3 by 10 px, #4D4519); Centre on the row
+    again sends ab off. Look up Album opens the song's album."""
     good = True
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
     caps = {'caps': [NP_CAPS], 'speed': ['speed mode=0 folder=1']}
@@ -6227,25 +6229,36 @@ def np_more_rows(binary, work):
     _, _, _, _, d = ns_run(binary, work, np_now(speaker='Kitchen'), held + ['rows @more.txt'], caps)
     more = rows(d, 'more.txt')
     names = [r.split('\t')[0] for r in more]
+    first = names
     good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
-                  'Look up Album, Look up Artist, AB Repeat (Off), Speed',
+                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed',
                   names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
-                  and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat\tOff' in more, str(more))
+                  and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat' in more, str(more))
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
     names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
     good &= check('... no AirPlay row with no speaker, no AB Repeat without ab in caps', 'AirPlay' not in names and
                   'AB Repeat' not in names and 'Speed' in names, str(names))
-    ab = names_ab = None
-    at = ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed'].index('AB Repeat') - 1
-    steps = {'ab a': ['ok', np_now(ab_a=12)], 'ab b': ['ok', np_now(ab_a=12, ab_b=40)], 'ab off': ['ok', np_now()]}
-    lines = held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @a.txt', 'key centre', 'rest',
-                    'api', 'run 50', 'rest', 'rows @b.txt', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @off.txt']
-    _, _, play, _, d = ns_run(binary, work, np_now(), lines, dict(caps, **steps))
+    scrub = ['key centre', 'run 300', 'key centre', 'rest', 'api', 'rest']  # a scrub begun and ended where it is
+    _, _, play, _, _ = ns_run(binary, work, np_now(), ['api', 'rest'] + scrub, caps)
+    good &= check('AB Repeat off (as q2ui starts): a scrub\'s end on Now Playing sends no ab', not [v for v in play if v.startswith('ab')],
+                  str(play))
+    at = first.index('AB Repeat') - first.index('AirPlay') - 1  # its place with no speaker, and so no AirPlay row
+    steps = {'ab': [['ok', np_now(ab_a=12)], ['ok', np_now(ab_a=12, ab_b=40)], ['ok', np_now()]]}
+    lines = held + [f'tick {at}', 'rest', 'key centre', 'rest', 'shot @on.ppm', 'key return', 'rest'] + scrub + \
+        ['key centre', 'run 300', 'tick 3', 'run 300', 'key centre', 'rest', 'api', 'rest', 'shot @marks.ppm'] + \
+        held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest']
+    trace, pics, play, _, d = ns_run(binary, work, np_now(), lines, dict(caps, **steps))
     ab = [v for v in play if v.startswith('ab')]
-    names_ab = [next((r for r in rows(d, f) if r.startswith('AB Repeat')), '') for f in ('a.txt', 'b.txt', 'off.txt')]
-    good &= check('AB Repeat\'s Centre sends ab a, ab b, ab off in turn, More opening again on it with the points the answer '
-                  'says', ab == ['ab a', 'ab b', 'ab off'] and
-                  names_ab == ['AB Repeat\tA 0:12', 'AB Repeat\t0:12 to 0:40', 'AB Repeat\tOff'], f'{ab} {names_ab}')
+    tos = [f['to'] for f in trace if f.get('scrub') == 1]
+    good &= check('AB Repeat\'s Centre turns it on, sending nothing; then a scrub\'s end sends ab a (the second playing), '
+                  'the next, moved, ab b at the second it moved to; Centre on the row again sends ab off',
+                  len(ab) == 3 and ab[0] == 'ab a' and bool(tos) and ab[1] == f'ab b {int(tos[-1])}' and tos[-1] != 12 and
+                  ab[2] == 'ab off', f'{ab} {tos[-1:]}')
+    marks = pics.get('marks')
+    dot = (0x4d, 0x45, 0x19)
+    xs = [x for x in range(0, W) if marks and marks.at(x, 227) == dot]  # 2 px above the bar (y 229), inside a 10 px mark
+    good &= check('... A at 0:12 and B at 0:40 of 3:20 drawn on the bar as stock\'s repeat_dot: 3 px wide in #4D4519, '
+                  'centred at x 44 and x 89', xs == [43, 44, 45, 88, 89, 90], str(xs))
     at = names.index('Look up Album')
     trace, _, _, _, d = ns_run(binary, work, np_now(), held + [f'tick {at}', 'rest', 'key centre', 'rest', 'api', 'rest',
                                                                   'rows @album.txt'], {'caps': [NS_CAPS]})
@@ -7256,6 +7269,8 @@ def main():
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
             good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+        if 'npmorerows' in only:  # More's rows, AB Repeat among them, alone ('npmore' runs it too)
+            good &= np_more_rows(binary, work)
         if 'npdelete' in only:  # Delete Song alone ('npmore' runs it too)
             good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
