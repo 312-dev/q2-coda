@@ -4952,7 +4952,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -6165,7 +6165,7 @@ NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop no
 def np_now(**over):
     """A Q2PLAY/1 now line in playback.md's field order: a made-up card song playing, each field overridable"""
     f = dict(title='Made-Up%20Song', artist='Ann', album='First', state=1, pos=12, len=200, volume=40, id=2, shuffle=0,
-             repeat=0, wait=0, down=0, ab_a=-1, ab_b=-1, source='', have=0, total=0, reason='')
+             repeat=0, wait=0, down=0, ab_a=-1, ab_b=-1, source='', have=0, total=0, reason='', speaker='')
     f.update(over)
     return 'now ' + ' '.join(f'{k}={v}' for k, v in f.items())
 
@@ -6420,7 +6420,7 @@ def radio(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
