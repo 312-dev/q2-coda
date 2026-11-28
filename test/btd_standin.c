@@ -3,11 +3,13 @@
  * the two daemons would. It answers the calls q2btd makes in the shapes BlueZ 5.88 and bluez-alsa 5.0.0 use (their
  * doc/ folders), sends their signals, and prints a line for each thing done to it on stdout; lines on stdin are what a
  * radio and a headset would do (`drop ADDR`, `come ADDR`, `reach ADDR 0|1`, `hvol ADDR LEVEL`, `battery ADDR N`,
- * `button Play`, `pairin ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
+ * `button Play`, `pairin ADDR`, `appear ADDR`, `quit`). Nothing here is BlueZ's or bluealsa's code.
  *
- *     btd_standin --dev ADDR,NAME,CLASS,PAIRED,REACHABLE,BATTERY,CODECS ... --found ADDR,NAME,CLASS ...
+ *     btd_standin --dev ADDR,NAME,CLASS,PAIRED,REACHABLE,BATTERY,CODECS ... --found ADDR,NAME,CLASS ... --late SPEC ...
  *
- * CLASS in hex, CODECS bluealsa's names joined by '+', the first the one a connection starts on. */
+ * CLASS in hex, CODECS bluealsa's names joined by '+', the first the one a connection starts on. A --found device is
+ * shown by a scan; a --late one (a --dev's SPEC) only by `appear`, as bluetoothd can send a stored device's
+ * InterfacesAdded after the adapter's, already powered, at its start. */
 #define _GNU_SOURCE
 #include <dbus/dbus.h>
 #include <poll.h>
@@ -46,7 +48,7 @@ static struct dev *by_pcm(const char *p) {
         if (devs[i].used && devs[i].connected && !strcmp(devs[i].pcm, p)) return &devs[i];
     return 0;
 }
-static void add_dev(const char *spec, int found) {
+static void add_dev(const char *spec, int found, int late) {
     struct dev *d = 0;
     for (int i = 0; i < DEVS && !d; ++i)
         if (!devs[i].used) d = &devs[i];
@@ -67,7 +69,7 @@ static void add_dev(const char *spec, int found) {
     for (char *p = d->path; *p; ++p)
         if (*p == ':') *p = '_';
     snprintf(d->pcm, sizeof d->pcm, "/org/bluealsa/hci0/dev_%s/a2dpsrc/sink", d->path + strlen("/org/bluez/hci0/dev_"));
-    d->shown = !found;
+    d->shown = !found && !late;
 }
 
 /* ---- building values ---- */
@@ -527,6 +529,9 @@ static void control(char *line) {
         out("agent Cancel: %s", r ? "ok" : err.name);
         if (r) dbus_message_unref(r);
         dbus_message_unref(m), dbus_error_free(&err);
+    } else if (!strcmp(cmd, "appear") && d) {
+        if (!d->shown) d->shown = 1, added(bz, d->path, 'd', d);
+        out("appear %s", d->addr);
     } else if (!strcmp(cmd, "quit")) exit(0);
     else out("? %s", line);
 }
@@ -543,7 +548,7 @@ static DBusConnection *own(const char *name) {
 }
 
 int main(int argc, char **argv) {
-    for (int i = 1; i + 1 < argc; i += 2) add_dev(argv[i + 1], !strcmp(argv[i], "--found"));
+    for (int i = 1; i + 1 < argc; i += 2) add_dev(argv[i + 1], !strcmp(argv[i], "--found"), !strcmp(argv[i], "--late"));
     bz = own("org.bluez"), ba = own("org.bluealsa");
     dbus_connection_add_filter(bz, on_bz, 0, 0);
     dbus_connection_add_filter(ba, on_ba, 0, 0);
