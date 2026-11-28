@@ -573,6 +573,10 @@ extern int list_motion; /* 0: every move is at its end at once (a bench, Reduce 
 /* 1 (--wheel-scroll follow, the default): while the wheel turns, the rows go on between ticks at the finger's speed;
  * 0 (tick): they glide a tick's rows on at each tick (list.c follow) */
 extern int list_wheel_follow;
+/* a finger on a list (list.c list_touch): --touch-slop N, the px before it drags (10); --touch-catchup on, the rows
+ * closing the slop's gap so they sit under it (off); --edge-give F, the share of it they follow past an end (0.35) */
+extern int list_touch_slop, list_touch_catchup;
+extern float list_edge_give;
 extern int list_living, list_living_fps; /* the living row: drawn; its frames a second at rest (list.c) */
 /* A page that is one list and nothing else. */
 extern const ui_page list_page;

@@ -2279,6 +2279,55 @@ def list_touch(binary, work, home):
     return good
 
 
+def touch_tuning(binary, work):
+    """The finger's three tunings on a list (ui/list.c list_touch), each an option so the owner can compare on a Q2, its
+    default the measured behaviour: --touch-slop N, the px a finger goes before the rows follow (10, AWTK's and
+    Control Center's); --touch-catchup on, the rows closing the slop's gap after it so they sit under the finger, eased
+    over CATCHUP_MS with no overshoot and at once under Reduce Motion (off: they trail it by the slop for the whole
+    drag); --edge-give F, the share of the finger the rows follow past either end (0.35). Measured from q2ui's own
+    trace: the scroll each frame against the finger's travel the script gave it, a frame (16.7 ms) a move."""
+    good = True
+
+    def drag(y0, step, n, *options):
+        """touch at (150, y0), then n moves of step px (negative: up), a frame each; per move the finger's travel
+        and the rows' (scroll since the touch, signed as the finger's)."""
+        lines = ['rest', f'touch 150 {y0}'] + [f'move 150 {y0 + step * (k + 1)}' for k in range(n)]
+        trace, _, _ = script(binary, work, 400, lines, *options)
+        tail = trace[-(n + 1):]
+        s0 = tail[0]['scroll']
+        return [(step * (k + 1), -(t['scroll'] - s0)) for k, t in enumerate(tail[1:])]
+
+    def first_moved(moves):
+        return next((abs(f) for f, r in moves if r), None)
+
+    for slop, opts in ((10, ()), (4, ('--touch-slop', '4')), (20, ('--touch-slop', '20'))):
+        got = first_moved(drag(260, -1, 40, *opts))
+        good &= check(f'with {" ".join(opts) or "no option"} the rows first move with the finger {slop + 1} px on',
+                      got == slop + 1, f'first moved at {got} px')
+    # a steady drag up, 6 px a frame (360 px/s): the trail is the finger's travel less the rows'
+    off = [f - r for f, r in drag(260, -6, 30)]
+    good &= check('by default the rows trail the finger by the slop for the whole drag (12 px: the move that passed it)',
+                  all(t == -12 for t in off[2:]), str(off[:12]))
+    on_moves = drag(260, -6, 30, '--touch-catchup', 'on')
+    on = [f - r for f, r in on_moves]
+    late = next((k for k in range(2, len(on)) if all(abs(t) <= 1 for t in on[k:])), None)
+    good &= check('--touch-catchup on closes the gap: the rows under the finger within 80 ms (5 frames) of the slop, '
+                  'and stay there', late is not None and late - 1 <= 5, f'trail px {on[:12]}')
+    good &= check('--touch-catchup on eases the gap in (no frame jumps it whole) and never overshoots the finger',
+                  on[1] == -12 and -12 < on[2] < -0.5 and all(t <= 0.5 for t in on), str(on[:12]))
+    rm = [f - r for f, r in drag(260, -6, 30, '--touch-catchup', 'on', '--reduce-motion')]
+    good &= check('--touch-catchup on under Reduce Motion jumps the gap at the slop', all(abs(t) <= 0.5 for t in rm[1:]),
+                  str(rm[:8]))
+    # past the top: Songs at rest is at the top; a drag down 100 px gives 90 px past the slop
+    # 0 is today's Vamp: the payload stops a drag at an end (docs/internals.md#list-ends)
+    for give, opts in ((0.35, ()), (0.6, ('--edge-give', '0.6')), (0.0, ('--edge-give', '0'))):
+        moves = drag(120, 10, 10, *opts)
+        r = moves[-1][1]
+        good &= check(f'with {" ".join(opts) or "no option"} the rows follow {give} of the finger past the top',
+                      abs(r - 90 * give) <= 1, f'rows {r} px for 90 px of finger past the slop')
+    return good
+
+
 def list_touch_device(binary, work, home):
     """List touch through q2ui's own reader (ui/input.c), events as a Q2's panel sends them (ABS_PRESSURE alone, the
     panel's portrait axes: upright (x, y) is ABS_X 319 - y, ABS_Y x): a tap on Home's Library row opens the Library, and
@@ -8186,6 +8235,8 @@ def main():
         if not only or 'listtouch' in only:
             good &= list_touch(binary, work, ('--page', 'home'))
             good &= list_touch_device(binary, work, ('--page', 'home'))
+        if not only or 'touchtune' in only:
+            good &= touch_tuning(binary, work)
         if not only or 'touchdev' in only:
             good &= touch_device(binary, work, ('--page', 'home'))
         if not only or 'edithome' in only:
