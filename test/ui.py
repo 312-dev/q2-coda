@@ -3615,9 +3615,10 @@ def strip_entry(binary, work):
     # a word by the wheel and Centre: Previous held erases "Test Q2" to "Te" (five erases in 2.1 s, the gaps 500, 425,
     # 361 and 306 ms; even gaps of 500 make four), Previous puts the cursor after T, Centre types a there; Next, three
     # ticks to d; a turn back stops on the switcher, Centre picks ABC; B; a turn on stops on the return key, one tick
-    # back is the space, one more Z; Play/Pause submits
+    # back is the space, one more Z; Play/Pause submits. The hold goes as the Q2's keys send it (ui/input.c): down, the
+    # hold at KEY_HOLD_MS, and its release as a let, not a key up
     pics, verbs, frames, _ = run('type', TO_NAME + [
-        'shot @open.ppm', 'down prev', 'run 2100', 'up prev', 'run 100', 'key prev', 'key centre', 'key next', 'tick 3', 'run 400',
+        'shot @open.ppm', 'down prev', 'run 600', 'hold prev', 'run 1500', 'let prev', 'run 100', 'key prev', 'key centre', 'key next', 'tick 3', 'run 400',
         'key centre', 'tick -10', 'run 400', 'key centre', 'tick 2', 'run 400', 'key centre', 'shot @typed.ppm', 'tick 30', 'run 400',
         'tick -1', 'run 400', 'key centre', 'tick -1', 'run 400', 'key centre', 'key play', 'api', 'rest'])
     good &= check('Typed on the strip: Previous held erases sooner each time, Previous moves the cursor and Centre types there, '

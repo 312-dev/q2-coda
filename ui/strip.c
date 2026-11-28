@@ -402,6 +402,9 @@ static void strip_event(void *st, const input_t *e) {
         s->prev_down = 1, s->erased = 0, s->gap = 0;
         s->erase_at = now + ms_us(ERASE_HOLD_MS);
         return;
+    } else if (e->type == IN_KEY_LET && e->value == KEY_UI_PREV) {
+        s->prev_down = s->erased = 0; /* a hold's release (IN_KEY_LET, not a key up): the erasing ends, nothing moves */
+        return;
     } else if (e->type == IN_KEY_UP) {
         int erased = s->erased;
         if (e->value == KEY_UI_PREV) s->prev_down = s->erased = 0;
