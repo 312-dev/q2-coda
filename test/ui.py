@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/'tools'))
@@ -3332,20 +3333,23 @@ class Service:
             except OSError:
                 return
             f = c.makefile('rb')
-            for raw in f:
-                line = raw.decode().rstrip('\n')
-                self.lines.append(line)
-                if len(self.lines) == 1 or line.startswith('Q2'):
-                    c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
-                    continue
-                word = line.split(' ')[0]
-                if word in ('play', 'queue'):
-                    for _ in range(int(line.split()[-1])):
-                        self.lines.append(f.readline().decode().rstrip('\n'))
-                out = self.answers.get(line, self.answers.get(word, ['ok']))
-                if out and isinstance(out[0], list):  # answers in turn, the last kept
-                    out = out.pop(0) if len(out) > 1 else out[0]
-                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+            try:
+                for raw in f:
+                    line = raw.decode().rstrip('\n')
+                    self.lines.append(line)
+                    if len(self.lines) == 1 or line.startswith('Q2'):
+                        c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
+                        continue
+                    word = line.split(' ')[0]
+                    if word in ('play', 'queue'):
+                        for _ in range(int(line.split()[-1])):
+                            self.lines.append(f.readline().decode().rstrip('\n'))
+                    out = self.answers.get(line, self.answers.get(word, ['ok']))
+                    if out and isinstance(out[0], list):  # answers in turn, the last kept
+                        out = out.pop(0) if len(out) > 1 else out[0]
+                    c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
+            except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
+                pass
 
     def close(self):
         self.s.close()
@@ -5993,6 +5997,182 @@ def radio(binary, work):
     return good
 
 
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch'  # library.md's
+TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
+SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
+
+
+def ascii_fold(s):
+    """s with ASCII letters lower-cased and the rest kept, as C's strcasecmp and strcasestr compare."""
+    return ''.join(c.lower() if c.isascii() else c for c in s)
+
+
+class Library(dict):
+    """A stand-in Q2LIB/1's answers (docs/platform/library.md) over the fixture's library.db: `search TEXT [count=N]`,
+    the songs whose title, artist, album artist or album holds TEXT, ASCII case aside, in its order (album artist,
+    album, disc, track, title, id), as `song` lines; any other command its fixed answer."""
+
+    def __init__(self, db, fixed):
+        super().__init__(fixed)
+        with sqlite3.connect(db) as c:
+            self.songs = c.execute('select id, name, songer, albumsonger, album, style, year, track, cd_num from songtable').fetchall()
+
+    @staticmethod
+    def line(s):
+        q = lambda v: urllib.parse.quote(str(v), safe='')  # noqa: E731
+        i, title, artist, aa, album, genre, year, track, disc = s
+        return (f'song id={i} title={q(title)} artist={q(artist)} albumartist={q(aa)} album={q(album)} genre={q(genre)} composer= '
+                f'year={year} track={track} disc={disc} time=0 source=card')
+
+    def get(self, line, default=None):
+        if not line.startswith('search '):
+            return super().get(line, default)
+        words = line.split(' ')[1:]
+        count = int(next((w[6:] for w in words if w.startswith('count=')), 100))
+        text = ascii_fold(urllib.parse.unquote(next(w for w in words if not w.startswith('count='))))
+        hit = [s for s in self.songs if any(text in ascii_fold(f) for f in (s[1], s[2], s[3], s[4]))]
+        hit.sort(key=lambda s: (ascii_fold(s[3] or s[2]), ascii_fold(s[4]), s[8], s[7], ascii_fold(s[1]), s[0]))
+        return [self.line(s) for s in hit[:count]] + ['ok']
+
+
+def search_expected(db, text, tab=0, group=32):
+    """Search's rows for text as patch/search_strip.c ss_filter lists them (All, tab 0: 32 at most of each): the songs
+    whose title, artist or album holds it, by title then id; then the artists, then the albums, whose name holds it,
+    one row a name, in the order their songs come (a group's own tab: all of them, A to Z). (kind, title, id) each."""
+    with sqlite3.connect(db) as c:
+        songs = c.execute('select id, name, songer, album from songtable').fetchall()
+    t = ascii_fold(text)
+    songs.sort(key=lambda s: (ascii_fold(s[1]).encode(), s[0]))
+    hit = [s for s in songs if t in ascii_fold(s[1]) or t in ascii_fold(s[2]) or t in ascii_fold(s[3])]
+    out = [('song', s[1], s[0]) for s in hit[:group if tab == 0 else len(hit)]] if tab in (0, 1) else []
+    for kind, field in (('artist', 2), ('album', 3)):
+        if tab not in (0, 2 if kind == 'artist' else 3):
+            continue
+        names, seen = [], set()
+        for s in hit:
+            if t in ascii_fold(s[field]) and ascii_fold(s[field]) not in seen:
+                seen.add(ascii_fold(s[field]))
+                names.append((kind, s[field], s[0]))
+        if tab:
+            names.sort(key=lambda r: ascii_fold(r[1]).encode())
+        out += names[:group] if tab == 0 else names
+    return out
+
+
+def search_page(binary, work):
+    """Search on Vamp OS (ui/page_search.c over Q2LIB/1's `search`, docs/platform/library.md; patch/search_strip.c's
+    rules): Home's Search row opening q2ui's own page on the letter strip, demo asked for nothing; each character typed
+    asking Q2LIB/1 again and the results following it, songs by title, then artists, then albums, 32 of each; the
+    return key or Play/Pause handing the wheel to the results; Centre playing the song results from the one chosen with
+    Now Playing over them; Centre held on a song opening its hold menu; an artist's result opening its songs; the tabs
+    a turn up from the first result, each picked as the wheel reaches it; No Matches; Return shutting the strip and the
+    next leaving; off Vamp OS the row still asking demo for its page. Pictures to $Q2UI_PAGES/search when set."""
+    good = True
+    page = vamp_page('library')
+    if page:
+        said = [line[2:] for line in page.splitlines() if line.startswith('< ')]  # its conformance blocks' answers
+        keys = lambda line: [part.split('=')[0] for part in line.split(' ')[1:]]  # noqa: E731
+        doc_song = next((x for x in said if x.startswith('song ')), '')
+        good &= check("The stand-in's caps and song lines are library.md's, its fields in its order",
+                      LIB_CAPS in said and keys(doc_song) == keys(Library.line((1, 'a', 'b', 'c', 'd', 'e', 0, 0, 0))),
+                      keys(doc_song))
+    else:
+        print('  (no feat/vamp-os-base here: the stand-in is not checked against library.md)')
+    keep = os.environ.get('Q2UI_PAGES')
+
+    def run(name, lines, vamp=True):
+        held = {}
+
+        def start(d):
+            held['d'] = d
+            if not vamp:
+                return
+            (d/'vamp').mkdir()
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}))
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+        opts = ('--page', 'home', '--api-dir', '@vamp') if vamp else ('--page', 'home')
+        _, pics, stats = script(binary, work, 60, lines, *opts, before=start, code=None)[:3]
+        for k in ('lib', 'play'):
+            if k in held:
+                held[k].close()
+        d = held['d']
+        if keep:
+            (pathlib.Path(keep)/'search').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/'search'/f'{name}-{pic}.png')
+        raw = (d/'trace').read_text()
+        frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()[2:])} for f in raw.splitlines() if ' search=' in f]
+        asked = [g for g in held['lib'].lines[1:] if g.split(' ')[0] == 'search'] if 'lib' in held else []
+        rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
+        plays = held['play'].lines if 'play' in held else []
+        return frames, asked, stats, pics, rows, plays, raw, d
+
+    H, A = ['key centre'], ['tick 17', 'run 400', 'key centre']  # a, then r, from the strip's a
+    fr, asked, stats, pics, rows, plays, raw, d = run('type', TO_SEARCH + ['shot @open.ppm'] + H + ['api', 'rest', 'rows @a.txt'] + A
+                                                     + ['api', 'rest', 'shot @typed.ppm', 'rows @ar.txt', 'key play', 'rest',
+                                                        'shot @results.ppm', 'key centre', 'api', 'rest'])
+    good &= check("On Vamp OS Home's Search row opens q2ui's Search on the letter strip, no toast and demo asked for nothing",
+                  bool(fr) and fr[0]['strip'] == 1 and fr[0]['results'] == 0 and 'toast=on' not in raw and not (d/'ask').exists(),
+                  (fr[:1], 'toast=on' in raw))
+    good &= check('Each character typed asks Q2LIB/1 again for the text so far (search a, then search ar, each count=500)',
+                  asked == [f'search a count={SEARCH_COUNT}', f'search ar count={SEARCH_COUNT}'], asked)
+    want_h, want = search_expected(d/'library.db', 'a'), search_expected(d/'library.db', 'ar')
+    kinds = {k: sum(1 for r in want if r[0] == k) for k in ('song', 'artist', 'album')}
+    good &= check(f'The results follow the text: for "ar" the songs by title, then the artists, then the albums '
+                  f'({kinds["song"]}, {kinds["artist"]} and {kinds["album"]}), 32 of each at most, one row a name',
+                  rows.get('a') == [r[1] for r in want_h] and rows.get('ar') == [r[1] for r in want] and all(kinds.values()),
+                  (rows.get('ar', [])[:4], [r[1] for r in want][:4]))
+    good &= check('... the trace counts them by kind', bool(fr) and (fr[-1]['songs'], fr[-1]['artists'], fr[-1]['albums'])
+                  == (kinds['song'], kinds['artist'], kinds['album']) or stats.get('top') == 'now', fr[-1:])
+    at = [i for i, x in enumerate(plays) if x.startswith('play ')]
+    ids = [str(r[2]) for r in want if r[0] == 'song']
+    good &= check('Play/Pause hands the wheel to the results; Centre on the first plays the song results from it (Q2PLAY/1 '
+                  'play with their ids) and opens Now Playing', len(at) == 1 and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
+                  and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
+
+    # Centre held on the second song: its hold menu; on the first artist (under the Artists tab, Next twice from All, then
+    # Centre back to the results): its songs
+    fr, _, stats, _, _, _, _, _ = run('hold', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick 1', 'rest', 'down centre',
+                                                                 'hold centre', 'rest'])
+    good &= check('Centre held on a song result opens its hold menu', stats.get('top') == 'menu', stats.get('top'))
+    fr, _, stats, _, rows, _, _, d = run('artist', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'key next',
+                                                                       'key next', 'rest', 'key centre', 'rest', 'key centre', 'rest',
+                                                                       'rows @songs.txt'])
+    with sqlite3.connect(d/'library.db') as c:
+        name = next(r[1] for r in want if r[0] == 'artist')
+        theirs = [r[0] for r in c.execute('select name from songtable where songer = ? order by name collate nocase, id', (name,))]
+    good &= check("Centre on an artist's result opens the artist's songs, as the Library's Artists row does",
+                  stats.get('top') == 'list' and rows.get('songs') == theirs, (stats.get('top'), rows.get('songs', [])[:3]))
+
+    # the tabs: a turn up from the first result; a tick on is Songs (its rows songs alone), Next is Artists (A to Z)
+    fr, _, _, pics, rows, _, _, d = run('tabs', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'shot @tabs.ppm',
+                                                                     'tick 1', 'rest', 'rows @songs.txt', 'key next', 'rest',
+                                                                     'rows @artists.txt', 'tick 3', 'rest'])
+    good &= check('A turn up from the first result lands on the tabs; the wheel picks Songs (its rows the songs alone), Next '
+                  'Artists (A to Z), and a turn down past Albums goes back to the results',
+                  rows.get('songs') == [r[1] for r in search_expected(d/'library.db', 'ar', 1)]
+                  and rows.get('artists') == [r[1] for r in search_expected(d/'library.db', 'ar', 2)]
+                  and bool(fr) and fr[-1]['tab'] == 3 and fr[-1]['search'] == 2,
+                  (rows.get('songs', [])[:2], rows.get('artists', [])[:2], fr[-1:]))
+
+    # No Matches: "az" holds nothing; Return shuts the strip, the next leaves for Home
+    Z = ['tick 25', 'run 400', 'key centre']
+    fr, asked, stats, pics, _, _, _, _ = run('none', TO_SEARCH + H + Z + ['api', 'rest', 'shot @none.ppm', 'key return', 'rest',
+                                                                         'shot @shut.ppm', 'key return', 'rest'])
+    ink = (lambda p: sum(1 for x in range(100, 275) for y in range(150, 200) if max(p.at(x, y)) > 128)) if 'none' in pics else None
+    good &= check('With nothing holding the text, No Matches stands between the query and the strip',
+                  bool(fr) and any(f['results'] == 0 and f['empty'] == 1 for f in fr) and ink and ink(pics['none']) > 100,
+                  (fr[-1:], ink(pics['none']) if ink else None))
+    good &= check('Return shuts the strip (the wheel on the query line), the next Return leaves for Home',
+                  any(f['strip'] == 0 and f['search'] == 0 for f in fr) and stats.get('top') == 'home', (fr[-1:], stats.get('top')))
+
+    # off Vamp OS the row still asks demo for its page (today's Vamp keeps demo's Search)
+    _, _, _, _, _, _, _, d = run('demo', ['rest', 'tick 5', 'rest', 'key centre', 'rest'], vamp=False)
+    asked_demo = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+    good &= check("Off Vamp OS Home's Search row still asks demo for searchstrip_page", asked_demo == 'searchstrip_page', asked_demo)
+    return good
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -6088,6 +6268,8 @@ def main():
             good &= guest_play(binary, work)
         if not only or 'radio' in only:
             good &= radio(binary, work)
+        if not only or 'search' in only:
+            good &= search_page(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
         if not only or 'btdevice' in only:

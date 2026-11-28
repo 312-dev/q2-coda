@@ -492,7 +492,7 @@ static void script_frame(const input_t *in, int n) {
     ui_clock_fake(fake_us);
     int shown = ui_frame(in, n);
     if (trace) {
-        char line[160];
+        char line[320];
         ui_trace(line, sizeof line);
         fprintf(trace, "t=%llu shown=%d %s\n", (unsigned long long)fake_us, shown, line);
         if (notice_trace(line, sizeof line)) fprintf(trace, "t=%llu %s\n", (unsigned long long)fake_us, line);
@@ -604,6 +604,7 @@ static int script(const char *path) {
         } else if (!strncmp(line, "api", 3) && (line[3] == '\n' || !line[3])) {
             api_wait(2000); /* every answer from Vamp OS's services in, a script's clock stopped meanwhile */
             lyrics_wait(2000);
+            search_wait(2000);
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

@@ -172,6 +172,7 @@ struct ui_list {
     int mq_row;
     rect_t focus_was; /* the focus layer's box as last marked */
     int danger_sel;   /* the selected row is ROW_DANGER: the platter gray, what it covers in Text Primary */
+    int unlit;        /* the bar not drawn: the wheel is elsewhere on the page (list_unlit) */
     struct rowc rows_c[CACHE];
     wheel_accel_t accel;
     int playing_seen; /* the playing song's id as the rows were last marked (src.song), 0 none */
@@ -459,6 +460,9 @@ void list_free(ui_list *l) {
     free(l);
 }
 int list_selected(const ui_list *l) { return l->sel; }
+void list_unlit(ui_list *l, int on) {
+    if (l->unlit != on) l->unlit = on, ui_mark(l->focus_was);
+}
 int list_grabbed(const ui_list *l) { return l->grab; }
 int list_set_down(ui_list *l) {
     if (l->grab < 0) return 0;
@@ -851,8 +855,8 @@ static void list_draw_rows(ui_list *l, rect_t r) {
     clip_set(part);
     for (int i = 0; i < p && i < l->n; ++i) row_paint(l, i, row_y(l, i), 0, 0);
     if (rect_meet(part, sb_rect(), 0)) draw_indicator(l);
-    /* the focus layer, above all of that and cut by none of it */
-    if (!l->n) return;
+    /* the focus layer, above all of that and cut by none of it; none while the wheel is elsewhere */
+    if (!l->n || l->unlit) return;
     float tilt, share;
     rectf_t bar = platter(l, &tilt, &share);
     rect_t on;
@@ -1435,6 +1439,7 @@ struct list_page_st {
 /* The top page's selected row, when it is a list's and that row a song's with a hold (ui_source.song, .held): with go,
  * held as Centre held holds it (a song's hold menu). 1 when it is (and with go, was held). */
 int list_song_hold(int go) {
+    if (!strcmp(ui_top_name(), "search")) return search_song_hold(go); /* its results' list (page_search.c) */
     if (strcmp(ui_top_name(), "list")) return 0;
     struct list_page_st *p = ui_top();
     ui_list *l = p ? p->list : 0;
