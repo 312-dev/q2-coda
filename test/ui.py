@@ -212,9 +212,18 @@ class Run:
         raise RuntimeError('no voluntary_ctxt_switches')
 
     def rest(self):
-        """Wait out the motion (the indicator's second) and read the stats q2ui writes once it rests."""
+        """Wait out the motion (the indicator's second) and read the stats q2ui writes once it rests: the second and a
+        half, then, on a machine busy enough that q2ui is not done by then, until its stats say it rests or its frame
+        count stands still over a quarter second (a page that never rests, Now Playing while a song plays), ten
+        seconds at most."""
         time.sleep(1.5)
-        return self.stats()
+        end, last = time.time() + 10, None
+        while True:
+            st = self.settle(lambda s: True)
+            if st.get('resting') == 1 or (last is not None and st['frames'] == last) or time.time() > end:
+                return st
+            last = st['frames']
+            time.sleep(0.25)
 
     def quiet_second(self, since=None):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
