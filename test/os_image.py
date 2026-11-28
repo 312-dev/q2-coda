@@ -218,8 +218,12 @@ def check_image(build, fs, manifest, perturb=None):
     check(os.access(q2_iroh, os.X_OK) and hashlib.sha256(q2_iroh.read_bytes()).hexdigest() == iroh.PIN[0],
           "Car Remote across networks: tools/iroh.py's pinned q2-iroh")
     check(services == ['adb-wifi', 'adbd', 'bluealsa', 'bluetoothd', 'bt-attach', 'dbus', 'q2-airplay', 'q2-guest', 'q2btd', 'q2carrd', 'q2dacloop', 'q2dlnad', 'q2gate', 'q2libd',
-                       'q2netd', 'q2pkgd', 'q2pkgd-confirm', 'q2playd', 'q2player', 'q2scrobd', 'q2sendd', 'q2sysd', 'q2ui'] and all(os.access(fs/'etc/sv'/s/'run', os.X_OK) for s in services),
+                       'q2netd', 'q2pkgd', 'q2pkgd-confirm', 'q2playd', 'q2player', 'q2scrobd', 'q2sendd', 'q2sysd', 'q2tuner', 'q2ui'] and all(os.access(fs/'etc/sv'/s/'run', os.X_OK) for s in services),
           f'services: {", ".join(services)}')
+    tables = [(fs/'usr/share/q2radio'/n, ROOT/'assets/radio'/n) for n in ('stations.bin', 'zcta.bin')]
+    check(os.access(fs/'usr/bin/q2tuner', os.X_OK) and os.access(fs/'usr/bin/q2radiofetch', os.X_OK) and any(fs.glob('usr/lib/libcurl.so*'))
+          and all(t.exists() and t.read_bytes() == a.read_bytes() for t, a in tables),
+          "Radio: q2tuner, q2radiofetch, libcurl and the FCC and Census tables as assets/radio has them")
     check(os.access(fs/'usr/bin/q2sendd', os.X_OK) and os.access(fs/'usr/bin/q2send', os.X_OK) and (fs/'etc/sv/q2sendd/down').exists()
           and any(fs.glob('usr/lib/libssl.so*')), "LocalSend: q2sendd, today's q2send, OpenSSL's libssl, and its service down at boot")
     guest = fs/'usr/bin/q2-guest'

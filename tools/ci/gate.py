@@ -233,6 +233,7 @@ SCRIPTS: dict[str, list[str] | str] = {
     'test/netd.py': [],
     'test/perm.py': [],
     'test/playd.py': [],
+    'test/q2tuner.py': [],  # q2tuner, the radio's service, against stand-ins (host cc)
     'test/q2vampos.py': [],
     'test/scrobd.py': [],
     'test/sendd.py': [],

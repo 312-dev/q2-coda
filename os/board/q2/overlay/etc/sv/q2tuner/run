@@ -1,0 +1,6 @@
+#!/bin/sh
+# q2tuner (docs/tuner.md): the radio, Q2RADIO/1 on /run/vamp/radio.sock; its sound through q2player over Q2PLAY/1.
+. /usr/libexec/vamp/log
+step "q2tuner: start"
+exec 2>&1
+exec /usr/bin/q2tuner
