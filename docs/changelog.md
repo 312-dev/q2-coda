@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - Settings > Bluetooth: Relay to Computer (in builds with Vamp's own Bluetooth audio daemon) lets a computer pair with the Q2 as a receiver of its sound rather than as a speaker for itself, and while it is on your headphones stay the device the Q2 reconnects to at start.
   - New UI (preview): on Now Playing the volume bar stops at your Maximum Volume, whether you turn the wheel, drag it or tap it; the sound already stopped there, but the bar ran on past it and turning back down took extra clicks.
   - New UI (preview): Control Center's Brightness and Volume sliders glide to each level when you turn the wheel on them, as they already did under your finger, instead of jumping a step at each click.
   - New UI (preview): on Now Playing, while the volume bar shows after you turn the wheel, you can drag it with your finger or tap it to set the level, as on Control Center's volume slider; it stays up while your finger is on it.

@@ -319,17 +319,24 @@ and ending that direction by hand afterwards does not undo Windows' choice, whic
 daemon's `-p` replaces the profiles (measured above), so the source role alone is an argument. `BTLINKMAC` needs
 keeping whichever daemon runs, because stock writes it at every connection.
 
-What the owner would need, in order:
+What the owner needs, and what is built (2026-11-28; host-tested, not yet on a Q2):
 
-1. **A switch**, a row under Bluetooth (say "Relay to a computer"), that while on starts the main bluealsa
-   through the launcher as ours with `-p a2dp-source` (as Guest Play's switch picks the line in `bluealsa2`),
-   and while off starts it as now. It needs an `--own-bluealsa` build; with stock's daemon the row is not shown.
-2. **The saved device kept in code**: while the switch is on, a connection to the relay peer does not become
-   `BTLINKMAC` (demo's copy and `config.ini`), so boot and Bluetooth on go on paging the owner's headphones.
-   `vamp bt linkmac` is the rig's stand-in, by hand.
-3. **The owner's headphones at the same time**: not measured. bluealsa can hold two A2DP source links, but
-   stock's link thread and demo's output choose one device; until that is shown, the switch should say the
-   headphones are disconnected while it is on.
+1. **The row: Relay to Computer**, built (`patch/bt_relay.c`), in the Bluetooth page's Audio section right after
+   Guest Play, the other row about which Bluetooth role the Q2 takes, as a switch with a caption ("Offers only the
+   Q2's source role, so a computer can receive its sound"). It is there only in a build with Vamp's bluealsa. A
+   switch writes `[Q2POD] BTRELAY` and ends the main bluealsa (SIGKILL under a `bt-watch`, which starts it again
+   after any other end; TERM for stock's) and runs `bluealsa2` again. The launcher (`patch/bt_launch.sh`), with
+   `BTRELAY=1`, starts Vamp's bluealsa for every daemon and the main one with `-p a2dp-source` alone
+   ([bluealsa](bluealsa.md#cutover-and-fallback)); off, the daemon is what `BLUEALSA` says, as before.
+   `test/bt_launch.py`'s `relay` scenario runs the launcher in a build's own root filesystem; `test/fw/test_bt_relay.py`
+   the switch.
+2. **The saved device held**, built (`bt_relay_poll`, every 500 ms from the UI loop): while the relay is on,
+   `BTLINKMAC` (config.ini and demo's copy) is held at what it was when the relay came on, each change stock
+   makes written back and logged. ponytail: every change is written back, a new headset's too, until the relay
+   is off; lifted by telling the relay's computer apart by its Class of Device. `vamp bt linkmac` does the same by
+   hand for the rig.
+3. **The owner's headphones at the same time**: not measured. bluealsa can hold two A2DP source links, but stock's
+   link thread and demo's output choose one device.
 4. **The laptop's side**: whatever stops Windows' stream reaching the recording ([On the laptop](#on-the-laptop)),
    found before this is a way to hear the Q2 on a computer.
 
