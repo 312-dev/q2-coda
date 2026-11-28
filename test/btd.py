@@ -6,7 +6,7 @@ after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
 told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, the same
 player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), AirPods'
-ears (a stand-in AACP channel), forget,
+ears (a stand-in AACP channel), the Q2's name (config.ini's BTNAME) and a device's, forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
@@ -355,7 +355,7 @@ class Api:
         self.f.flush()
         while True:
             got = self.line()
-            if got.split(' ', 1)[0] in ('status', 'found', 'pair-request') and not line.startswith(('status', 'Q2BT')):
+            if got.split(' ', 1)[0] in ('status', 'found', 'pair-request', 'device') and not line.startswith(('status', 'Q2BT')):
                 self.events.append(got)
                 continue
             return got
@@ -586,6 +586,68 @@ def test_the_adapters_alias_is_in_the_status(q2):
     assert a.ask('power off') == 'ok'
     s = a.status()
     assert (s['state'], s['alias']) == ('off', 'Den%20Q2'), s
+
+
+INI = '[SYSSET]\r\nBTLINKMAC=\r\n[Q2POD]\r\nTHEME=2\r\n[PLAYSET]\r\nVOLUME=30\r\n'  # made up; stock's CRLF lines
+
+
+def test_alias_renames_the_q2_and_config_ini_keeps_it(q2):
+    """`alias NAME` sets Adapter1.Alias and writes today's record of it, [Q2POD] BTNAME (patch/bt_name.c: the default,
+    Vamp, saved as none and set as "", main.conf's Name), every other line kept byte for byte; a watcher gets the
+    status line with the new alias=; a new key goes after its section's header, in the header's CRLF; a name today's bt_name_valid refuses is refused"""
+    q = q2(devs=(), state='')
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    assert a.ask('watch') == 'ok'
+    assert a.ask('alias Den%20Q2') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Den Q2')
+    a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Den%20Q2'))
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=Den Q2\r\n').encode()
+    assert a.ask('alias Vamp') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias ')
+    a.wait_event(lambda e: e.startswith('status ') and e.endswith(' alias=Vamp'))
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTNAME=\r\n').encode()
+    for bad in ('Den%22Q2', '%20Den', 'D%C3%A9n', 'A' * 31, ''):
+        assert a.ask(f'alias {bad}'.rstrip()) == 'err name', bad
+    assert a.ask('alias') == 'err name'
+
+
+def test_btname_is_the_alias_at_each_radio_on(q2):
+    """as bt_name_apply at each Bluetooth on: config.ini's BTNAME, shared with today's Vamp, is set as the Alias when the
+    adapter comes on, so a name chosen on either firmware is the one phones see on both"""
+    q = q2(devs=(), state='')
+    a = q.api()
+    until(lambda: a.status()['power'] == '1', what='powered')
+    q.stop_btd()
+    (q.tmp/'mnt/data/config.ini').write_text('[Q2POD]\nBTNAME=Car Kit\n')
+    n = len(q.out.lines)
+    q.start()
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Car Kit', start=n)
+    b = q.api()
+    until(lambda: b.status()['alias'] == 'Car%20Kit', what='the alias')
+    assert b.ask('power off') == 'ok'
+    q.tell('alias Elsewhere')  # BlueZ's store holding another name
+    n = len(q.out.lines)
+    assert b.ask('power on') == 'ok'
+    q.out.wait(lambda l: l == 'set /org/bluez/hci0 Alias Car Kit', start=n)
+
+
+def test_rename_a_device(q2):
+    """`rename ADDR NAME` sets that device's Device1.Alias (patch/bt_detail.c's Rename, today's name rule); a watcher
+    gets its device line again, and the status line too while it is the one connected"""
+    q = q2()
+    connected(q)
+    a = q.api()
+    assert a.ask('watch') == 'ok'
+    assert a.ask(f'rename {BUDS} Kitchen%20Buds') == 'ok'
+    q.out.wait(lambda l: l == f'set {BUDS} Alias Kitchen Buds')
+    a.wait_event(lambda e: e.startswith(f'device addr={BUDS} name=Kitchen%20Buds kind=headphones paired=1 connected=1 '))
+    a.wait_event(lambda e: e.startswith('status ') and ' name=Kitchen%20Buds ' in e)
+    assert [l for l in a.lines_until_ok('devices') if l.startswith(f'device addr={BUDS} name=Kitchen%20Buds ')]
+    assert a.ask('rename AA:BB:CC:DD:EE:09 Spare') == 'err no such device'
+    assert a.ask(f'rename {BUDS}') == 'err name'
+    assert a.ask(f'rename {BUDS} Bad%5CName') == 'err name'
 
 
 def test_codec_chosen_is_asked_for_and_kept(q2):

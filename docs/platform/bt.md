@@ -14,8 +14,10 @@
 | `forget ADDR` | `ok`, `err forget`, `err no such device`: the pairing removed |
 | `codec` | `codec name=CODEC rate=HZ available=CODEC,CODEC,... choice=auto\|CODEC` |
 | `codec CODEC`, `codec auto` | `ok`, or `err codec` for one the headset does not offer; kept, and asked for at each connection of a headset that offers it. `auto` is bluealsa's own choice |
-| `watch` | `ok`; then `status ...` lines as they change, `found addr=ADDR name=... kind=KIND` for a device a scan hears, `pair-request addr=ADDR passkey=NNNNNN answer=yes\|no\|cancelled` for each pairing question answered (`cancelled`: BlueZ gave up on it) |
-| `caps` | `caps status power scan devices pair connect disconnect forget codec watch` |
+| `alias NAME` | `ok` once BlueZ has it, `err name` for a name today's Vamp would not take (1 to 30 printable ASCII characters, no `"`, `'`, `\` or `` ` ``, no space first or last), `err alias` when BlueZ refuses it. The Q2's Bluetooth name, phones' and cars' name for it: `Adapter1.Alias`, and `[Q2POD] BTNAME` in `config.ini`, today's Vamp's record of it, so both firmwares give the same name ([q2btd: The Bluetooth name](../btd.md#the-bluetooth-name)). `Vamp`, the default, is saved as none. Its `status` line to watchers carries the new `alias=` |
+| `rename ADDR NAME` | `ok` once BlueZ has it, `err name` (the same rule), `err no such device`, `err rename`: the device's own name on the Q2 (`Device1.Alias`, which BlueZ keeps). A watcher gets its `device` line again, and the `status` line while it is the one connected |
+| `watch` | `ok`; then `status ...` lines as they change, `device ...` lines (as `devices` gives them) for a paired device whose line changes (a rename, a connection, its battery), `found addr=ADDR name=... kind=KIND` for a device a scan hears, `pair-request addr=ADDR passkey=NNNNNN answer=yes\|no\|cancelled` for each pairing question answered (`cancelled`: BlueZ gave up on it) |
+| `caps` | `caps status power scan devices pair connect disconnect forget codec alias rename watch` |
 
 **`kind`**, from the device's Class of Device: `headphones`, `headset`, `speaker`, `car`, `audio` (another audio device), `phone`, `computer`, `other`. **Codecs** are bluealsa's names: `SBC`, `aptX`, `aptX-HD`, `LDAC` (and `AAC` in an image built with it, [vamp-os-base: Bluetooth](../vamp-os-base.md#bluetooth)).
 
@@ -27,7 +29,7 @@ The transcripts' stand-in (`test/btd.py`): an adapter named `Vamp`, a pair of he
 > Q2BT/1
 < Q2BT/1 ok
 > caps
-< caps status power scan devices pair connect disconnect forget codec watch
+< caps status power scan devices pair connect disconnect forget codec alias rename watch
 > status
 < status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC battery=80 output=bluetooth alias=Vamp
 > devices
@@ -46,10 +48,10 @@ The transcripts' stand-in (`test/btd.py`): an adapter named `Vamp`, a pair of he
 > watch
 < ok
 > disconnect
-<* ~ status .*
+<* ~ (status|device) .*
 < ok
 > disconnect
-<* ~ status .*
+<* ~ (status|device) .*
 < err not connected
 ```
 
@@ -82,4 +84,24 @@ The transcripts' stand-in (`test/btd.py`): an adapter named `Vamp`, a pair of he
 ```conformance
 > Q2BT/2
 < err version
+```
+
+```conformance
+> Q2BT/1
+< Q2BT/1 ok
+> alias Den%20Q2
+< ok
+> status
+< ~ status .* alias=Den%20Q2
+> rename AA:BB:CC:DD:EE:01 Kitchen%20Buds
+< ok
+> devices
+< device addr=AA:BB:CC:DD:EE:01 name=Kitchen%20Buds kind=headphones paired=1 connected=1 battery=80
+< ok
+> rename AA:BB:CC:DD:EE:01 Bad%22Name
+< err name
+> rename AA:BB:CC:DD:EE:09 Spare
+< err no such device
+> alias Vamp
+< ok
 ```
