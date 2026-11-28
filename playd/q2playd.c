@@ -3507,6 +3507,34 @@ static int enqueue_ids(int next, const int *ids, int n) {
     return 0;
 }
 
+/* Delete Song's queue half (docs/playd.md#delete-song, stock's delete_playqueue_file): each place of song id taken out of
+ * the queue, once q2libd has taken it out of the library; the one playing is cut to the song after it as an end plays
+ * it (Repeat One's the next all the same), or with none after, stopped. A source's URL and an app's answer, whose songs
+ * are paths, refuse it, as they refuse Play Next. */
+static int queue_drop(int id) {
+    if (src.on || q.paths || id <= 0) return -1;
+    int playing = q.n && q.ids[q.order[q.at]] == id, k = 0, at = q.at, before = 0;
+    for (int i = 0; i < q.n; ++i)
+        if (q.ids[q.order[i]] != id) q.order[k++] = q.order[i];
+        else if (i < q.at) ++before;
+    if (k == q.n) return -1;
+    gapless_forget();
+    /* the ids stay where they are; the order names the ones kept, renumbered past the gaps */
+    static int kept[QUEUE_MAX], map[QUEUE_MAX];
+    int m = 0;
+    for (int i = 0; i < q.n; ++i) map[i] = q.ids[i] == id ? -1 : m, kept[m] = q.ids[i], m += q.ids[i] != id;
+    for (int i = 0; i < k; ++i) q.order[i] = map[q.order[i]];
+    memcpy(q.ids, kept, (size_t)m * sizeof *q.ids);
+    q.n = k, q.at = at - before, ++q.seq, ++q.list;
+    if (!playing) return 0;
+    if (q.at < q.n) return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
+    stop();
+    q.at = q.n ? q.n - 1 : 0;
+    if (q.n) song_lookup(q.ids[q.order[q.at]]); /* Now Playing on the last song kept, stopped */
+    else q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
+    return 0;
+}
+
 /* the FIFO's: the list file's first n ids */
 static int enqueue(int next, int n) {
     if (src.on || q.paths || n <= 0) return -1;
@@ -3852,6 +3880,10 @@ static void client_line(struct client *c, char *line) {
     if (sscanf(line, "play %d %d %d", &a, &b, &n) == 3) {
         if (n <= 0 || n > QUEUE_MAX || a < 0 || a >= n) { client_say(c, "err play"); return; }
         c->want_ids = n, c->got_ids = 0, c->a = a, c->b = b, c->queue = 0;
+        return;
+    }
+    if (sscanf(line, "queue drop %d%n", &a, &n) == 1 && !line[n]) {
+        client_say(c, queue_drop(a) ? "err %s" : "ok", line);
         return;
     }
     if (sscanf(line, "queue %7s %d%n", where, &a, &n) == 2 && !line[n] && (!strcmp(where, "next") || !strcmp(where, "last")) &&

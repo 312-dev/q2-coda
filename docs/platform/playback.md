@@ -6,6 +6,7 @@
 | --- | --- |
 | `play AT SHUFFLE N`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000 or an AT outside the list). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once |
 | `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after the last; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
+| `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): each place of song ID out of the queue, the song playing, if it is ID, cut to the one after it, or stopped with none after. `err queue drop ID` for a song not in the queue, while a source or an app's list plays |
 | `mode SHUFFLE REPEAT` | `ok`: shuffle 0 or 1, repeat 0 Off, 1 One, 2 All, -1 leaving either; saved as Now Playing's two controls save them ([q2playd: The play mode](../playd.md#the-play-mode)). `err mode S R` for another value |
 | `toggle`, `pause`, `resume` | `ok` |
 | `next`, `previous` | `ok`; `previous` more than 3 s into a song starts it again |
@@ -115,6 +116,8 @@ The holder is told, by a line between answers, when it loses the player for any 
 > queue last 1
 > 1
 < ok
+> queue drop 9
+< err queue drop 9
 > mode -1 2
 < ok
 > mode -1 0

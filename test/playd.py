@@ -3825,3 +3825,40 @@ def test_a_b_repeat_loops_from_b_back_to_a_until_cleared_or_the_song_changes(run
     a.say('ab a 300')
     assert a.line() == 'err ab a 300', 'past the length'
 
+
+# ---- Delete Song's queue half (docs/playd.md#delete-song) ----
+
+def test_queue_drop_takes_a_deleted_song_out_and_cuts_the_one_playing_to_the_next(run):
+    """Delete Song (stock's delete_playqueue_file): after q2libd takes the song out of the library, queue drop ID takes
+    each of its places out of the queue; the one playing is cut to the song after it, as an end plays it"""
+    root, pl = run
+    a = api(root)
+    a.say('play 1 0 4')
+    for i in (1, 2, 3, 2):
+        a.say(str(i))
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('queue drop 5')
+    assert a.line() == 'err queue drop 5', 'not in the queue'
+    a.say('queue drop 2')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/c%0x7dd.flac'), 'the one playing cut to the next'
+    a.say('now')
+    assert fields(a.line())['id'] == '3'
+    a.say('next')
+    assert a.line() == 'err next', "its second place gone too: Gamma is the last"
+    a.say('previous')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs()[-1] == ('set-nexturl', '/mnt/mmc/Music/a.flac'), 'Alpha before it, kept'
+    a.say('queue drop 1')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('queue drop 3')
+    assert a.line() == 'ok'
+    pl.pump()
+    a.say('now')
+    f = fields(a.line())
+    assert (f['state'], f['id']) == ('0', '0'), f'the last song dropped: nothing plays, {f}'
+
