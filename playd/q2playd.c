@@ -53,7 +53,8 @@ int eq_auto_level(eq_state *s);
 static char root[256], db_path[300], cat_path[300];
 static int dac = -1, dac_missing;
 static const char *now_path_rel = "/tmp/coda-rc.now", *list_rel = "/tmp/coda-rc.list", *cmdq_rel = "/tmp/coda-rc.cmdq",
-                  *sock_rel = "/tmp/sock_play", *push_rel = "/tmp/q2player.push", *api_rel = "/run/vamp/play.sock";
+                  *sock_rel = "/tmp/sock_play", *push_rel = "/tmp/q2player.push", *api_rel = "/run/vamp/play.sock",
+                  *pcm_rel = "/run/vamp/play.pcm"; /* `source pcm`'s FIFO: a WAV a holder writes (q2tuner's receiver) */
 
 static char *path(const char *rel) { /* rel under --root, in one of four buffers (no two calls in an expression need more) */
     static char b[4][640];
@@ -3472,13 +3473,14 @@ static void source_drop(void) {
 }
 
 /* source URL [title=T] [artist=A] [album=B]: 0 played, -1 refused (not http:// or https://, or a byte the player's
- * message cannot carry) */
+ * message cannot carry). URL `pcm` is this service's PCM FIFO (docs/playd.md#a-pcm-source), which the holder writes. */
 static int source_take(int slot, const char *args) {
     char url[sizeof q.file], t[256] = "", a[256] = "", b[256] = "";
     const char *sp = strchr(args, ' ');
     size_t ul = sp ? (size_t)(sp - args) : strlen(args);
     unfield(url, sizeof url, args, ul);
-    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
+    if (!strcmp(url, "pcm")) snprintf(url, sizeof url, "%s", path(pcm_rel));
+    else if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
     for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
         if (*p < 0x21 || *p == '|' || *p == 0x7f) return -1;
     for (const char *w = sp; w && *w; w = strchr(w, ' ')) { /* the fields; a key this service does not know is passed over */
@@ -3794,6 +3796,9 @@ int main(int argc, char **argv) {
     mkdir(path("/run/vamp"), 0755);
     api_fd = listen_unix(path(api_rel), SOCK_STREAM, CLIENTS);
     q2perm_socket(path(api_rel), path("/etc/group"), "playback"); /* 0660, the playback group's */
+    unlink(path(pcm_rel));
+    if (mkfifo(path(pcm_rel), 0660)) logf_("%s: %s", path(pcm_rel), strerror(errno));
+    q2perm_socket(path(pcm_rel), path("/etc/group"), "playback"); /* written by a holder with the playback permission */
     unlink(path(cmdq_rel));
     if (mkfifo(path(cmdq_rel), 0600)) logf_("%s: %s", path(cmdq_rel), strerror(errno));
     cmdq_fd = open(path(cmdq_rel), O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: never an EOF when a writer leaves */
