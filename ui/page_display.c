@@ -6,9 +6,8 @@
  * the gate. A setting's value is the file's
  * (ui/config.c reads demo's config.ini whenever it is written); a choice goes to demo, which owns
  * the file, down q2ui's own pipe ("set light N", "set motion N", "set songartist N", ui/player.c player_set,
- * patch/control_center.c q2ui_cc_set), and the row shows it at once until the file says so too. On Vamp OS, which has
- * no demo, a choice goes to config.ini's one writer there (ui/player.c vamp_set) or, without it, toasts and changes
- * nothing. */
+ * patch/control_center.c q2ui_cc_set), and the row shows it at once until the file says so too. On Vamp OS the same
+ * line goes to q2gate, which writes the file there (VampOS's docs/gate.md, The pipe). */
 #include <stdio.h>
 #include <stdlib.h>
 
