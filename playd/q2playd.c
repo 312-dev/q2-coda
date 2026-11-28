@@ -443,6 +443,14 @@ static void ab_clear(void) {
     if (ab.a >= 0 || ab.b >= 0) ab.a = ab.b = -1, ++q.seq;
 }
 
+/* Up Next's Playing Next (docs/playd.md#up-next): the places right after the cursor that Play Next and Play Last
+ * queued, q.order[q.at + 1] to q.order[q.at + pn], as today's Vamp keeps them (patch/playback.c's pending list,
+ * PEND_LIMIT): a song played from it leaves it; Previous, a pick elsewhere, a new queue or play mode and a source end
+ * it, its songs staying where they stand. */
+#define PEND_LIMIT 64
+#define UPNEXT_MAX 500 /* songs one queue list answers (upnext.c lists UN_ROWS at most) */
+static int pn;
+
 static int start_from(int at, int ss) {
     ab_clear();
     resume_leave(); /* the song read before keeps its place; the one started is read anew */
@@ -510,7 +518,8 @@ static void ended_at(int error, int cue) {
     }
     q.errors = error ? q.errors + 1 : 0;
     if (!error && pm.mode == 1 && q.n && !start_at(q.at)) return; /* Repeat One: the song again */
-    if (q.errors < ERRORS_MAX && q.at + 1 < q.n && !start_at(q.at + 1)) return;
+    if (q.errors < ERRORS_MAX && q.at + 1 < q.n && (pn -= pn > 0, !start_at(q.at + 1))) return;
+    pn = 0;
     /* Repeat All, and stock's Shuffle, which never ends: the queue again from its first song (a shuffle's drawn again) */
     if (q.errors < ERRORS_MAX && (pm.mode == 3 || pm.mode == 2) && q.n && !q.paths) {
         if (q.shuffle) reshuffle(0);
@@ -644,7 +653,7 @@ static int way, soft, other_volume = -1;
 #define DAC_POWER 0xc0044d1au
 #define DAC_OFF_S 31
 static void dac_volume(void), dac_volume_open(void), read_small(const char *p, char *out, size_t room);
-static struct { int on, bal; char seen[64]; unsigned long long idle_at; } dp;
+static struct { int on, bal, po, po_known; char seen[64]; unsigned long long idle_at; } dp;
 static int dac_io(unsigned long req, int v) {
     dac_volume_open();
     if (dac < 0) return -1;
@@ -656,8 +665,10 @@ static int jack_read(void) { /* 1 when the file says something new (read whole: 
     read_small(path("/run/vamp/jack"), b, sizeof b);
     if (!strcmp(b, dp.seen)) return 0;
     memcpy(dp.seen, b, sizeof b);
-    const char *p = strstr(b, "bal=");
-    dp.bal = p && p[4] == '1';
+    int po = -1, bal = -1; /* q2sysd's "po=N bal=N": 1 plugged, 0 not, -1 not read yet */
+    sscanf(b, "po=%d bal=%d", &po, &bal);
+    dp.bal = bal == 1, dp.po = po == 1;
+    dp.po_known = (po == 0 || po == 1) && (bal == 0 || bal == 1); /* Headphones Required's (out_any) */
     return 1;
 }
 /* before the player plays on the DAC: the jack's mode and the power */
@@ -683,6 +694,72 @@ static void dac_poll(unsigned long long t) {
     if (!dp.on) return;
     if (!dp.idle_at) dp.idle_at = t | 1;
     else if (t >= dp.idle_at + DAC_OFF_S * 1000ull) dac_off(), logf_("the DAC powered off: %d s with nothing playing", DAC_OFF_S);
+}
+
+/* ---- Headphones Required, always on (docs/playd.md#headphones-required) ----
+ * Today's Vamp holds stock's switch on (patch/output_rule.c): a start with nothing to play to is refused
+ * (check_forbid_play_no_headset), and the outputs are has_valid_output_device's (either jack, a Bluetooth link with its
+ * codec up, a USB DAC) and the car's USB audio (usb_car.c usb_car_output). Here: either jack by q2sysd's /run/vamp/jack;
+ * Bluetooth while q2btd has the music there (`output bluetooth`, sent only while the device's A2DP PCM is up); the car
+ * while q2-iap's /tmp/q2-iap.audio is there, or for USB_CAR_RELINK_MS after it went while a relink (/tmp/q2car.relink)
+ * was under way. A refusal is answered NO_OUTPUT (Q2PLAY/1 `err nooutput`, the FIFO's 1) and shown as stock's gate
+ * shows it, wherever the start came from: Q2UI/1 `toast`, today's words. ponytail: a jack not read yet (no file, or
+ * q2sysd's -1) counts as an output, so a Q2 with no q2sysd (the emulator) still plays; stock's USB DAC (the Q2 a USB
+ * host) is not on VampOS, and an AirPlay speaker is not an output, as on today's Vamp. */
+#define NO_OUTPUT (-4)
+#define CAR_AUDIO "/tmp/q2-iap.audio"   /* q2_iap.c car_file: the car takes the player's audio */
+#define CAR_RELINK "/tmp/q2car.relink"  /* q2_iap.c relink_file: a lost link's relink under way */
+#define CAR_RELINK_MS 30000             /* usb_car.c USB_CAR_RELINK_MS */
+#define NO_OUTPUT_TOAST "Connect%20headphones%20or%20Bluetooth%20to%20play" /* tools/build.py LABELS msg_noheadset */
+static struct { int audio; unsigned long long gone_at; } car;
+
+static int out_any(void) {
+    jack_read();
+    return !dp.po_known || dp.po || dp.bal || way || car.gone_at || access(path(CAR_AUDIO), F_OK) == 0;
+}
+
+static void out_toast(void) { /* Q2UI/1 (docs/platform/notices.md), when q2ui serves it; else nowhere */
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/ui.sock"));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return;
+    static const char say[] = "Q2UI/1\ntoast " NO_OUTPUT_TOAST "\n";
+    if (!connect(fd, (struct sockaddr *)&a, sizeof a)) (void)!send(fd, say, sizeof say - 1, MSG_NOSIGNAL);
+    close(fd);
+}
+
+/* the gate before a start: 0 to go on, NO_OUTPUT refused (logged and shown) */
+static int out_gate(const char *what) {
+    if (out_any()) return 0;
+    logf_("%s refused: nothing to play to (Headphones Required)", what);
+    out_toast();
+    return NO_OUTPUT;
+}
+
+/* a start the Q2 makes itself (a restart after an output change, a deleted song's successor): it starts and pauses at
+ * once with nothing to play to, as stock's player_reconfig, player_save_start and delete_playqueue_file do */
+static void out_hold(void) {
+    if (q.state != PLAYING || out_any()) return;
+    player_send("mcl-pause", "null");
+    q.state = PAUSED, ++q.seq;
+    logf_("paused: nothing to play to (Headphones Required)");
+}
+
+/* each time round: the car's audio followed; its end pauses a song playing with nowhere else to play, at once, or
+ * during a relink once the relink is over without it or CAR_RELINK_MS on (usb_car.c usb_car_audio, usb_car_gone) */
+static void car_poll(unsigned long long t) {
+    int audio = access(path(CAR_AUDIO), F_OK) == 0, gone = 0;
+    if (audio) car.audio = 1, car.gone_at = 0;
+    else if (car.audio) {
+        car.audio = 0;
+        if (access(path(CAR_RELINK), F_OK)) gone = 1;
+        else car.gone_at = t | 1;
+    } else if (car.gone_at && (access(path(CAR_RELINK), F_OK) || t >= car.gone_at + CAR_RELINK_MS)) car.gone_at = 0, gone = 1;
+    if (gone && q.state == PLAYING && !out_any()) {
+        player_send("mcl-pause", "null");
+        q.state = PAUSED, ++q.seq;
+        logf_("the car's audio gone and nowhere else to play: paused");
+    }
 }
 
 static int ini_get(const char *text, const char *section, const char *key, int fallback) {
@@ -918,6 +995,7 @@ static void output_set(int w, int s, const char *dev) {
         q.expect_cut = 1;
         send_song("set-songurl", q.file, pos);
         if (state == PAUSED) player_send("mcl-pause", "null");
+        else out_hold(); /* the restart paused with nothing to play to, as stock's player_reconfig */
     }
 }
 
@@ -1422,6 +1500,7 @@ static int set_mode(int shuffle, int repeat) {
     int to = rep == 1 ? 1 : on ? 2 : rep == 2 ? 3 : 0;
     if (to != pm.mode) pm.mode = to, ini_set("PLAYSET", "PLAYMODE", to);
     if (q.n && !q.paths && !src.on && on != q.shuffle) {
+        pn = 0; /* another order: Playing Next's songs where they stand */
         if (on) reshuffle(q.at);
         else {
             int id_at = q.order[q.at];
@@ -1439,7 +1518,7 @@ static int play_ids(const int *ids, int n, int at, int shuffle) {
     if (n > QUEUE_MAX) n = QUEUE_MAX;
     shuffle = shuffle || pm_shuffle(); /* under Shuffle every play is shuffled, as stock's mode plays it */
     memcpy(q.ids, ids, (size_t)n * sizeof *ids);
-    q.n = n, q.shuffle = shuffle, q.errors = 0, ++q.list;
+    q.n = n, q.shuffle = shuffle, q.errors = 0, pn = 0, ++q.list;
     for (int i = 0; i < n; ++i) q.order[i] = i;
     if (shuffle) {
         rnd ^= (unsigned)now_ms();
@@ -3394,6 +3473,7 @@ static int command(const char *verb, const int *ids, int n_ids) {
         if (!ids) n_ids = read_list(pending_ids), ids = pending_ids;
         if (c != n_ids) logf_("play names %d songs, the list holds %d", c, n_ids);
         if (n_ids > 0 && a >= 0 && a < n_ids && unavailable(ids, a)) return -1;
+        if (n_ids > 0 && a >= 0 && a < n_ids && out_gate("play")) return NO_OUTPUT; /* nothing loaded: as it was */
         if (n_ids > 0 && a >= 0 && a < n_ids && src.on) source_drop();
         return play_ids(ids, n_ids, a, b);
     }
@@ -3405,6 +3485,7 @@ static int command(const char *verb, const int *ids, int n_ids) {
         return 0;
     }
     if (!strcmp(verb, "resume")) {
+        if (q.state != PLAYING && (q.state == PAUSED || q.n) && out_gate("resume")) return NO_OUTPUT; /* a pause always passes */
         if (q.state == PAUSED && !q.loaded) return start_from(q.at, q.pos_ms / 1000); /* a queue given back */
         if (q.state == PAUSED) {
             dac_ready();
@@ -3415,8 +3496,9 @@ static int command(const char *verb, const int *ids, int n_ids) {
         return q.state == STOPPED && q.n ? start_at(q.at) : 0;
     }
     if (src.on && (!strcmp(verb, "next") || !strcmp(verb, "previous"))) return -1; /* a source is one URL */
+    if ((!strcmp(verb, "next") || !strcmp(verb, "previous")) && out_gate(verb)) return NO_OUTPUT; /* stock's skip keys */
     if (!strcmp(verb, "next")) {
-        if (q.at + 1 < q.n) return start_at(q.at + 1);
+        if (q.at + 1 < q.n) return pn -= pn > 0, start_at(q.at + 1);
         if (mq.on && mq.waiting && !src.on) return 0; /* already waiting for it: nothing changes, as the firmware's */
         if (!q.paths || !mq.on || !*mq.want || src.on) return -1;
         stop(); /* the next not there yet: Now Playing on it, played as it lands (the firmware's addon_next_waits) */
@@ -3433,7 +3515,7 @@ static int command(const char *verb, const int *ids, int n_ids) {
             q.pos_ms = 0, ++q.seq;
             return 0;
         }
-        return q.at > 0 ? start_at(q.at - 1) : -1;
+        return q.at > 0 ? (pn = 0, start_at(q.at - 1)) : -1;
     }
     if (sscanf(verb, "seek %d", &a) == 1 && a >= 0) {
         char s[16];
@@ -3514,7 +3596,8 @@ static int jump(int line, int id) {
     int at = ql.start + line;
     if (src.on || line < 0 || line >= ql.listed || at >= q.n || (q.paths ? 0 : q.ids[q.order[at]]) != id) return 3;
     if (at == q.at && q.loaded) return q.state == PAUSED ? command("resume", 0, 0) : 0;
-    q.errors = 0;
+    if (out_gate("jump")) return 1; /* coda_rc_shim.c cr_jump's refusal */
+    q.errors = 0, pn = 0;
     return start_at(at) ? 1 : 0;
 }
 
@@ -3533,9 +3616,12 @@ static int enqueue_ids(int next, const int *ids, int n) {
         q.n = n, q.at = 0, q.shuffle = 0, q.errors = 0, ++q.list, ++q.seq;
         return 0;
     }
-    int at = next ? q.at + 1 : q.n;
+    /* Play Last after Playing Next's songs, as today's (playback.c: the list's end); with the list full, the queue's */
+    if (pn > q.n - q.at - 1) pn = q.n - q.at - 1 > 0 ? q.n - q.at - 1 : 0;
+    int listed = next || pn < PEND_LIMIT, at = next ? q.at + 1 : listed ? q.at + 1 + pn : q.n;
     memmove(q.order + at + n, q.order + at, (size_t)(q.n - at) * sizeof *q.order);
     for (int i = 0; i < n; ++i) q.order[at + i] = q.n + i;
+    if (listed) pn = pn + n > PEND_LIMIT ? PEND_LIMIT : pn + n; /* past it, Play Next's last fall out of the list */
     q.n += n, ++q.seq;
     return 0;
 }
@@ -3545,6 +3631,26 @@ static int enqueue_ids(int next, const int *ids, int n) {
  * mclGetPlayPos; the song's other places stay), then the song now at that place started, playing whether or not the
  * deleted one was paused (player_start_queue), or with the last place deleted the new last; with no song left, stopped.
  * A source's URL and an app's answer, whose songs are paths, refuse it, as they refuse Play Next. */
+/* Under Shuffle, as today's Vamp follows stock's delete (patch/playback.c follow_queue): the song started is the one
+ * stock's position names, the queue's row after the deleted one (row, its place in q.ids), or the new last row with
+ * none after it, and it joins the shuffle's history, so Previous goes back to the song before the deleted one. Its
+ * entry moves to the cursor, the order otherwise kept: the songs played before, it, then the rest still to come; with
+ * the last row deleted the rest go behind the songs played, so Next ends the queue there, as today's does. */
+static void shuffle_drop(int row) {
+    static int t[QUEUE_MAX];
+    int last = row >= q.n, m = 0, at = q.at;
+    if (last) row = q.n - 1, pn = 0; /* the songs to come behind those played: no Playing Next */
+    for (int i = at; !last && i < at + pn && i < q.n; ++i)
+        if (q.order[i] == row) --pn; /* played from Playing Next, it leaves it */
+    if (last)
+        for (int i = at; i < q.n; ++i) t[m] = q.order[i], m += t[m] != row;
+    for (int i = 0; i < at && i < q.n; ++i) t[m] = q.order[i], m += t[m] != row;
+    q.at = m, t[m++] = row;
+    if (!last)
+        for (int i = at; i < q.n; ++i) t[m] = q.order[i], m += t[m] != row;
+    memcpy(q.order, t, (size_t)q.n * sizeof *t);
+}
+
 static int queue_drop(int id) {
     if (src.on || q.paths || id <= 0 || !q.n || q.ids[q.order[q.at]] != id) return -1;
     gapless_forget();
@@ -3559,8 +3665,84 @@ static int queue_drop(int id) {
         q.at = 0, q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
         return 0;
     }
-    if (q.at >= q.n) q.at = q.n - 1;
-    return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
+    if (q.shuffle) shuffle_drop(gone);
+    else if (q.at >= q.n) q.at = q.n - 1, pn = 0;
+    else pn -= pn > 0; /* the one after it, Playing Next's first if any, plays: it leaves the list */
+    if (start_at((q.errors = 0, q.at))) return stop(), 0;
+    return out_hold(), 0; /* started and paused with nothing to play to (stock's g_block_withoutphone_flag) */
+}
+
+/* ---- Up Next (docs/playd.md#up-next): what patch/upnext.c lists and does to the queue ---- */
+static int upnext_ok(void) { return !src.on && !q.paths; } /* a source's URL and an app's answer keep their own */
+static int pn_now(void) { /* Playing Next's places, no more than there are after the cursor */
+    if (pn > q.n - q.at - 1) pn = q.n - q.at - 1 > 0 ? q.n - q.at - 1 : 0;
+    return pn;
+}
+
+/* the entry at play-order place pos out of the queue, its id with it, as playback.c playback_queue_remove: the cursor
+ * and Playing Next follow */
+static void order_remove(int pos) {
+    int gone = q.order[pos];
+    memmove(q.order + pos, q.order + pos + 1, (size_t)(q.n - pos - 1) * sizeof *q.order);
+    memmove(q.ids + gone, q.ids + gone + 1, (size_t)(q.n - gone - 1) * sizeof *q.ids);
+    --q.n;
+    for (int i = 0; i < q.n; ++i) q.order[i] -= q.order[i] > gone;
+    if (pos < q.at) --q.at;
+    else if (pos <= q.at + pn) --pn;
+}
+
+/* queue move FROM TO: Playing Next's place FROM to TO, 0 its first (playback_next_move: Up Next's bump, to 0, and its
+ * lift); the queue's songs and the rest of the order stay */
+static int upnext_move(int from, int to) {
+    if (!upnext_ok() || from < 0 || to < 0 || from >= pn_now() || to >= pn) return -1;
+    if (from == to) return 0;
+    gapless_forget(); /* the next song may change */
+    int a = q.at + 1 + from, b = q.at + 1 + to, x = q.order[a];
+    if (a > b) memmove(q.order + b + 1, q.order + b, (size_t)(a - b) * sizeof *q.order);
+    else memmove(q.order + a, q.order + a + 1, (size_t)(b - a) * sizeof *q.order);
+    q.order[b] = x, ++q.seq;
+    return 0;
+}
+
+/* queue remove POS: the song at play-order place POS leaves the queue, never the one playing (Remove from Queue,
+ * playback_queue_remove) */
+static int upnext_remove(int pos) {
+    if (!upnext_ok() || pos < 0 || pos >= q.n || pos == q.at) return -1;
+    gapless_forget();
+    pn_now(), order_remove(pos), ++q.seq;
+    return 0;
+}
+
+/* queue clear: Playing Next's songs leave the queue (Clear, playback_next_clear), the one playing plays on */
+static int upnext_clear(void) {
+    if (!upnext_ok()) return -1;
+    gapless_forget();
+    for (int k = pn_now(); k > 0; k = pn) order_remove(q.at + k);
+    ++q.seq;
+    return 0;
+}
+
+/* queue play POS: the song at play-order place POS plays (a row pressed, upnext.c un_click and un_past_click); the one
+ * playing plays on, a paused one resumed (playback_np). Under Shuffle, and from Playing Next, its entry moves to the
+ * cursor's next place and plays, so the songs it jumped stay up next and the shuffle carries on after it
+ * (ringnav_start_queue through Play Next's path; a pick in Playing Next takes only its own entry off the list); in
+ * order the cursor moves to it, the songs after it following and Playing Next ended. */
+static int upnext_play(int pos) {
+    if (!upnext_ok() || pos < 0 || pos >= q.n) return -1;
+    if (pos == q.at && q.loaded) return q.state == PAUSED ? command("resume", 0, 0) : 0;
+    if (out_gate("queue play")) return NO_OUTPUT;
+    q.errors = 0;
+    int in_list = pos > q.at && pos <= q.at + pn_now();
+    if (pos != q.at && (q.shuffle || in_list)) {
+        int x = q.order[pos];
+        memmove(q.order + pos, q.order + pos + 1, (size_t)(q.n - pos - 1) * sizeof *q.order);
+        if (pos < q.at) --q.at;
+        memmove(q.order + q.at + 2, q.order + q.at + 1, (size_t)(q.n - q.at - 2) * sizeof *q.order);
+        q.order[q.at + 1] = x, pn -= in_list;
+        return start_at(q.at + 1) ? -1 : 0;
+    }
+    if (pos != q.at) pn = 0;
+    return start_at(pos) ? -1 : 0;
 }
 
 /* the FIFO's: the list file's first n ids */
@@ -3857,6 +4039,7 @@ static int source_take(int slot, const char *args) {
     else if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
     for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
         if (*p < 0x21 || *p == '|' || *p == 0x7f) return -1;
+    if (out_gate("source")) return NO_OUTPUT; /* today's Radio and Internet Radio ask the gate (radio.c, radio_tuner.c) */
     for (const char *w = sp; w && *w; w = strchr(w, ' ')) { /* the fields; a key this service does not know is passed over */
         const char *k = ++w, *eq = strchr(k, '='), *end = strchr(k, ' ');
         size_t n = end ? (size_t)(end - k) : strlen(k);
@@ -3869,7 +4052,7 @@ static int source_take(int slot, const char *args) {
         src.n = q.n, src.at = q.at, src.shuffle = q.shuffle, src.offline = q.offline, src.state = q.state, src.pos_ms = q.pos_ms, src.len_s = q.len_s;
         src.paths = q.paths, src.np = q.np, q.paths = 0, q.np = 0;
     } else if (src.holder != slot) tell_holder("taken");
-    src.on = 1, src.holder = slot, cp.on = 0;
+    src.on = 1, src.holder = slot, cp.on = 0, pn = 0;
     ab_clear(); /* the points were the song's put aside */
     q.n = 0, q.at = 0, ++q.list;
     snprintf(q.file, sizeof q.file, "%s", url);
@@ -4078,6 +4261,13 @@ static void plays_say(struct client *c, int want) {
     if (c->fd >= 0) client_say(c, "ok");
 }
 
+/* queue list FROM N: the places FROM to FROM+N-1 in play order (a shuffle's: the songs it played before the cursor) */
+static void upnext_list(struct client *c, int from, int n) {
+    client_say(c, "queue at=%d total=%d next=%d", q.n ? q.at : 0, q.n, pn_now());
+    for (int i = from; i < from + n && i < q.n; ++i) client_say(c, "song pos=%d id=%d", i, q.ids[q.order[i]]);
+    client_say(c, "ok");
+}
+
 /* One Q2PLAY/1 line (docs/platform/playback.md). */
 static void client_line(struct client *c, char *line) {
     if (!c->hello) {
@@ -4100,7 +4290,7 @@ static void client_line(struct client *c, char *line) {
             snprintf(verb, sizeof verb, "play %d %d %d", c->a, c->b, c->want_ids);
             int r = c->queue ? enqueue_ids(c->queue == 1, pending_ids, c->want_ids) : command(verb, pending_ids, c->want_ids);
             c->want_ids = 0;
-            client_say(c, !r ? "ok" : c->queue ? "err queue" : "err play");
+            client_say(c, !r ? "ok" : c->queue ? "err queue" : r == NO_OUTPUT ? "err nooutput" : "err play");
         }
         return;
     }
@@ -4115,17 +4305,40 @@ static void client_line(struct client *c, char *line) {
         client_say(c, queue_drop(a) ? "err %s" : "ok", line);
         return;
     }
+    if (sscanf(line, "queue list %d %d%n", &a, &b, &n) == 2 && !line[n]) { /* Up Next's listing */
+        if (!upnext_ok() || a < 0 || b < 1 || b > UPNEXT_MAX) client_say(c, "err %s", line);
+        else upnext_list(c, a, b);
+        return;
+    }
+    if (sscanf(line, "queue move %d %d%n", &a, &b, &n) == 2 && !line[n]) {
+        client_say(c, upnext_move(a, b) ? "err %s" : "ok", line);
+        return;
+    }
+    if (sscanf(line, "queue remove %d%n", &a, &n) == 1 && !line[n]) {
+        client_say(c, upnext_remove(a) ? "err %s" : "ok", line);
+        return;
+    }
+    if (sscanf(line, "queue play %d%n", &a, &n) == 1 && !line[n]) {
+        int r = upnext_play(a);
+        client_say(c, r == NO_OUTPUT ? "err nooutput" : r ? "err %s" : "ok", line);
+        return;
+    }
+    if (!strcmp(line, "queue clear")) {
+        client_say(c, upnext_clear() ? "err %s" : "ok", line);
+        return;
+    }
     if (sscanf(line, "queue %7s %d%n", where, &a, &n) == 2 && !line[n] && (!strcmp(where, "next") || !strcmp(where, "last")) &&
         a > 0 && a <= QUEUE_MAX) {
         c->want_ids = a, c->got_ids = 0, c->queue = where[0] == 'n' ? 1 : 2;
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
-        client_say(c, source_take((int)(c - cl), line + 7) ? "err source" : "ok");
+        int r = source_take((int)(c - cl), line + 7);
+        client_say(c, r == NO_OUTPUT ? "err nooutput" : r ? "err source" : "ok");
     } else if (!strcmp(line, "focus")) {
         client_say(c, "focus source=%d held=%d", src.on, src.on && src.holder == (int)(c - cl));
     } else if (!strcmp(line, "focus release")) {
@@ -4181,7 +4394,8 @@ static void client_line(struct client *c, char *line) {
     } else if (!strcmp(line, "output")) {
         client_say(c, "output %s", !way ? "dac" : soft ? "bluetooth soft" : "bluetooth");
     } else {
-        client_say(c, command(line, 0, 0) ? "err %s" : "ok", line);
+        int r = command(line, 0, 0);
+        client_say(c, r == NO_OUTPUT ? "err nooutput" : r ? "err %s" : "ok", line);
     }
 }
 
@@ -4425,6 +4639,7 @@ int main(int argc, char **argv) {
         words_poll();
         find_poll();
         dac_poll(now_ms());
+        car_poll(now_ms());
         ahead_poll();
         air_poll();
         btlim_poll();
@@ -4433,7 +4648,8 @@ int main(int argc, char **argv) {
             player = accept4(listen_fd, 0, 0, SOCK_CLOEXEC);
             if (player >= 0) logf_("the player connected"), sp.sent = 0; /* a player starts at normal speed */
             if (player >= 0 && way) player_send("mcl-setoutputway", "1"), volume_apply(); /* a player started again: the output it had */
-            if (player >= 0 && mp.go) start_from(q.at, mp.go - 1), mp.go = 0; /* car mode's kept queue */
+            if (player >= 0 && mp.go && !out_gate("car mode's kept queue")) start_from(q.at, mp.go - 1); /* else paused */
+            if (player >= 0) mp.go = 0;
         }
         if (player >= 0 && p[1].fd == player && p[1].revents) player_read();
         if (p[2].revents & POLLIN) {
