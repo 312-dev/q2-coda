@@ -261,7 +261,8 @@ static const struct {
                          { 'r', "Ratings", "ratings_page" }, { 'n', "Recently Added", 0 },  { 'm', "Most Played", "mostplayed_page" },
                          { 'P', "Podcasts", "podcasts_page" }, { 'A', "Audiobooks", "audiobooks_page" } };
 /* Years, Ratings and Most Played are demo's pages, opened through the gate (page_home.c), and so are Podcasts and
- * Audiobooks, demo's folder page on the card's folder of that name, each row there only while the card has it.
+ * Audiobooks, demo's folder page on the card's folder of that name, each row there only while the card has it; on
+ * Vamp OS Podcasts and Audiobooks open q2ui's own Folder view (page_folder.c).
  * Playlists, Genres and Recently Added are q2ui's own, read from stock's tables.
  * ponytail: My Favorites, Recent and Long Songs are reached through Home's Old Menus until each has
  * a page here or an opener the gate is seen to run; demo's Library has no Composers row. */
@@ -278,9 +279,10 @@ static edit_row lib_edit[LIB_ROWS];
  * (patch/nav/chapters_streams_folders.c) looks for it each time the Library is built; other rows always are.
  * On Vamp OS the card is Q2LIB/1's to look at: its `media` lists `media kind=podcasts|audiobooks path=P` for each
  * folder there, asked as the Library opens, and the two rows follow its answer (media_seen); before it, neither.
- * ponytail: Vamp OS has no demo to open the folder and q2ui no folder page yet, so Centre on one says so
- * (ui_demo_page's toast). */
+ * Centre on one there opens q2ui's Folder view at the path `media` gave (page_folder.c), as today's row opens Folder
+ * view at its folder; one gone since toasts as today's does when it looks the folder up again. */
 static int media_seen; /* on Vamp OS, the kinds `media` last listed: 1 podcasts, 2 audiobooks */
+static char media_path[2][1024]; /* ... and the folder each named */
 static int lib_present(int k) {
     if (k != LIB_PODCASTS && k != LIB_AUDIOBOOKS) return 1;
     if (api_vamp) return media_seen & (k == LIB_PODCASTS ? 1 : 2);
@@ -333,7 +335,9 @@ static void l_row(void *ctx, int i, ui_row *out) {
 static void l_chosen(void *ctx, int i) {
     (void)ctx;
     int k = lib_shown[i];
-    if (lib_rows[k].demo)
+    if (api_vamp && (k == LIB_PODCASTS || k == LIB_AUDIOBOOKS))
+        folder_push(media_path[k - LIB_PODCASTS], k == LIB_PODCASTS ? FOLDER_PODCASTS : FOLDER_AUDIOBOOKS);
+    else if (lib_rows[k].demo)
         ui_demo_page(lib_rows[k].demo);
     else if (k == LIB_SONGS)
         songs_push();
@@ -346,13 +350,16 @@ static void l_chosen(void *ctx, int i) {
 }
 static int media_said(void *ctx, const char *l) {
     static int seen;
+    static char path[2][1024];
     char kind[16];
     (void)ctx;
     if (l && !strncmp(l, "media ", 6) && api_field(l, "kind", kind, sizeof kind)) {
-        seen |= !strcmp(kind, "podcasts") ? 1 : !strcmp(kind, "audiobooks") ? 2 : 0;
+        int bit = !strcmp(kind, "podcasts") ? 1 : !strcmp(kind, "audiobooks") ? 2 : 0;
+        if (bit && !(seen & bit) && !api_field(l, "path", path[bit - 1], sizeof path[0])) *path[bit - 1] = 0;
+        seen |= bit; /* the first folder of a kind, as today's media_find takes the first */
         return 0;
     }
-    if (l && !strcmp(l, "ok")) media_seen = seen; /* a refusal or a lost answer keeps what was last listed */
+    if (l && !strcmp(l, "ok")) media_seen = seen, memcpy(media_path, path, sizeof path); /* a refusal or a lost answer keeps what was last listed */
     seen = 0;
     lib_order();
     list_rows_changed();

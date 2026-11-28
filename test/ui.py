@@ -732,7 +732,8 @@ def vamp_missing(binary, work):
     good &= check("Every demo page a ui/*.c names is in ui/pages.c's ui_demo_missing table or its ui_demo_today, never both",
                   named and named <= listed | today and not listed & today, str(sorted(named - listed - today) + sorted(listed & today)))
     # ui_demo_today's pages: on Vamp OS the row that names one opens q2ui's own page, no toast (each one is tried here)
-    opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)})}
+    opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
+             'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib())}
     good &= check('Each page in ui_demo_today has its Vamp OS run here', today == set(opens), str(sorted(today ^ set(opens))))
     for name, (path, lib) in sorted(opens.items()):
         if name not in today:
@@ -6731,6 +6732,34 @@ def folders_vamp(binary, work):
     return good
 
 
+def media_lib():  # Q2LIB/1's media and the two folders it names
+    return {'caps': [LIB_CAPS], 'media': ['media kind=podcasts path=/mnt/mmc/podcasts', 'media kind=audiobooks path=/mnt/mmc/AUDIOBOOKS', 'ok'],
+            'folder': folder_answer({'/mnt/mmc/podcasts': [folder_line('folder', '/mnt/mmc/podcasts/Show One'),
+                                                           folder_song(4, 'Episode 1', 1, 1800)],
+                                     '/mnt/mmc/AUDIOBOOKS': [folder_song(5, 'Chapter 1', 1, 3600)]})}
+
+
+def media_folders_vamp(binary, work):
+    """The Library's Podcasts and Audiobooks on Vamp OS open their folder in q2ui's Folder view (ui/page_folder.c), as
+    today's media_click opens Folder view at it: Q2LIB/1's folder on the path media named; Return goes back to the
+    Library; a folder gone since (err none) toasts "No Podcasts folder on the card", as today's."""
+    good = True
+    titles = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
+    for row, path, want in (('Podcasts', '/mnt/mmc/podcasts', ['Show One', 'Episode 1']),
+                            ('Audiobooks', '/mnt/mmc/AUDIOBOOKS', ['Chapter 1'])):
+        out = lib_walk(binary, work, ['Library', row], media_lib())
+        good &= check(f"Centre on {row} opens Folder view at the folder media named ({path}): its rows",
+                      titles(out) == want and f'folder {path} from=0 count=200' in out['lib'], f"{titles(out)} {out['lib'][-2:]}")
+        out = lib_walk(binary, work, ['Library', row], media_lib(), then=['key return', 'rest'])
+        good &= check(f'... Return from it goes back to the Library', row in titles(out) and 'Songs' in titles(out), titles(out))
+        gone = dict(media_lib(), folder=folder_answer({}))
+        out = lib_walk(binary, work, ['Library', row], gone)
+        toast = f'No {row} folder on the card'
+        good &= check(f'... with the folder gone since (err none) it toasts "{toast}" and the Library stays',
+                      out['stats'].get('toast_text') == toast and row in titles(out), f"{out['stats'].get('toast_text')} {titles(out)}")
+    return good
+
+
 def np_loading(binary, work):
     """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
     reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
@@ -7526,6 +7555,7 @@ def main():
             good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
             good &= library_media_vamp(binary, work)
+            good &= media_folders_vamp(binary, work)
         if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
             good &= folders_vamp(binary, work)
         if not only or 'api' in only:

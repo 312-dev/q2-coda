@@ -81,8 +81,8 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * that becomes q2ui's own on Vamp OS moves to ui_demo_today while today's Vamp still opens demo's, and leaves both
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
-    "audiobooks_page", "carremote_page", "controls_page", "coverflow_page", "era_page", "games_page",
-    "mostplayed_page", "playermore_page", "podcasts_page", "ratings_page", "searchstrip_page", "stream_page",
+    "carremote_page", "controls_page", "coverflow_page", "era_page", "games_page",
+    "mostplayed_page", "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
@@ -91,7 +91,9 @@ const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_miss
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
  * vampmissing opens each there and sees no toast) */
 const char *const ui_demo_today[] = {
-    "folder_page", /* Home's Folders: page_folder.c */
+    "folder_page",     /* Home's Folders: page_folder.c */
+    "podcasts_page",   /* the Library's Podcasts and Audiobooks: page_folder.c at media's folder */
+    "audiobooks_page",
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 
