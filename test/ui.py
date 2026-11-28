@@ -735,7 +735,7 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page'}  # Battery's Vamp OS run is test/ui.py battery's
+    elsewhere = {'systemset/powermanager_page', 'controls_page'}  # Battery's and Controls' Vamp OS runs are their groups'
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1254,6 +1254,131 @@ def playback(binary, work, home):
                                          code=3, queue=True)
         asked = (out/'ask').read_text() if (out/'ask').exists() else ''
         good &= check(f"its row {ticks + 1} opens demo's {page}", asked == page + '\n', repr(asked))
+    return good
+
+
+CONTROLS_ROWS = ['Wheel Sensitivity\t50%', 'Hold Return\tRecent', 'Clicker\tBoth', 'Buttons Lock', 'Wake\tAny Button']
+
+
+def controls(binary, work):
+    """Settings > Controls on Vamp OS, q2ui's own (ui/page_controls.c), as today's payload's (patch/nav/settings_display.c
+    ringnav_display, DISPLAY_CONTROLS), in its order: Wheel Sensitivity, an inline slider in tens; Hold Return, shown at
+    its Off and changing nothing (q2ui's Return held opens Control Center); the Clicker, Key Tone's row; Buttons Lock,
+    its Off and On page; and Wake, with today's captions. Each choice goes down q2ui's pipe as VampOS's docs/gate.md
+    (The pipe) words it (set wheel, set clicker, set lock, set wake) and shows at once. Today's Vamp opens demo's page.
+    q2ui's wheel ticks by Wheel Sensitivity on both systems, as the payload's (patch/playback.c wheel_apply)."""
+    good = True
+    held = []
+    base = '[IPOD]\nLIGHT=0\n[SYSSET]\nKEYTONE=1\nLOCKFLAG=0\nLOCKMODE=2\n[Q2POD]\nWAKEDOUBLE=0\n'
+
+    def services(config=base):
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'watch': ['ok']}))
+        return svc
+
+    def run(lines, config=base, api=True, code=0):
+        """q2ui on Home (Vamp OS's with api), then lines: (trace, stats, folder, said down the pipe)"""
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', 'home', *(('--api-dir', '@vamp') if api else ()),
+                                                      code=code, queue=True, ctl=True, before=services(config))
+            return trace, stats, d, said
+        finally:
+            for s in held:
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows):
+        return [f'tick {[r.split(chr(9))[0] for r in rows].index(label)}', 'rest']
+
+    lead = ['api', 'rest']
+    try:
+        _, _, d, _ = run(lead + ['rows @home.txt'])
+        lead += to('Settings', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _ = run(lead + ['rows @set.txt'])
+        sets = dumped(d, 'set.txt')
+        lead += to('Controls', sets) + ['key centre', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Controls is reached by its rows' titles", False, str(e))
+
+    trace, stats, d, said = run(lead + ['rows @rows.txt', 'captions @caps.txt'])
+    good &= check("On Vamp OS Settings > Controls is q2ui's own page, today's rows in its order at config.ini's values (no "
+                  'Wheel Sensitivity: 50%; no Clicker with Key Tone on: Both), nothing asked of demo, no toast',
+                  dumped(d, 'rows.txt') == CONTROLS_ROWS and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    good &= check("Hold Return's and Wake's captions are today's (patch/settings_pages.c pod_caption), the others have none",
+                  dumped(d, 'caps.txt') == ['', 'What holding Return opens: Now Playing or Home', '', '',
+                                            'Any Button: every button wakes it. Double Press: Center twice'], str(dumped(d, 'caps.txt')))
+
+    _, _, d, said = run(lead + to('Wheel Sensitivity', CONTROLS_ROWS) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50',
+                                                                           'rows @rows.txt', 'key centre', 'rest'])
+    good &= check("Wheel Sensitivity grabbed goes up two tens and back one, each down q2ui's pipe, shown at once",
+                  said == ['set wheel 60', 'set wheel 70', 'set wheel 60'] and dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t60%'],
+                  f"{said} {dumped(d, 'rows.txt')[:1]}")
+    _, _, d, said = run(lead + to('Wheel Sensitivity', CONTROLS_ROWS) + ['key centre', 'run 50', 'tick -9', 'run 50', 'rows @rows.txt'],
+                        config=base + 'WHEELSENSITIVITY=20\n')
+    good &= check('At 20% it stops at 10%, the payload\'s least, saying set wheel 10 once',
+                  said == ['set wheel 10'] and dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t10%'], f"{said} {dumped(d, 'rows.txt')[:1]}")
+    _, _, d, _ = run(lead + ['rows @rows.txt'], config=base + 'WHEELSENSITIVITY=55\n')
+    good &= check('A WHEELSENSITIVITY off its tens reads 50%, as the payload\'s wheel_pct', dumped(d, 'rows.txt')[:1] == ['Wheel Sensitivity\t50%'],
+                  str(dumped(d, 'rows.txt')[:1]))
+    _, stats, d, said = run(lead + to('Hold Return', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @rows.txt'])
+    good &= check('Hold Return pressed sends nothing and stays Recent, the page still Controls',
+                  not said and dumped(d, 'rows.txt') == CONTROLS_ROWS and not stats.get('toast_text'), f"{said} {dumped(d, 'rows.txt')}")
+    _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @a.txt', 'key centre', 'run 100', 'rows @b.txt'])
+    shown = [(dumped(d, f) + ['', '', ''])[2] for f in ('a.txt', 'b.txt')]
+    good &= check("the Clicker steps Both to Off and on to Speaker before q2gate has written it, as patch/clicker.c's cycle",
+                  said == ['set clicker 0', 'set clicker 1'] and shown == ['Clicker\tOff', 'Clicker\tSpeaker'], f'{said} {shown}')
+    _, _, d, said = run(lead + to('Clicker', CONTROLS_ROWS) + ['rows @rows.txt'], config=base + '[IPOD]\nCLICKER=2\n')
+    good &= check('Key Tone on with CLICKER 2 reads Headphones', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tHeadphones',
+                  str(dumped(d, 'rows.txt')))
+    _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1', 'KEYTONE=0') + '[IPOD]\nCLICKER=1\n')
+    good &= check('Key Tone off reads Off whatever CLICKER says', (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff',
+                  str(dumped(d, 'rows.txt')))
+    _, _, d, said = run(lead + ['rows @rows.txt'], config=base.replace('KEYTONE=1\n', ''))
+    good &= check('No Key Tone in config.ini reads Off (gate.md: a file without the key is silent)',
+                  (dumped(d, 'rows.txt') + ['', '', ''])[2] == 'Clicker\tOff', str(dumped(d, 'rows.txt')))
+    trace, _, d, said = run(lead + to('Buttons Lock', CONTROLS_ROWS) + ['key centre', 'rest'], config=base.replace('LOCKFLAG=0', 'LOCKFLAG=1'))
+    opened = [(t['sel'], t['checked']) for t in trace if 'checked' in t]
+    good &= check('With LOCKFLAG 1 Buttons Lock opens on On, ticked', opened[-1:] == [(1, 1)] and not said, f'{opened[-1:]} {said}')
+    _, _, d, said = run(lead + to('Wake', CONTROLS_ROWS) + ['key centre', 'run 100', 'rows @rows.txt'])
+    good &= check('Wake goes Any Button to Double Press, set wake 1', said == ['set wake 1'] and dumped(d, 'rows.txt')[-1:] == ['Wake\tDouble Press'],
+                  f"{said} {dumped(d, 'rows.txt')[-1:]}")
+    trace, _, d, said = run(lead + to('Buttons Lock', CONTROLS_ROWS) + ['key centre', 'rest', 'rows @a.txt', 'tick 1', 'rest', 'key centre',
+                                                                      'run 100', 'rows @b.txt'])
+    a, b = dumped(d, 'a.txt'), dumped(d, 'b.txt')
+    marks = [t['checked'] for t in trace if 'checked' in t]
+    good &= check("Buttons Lock opens its page on its choice, Off and On, Off ticked (LOCKFLAG 0); On picked goes down "
+                  "q2ui's pipe as set lock 1, ticked at once, and the page stays", a == ['Off', 'On'] == b and said == ['set lock 1'] and
+                  marks[:1] == [0] and marks[-1:] == [1] and trace[-1]['sel'] == 1, f'{a} {b} {said} {marks[:1]} {marks[-1:]}')
+
+    # today's Vamp: the row is demo's page, through the gate (code 3), its name in ui/pages.c ui_demo_today
+    try:
+        _, _, d, _ = run(['rest', 'rows @home.txt'], api=False)
+        home = dumped(d, 'home.txt')
+        today = ['rest'] + to('Settings', home) + ['key centre', 'rest'] + to('Controls', sets) + ['key centre', 'rest']
+        _, _, d, said = run(today, api=False, code=3)
+        asked = (d/'ask').read_text().strip() if (d/'ask').exists() else ''
+        good &= check("On today's Vamp Settings > Controls is still demo's page (ask controls_page, exit 3)", asked == 'controls_page', repr(asked))
+    except (RuntimeError, ValueError) as e:
+        good &= check("On today's Vamp Settings > Controls is still demo's page (ask controls_page, exit 3)", False, str(e))
+
+    # q2ui's wheel follows the setting on both systems: the same slow turn, 56 units, is two ticks at 50% (no key),
+    # four at 100% and none at 20% (70 units a tick)
+    for api in (False, True):
+        moved = {}
+        for pct in (None, 100, 20):
+            trace, _, _, _ = run((['api', 'rest'] if api else ['rest']) + ['wheel 8 7', 'wheel lift', 'rest'],
+                                 config=base + (f'WHEELSENSITIVITY={pct}\n' if pct else ''), api=api)
+            moved[pct] = trace[-1]['sel'] - trace[0]['sel'] if trace else None
+        good &= check(f"On {'Vamp OS' if api else 'today' + chr(39) + 's Vamp'} q2ui's wheel ticks by Wheel Sensitivity as the payload's "
+                      '(patch/playback.c wheel_apply): 56 units are 2 ticks at 50%, 4 at 100%, none at 20%', moved == {None: 2, 100: 4, 20: 0}, str(moved))
     return good
 
 
@@ -7655,11 +7780,13 @@ def cover_flow(binary, work):
     key = [art_key(first[i], albums[i]) for i in range(len(albums))]
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
 
-    def run(name, lines, art, vamp=True, cover=None, page='home', longer=''):
+    def run(name, lines, art, vamp=True, cover=None, page='home', longer='', config=''):
         held = {}
 
         def start(d):
             held['d'] = d
+            if config:
+                (d/'config.ini').write_text(config)
             if longer:  # every album's name made longer, its order kept
                 with sqlite3.connect(d/'library.db') as db:
                     db.execute('update songtable set album = album || ?', (longer,))
@@ -7762,6 +7889,10 @@ def cover_flow(binary, work):
                   "of shake is 10 albums, landed on and named", bool(fr) and fr[-1].get('goal') == 10 and fr[-1]['pos'] == 10
                   and fr[-1].get('named') == 10 and fr[-1].get('thumb') == 0,
                   (fr[-1].get('goal'), fr[-1]['pos'], fr[-1].get('named'), fr[-1].get('thumb')) if fr else None)
+    fr, _, _, _, _, _, _ = run('crawl100', TO_COVERFLOW + crawl + ['wheel lift', 'rest'], art, config='[Q2POD]\nWHEELSENSITIVITY=100\n')
+    good &= check("... and Wheel Sensitivity scales it as the payload's (coverflow_thumb.c): at 100% the same 60 units are 21 "
+                  "albums, (60 - 1) x 36 x 100 / 10000", bool(fr) and fr[-1].get('goal') == 21 and fr[-1]['pos'] == 21,
+                  (fr[-1].get('goal'), fr[-1]['pos']) if fr else None)
     fr, pics, _, _, _, _, _ = run('spin', TO_COVERFLOW + ['wheel 45 8', 'shot @arch.ppm', 'wheel lift', 'rest', 'shot @landed.ppm'], art)
     spun = [f for f in fr if f.get('thumb')]
     ticks = (45 * 8 - 1) * 36 * 50 // 10000
@@ -8029,6 +8160,8 @@ def main():
             good &= vamp_set(binary, work)
         if not only or 'battery' in only:  # Settings > Battery on Vamp OS
             good &= battery_vamp(binary, work)
+        if not only or 'controls' in only:  # Settings > Controls on Vamp OS
+            good &= controls(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

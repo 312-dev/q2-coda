@@ -50,6 +50,8 @@ const ui_named ui_pages[] = {
     { "about", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
+    { "controls", settings_route, 1, 0 },
+    { "buttonslock", settings_route, 1, 0 },
     { "library", library_route, 1, 0 },
     { "songs", library_route, 1, 0 },
     { "artists", library_route, 1, 0 },
@@ -81,7 +83,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * that becomes q2ui's own on Vamp OS moves to ui_demo_today while today's Vamp still opens demo's, and leaves both
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
-    "carremote_page", "controls_page", "coverflow_page", "games_page",
+    "carremote_page", "coverflow_page", "games_page",
     "mostplayed_page", "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
@@ -97,6 +99,7 @@ const char *const ui_demo_today[] = {
     "era_page", /* the Library's Years: page_years.c */
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
+    "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 
