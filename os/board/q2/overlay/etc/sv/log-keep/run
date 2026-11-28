@@ -8,6 +8,7 @@
 exec 2>&1
 [ -e /run/vamp/card-boot ] || exec sleep 3600
 S=/run/vamp/services.log K=/mnt/mmc/.vamp/os/services.log
+mkdir -p ${K%/*} # the image's own folder on a card boot from the card; made when the image came another way
 keep() {
     tail -c 262144 $S > $K.part 2>/dev/null && mv -f $K.part $K
 }
