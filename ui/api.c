@@ -12,7 +12,10 @@
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
- * Q2's own Bluetooth name (alias=, api_bt_alias), the name Guest Play's pages show when Guest Play has none. Q2SYS/1's `screen` and its
+ * Q2's own Bluetooth name (alias=, api_bt_alias), the name Guest Play's pages show when Guest Play has none. Q2BT/1's lines are
+ * also Settings > Bluetooth's (ui/page_bluetooth.c bt_api_line): every status line, `devices`' device lines and their
+ * closing ok (asked by the page at each change of the status line), a scan's `found` lines, and each other answer with the verb it
+ * answers. Q2SYS/1's `screen` and its
  * `screen on`/`screen off` events say whether the screen is dark (api_screen_dark, for ui/ui.c ui_dark): the Q2 has
  * no backlight device to read, q2sysd lights it through stock's PWM. Centre is the power key (116 on md-gpio-keys):
  * q2sysd lights a dark screen at its release and powers off at a 3 s hold, and leaves a lit press to q2ui; any other
@@ -103,15 +106,44 @@ static int net_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return net_owing && net_owed[0] == 's';
     return strncmp(line, "ap ", 3) && strncmp(line, "network ", 8) && strncmp(line, "radio ", 6) && strncmp(line, "time ", 5);
 }
+/* Q2BT/1's commands whose answers have not come, oldest first, as guest_owed, each by its kind (bt_kind): 's' status,
+ * 'd' devices (its device lines, then ok), the page hearing every other verb's answer with its kind */
+static char bt_owed[32];
+static int bt_owing;
+static void bt_owe(char kind) {
+    if (bt_owing < (int)sizeof bt_owed) bt_owed[bt_owing++] = kind;
+}
+static char bt_paid(void) {
+    char head = bt_owing ? bt_owed[0] : 0;
+    if (bt_owing) memmove(bt_owed, bt_owed + 1, (size_t)--bt_owing);
+    return head;
+}
+/* a Q2BT/1 command's kind by its first word: 's' status, 'd' devices, 'p' pair, 'c' connect, 'x' disconnect, 'g' forget,
+ * 'w' power, 'n' scan, 'o' any other */
+static char bt_kind(const char *cmd) {
+    static const char *const words[] = { "status", "devices", "pair", "connect", "disconnect", "forget", "power", "scan" };
+    size_t n = strcspn(cmd, " ");
+    for (int i = 0; i < 8; ++i)
+        if (strlen(words[i]) == n && !strncmp(cmd, words[i], n)) return "sdpcxgwn"[i];
+    return 'o';
+}
+/* whether a Q2BT/1 line answers a command (and so counts for api_wait): not a device line of `devices` (its ok does),
+ * nor a watch's events */
+static int bt_answers(const char *line) {
+    if (!strncmp(line, "status ", 7)) return bt_owing && bt_owed[0] == 's';
+    return strncmp(line, "device ", 7) && strncmp(line, "found ", 6) && strncmp(line, "pair-request ", 13);
+}
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
 
-/* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection */
+/* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection; speed,
+ * `speed`'s last answer (mode=, -1 before one) */
 static struct {
     int live, rated;
     char title[256], artist[256], album[256];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down;
     uint64_t at_us;
 } pl;
+static int pl_speed = -1;
 
 static int hex(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 /* the value of key=... among line's space-separated fields, percent-decoded into out; 0 when absent */
@@ -142,7 +174,7 @@ static void drop(service *s) {
     s->tried_us = mono_us(); /* not again within the second: now_read below asks for it */
     if (s == &play) pl.live = pl.rated = 0, now_read();
     if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1;
-    if (s == &bt) *bt_status = 0;
+    if (s == &bt) *bt_status = 0, bt_owing = 0, bt_api_line('s', "");
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s != &play) status_told_changed();
@@ -165,6 +197,7 @@ static int command(service *s, const char *cmd) {
     if (!strcmp(cmd, "now")) ++s->now_wait;
     if (s == &guest) guest_owe(!strcmp(cmd, "trusted") ? 't' : !strcmp(cmd, "status") ? 's' : 'o');
     if (s == &net) net_owe(!strcmp(cmd, "status") ? 's' : !strcmp(cmd, "scan") ? 'a' : !strcmp(cmd, "networks") ? 'n' : 'o');
+    if (s == &bt) bt_owe(bt_kind(cmd));
     return 0;
 }
 /* the lines that have come, each handed to the service's reader; 0 while the connection holds */
@@ -186,7 +219,7 @@ static int take(service *s) {
             /* an answer, not an event: a now line counts only for a `now` asked; a Trusted Guest's line is one of
              * `trusted`'s, whose answer is its closing ok */
             if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
-                strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)))
+                strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)) && (s != &bt || bt_answers(line)))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -219,6 +252,7 @@ static int connect_to(service *s) {
     if (send_raw(s, hello, strlen(hello))) return -1;
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
+    if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
     s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
@@ -257,10 +291,16 @@ static void play_line(char *line) {
         pl.state = num(line, "state", 0), pl.pos = num(line, "pos", 0), pl.len = num(line, "len", 0);
         pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
+        pl.wait = num(line, "wait", 0), pl.down = num(line, "down", 0);
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
         status_told_changed(); /* the volume Control Center shows */
+        return;
+    }
+    if (!strncmp(line, "speed ", 6)) { /* `speed`'s answer: Now Playing's More shows it (page_now.c) */
+        pl_speed = num(line, "mode", -1);
+        list_rows_changed();
         return;
     }
     if (!strncmp(line, "rating ", 7)) {
@@ -283,9 +323,27 @@ static void sys_line(char *line) {
     else return;
     status_told_changed();
 }
+/* Q2BT/1 (docs/platform/bt.md): its status line kept (an answer or a watch's alike) and handed on with `devices`'
+ * lines and a scan's `found` ones; each answer to the page with the verb it answers ('e' for the end of `devices`) */
 static void bt_line(char *line) {
-    if (common(&bt, line)) return;
-    if (!strncmp(line, "status ", 7)) snprintf(bt_status, sizeof bt_status, "%s", line), status_told_changed();
+    char owed = bt_owing ? bt_owed[0] : 0;
+    if (!strncmp(line, "status ", 7)) {
+        if (owed == 's') bt_paid();
+        snprintf(bt_status, sizeof bt_status, "%s", line);
+        status_told_changed();
+        bt_api_line('s', line);
+    } else if (!strncmp(line, "device ", 7) && owed == 'd')
+        bt_api_line('d', line);
+    else if (!strncmp(line, "found ", 6))
+        bt_api_line('f', line);
+    else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2BT/1 ", 7)) {
+        char kind = bt_paid();
+        if (kind == 'd')
+            bt_api_line('e', line);
+        else if (kind && kind != 'o' && kind != 's')
+            bt_api_line(kind, line);
+        common(&bt, line);
+    }
 }
 /* Q2NET/1 (docs/platform/network.md): its status line kept (an answer or a watch's alike) and handed on with a scan's and
  * the saved networks' lines; an answer's ok or err to the page, or to api_net_ask's wait */
@@ -384,6 +442,13 @@ int api_screen(int on) { return api_sys_send(on ? "screen on" : "screen off"); }
 const char *api_bt_alias(char *out, size_t room) {
     if (!api_field(bt_status, "alias", out, room)) *out = 0;
     return out;
+}
+/* Q2BT/1's last status line ("" with none; api_told connects to it), and a command to it (connected first if it is not;
+ * 0 sent) */
+const char *api_bt_status(void) { return bt_status; } /* read from the line held: a draw may ask */
+int api_bt_send(const char *verb) {
+    if (!api_vamp || (bt.fd < 0 && connect_to(&bt))) return -1;
+    return command(&bt, verb);
 }
 const char *api_guest_status(void) {
     if (api_vamp && guest.fd < 0) connect_to(&guest);
@@ -490,10 +555,12 @@ int api_now_overlay(ui_now *n) {
     if (pl.shuffle != -2) n->shuffle = pl.shuffle;
     if (pl.repeat != -2) n->repeat = pl.repeat;
     n->hearts = pl.rated ? pl.stars : 0, n->liked = pl.rated ? pl.liked : -1;
+    n->wait = pl.wait, n->down = pl.down;
     n->read_us = pl.at_us;
     return 1;
 }
 int api_play_live(void) { return play.fd >= 0; }
+int api_play_speed(void) { return pl_speed; }
 
 /* A script's wait for the answers to everything sent (main.c's `api`): up to ms of real time */
 void api_wait(unsigned ms) {

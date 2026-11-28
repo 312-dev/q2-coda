@@ -359,7 +359,7 @@ static void dirty(strip_st *s) {
 static void pop_step(strip_st *s) {
     uint64_t now = ui_time();
     int spin = s->pop_step_at && now - s->pop_step_at < ms_us(POP_FAST_MS);
-    s->pop_step_at = now | 1;
+    s->pop_step_at = now ? now : 1; /* 0 is none, and a stamp is never ahead of now */
     s->pop = spin ? 2 : 1;
     s->pop_due = now + ms_us(spin ? POP_FAST_MS : POP_MS);
 }
@@ -418,7 +418,7 @@ static void type(strip_st *s, int e) {
     if (n >= s->max) return;
     memmove(s->text + s->cur + 1, s->text + s->cur, (size_t)(n - s->cur + 1));
     s->text[s->cur++] = char_of(s, e);
-    s->typed_at = s->o.secret ? ui_time() | 1 : 0;
+    s->typed_at = s->o.secret ? (ui_time() ? ui_time() : 1) : 0; /* 0 is none: a stamp never ahead of now */
 }
 /* The character before the cursor taken off (Previous held), or the selection; nothing at the text's
  * start. */
@@ -655,7 +655,7 @@ static void strip_event(void *st, const input_t *e) {
     uint64_t now = ui_time();
     if (e->type == IN_TICK) {
         int cont = s->turn_at && now - s->turn_at < ms_us(GESTURE_MS);
-        s->turn_at = now | 1;
+        s->turn_at = now ? now : 1;
         if (!s->open || !turn(s, e->value, cont)) return;
         ui_click(0);
     } else if (e->type == IN_TOUCH_DOWN || e->type == IN_TOUCH_MOVE || e->type == IN_TOUCH_UP) {
@@ -1037,10 +1037,10 @@ static int strip_trace(void *st, char *out, size_t room) {
     const strip_st *s = st;
     int a, b;
     return snprintf(out, room,
-                    "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d held=%d",
+                    "sel=0 strip=%d stop=%d set=%d off=%d cur=%d len=%d pop=%d lit=%d loupe=%d nudge=%d scroll=%d mark=%d held=%d peek=%d",
                     s->open, s->stop, s->set, s->off, chars_before(s, s->cur), (int)strlen(s->text), popping(s), s->lit,
                     s->loupe ? (int)(s->grown * 100 + 0.5f) : -1, s->nudge, (int)(s->scroll + 0.5f),
-                    sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1, s->held ? (int)(s->ring * 100 + 0.5f) : -1);
+                    sel(s, &a, &b) ? chars_before(s, s->mark - 1) : -1, s->held ? (int)(s->ring * 100 + 0.5f) : -1, s->typed_at != 0);
 }
 static const ui_page strip_page = { .name = "strip",
                                     .open = strip_open,

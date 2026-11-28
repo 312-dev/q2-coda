@@ -3485,7 +3485,8 @@ def guest_settings(binary, engine, work):
         'tick -20', 'rest', 'key centre', 'api', 'rest', 'rows @off.txt', 'shot @off.ppm', 'key return', 'rest', 'rows @bt2.txt'],
         {'allow trusted': ['ok', trusted], 'leave stay': ['ok', stay], 'off': ['ok', off]})
     good &= check("Bluetooth's first row after the devices is Guest Play, its value Ask (allow=ask), then Off once switched off",
-                  'Guest Play\tAsk' in rows.get('bt', []) and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Quality') - 1
+                  'Guest Play\tAsk' in rows.get('bt', [])
+                  and rows['bt'].index('Guest Play\tAsk') == rows['bt'].index('Relay to Computer') - 1
                   and 'Guest Play\tOff' in rows.get('bt2', []), f"{rows.get('bt')} {rows.get('bt2')}")
     good &= check("Guest Play's settings on: the switch, Name, Let a Guest Connect, Allow, When a Guest Leaves, the Trusted Guests, "
                   'Hotspot and the note', rows.get('on') == GS_ROWS_ON, rows.get('on'))
@@ -3566,6 +3567,132 @@ def guest_settings(binary, engine, work):
                       why)
     else:
         good &= check("Hotspot's pictures were taken", False, sorted(pics))
+    return good
+
+
+# Settings > Bluetooth on VampOS (bt_device): an adapter, two paired fixtures (headphones connected and sending their
+# battery, a car not connected) and a speaker a scan heard; a key fob a scan hears once the watch is on
+BTD_STATUS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones codec=SBC '
+              'battery=70 output=bluetooth alias=Fixture%20Vamp')
+BTD_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Vamp'
+BTD_DEVICES = ['device addr=AA:BB:CC:DD:EE:13 name=Fixture%20Speaker kind=speaker paired=0 connected=0 battery=-1',
+               'device addr=AA:BB:CC:DD:EE:11 name=Fixture%20Phones kind=headphones paired=1 connected=1 battery=70',
+               'device addr=AA:BB:CC:DD:EE:12 name=Fixture%20Car kind=car paired=1 connected=0 battery=-1', 'ok']
+BTD_FOUND = 'found addr=AA:BB:CC:DD:EE:14 name=Fixture%20Keys kind=other'
+BTD_ROWS = ['Bluetooth', 'Name\tFixture Vamp', 'My Devices', 'Fixture Phones\tConnected', 'Fixture Car\tNot Connected',
+            'Other Devices', 'Fixture Speaker', 'Fixture Keys', 'Relay to Computer']
+BTD_DEV_ROWS = ['Battery\t70%', 'Disconnect', 'Volume Limit\tNo Limit', 'Volume Curve\tEven', 'Rename\tFixture Phones',
+                'Forget This Device']
+# today's file (patch/bt_vol_limit.c): the car's limit and curve, and the headphones' limit in lower case
+BTD_LIMITS = 'AA:BB:CC:DD:EE:12 40\naa:bb:cc:dd:ee:11 50\nAA:BB:CC:DD:EE:12 gentle\n'
+BTD_RELAY_CAPTION = ("Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect at "
+                     'startup until you turn this off and connect it again.')
+
+
+def bt_device(binary, work):
+    """Settings > Bluetooth and a device's page on VampOS over Q2BT/1 (ui/page_bluetooth.c, docs/platform/bt.md), as
+    today's payload has them (patch/bt_ui.c, patch/bt_detail.c, patch/bt_name.c, patch/bt_relay.c): the switch, Name
+    (alias=, grayed: no rename word), My Devices and Other Devices from `devices` with a scan's `found` added, Relay to
+    Computer with its caption; `scan` as the page opens, `power on` from the switch, `pair ADDR` from a found row; a
+    device's page with Battery, Disconnect (`disconnect ADDR`), Volume Limit (an inline slider writing today's file),
+    Volume Curve (its picker, Gentle a line of the file), Rename (grayed) and Forget This Device on the danger card
+    (Cancel sends nothing, Forget Device `forget ADDR`, the device's lines dropped, every other line kept). Pictures to
+    $Q2UI_PAGES/bluetooth when set."""
+    good = True
+    keep = os.environ.get('Q2UI_PAGES')
+    to_bt = GS_TO_BT[:-2]  # Settings > Bluetooth, on its switch
+
+    def run(name, lines, status=BTD_STATUS, limits=None, relay=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            held['bt'] = Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [status], 'devices': BTD_DEVICES,
+                                                               'watch': ['ok', BTD_FOUND]})
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            if limits is not None:
+                (d/'btlimits').write_text(limits)
+            if relay is not None:
+                (d/'config.ini').write_text(f'[IPOD]\nLIGHT=0\n[Q2POD]\nBTRELAY={relay}\n')
+            held['d'] = d
+        trace, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', '--bt-limits', '@btlimits',
+                                    now=PLAY_FILE, before=start, code=None)[:3]
+        for k in ('bt', 'play'):
+            held[k].close()
+        d = held['d']
+        if keep:
+            pathlib.Path(keep, 'bluetooth').mkdir(parents=True, exist_ok=True)
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep, 'bluetooth', f'{name}-{pic}.png'))
+        rows = {f.stem: f.read_text().splitlines() for f in d.glob('*.txt')}
+        verbs = [v for v in held['bt'].lines[1:] if v.split(' ')[0] not in ('caps', 'status', 'watch', 'devices')]
+        frames = [dict(part.split('=', 1) for part in f.split() if '=' in part) for f in (d/'trace').read_text().splitlines()]
+        left = (d/'btlimits').read_text() if (d/'btlimits').exists() else None
+        return rows, pics, verbs, frames, stats, left
+
+    # the page, a device's page and its rows' verbs; the limit and the curve into today's file
+    rows, pics, verbs, frames, stats, left = run('page', to_bt + [
+        'rows @bt.txt', 'shot @bluetooth.ppm',
+        'tick 1', 'rest', 'key centre', 'rest', 'rows @dev.txt', 'shot @device.ppm',
+        'key centre', 'api', 'rest',  # Disconnect, selected as the page opens
+        'tick 1', 'rest', 'key centre', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'key centre', 'rest', 'rows @limit.txt',
+        'shot @limit.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @curve.txt', 'tick 1', 'rest', 'key centre', 'rest',
+        'shot @curve.ppm', 'key return', 'rest', 'rows @after.txt'], limits=BTD_LIMITS)
+    good &= check("Bluetooth on VampOS: the switch, Name (alias=), My Devices (the paired, with their state), Other Devices "
+                  "(the speaker `devices` gives and the keys a scan's found line adds) and Relay to Computer",
+                  rows.get('bt') == BTD_ROWS, rows.get('bt'))
+    good &= check("The page asks for a scan as it opens, and the headphones' Disconnect sends disconnect ADDR",
+                  verbs[:2] == ['scan', 'disconnect AA:BB:CC:DD:EE:11'], verbs)
+    good &= check("A connected device's page: Battery, Disconnect, Volume Limit (No Limit), Volume Curve (Even), Rename and "
+                  "Forget This Device, as patch/bt_detail.c's; the file's lower-case line read as its limit (50)",
+                  rows.get('dev', [None])[:1] == ['Battery\t70%'] and rows.get('dev', [])[1:2] == ['Disconnect']
+                  and rows.get('dev', [])[2:] == [BTD_DEV_ROWS[2].replace('No Limit', '50')] + BTD_DEV_ROWS[3:], rows.get('dev'))
+    good &= check("Volume Limit is an inline slider: two ticks down from 50 read 48 on the row and in today's file, "
+                  "the old lower-case line gone and the car's lines kept",
+                  'Volume Limit\t48' in rows.get('limit', []) and left is not None and 'AA:BB:CC:DD:EE:11 48' in left.splitlines()
+                  and 'aa:bb:cc:dd:ee:11 50' not in left and 'AA:BB:CC:DD:EE:12 40' in left and 'AA:BB:CC:DD:EE:12 gentle' in left,
+                  f"{rows.get('limit')} {left!r}")
+    curve = [f for f in frames if 'checked' in f]
+    good &= check("Volume Curve's picker: Even and Gentle, Even checked as the page opens, Gentle checked once picked and "
+                  "saved as the device's gentle line, the device's page then reading Gentle",
+                  rows.get('curve') == ['Even', 'Gentle'] and curve[:1] and curve[0]['checked'] == '0' and curve[-1]['checked'] == '1'
+                  and left is not None and 'AA:BB:CC:DD:EE:11 gentle' in left.splitlines()
+                  and 'Volume Curve\tGentle' in rows.get('after', []), f"{rows.get('curve')} {curve[:1]} {curve[-1:]} {left!r}")
+
+    # Forget This Device on the danger card: Cancel keeps it, Forget Device forgets it and its lines
+    to_forget = to_bt + ['tick 2', 'rest', 'key centre', 'rest', 'tick 3', 'rest']  # the car's page, on Forget This Device
+    rows, pics, verbs, frames, stats, left = run('forget', to_forget + [
+        'rows @car.txt', 'key centre', 'rest', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'rows @kept.txt',
+        'key centre', 'rest', 'tick 1', 'rest', 'shot @lit.ppm', 'key centre', 'api', 'rest', 'rows @gone.txt'], limits=BTD_LIMITS)
+    good &= check("A device not connected: Connect first, no Battery", rows.get('car', [None])[0] == 'Connect', rows.get('car'))
+    gray = (0x3a, 0x3a, 0x3c)  # the danger card's lit row (ui/notice.c), whichever row is lit
+    ask, lit = pics.get('ask'), pics.get('lit')
+    lit_gray = [sum(1 for y in range(44, 302) if pic.at(55, y) == gray) for pic in (ask, lit) if pic]
+    good &= check("Forget asks on the danger card, Cancel lit on the gray platter as it opens and Forget Device lit on it "
+                  "after a tick, never the accent", len(lit_gray) == 2 and all(n >= 28 for n in lit_gray)
+                  and all(ACCENT not in {pic.at(x, 150) for x in range(20, 355)} for pic in (ask, lit)), lit_gray)
+    good &= check("Cancel forgets nothing; Forget Device sends forget ADDR, toasts Device Forgotten and leaves for the "
+                  "Bluetooth page", verbs == ['scan', 'forget AA:BB:CC:DD:EE:12'] and rows.get('kept', [''])[0] == 'Connect'
+                  and rows.get('gone', [''])[0] == 'Bluetooth' and stats.get('toast_text') == 'Device Forgotten',
+                  f"{verbs} {rows.get('kept')} {rows.get('gone', [''])[:1]} {stats.get('toast_text')}")
+    good &= check("Its limit and curve lines go with it, the headphones' kept", left == 'aa:bb:cc:dd:ee:11 50\n', repr(left))
+
+    # off: the switch and Name; the switch sends power on
+    rows, pics, verbs, frames, stats, left = run('off', to_bt + ['rows @off.txt', 'shot @off.ppm', 'key centre', 'api', 'rest'],
+                                                 status=BTD_OFF)
+    good &= check("Off, the page is the switch and Name (alias=, there with the radio off); the switch sends power on, "
+                  "then the scan as Bluetooth comes on", rows.get('off') == ['Bluetooth', 'Name\tFixture Vamp']
+                  and verbs == ['power on', 'scan'], f"{rows.get('off')} {verbs}")
+
+    # a found row pairs; Relay to Computer shows BTRELAY with its caption and is not changed here
+    rows, pics, verbs, frames, stats, left = run('relay', to_bt + [
+        'tick 3', 'rest', 'key centre', 'api', 'rest', 'tick 2', 'rest', 'shot @relay.ppm', 'key centre', 'rest'], relay=1)
+    relay = [f for f in frames if 'relay' in f]
+    good &= check("Centre on a found device sends pair ADDR", verbs == ['scan', 'pair AA:BB:CC:DD:EE:13'], verbs)
+    good &= check("Relay to Computer's switch is on as config.ini's [Q2POD] BTRELAY=1 says, its caption shown while "
+                  "selected, and Centre says it can't be changed on VampOS",
+                  relay[-1:] and relay[-1]['relay'] == '1' and float(relay[-1].get('cap', 0)) > 0
+                  and stats.get('toast_text') == "Can't change this on VampOS yet", f"{relay[-1:]} {stats.get('toast_text')}")
     return good
 
 
@@ -3681,6 +3808,14 @@ def strip_entry(binary, work):
                       ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
     else:
         good &= check('The password picture was taken', False, sorted(pics))
+
+    # the character just typed shows in place of its dot, whatever frame the press falls on (odd or even us in)
+    peeks = []
+    for extra in ([], ['run 1']):
+        _, _, frames, _ = run('peek', TO_PASS + ['run 100'] + extra + ['key centre', 'run 100'])
+        peeks.append(frames[-1].get('peek') if frames else None)
+    good &= check("A password's character just typed shows for a second, on frames an odd and an even number of us in",
+                  peeks == [1, 1], peeks)
 
     # a password under 8 bytes is turned away, the strip staying open
     _, verbs, frames, text = run('short', TO_PASS + [
@@ -5273,6 +5408,116 @@ def pages_listed(engine):
     return ok
 
 
+NS_CAPS = PLAY_CAPS + ' queue mode speed retry'  # playback.md's caps: speed and retry among them
+NS_FRAME_US = 16667  # a script's frame (ui/main.c FRAME_US)
+
+
+def ns_keep(pictures, name):
+    """Q2UI_PAGES=DIR keeps a run's pictures as DIR/npstream/NAME-SHOT.png."""
+    if os.environ.get('Q2UI_PAGES'):
+        out = pathlib.Path(os.environ['Q2UI_PAGES'])/'npstream'
+        out.mkdir(parents=True, exist_ok=True)
+        for shot_name, picture in pictures.items():
+            save_png(picture, out/f'{name}-{shot_name}.png')
+
+
+def ns_run(binary, work, now, lines, answers=None, lib=None, opts=('--api', 'auto')):
+    """Now Playing on Vamp OS (--page now) over a stand-in Q2PLAY/1 saying now, and a Q2LIB/1 given lib's answers (demo's
+    now file says the same song, for --api demo): the trace, the pictures, the play socket's lines and the lib socket's
+    (each after the hello), and the run's folder."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        got = {'caps': [NS_CAPS], 'now': [now], 'rating 0': ['err none']}
+        got.update(answers or {})
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', got)
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib or {})
+    trace, pictures, _, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', *opts, queue=True,
+                                           now=PLAY_FILE, before=start, code=None)
+    play, lib_lines = held['play'].lines[1:], held['lib'].lines[1:]
+    held['play'].close(), held['lib'].close()
+    return trace, pictures, play, lib_lines, d
+
+
+def ns_ink(picture, x0, x1, y0, y1):
+    """How many pixels in the box are lit above the ground (text, the spinner's spokes)."""
+    return sum(1 for y in range(y0, y1) for x in range(x0, x1) if max(picture.at(x, y)) > 40)
+
+
+def np_stream(binary, work):
+    """A server song the queue waits for on Vamp OS (ui/page_now.c NS_*, patch/np_stream.c, playback.md's now wait= and
+    down=): waiting, the spinner turns alone in the times row's middle; with the server down, why beside it, then
+    exactly NS_TRYING_MS (10 s) later by q2ui's own clock why alone and Retry (selected, the accent, ringed) and Skip
+    (grey) in the modes row's place; Centre at rest and a tap on Retry's half send `retry`, a tap on Skip's `next`,
+    and the wheel stays the volume's."""
+    good = True
+    song = 'now title=Made-Up%20Stream artist=Ann album=First state=1 pos=0 len=0 volume=40 id=2 shuffle=0 repeat=0'
+    trace, pics, _, _, _ = ns_run(binary, work, song + ' wait=1 down=0', ['api', 'run 600', 'shot @load.ppm'])
+    ns_keep(pics, 'loading')
+    spins = {f['spin'] for f in trace if 'spin' in f}
+    load = pics.get('load')
+    good &= check('waiting (wait=1), the spinner turns: a new head spoke every 83 ms, no Retry, no why',
+                  len(spins - {0}) >= 6 and all(f.get('err', 0) == 0 and f.get('stuck', 0) == 0 for f in trace), f'{sorted(spins)}')
+    good &= check('... drawn alone in the times row\'s middle (ink at x 180-194, none from x 205)',
+                  load is not None and ns_ink(load, 179, 196, 240, 258) > 6 and ns_ink(load, 205, 300, 240, 258) == 0,
+                  load and f'{ns_ink(load, 179, 196, 240, 258)} {ns_ink(load, 205, 300, 240, 258)}')
+    lines = ['api', 'run 2000', 'shot @trying.ppm', 'run 9000', 'shot @retry.ppm', 'key centre', 'api', 'run 100',
+             'touch 120 286', 'lift', 'api', 'run 100', 'touch 260 286', 'lift', 'api', 'run 100', 'tick 1', 'api', 'run 100']
+    trace, pics, play, _, _ = ns_run(binary, work, song + ' wait=1 down=1', lines)
+    ns_keep(pics, 'down')
+    stuck = [f['t'] for f in trace if f.get('stuck') == 1]
+    err = [f['t'] for f in trace if f.get('err') == 1]
+    gap = err[0] - stuck[0] if stuck and err else None
+    good &= check('with the server down (down=1), Retry and Skip come 10 s after the page saw it, by q2ui\'s clock (one frame)',
+                  gap is not None and 10_000_000 <= gap < 10_000_000 + NS_FRAME_US, f'{gap} us')
+    trying, retry = pics.get('trying'), pics.get('retry')
+    good &= check('... meanwhile why goes beside the spinner (ink from x 205)',
+                  trying is not None and ns_ink(trying, 205, 300, 240, 258) > 20, trying and str(ns_ink(trying, 205, 300, 240, 258)))
+    ring = retry and max(max(retry.at(x, 286)) for x in range(55, 61))
+    good &= check('... then Retry in the accent, ringed, and Skip grey, in the modes row\'s place',
+                  retry is not None and retry.platter(75, 286) and ring > 200 and
+                  max(retry.at(300, 286)) - min(retry.at(300, 286)) < 6 and 20 < retry.at(300, 286)[0] < 120,
+                  retry and f'{retry.at(75, 286)} {ring} {retry.at(300, 286)}')
+    verbs = [v for v in play if v.split(' ')[0] not in ('caps', 'now', 'watch', 'rating')]
+    good &= check('Centre at rest and a tap on Retry send retry, a tap on Skip next, and the wheel stays the volume\'s',
+                  verbs == ['retry', 'retry', 'next', 'volume 41'], str(verbs))
+    return good
+
+
+def np_more(binary, work):
+    """Now Playing's More on Vamp OS (ui/page_now.c more_open, patch/menu_modal.c's): Centre held opens q2ui's own sheet
+    with Speed, its value `speed`'s answer, and a card song's Get Lyrics and Get Album Lyrics; Speed opens the picker
+    of the four on the current one, a pick sends `speed M`, `speed` is asked again and More's value follows the
+    answer; Get Lyrics sends Q2LIB/1's `lyrics fetch ID`; off Vamp OS the hold still opens demo's More."""
+    good = True
+    song = 'now title=Made-Up%20Song artist=Ann album=First state=1 pos=12 len=200 volume=40 id=2 shuffle=0 repeat=0 wait=0 down=0'
+    speed = {'speed': [['speed mode=1 folder=1'], ['speed mode=2 folder=1']], 'speed 2': ['ok']}
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']  # a frame for the answer, as its line wakes q2ui
+    lines = held + ['rows @more.txt', 'shot @more.ppm', 'key centre', 'rest', 'rows @pick.txt', 'shot @pick.ppm', 'tick 1',
+                    'rest', 'key centre', 'rest', 'api', 'run 50', 'rest', 'rows @after.txt', 'shot @after.ppm']
+    _, pics, play, _, d = ns_run(binary, work, song, lines, speed)
+    ns_keep(pics, 'speed')
+    rows = lambda name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    more, pick, after = rows('more.txt'), rows('pick.txt'), rows('after.txt')
+    good &= check('Centre held opens q2ui\'s More: Speed at its answer\'s value, then Get Lyrics and Get Album Lyrics',
+                  [r.split('\t')[0] for r in more] == ['Speed', 'Get Lyrics', 'Get Album Lyrics'] and more[:1] == ['Speed\t1.25x'],
+                  str(more))
+    good &= check('Speed opens the picker of the four', pick == ['1x', '1.25x', '1.5x', '2x'], str(pick))
+    verbs = [v for v in play if v.split(' ')[0] == 'speed']
+    good &= check('... on the current one (a tick down from it picks 1.5x): speed asked, speed 2 sent, speed asked again',
+                  verbs == ['speed', 'speed 2', 'speed'], str(verbs))
+    good &= check('... and More opens again with Speed at the new answer\'s value', after[:1] == ['Speed\t1.5x'], str(after))
+    _, _, _, lib, _ = ns_run(binary, work, song, held + ['tick 1', 'rest', 'key centre', 'rest', 'api'], speed,
+                             {'lyrics fetch 2': ['ok', 'lyrics id=2 state=saved']})
+    good &= check('Get Lyrics sends Q2LIB/1\'s watch and lyrics fetch 2', lib == ['watch', 'lyrics fetch 2'], str(lib))
+    _, _, play, _, d = ns_run(binary, work, song, held, speed, opts=('--api', 'demo'))
+    asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+    good &= check('off Vamp OS Centre held opens demo\'s More', 'playermore_page' in asked and 'speed' not in play,
+                  f'{asked!r} {play}')
+    return good
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -5360,12 +5605,16 @@ def main():
             good &= abs_seeded(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
+        if not only or 'npstream' in only:
+            good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
             good &= guest_play(binary, work)
         if not only or 'guestset' in only:
             good &= guest_settings(binary, engine, work)
+        if not only or 'btdevice' in only:
+            good &= bt_device(binary, work)
         if not only or 'strip' in only:
             good &= strip_entry(binary, work)
         if not only or 'wifinet' in only:
