@@ -1976,6 +1976,23 @@ def cc_slider_motion(binary, work):
                  f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
 
 
+def volume_unknown(binary, work):
+    """A tick on Now Playing before the level is known is dropped, never applied to a default. The level is unknown
+    while demo's now file is missing (patch/coda_rc_shim.c unlinks it when Car Remote stops) or says no volume: a
+    tick then once took 0 as the level and sent "volume 1" (a Q2 went from 39 to 10 on a fast first turn). Once the
+    file says the level, the next tick is one step from it."""
+    def sent_of(now, lines):
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=now, queue=True,
+                                       before=lambda d: (d/'known').write_text(NOW))
+        return [x.split(' ', 1)[1] for x in sent if ' volume ' in f' {x} ']
+    quiet = NOW.replace('volume=40\n', '')
+    missing, silent = sent_of(None, ['tick 1', 'run 200']), sent_of(quiet, ['tick 1', 'run 200'])
+    good = check('a tick with no now file, or one that says no volume, sends no level', missing == [] and silent == [],
+                 f'no file {missing}, no volume line {silent}')
+    later = sent_of(quiet, ['tick 1', 'run 200', 'plays @known', 'run 50', 'tick 1', 'run 200'])
+    return good & check('once the file says the level a tick is a step from it', later == ['volume 41'], str(later))
+
+
 def volume_bar_touch(binary, work):
     """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
     control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
@@ -2818,6 +2835,40 @@ def fallback_readahead(binary, work):
         return good
     finally:
         shutil.rmtree(fonts)
+
+
+def input_log(binary, work):
+    """The stats' input_log (ui/ui.c input_logged): the last inputs the loop dispatched, each with what took it and the
+    top page's trace after it, for reading a gesture on a Q2. A drag along Now Playing's shown volume bar, written as
+    a Q2's hyn_ts writes it (tools of the device read, 16 ms a step), sets the volume under the finger, and the log
+    shows the finger's down, moves and lift taken by the page with the bar dragging."""
+    def finger(x, y):
+        return event(EV_ABS, ABS_X, 319 - y) + event(EV_ABS, ABS_Y, x)
+    r = Run(binary, work, 5, '--page', 'now')
+    try:
+        (r.dir/'now').write_text(NOW)
+        time.sleep(1.0)
+        r.ticks(1)  # the bar shows
+        time.sleep(0.3)
+        r.touch.write(finger(156, 231) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_SYN, 0, 0))
+        for i in range(1, 9):
+            time.sleep(0.016)
+            r.touch.write(finger(156 + (300 - 156) * i // 8, 231) + event(EV_SYN, 0, 0))
+        time.sleep(0.016)
+        r.touch.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.4)
+        r.ticks(1)  # a move so the stats are written, at the next rest
+        log = r.rest().get('input_log', [])
+        sent = os.read(r.queue, 65536).decode().split()
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+    touch = [x for x in log if x[0] in 'dmu']
+    kinds = ''.join(x[0] for x in touch)
+    return check('the input log shows a drag on the volume bar as the page took it: down, moves, lift, the bar dragging',
+                 kinds[:1] == 'd' and 'm' in kinds and kinds.endswith('u') and all(' g ' in x for x in touch)
+                 and any('vol_touch=2' in x for x in touch) and 'volume' in sent, f'{log[-12:]} {sent[-6:]}')
 
 
 def live(binary, work):
@@ -4110,6 +4161,7 @@ def main():
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
             good &= fallback_readahead(binary, work)
+            good &= input_log(binary, work)
             good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
@@ -4146,9 +4198,12 @@ def main():
             good &= home_glyphs(binary, work)
         if not only or 'songrows' in only:
             good &= song_rows(binary, work, ('--page', 'home'))
+        if 'volunknown' in only:  # a tick before the level is known ('volume' runs it too)
+            good &= volume_unknown(binary, work)
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
             good &= volume_bar_motion(binary, work)
+            good &= volume_unknown(binary, work)
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
             good &= volume_bar_cap(binary, work)
@@ -4166,6 +4221,8 @@ def main():
             good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
+        if 'inputlog' in only:  # the stats' input log alone ('live' runs it too)
+            good &= input_log(binary, work)
         if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
             good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)

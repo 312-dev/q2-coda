@@ -355,6 +355,17 @@ extern int list_drawn;
 #define UI_SINCE_SLIDE 8  /* the frame before was a slide's */
 #define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
+/* the last inputs the loop dispatched, oldest first from ui_input_log_at, for a device read of a gesture (the stats'
+ * input_log): the kind (IN_*), the place, what took it ('n' the notice card, 'p' a pull, 'g' the top page) and the
+ * top page's trace line after it */
+#define UI_INPUT_LOG 24
+struct ui_input_rec {
+    unsigned char kind, by;
+    short x, y;
+    char page[64];
+};
+extern struct ui_input_rec ui_input_log[UI_INPUT_LOG];
+extern unsigned ui_input_log_at;
 void ui_stats_reset(void);
 
 /* ---- theme.c ---- */
@@ -571,7 +582,7 @@ int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs
 /* ---- now.c: what plays ---- */
 typedef struct {
     char title[160], artist[160], album[160];
-    int playing, paused, pos_ms, len_s, volume, id;
+    int playing, paused, pos_ms, len_s, volume, id; /* volume 0 to 100, -1 unknown */
     int shuffle, repeat, hearts; /* the modes (repeat: 0 off, 1 one, 2 all) and the song's stars, -1 unknown */
     int liked;                   /* its like, the heart: 1, 0, -1 none here (a stream) or unknown */
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
