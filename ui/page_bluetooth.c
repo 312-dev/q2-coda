@@ -8,8 +8,10 @@
  * each opening its own page (Connect or Disconnect, Forget This Device); Other Devices, the ones a
  * scan heard, Centre pairing and connecting one ("btlink MAC" down the pipe, stock's own row click
  * in demo). The page asks demo to scan as it opens and as Bluetooth comes on ("btscan"). Then
- * Quality and Bluetooth Headset Volume Control, which open demo's pages, and More Bluetooth
- * Settings, demo's page itself (the name, Resume on Connect, Link Volume, Rename). */
+ * Guest Play while its service is there (Q2GUEST/1 has said a status line), its value Off, Ask or
+ * Trusted, opening its settings (ui/guest_set.c); Quality and Bluetooth Headset Volume Control,
+ * which open demo's pages, and More Bluetooth Settings, demo's page itself (the name, Resume on
+ * Connect, Link Volume, Rename). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,18 +62,20 @@ static void read_devices(void) {
 }
 
 /* The rows while on: the switch; My Devices and the paired ones; Other Devices and the found ones
- * (or one grey row saying why there are none); Quality, Headset Volume and demo's page. */
+ * (or one grey row saying why there are none); Guest Play (with its service), Quality, Headset
+ * Volume and demo's page. */
 enum { R_SWITCH, R_MINE };
 static int others(void) { return n_devs - n_paired ? n_devs - n_paired : 1; }
 static int other_head(void) { return R_MINE + 1 + n_paired; }
 static int tail(void) { return other_head() + 1 + others(); }
+static int guest_row(void) { return *api_guest_status() != 0; } /* Guest Play's row, first in the tail */
 static const char *const tails[] = { "Quality", "Bluetooth Headset Volume Control",
                                      "More Bluetooth Settings" };
 static const char *const tail_pages[] = { "systemset/btquality_page", "systemset/btadjustvol_page",
                                           "systemset/bluetooth_page" };
 static int count(void *ctx) {
     (void)ctx;
-    return on() ? tail() + 3 : 1;
+    return on() ? tail() + guest_row() + 3 : 1;
 }
 static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
@@ -92,8 +96,10 @@ static void row(void *ctx, int i, ui_row *out) {
     else if (other < others()) {
         const struct dev *d = &devs[n_paired + other];
         out->title = d->name, out->value = d->state == 1 ? states[1] : 0;
-    } else
-        out->title = tails[i - tail()], out->flags = ROW_CHEVRON;
+    } else if (i == tail() && guest_row())
+        out->title = "Guest Play", out->value = guest_set_value(), out->flags = ROW_CHEVRON;
+    else
+        out->title = tails[i - tail() - guest_row()], out->flags = ROW_CHEVRON;
 }
 
 /* A paired device's own page: Connect or Disconnect, which acts and comes back, then Forget This
@@ -155,8 +161,10 @@ static void chosen(void *ctx, int i) {
         device_push(i - R_MINE - 1);
     else if (other >= 0 && other < others() && n_devs > n_paired)
         player_line("btlink", devs[n_paired + other].mac);
+    else if (i == tail() && guest_row())
+        guest_set_push();
     else if (i >= tail())
-        ui_demo_page(tail_pages[i - tail()]);
+        ui_demo_page(tail_pages[i - tail() - guest_row()]);
 }
 
 /* The row a device is on, -1 for none. */

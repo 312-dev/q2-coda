@@ -259,6 +259,11 @@ static void pure_snapshots(void) {
     FILE *f = fopen(bt, "w");
     if (!f) return check("pages snapshotted as their states change", 0, "no %s", bt);
     fputs("1 1 00:11:22:33:44:55 Headphones\n0 0 66:77:88:99:AA:BB Speaker\n", f), fclose(f);
+    /* Guest Play's line with its hotspot running (its code drawn) and a Trusted Guest, whose page opens */
+    guest_changed("status state=open enabled=1 name=Test%20Q2 allow=ask leave=resume window=95 hotspot=1 hotspot_up=1 "
+                  "hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;;");
+    guest_trusted_line("guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone");
+    guest_trusted_line("ok");
     for (unsigned k = 0; k < ui_pages_n; ++k) {
         const ui_named *pg = &ui_pages[k];
         f = fopen(told, "w");
@@ -521,6 +526,13 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
         for (unsigned i = 0; i < ui_pages_n; ++i) puts(ui_pages[i].name);
         return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--qr")) { /* the text's modules, a row of 0s and 1s a line, for test/ui.py */
+        static unsigned char m[QR_MAX][QR_MAX];
+        int side = qr_encode(argv[2], m);
+        for (int y = 0; y < side; ++y, putchar('\n'))
+            for (int x = 0; x < side; ++x) putchar('0' + m[y][x]);
+        return !side;
     }
     if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
     if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
