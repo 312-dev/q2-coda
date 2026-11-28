@@ -365,6 +365,28 @@ def test_join_with_the_radio_off_turns_it_on_first(run):
     assert wait_for(lambda: status(a)['ssid'] == 'Attic%20Room')
 
 
+@pytest.mark.parametrize('ssid, psk, reason', [
+    ('Upstairs', 'wrongkey1', 'key'),   # WRONG_KEY: wpa_supplicant's judgement of a refused passphrase
+    ('Refuser', 'secret123', 'other'),  # the association rejected (CONN_FAILED)
+    ('Faraway', 'secret123', 'other'),  # never heard: the join's timeout
+])
+def test_a_failed_join_is_told_with_why(run, ssid, psk, reason):
+    root = run('--boot-hold', '60', '--join-timeout', '2')
+    a = Api(root)
+    a.line()
+    a.say(f'add {ssid} {psk}')
+    assert a.line() == 'ok'
+    assert wait_for(lambda: status(a)['ssid'] == 'Home')
+    w = watcher(root)
+    start = time.monotonic()
+    a.say(f'join {ssid}')
+    assert a.line() == 'ok'
+    assert told(w, 'join') == f'join failed ssid={ssid} reason={reason}'
+    took = time.monotonic() - start
+    assert 1.5 < took < 4 if ssid == 'Faraway' else took < 1.5, took
+    assert after(wpa_log(root), 'SELECT_NETWORK 1', 'ENABLE_NETWORK all'), 'the rest enabled again'
+
+
 @pytest.fixture
 def outer(tmp_path):
     """today's Vamp's wpa_supplicant on a card boot: a process of that name (sleep under another name)"""

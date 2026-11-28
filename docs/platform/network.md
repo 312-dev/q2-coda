@@ -9,13 +9,13 @@
 | `networks` | a `network ssid=...` line for each saved network, and `ok` |
 | `add SSID PASSPHRASE`, `add SSID` (an open network) | `ok`, `err saved already`, `err network` |
 | `forget SSID` | `ok`, `err no such network` |
-| `join SSID` | `ok`: a join of that saved network begun, leaving the one joined (the radio turned on first if it is off, a 5 minute hold); its end comes to watchers as `status` lines, ending `state=connected ssid=SSID`. Joining the network joined already does nothing. `err no such network`, `err card boot` with today's Vamp's `wpa_supplicant` ([q2netd: Joining](../netd.md#joining)) |
+| `join SSID` | `ok`: a join of that saved network begun, leaving the one joined (the radio turned on first if it is off, a 5 minute hold); its end comes to watchers, a `status ... state=connected ssid=SSID` line or `join failed ssid=SSID reason=key\|other`. Joining the network joined already does nothing. `err no such network`, `err card boot` with today's Vamp's `wpa_supplicant` ([q2netd: Joining](../netd.md#joining)) |
 | `wake` | `ok`: the radio up, held 30 minutes as at a wake |
 | `hold S` | `ok`: held up S seconds more |
 | `off` | `ok`: the radio off now |
 | `smart on`, `smart off` | `ok`: Smart Wi-Fi's turning off when nothing holds it, or the radio kept up |
 | `time` | `time auto=0\|1 state=idle\|syncing\|external synced=SECONDS server=NAME`: Set Time Automatically (`[SYSSET] AUTOSYNCTIME`), whether a round is asking the servers now (`external` on a card boot, whose clock is today's Vamp's), when the last answer set the clock (seconds since 1970, 0 for none yet) and the server that gave it (`none`) ([q2netd: Network time](../netd.md#network-time)); capability word `time` |
-| `watch` | `ok`; then `status ...`, `radio on`, `radio off` lines as they change, and `time synced server=NAME` or `time failed` at the end of a round |
+| `watch` | `ok`; then `status ...`, `radio on`, `radio off` lines as they change, `time synced server=NAME` or `time failed` at the end of a round, and `join failed ssid=SSID reason=key\|other` when a `join` fails: `key` the passphrase refused (`wpa_supplicant`'s `WRONG_KEY`), `other` anything else (the network not heard, the association refused, no answer in 30 s) |
 | `caps` | `caps status scan networks add forget join wake hold off smart time watch` |
 
 ```conformance
@@ -64,4 +64,17 @@
 ```conformance
 > Q2NET/2
 < err version
+```
+
+```conformance
+> Q2NET/1
+< Q2NET/1 ok
+> add Upstairs wrongkey1
+< ok
+> watch
+< ok
+> join Upstairs
+< ok
+<* ~ status .*|radio .*|time .*
+< join failed ssid=Upstairs reason=key
 ```

@@ -10,7 +10,8 @@
  *   - The saved networks: q2netd edits the conf itself (a network={} block added or removed, the rest of the file kept)
  *     and asks wpa_supplicant to read it again (RECONFIGURE), so no update_config line is needed in a file stock wrote.
  *   - A join (docs/netd.md#joining): Q2NET/1's `join SSID` selects one saved network (SELECT_NETWORK, which disables the
- *     rest), watches wpa_supplicant's events for its end and enables the rest again (ENABLE_NETWORK all).
+ *     rest), watches wpa_supplicant's events for its end and enables the rest again (ENABLE_NETWORK all); a failure is
+ *     told `join failed ssid=S reason=key|other`, key when wpa_supplicant judged the passphrase wrong (WRONG_KEY).
  *
  * On a card boot (--card-boot: VampOS run in a chroot by today's Vamp, docs/vamp-os-base.md#card-boot) Wi-Fi is how the
  * developer reaches today's adbd outside the chroot, so it is never turned off: a wpa_supplicant already running
@@ -474,15 +475,19 @@ static void ssid_txt(char *out, size_t room, const char *s) {
 }
 
 static void join_end(const char *reason) {
-    char a[64];
+    char a[64], e[400];
     if (!jn.ssid[0]) return;
-    if (jn.id >= 0) wpa("ENABLE_NETWORK all", a, sizeof a); /* the others free again */
+    if (jn.id >= 0) wpa("ENABLE_NETWORK all", a, sizeof a); /* before the failure is told: the others free again by then */
     /* DETACH's answer awaited (events queued before it passed over), so the socket is still there to take it */
     struct pollfd p = {.fd = mon, .events = POLLIN};
     if (mon >= 0 && send(mon, "DETACH", 6, MSG_DONTWAIT) == 6)
         while (poll(&p, 1, 500) > 0 && recv(mon, a, sizeof a - 1, 0) > 0 && a[0] == '<') {}
     wpa_sock_close(&mon, mon_local);
-    if (reason) say("join %s failed: %s", jn.ssid, reason);
+    if (reason) {
+        enc(e, sizeof e, jn.ssid);
+        say("join %s failed: %s", jn.ssid, reason);
+        tell("join failed ssid=%s reason=%s", e, reason);
+    }
     jn.ssid[0] = 0;
 }
 
