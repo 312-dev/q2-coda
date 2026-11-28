@@ -157,6 +157,7 @@ static void use_now(void) { used_at = now_ms(), power_fresh = 1; }
 static struct guard guard;
 static int heat_cancel, heat_slept, heat_on;
 static int jack_in[2]; /* the jacks' (below) */
+static int wake_double; /* Wake: Double Press (the power key's, below) */
 
 /* The backlight. A /sys/class/backlight device where the kernel has one (bl_power, brightness over max_brightness).
  * The Q2 has none: stock's toolSetBackLight, for the model its demo is built for (23, the constant main passes to
@@ -448,6 +449,7 @@ static void light_poll(void) {
     savepower_s = v >= 1 && v <= 4 ? SAVEPOWER_S[v - 1] : 0;
     /* Charge Limit too: the Power page's switch (q2gate's set chargelimit) takes at once, as the payload's charge_poll
      * takes a new value at its next pass */
+    wake_double = config_int("Q2POD", "WAKEDOUBLE", 0) == 1; /* the power key's (below) */
     int limit = config_int("Q2POD", "CHARGELIMIT", 0) == 1;
     if (limit != charge_limit) charge_limit = limit, say("charge limit %s", limit ? "on" : "off"), charge_poll();
     use_now();
@@ -881,6 +883,14 @@ static unsigned long long pressed_at; /* 0: not held, or held and taken */
  * power off, no charge wait's restart. Cleared at its release, so the next press is timed afresh whoever sent it,
  * and a second device's copy of the same press arms nothing. */
 static int press_taken;
+/* Wake: Double Press ([Q2POD] WAKEDOUBLE 1, Settings > Controls; patch/nav/input.c wake_gate), the pocket guard: with
+ * the screen dark, a Centre press more than WAKE_MS after the one before is dropped whole, its release lighting
+ * nothing and its hold powering nothing off; one within WAKE_MS of it passes, so it lights the screen at its release
+ * and its hold still powers off. Wake: Any Button (0, the default) lights at the first. Read with the screen off
+ * time's settings. The other keys' wake is q2ui's (ui/ui.c, ui/sidekeys.c side_wakes). */
+#define WAKE_MS 500
+static int press_lone;                 /* the press down now is the dropped one */
+static unsigned long long lone_at;     /* the dropped press's down, which a second within WAKE_MS follows */
 
 static int has_power_key(int fd) {
     unsigned char bits[KEY_MAX / 8 + 1] = {0};
@@ -1077,7 +1087,11 @@ static void read_input(int fd) {
                 find_stop("a key, the wheel or a touch"); /* the press itself is q2ui's to drop */
             if (e[i].type != EV_KEY || e[i].code != KEY_POWER) continue;
             /* the hold from the first device's press: one press can come on md-gpio-keys and the PMIC's key both */
-            if (e[i].value == 1 && !pressed_at && !press_taken) pressed_at = now_ms() | 1;
+            if (e[i].value == 1 && !pressed_at && !press_taken && !press_lone) {
+                unsigned long long t = now_ms();
+                if (!screen_on && wake_double && !(lone_at && t - lone_at < WAKE_MS)) lone_at = t, press_lone = 1;
+                else lone_at = 0, pressed_at = t | 1;
+            } else if (e[i].value == 0 && press_lone) press_lone = 0; /* dropped: its release lights nothing */
             else if (e[i].value == 0 && (pressed_at || press_taken)) {
                 /* Centre is KEY_POWER on the Q2 (md-gpio-keys has no other power key), so a short press while lit is
                  * q2ui's select, and q2ui asks for the screen off itself; only a dark screen is lit here */
