@@ -794,7 +794,7 @@ typedef struct {
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);
 int library_route(const char *name); /* open the Library's page of that route name; 1 when it was one */
-extern const ui_page page_home, page_now, page_lyrics;
+extern const ui_page page_home, page_now, page_lyrics, page_about;
 void home_guest_changed(void); /* a guest came or went: Home's first row reads Guest Play while one plays */
 /* ---- guest.c: Guest Play over Q2GUEST/1 (docs/platform/guest.md) ---- */
 extern const ui_page page_guest_np, page_guest_fail;

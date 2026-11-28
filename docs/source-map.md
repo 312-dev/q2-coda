@@ -282,6 +282,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_radio.c`      | Radio on VampOS over Q2RADIO/1: the tuner, the stations list, the ZIP entry, loading and error | [oled-design: Radio](oled-design.md#radio) |
 | `page_search.c`     | Search on VampOS over Q2LIB/1's `search`: songs, artists and albums under the strip's query, the tabs, No Matches | [ipod: Search](ipod.md#search) |
 | `page_coverflow.c`  | Cover Flow on VampOS: today's shelf renderer ported, the follow easing, Centre opening an album; its textures from `art.c`, made from Q2LIB/1's `art` into the shared cache | [ui-rewrite: Cover Flow plan](ui-rewrite.md#cover-flow-plan) |
+| `page_about.c`      | Now Playing More's About on VampOS: today's OLED info grid (header, quality line, cells) from Q2LIB/1's `song ID` and `about ID` | [oled-design: Track details](oled-design.md#track-details) |
 | `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
 | `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |

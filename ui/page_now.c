@@ -314,6 +314,8 @@ static void centre(struct now_st *s) {
  *   asked as the sheet opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
  *   once more, its value following the answer.
+ * - About, for a library song (card or server) while Q2LIB/1's caps name `about`: the song's details as today's OLED
+ *   About paints them, from `song ID` and `about ID` (ui/page_about.c), last before Delete Song as today's;
  * - Delete Song, last and in Negative, for a card song while Q2LIB/1's caps name `delete` and Q2PLAY/1's `queue`: the
  *   danger card as today's confirm words it (patch/feedback.c asks[]: "Delete This Song?", Cancel and Delete), with
  *   today's switch row "Also delete source file" above them (stock's check, off as it opens, a wheel stop of its own
@@ -324,8 +326,8 @@ static void centre(struct now_st *s) {
  *   album's other tracks). ponytail: a queue started by another program (the car, a phone) counts as the Library's;
  * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
  * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
-enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_DELETE,
-       MORE_KINDS };
+enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_ABOUT,
+       MORE_DELETE, MORE_KINDS };
 static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
     menu_t m, pick, lists;
@@ -423,6 +425,8 @@ static void more_picked(void *ctx, int i) {
         else ab_on = 1;
         nm.sel = MORE_AB;
         more_open();
+    } else if (kind == MORE_ABOUT) {
+        ui_push(&page_about, 0);
     } else if (kind == MORE_SPEED) {
         int m = api_play_speed();
         nm.pick = (menu_t){ nm.title, nm.line, now_cover(), nm.picks, 4, speed_picked, 0, pick_rowed, m > 0 && m < 4 ? m : 0 };
@@ -453,6 +457,7 @@ static void more_open(void) {
         api_play_send("speed");
         icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
     }
+    if (n->id > 0 && lib_has("about")) MORE_ROW(MORE_ABOUT, "About", "menu_info");
     if (n->id > 0 && n->id < LIB_SERVER_ID && lib_has("delete") && api_play_has("queue"))
         MORE_ROW(MORE_DELETE, "Delete Song", "menu_trash");
 #undef MORE_ROW

@@ -6465,6 +6465,65 @@ def np_delete_q2(binary, work, lib, tail):
     return said, play
 
 
+def np_about(binary, work):
+    """Now Playing More's About on Vamp OS (ui/page_about.c, today's patch/np_about.c,
+    docs/oled-design.md#track-details) over the stand-ins: the row last before Delete Song while Q2LIB/1's caps name about, none without; it asks
+    song ID and about ID and shows today's header, quality line and grid: a card FLAC at 24-bit / 96 kHz is Hi-Res
+    Lossless, its cells Album, Year, Genre, Bit Rate ("1,978 kbps"), Size ("38.3 MB") and Location ("SD Card ·
+    FOLDER"); a server MP3 with no offline copy no badge, "MP3 · 320 kbps", no Size, "Server · Streaming"; with about
+    refused (err none) the song's cells alone, no quality line and no Location."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    song = 'song id={id} title=Made-Up%20Song artist=Ann albumartist=Ann album=First genre=Rock composer= year=2001 track=1 ' \
+           'disc=0 time=200 source={src}'
+    card = {'caps': [LIB_CAPS], 'song 2': [song.format(id=2, src='card')],
+            'about 2': ['about id=2 path=/mnt/mmc/Music/Ann/First/02%20Song.flac format=flac bits=24 rate=96000 kbps=1978 '
+                        'size=40160000 copy=']}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(card))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('More has About last before Delete Song while Q2LIB/1\'s caps name about', names[-2:] == ['About', 'Delete Song'],
+                  str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]},
+                           dict(card, caps=[LIB_CAPS.replace(' about', '')]))
+    good &= check('... and none without about', 'About' not in [r.split('\t')[0] for r in rows(d, 'more.txt')], str(rows(d, 'more.txt')))
+    if 'About' not in names:
+        return False  # no row to open
+
+    def about(now, lib, at):
+        trace, pics, _, said, d = ns_run(binary, work, now, held + [f'tick {at}', 'rest', 'run 1000', 'key centre', 'rest', 'api',
+                                                                    'rest', 'shot @about.ppm'], {'caps': [NP_CAPS]}, lib)
+        line = next((x for x in reversed((d/'trace').read_text().splitlines() if (d/'trace').exists() else [])
+                     if ' about=' in x), '')
+        f = {k: urllib.parse.unquote(v) for k, v in (p.split('=', 1) for p in line.split(' ')[1:] if '=' in p)}
+        return f, pics.get('about'), [x for x in said if x.split(' ')[0] in ('song', 'about')]
+    f, pic, said = about(np_now(), dict(card), names.index('About'))
+    good &= check('About asks song 2 and about 2, and shows the header "Made-Up Song", "Ann", "3:20"',
+                  sorted(said) == ['about 2', 'song 2'] and f.get('head') == 'Made-Up Song|Ann|3:20', f'{said} {f.get("head")}')
+    good &= check('... a 24-bit / 96 kHz FLAC: Hi-Res Lossless, "FLAC · 24-bit / 96 kHz"',
+                  f.get('badge') == 'Hi-Res Lossless' and f.get('spec') == 'FLAC \u00b7 24-bit / 96 kHz', f'{f.get("badge")} {f.get("spec")}')
+    want = 'Album:First|Year:2001|Genre:Rock|Bit Rate:1,978 kbps|Size:38.3 MB|Location:SD Card \u00b7 Music/Ann/First'
+    good &= check(f'... and the grid in today\'s order and words: {want}', f.get('cells') == want, str(f.get('cells')))
+    good &= check('... painted: ink in the title\'s line beside the cover, the badge\'s row and the first cell\'s value',
+                  pic is not None and ns_ink(pic, 92, 300, 48, 64) > 20 and ns_ink(pic, 24, 200, 112, 132) > 20 and
+                  ns_ink(pic, 24, 174, 156, 172) > 20, '')
+    sid = 0x40000000  # a server song (LIB_SERVER_ID, docs/platform/library.md)
+    server = {'caps': [LIB_CAPS], f'song {sid}': [song.format(id=sid, src='subsonic')],
+              f'about {sid}': [f'about id={sid} path=.subsonic/cat/alb1/sid1.mp3 format=mp3 bits=0 rate=0 kbps=320 size=0 copy=']}
+    _, _, _, _, d = ns_run(binary, work, np_now(id=sid), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(server))
+    snames = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    f, _, _ = about(np_now(id=sid), dict(server), snames.index('About') if 'About' in snames else 0)
+    good &= check('A server MP3 with no offline copy: no badge, "MP3 · 320 kbps", no Size, Location "Server · Streaming"',
+                  f.get('badge') == '-' and f.get('spec') == 'MP3 \u00b7 320 kbps' and
+                  f.get('cells') == 'Album:First|Year:2001|Genre:Rock|Bit Rate:320 kbps|Location:Server \u00b7 Streaming',
+                  f'{snames} {f.get("badge")} {f.get("spec")} {f.get("cells")}')
+    f, _, _ = about(np_now(), dict(card, **{'about 2': ['err none']}), names.index('About'))
+    good &= check('about refused (err none): the song\'s cells alone, no quality line, no Location',
+                  f.get('badge') == '-' and f.get('spec') == '' and f.get('cells') == 'Album:First|Year:2001|Genre:Rock',
+                  f'{f.get("badge")} {f.get("spec")!r} {f.get("cells")}')
+    return good
+
+
 def library_media_vamp(binary, work):
     """The Library's Podcasts and Audiobooks rows on Vamp OS (ui/page_library.c media_said): each while Q2LIB/1's
     media lists its kind, as library.md says; neither with media's answer empty, nor without media in caps."""
@@ -7269,8 +7328,11 @@ def main():
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
             good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
+            good &= np_about(binary, work)
         if 'npmorerows' in only:  # More's rows, AB Repeat among them, alone ('npmore' runs it too)
             good &= np_more_rows(binary, work)
+        if 'npabout' in only:  # About alone ('npmore' runs it too)
+            good &= np_about(binary, work)
         if 'npdelete' in only:  # Delete Song alone ('npmore' runs it too)
             good &= np_delete(binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
