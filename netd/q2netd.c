@@ -584,12 +584,17 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_term);
     for (int i = 0; i < CLIENTS; ++i) cl[i].fd = -1;
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
+    /* The socket is made under a second name, listened on and given its group, then renamed into place: a client that
+     * sees net.sock can connect at once and finds it 0660, never a socket bound but not yet listening */
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    if (sun(&a, path("/run/vamp/net.sock"))) return say("--root too long"), 2;
+    char sock[sizeof a.sun_path];
+    snprintf(sock, sizeof sock, "%s", path("/run/vamp/net.sock"));
+    if (sun(&a, path("/run/vamp/net.sock.new"))) return say("--root too long"), 2;
     unlink(a.sun_path);
     api = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (api < 0 || bind(api, (struct sockaddr *)&a, sizeof a) || listen(api, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
     q2perm_socket(a.sun_path, path("/etc/group"), "network-hold"); /* 0660, the network-hold group's */
+    if (rename(a.sun_path, sock)) say("%s: %s", sock, strerror(errno));
     snprintf(st.state, sizeof st.state, "off");
     started_at = now_ms();
     struct stat sb;
