@@ -1973,6 +1973,23 @@ def cc_slider_motion(binary, work):
                  f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
 
 
+def volume_unknown(binary, work):
+    """A tick on Now Playing before the level is known is dropped, never applied to a default. The level is unknown
+    while demo's now file is missing (patch/coda_rc_shim.c unlinks it when Car Remote stops) or says no volume: a
+    tick then once took 0 as the level and sent "volume 1" (a Q2 went from 39 to 10 on a fast first turn). Once the
+    file says the level, the next tick is one step from it."""
+    def sent_of(now, lines):
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=now, queue=True,
+                                       before=lambda d: (d/'known').write_text(NOW))
+        return [x.split(' ', 1)[1] for x in sent if ' volume ' in f' {x} ']
+    quiet = NOW.replace('volume=40\n', '')
+    missing, silent = sent_of(None, ['tick 1', 'run 200']), sent_of(quiet, ['tick 1', 'run 200'])
+    good = check('a tick with no now file, or one that says no volume, sends no level', missing == [] and silent == [],
+                 f'no file {missing}, no volume line {silent}')
+    later = sent_of(quiet, ['tick 1', 'run 200', 'plays @known', 'run 50', 'tick 1', 'run 200'])
+    return good & check('once the file says the level a tick is a step from it', later == ['volume 41'], str(later))
+
+
 def volume_bar_touch(binary, work):
     """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
     control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
@@ -4178,9 +4195,12 @@ def main():
             good &= home_glyphs(binary, work)
         if not only or 'songrows' in only:
             good &= song_rows(binary, work, ('--page', 'home'))
+        if 'volunknown' in only:  # a tick before the level is known ('volume' runs it too)
+            good &= volume_unknown(binary, work)
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
             good &= volume_bar_motion(binary, work)
+            good &= volume_unknown(binary, work)
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
             good &= volume_bar_cap(binary, work)

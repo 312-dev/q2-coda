@@ -41,7 +41,7 @@ void now_read(void) {
     ui_now was = now;
     FILE *f = fopen(now_file, "r");
     memset(&now, 0, sizeof now);
-    now.liked = -1;
+    now.liked = now.volume = -1; /* the level unknown until the file says it: no file, or no volume line */
     while (f && fgets(line, sizeof line, f)) {
         *num = 0;
         field(line, "title", now.title, sizeof now.title);

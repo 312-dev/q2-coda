@@ -225,7 +225,7 @@ static void play_line(char *line) {
         api_field(line, "artist", pl.artist, sizeof pl.artist) || (*pl.artist = 0);
         api_field(line, "album", pl.album, sizeof pl.album) || (*pl.album = 0);
         pl.state = num(line, "state", 0), pl.pos = num(line, "pos", 0), pl.len = num(line, "len", 0);
-        pl.volume = num(line, "volume", 0), pl.id = num(line, "id", 0);
+        pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
@@ -319,7 +319,7 @@ int api_told(char *out, size_t room) {
              config_int("SYSSET", "TIME24H", 1) != 0, *netstate && strcmp(netstate, "off"), bton,
              config_int("Q2POD", "CARREMOTE", 0) == 1, config_int("Q2POD", "SMARTWIFI", 0) == 1,
              picks[pick >= 0 && pick < 6 ? pick : 0], num(sys_battery, "cable", 0) == 1, config_int("SYSSET", "LIGHTNESS", 50),
-             pl.live ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100));
+             pl.live && pl.volume >= 0 ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100));
     return 1;
 }
 

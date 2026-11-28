@@ -337,7 +337,8 @@ static void n_event(void *st, const input_t *e) {
         char verb[24];
         /* clockwise (a tick down a list) is louder, by the wheel's speed, as on demo's Now Playing
          * (patch/volume.c vol_next) */
-        if (s->volume < 0) s->volume = now_get()->volume, spring_set(&s->vol, s->volume);
+        if (s->volume < 0 && now_get()->volume >= 0) s->volume = now_get()->volume, spring_set(&s->vol, s->volume);
+        if (s->volume < 0) return; /* the level not known yet (now.c): the tick is dropped, never applied to a default */
         int to = s->volume + e->value * wheel_steps(e->speed);
         int top = vol_top();
         to = to < 0 ? 0 : to > top ? top : to;
@@ -383,7 +384,9 @@ static void n_step(void *st) {
             ui_mark((rect_t){ 0, MODE_Y - 20, SCREEN_W, SCREEN_H - (MODE_Y - 20) });
             ui_mark((rect_t){ TEXT_X, 140, SCREEN_W - TEXT_X, 76 }); /* the heart and More */
         }
-        if (s->volume < 0)
+        if (n->volume < 0)
+            ; /* the level not known (now.c): what the page has stands */
+        else if (s->volume < 0)
             s->volume = n->volume, spring_set(&s->vol, n->volume); /* the level the page opened at: nothing changed */
         else if (n->volume != s->volume && ui_time() - s->volume_at > 600000u) {
             /* changed from elsewhere (the side buttons); a wheel tick's own echo arrives within the

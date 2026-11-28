@@ -582,7 +582,7 @@ int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs
 /* ---- now.c: what plays ---- */
 typedef struct {
     char title[160], artist[160], album[160];
-    int playing, paused, pos_ms, len_s, volume, id;
+    int playing, paused, pos_ms, len_s, volume, id; /* volume 0 to 100, -1 unknown */
     int shuffle, repeat, hearts; /* the modes (repeat: 0 off, 1 one, 2 all) and the song's stars, -1 unknown */
     int liked;                   /* its like, the heart: 1, 0, -1 none here (a stream) or unknown */
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
