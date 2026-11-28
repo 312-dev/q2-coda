@@ -36,9 +36,8 @@
  * ponytail: the payload reads the touch wheel raw on the tuner (a step every 12 degrees, 30 a turn); here a step is
  * a tick of the toolkit's wheel. Lifting it needs the wheel's travel from input.c, not only its ticks.
  * ponytail: the payload's click is louder and duller on a station, softer on a held detent and a scrub (`k` and a
- * loudness to its receiver); Q2RADIO/1 has no word for the click's loudness and Q2PLAY/1 refuses `click` while a
- * source holds the player (feat/vamp-os-base's docs/tuner.md, Not here yet), so each step here is the house tick click (ui_click), and
- * is silent on Vamp OS until one of them gains the word.
+ * loudness to its receiver); Q2RADIO/1 has no word for the click's loudness, so each step here is the house tick
+ * click (ui_click), which q2gate sends on as Q2PLAY/1 `click wheel`, heard over the receiver too.
  * ponytail: Now Playing while Radio plays (the payload's Radio as Now Playing: its pill, Home's first row, the art
  * pane) is ui/page_now.c's and ui/page_home.c's, not here; ui_now.radio is not set from Q2RADIO/1 yet. */
 #include <math.h>
