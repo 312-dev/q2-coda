@@ -4326,7 +4326,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold get set watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget wake hold off smart time watch'
 

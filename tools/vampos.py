@@ -65,7 +65,7 @@ JOBS = os.environ.get('Q2_OS_JOBS', '4')
 BUILDROOT = ('2026.02.3', 'https://buildroot.org/downloads/buildroot-2026.02.3.tar.xz',
              '5a59e7501b0b4ec52c41f4bfa79412320e0b37eae5f719605a258e8d0c6fc7fb')
 PATCHES = ROOT/'os/patches/buildroot'
-VAMP_PATHS = ['os', 'tools', 'player', 'playd', 'sysd', 'libd', 'netd', 'btd', 'pkgd', 'dacloop', 'scrobd', 'tuner', 'dlnad', 'sendd', 'carrd', 'gate', 'perm', 'patch', 'remote/iroh-sidecar', 'assets/signing', 'assets/fonts', 'assets/scrobble-ca.pem', 'assets/radio', 'assets/boot-anim.q2a', 'LICENSE']
+VAMP_PATHS = ['os', 'tools', 'player', 'playd', 'sysd', 'libd', 'netd', 'btd', 'pkgd', 'dacloop', 'scrobd', 'tuner', 'dlnad', 'sendd', 'carrd', 'gate', 'perm', 'ini', 'patch', 'remote/iroh-sidecar', 'assets/signing', 'assets/fonts', 'assets/scrobble-ca.pem', 'assets/radio', 'assets/boot-anim.q2a', 'LICENSE']
 Q2UI_PATHS = ['ui', 'patch', 'LICENSE', 'tools', 'assets/themes', 'assets/icons', 'assets/fonts']  # tools and assets: its art
 MANIFEST = ROOT/'os/vendor/V1.36.tsv'
 # A static qemu-mipsel for the boot test (test/os_image.py), the host's architecture: Ubuntu 24.04's, from

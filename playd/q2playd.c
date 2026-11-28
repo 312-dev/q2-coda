@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "q2perm.h" /* perm/: the permission check */
+#include "q2ini.h"  /* ini/: config.ini's one way of writing */
 #include "peq_types.h" /* patch/: the EQ state */
 
 /* patch/peq.c and patch/peq_level.c, linked as the player links peq.c (playd/Makefile): the EQ state demo's editor
@@ -728,9 +729,8 @@ static void volume_load(void) {
     free(t);
 }
 
-/* KEY=v in [SECTION], through q2sysd, the file's one writer (Q2SYS/1 set, docs/sysd.md#the-settings), which keeps
- * every other byte; two services writing it whole at once would lose one's change. Answered once written, so a read
- * after it sees the value; logged when q2sysd refuses it or is not there within a second. */
+/* KEY=v in [SECTION], the rest of the file as it was, under the lock every writer of the file takes (ini/q2ini.h,
+ * docs/vamp-os.md#user-data): q2gate and q2btd write it too */
 static void ini_set(const char *section, const char *key, int v);
 
 /* ---- the EQ switch (docs/playd.md#the-eq-switch): Control Center's EQ circle, as patch/peq_ui.c has it ---- */
@@ -769,12 +769,8 @@ static void eq_boot(void) {
     if (changed && !eq_save_to(path(eq_rel), &s)) logf_("%s: not saved", eq_rel);
 }
 
-static int sys_ask(const char *cmd, char *out, size_t room);
 static void ini_set(const char *section, const char *key, int v) {
-    char cmd[120], r[64];
-    snprintf(cmd, sizeof cmd, "set %s %s %d", section, key, v);
-    if (sys_ask(cmd, r, sizeof r)) logf_("[%s] %s=%d not saved: q2sysd did not answer", section, key, v);
-    else if (strcmp(r, "ok")) logf_("[%s] %s=%d not saved: q2sysd said %s", section, key, v, r);
+    if (q2ini_set_int(path("/mnt/data/config.ini"), section, key, v) < 0) logf_("[%s] %s not saved: %s", section, key, strerror(errno));
 }
 
 static struct { int on, local, limit; } air_vol; /* a speaker playing: the earphones' level and Max Volume kept */

@@ -229,6 +229,7 @@ SCRIPTS: dict[str, list[str] | str] = {
     'test/dacloop.py': [],
     'test/dlnad.py': [],
     'test/gate.py': [],
+    'test/ini.py': [],  # ini/q2ini.h, config.ini's one way of writing
     'test/launch.py': [],  # the real q2pkgd and runsv
     'test/libd.py': [],
     'test/loglines.py': [],  # each service's log lines whole, one write(2) each

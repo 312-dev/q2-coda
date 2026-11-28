@@ -55,6 +55,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "q2ini.h" /* ini/: config.ini's one way of writing */
+
 #define CLIENTS 8
 #define DEVS 32
 #define PCMS 4
@@ -217,7 +219,7 @@ static void state_save(void) {
     if (fclose(f) || rename(tmp, path("/mnt/data/q2btd.state"))) say("the state not saved: %s", strerror(errno));
 }
 
-/* ---- stock's config.ini, which today's Vamp shares: a key read here, and one written through q2sysd ---- */
+/* ---- stock's config.ini, which today's Vamp shares: a key read, and one written with every other byte kept ---- */
 
 #define CONFIG "/mnt/data/config.ini"
 static char *read_all(const char *p) {
@@ -253,37 +255,11 @@ static int ini_get(const char *section, const char *key, char *out, size_t room)
     if (f) fclose(f);
     return found;
 }
-/* KEY=VALUE under [SECTION], through q2sysd, the file's one writer (Q2SYS/1 set, docs/sysd.md#the-settings), which
- * keeps every other byte; two services writing it whole at once would lose one's change. 0 when q2sysd says it is
- * written; -1 when it says not, or does not answer within a second (its loop busy, or not running). */
-static void enc(char *out, size_t room, const char *in);
+/* KEY=VALUE under [SECTION], every other byte as it was, under the lock every writer of the file takes (ini/q2ini.h,
+ * docs/vamp-os.md#user-data): q2gate and q2playd write it too. 0 when written or already so. */
 static int ini_set(const char *section, const char *key, const char *value) {
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    char v[200], req[320], b[256];
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/sys.sock"));
-    enc(v, sizeof v, value);
-    int len = snprintf(req, sizeof req, "Q2SYS/1\nset %s %s%s%s\n", section, key, *v ? " " : "", v);
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return -1;
-    struct timeval tv = {1, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-    size_t n = 0;
-    if (connect(fd, (struct sockaddr *)&a, sizeof a) || send(fd, req, (size_t)len, MSG_NOSIGNAL) != len) {
-        close(fd);
-        return say("[%s] %s not saved: q2sysd is not there", section, key), -1;
-    }
-    for (char *nl; n < sizeof b - 1;) { /* the greeting and the answer: two lines */
-        ssize_t k = recv(fd, b + n, sizeof b - 1 - n, 0);
-        if (k <= 0) break;
-        n += (size_t)k, b[n] = 0;
-        if ((nl = strchr(b, '\n')) && strchr(nl + 1, '\n')) break;
-    }
-    close(fd);
-    b[n] = 0;
-    if (!strcmp(b, "Q2SYS/1 ok\nok\n")) return 0;
-    char *said = strchr(b, '\n') ? strchr(b, '\n') + 1 : b;
-    said[strcspn(said, "\n")] = 0;
-    return say("[%s] %s not saved: q2sysd said %s", section, key, *said ? said : "nothing"), -1;
+    if (q2ini_set(path(CONFIG), section, key, value) >= 0) return 0;
+    return say("%s not written: %s", CONFIG, strerror(errno)), -1;
 }
 
 /* ---- Relay to Computer (docs/btd.md#relay-to-computer) ----

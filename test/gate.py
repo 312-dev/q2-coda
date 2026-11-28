@@ -3,6 +3,7 @@
 q2ui's pipe's lines turned into each service's words, and the three files q2ui reads (the status row's and Control
 Center's states, Wi-Fi's networks, Bluetooth's devices) in demo's gate's formats. Run it as python3 test/gate.py
 (pytest). Q2GATE_SOURCE builds another copy of q2gate.c, to show a broken one fails here."""
+import fcntl
 import os
 import pathlib
 import socket
@@ -25,7 +26,7 @@ def compile_q2gate(out):
     """q2gate from SOURCE into the folder out (test/loglines.py builds it here too)"""
     src = out/'q2gate.c'
     src.write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', str(out/'q2gate'), str(src), '-pthread'], check=True)
+    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'ini'), '-o', str(out/'q2gate'), str(src), '-pthread'], check=True)
     return out/'q2gate'
 
 
@@ -79,7 +80,7 @@ def slow_binary(tmp_path_factory):
     out = tmp_path_factory.mktemp('gate-slow')
     src = out/'q2gate.c'
     src.write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-DASK_HOOK()=usleep(300000)', '-o', str(out/'q2gate'),
+    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'ini'), '-DASK_HOOK()=usleep(300000)', '-o', str(out/'q2gate'),
                     str(src), '-pthread'], check=True)
     return out/'q2gate'
 
@@ -185,6 +186,21 @@ def test_the_switches_and_settings_are_set_as_demo_sets_them(gate):
     assert s['play'].asked() == ['eq on'], s['play'].asked()  # the EQ circle: q2playd's (docs/playd.md#the-eq-switch)
     assert c.index('[PLAYSET]') < c.index('GAPLESS=0') < c.index('[Q2POD]'), 'in its own section'
     assert c.index('[IPOD]') < c.index('LIGHT=2'), 'a missing section added'
+
+
+def test_a_setting_waits_for_the_lock_every_writer_of_config_ini_takes(gate):
+    """config.ini.lock held, as q2btd or q2playd hold it while they write their own key (ini/q2ini.h,
+    docs/vamp-os.md#user-data): q2gate's write waits for it, then reads the file as the holder left it"""
+    root, s, ctl = gate
+    lock = open(root/'mnt/data/config.ini.lock', 'a')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    send(ctl, 'set light 1')
+    time.sleep(0.6)
+    assert config(root) == CONFIG, 'not written while another writer holds the lock'
+    (root/'mnt/data/config.ini').write_text(CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nVOLUME=55\n'))  # the holder's write
+    lock.close()
+    assert until(lambda: '\nLIGHT=1\n' in config(root)), config(root)
+    assert '\nVOLUME=55\n' in config(root), "the holder's key kept: read after its rename"
 
 
 def test_the_eq_slot_is_q2playd_s_switch(gate):

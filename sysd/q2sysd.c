@@ -361,132 +361,6 @@ static int config_int(const char *section, const char *key, int fallback) {
     return v;
 }
 
-/* ---- config.ini's one writer (docs/sysd.md#the-settings): Q2SYS/1 get and set ----
- * Stock's file, which today's Vamp reads after a boot back, so a set changes one value and leaves every other byte as
- * it was: the key's first line in its section rewritten up to its own line end, else a line after the section's header,
- * else the section at the end, each new line ending as the file's first does (CRLF or LF). Written whole beside it,
- * synced and renamed into place. Every service and q2ui set through here, and this loop takes one line at a time, so
- * no two read-modify-writes overlap and none is lost. */
-#define CONFIG "/mnt/data/config.ini"
-
-static char *config_text(void) { /* the whole file, NUL-ended; "" with none; 0 out of memory */
-    FILE *f = fopen(path(CONFIG), "rb");
-    char *t = 0;
-    size_t n = 0, room = 0;
-    for (size_t k; f;) {
-        if (n + 4097 > room) {
-            char *m = realloc(t, room = room ? room * 2 : 8192);
-            if (!m) return free(t), fclose(f), (char *)0;
-            t = m;
-        }
-        if (!(k = fread(t + n, 1, room - n - 1, f))) break;
-        n += k;
-    }
-    if (f) fclose(f);
-    if (!t && !(t = malloc(1))) return 0;
-    t[n] = 0;
-    return t;
-}
-
-/* KEY's line in [SECTION] of t: *at its start, *end its value's end (before CR or LF); *after just past the section's
- * header line, 0 with no such section; *eol the file's own line end. 1 when the key is there. */
-static int config_find(char *t, const char *section, const char *key, char **at, char **end, char **after, const char **eol) {
-    size_t k = strlen(key), sl = strlen(section);
-    int in = 0;
-    *at = *end = *after = 0, *eol = 0;
-    for (char *l = t; *l;) {
-        char *e = l + strcspn(l, "\r\n"), *next = e + (*e == '\r') + (e[*e == '\r'] == '\n');
-        if (!*eol && *e) *eol = *e == '\r' ? "\r\n" : "\n";
-        if (*l == '[') {
-            in = (size_t)(e - l) == sl + 2 && !strncmp(l + 1, section, sl) && l[sl + 1] == ']';
-            if (in && !*after) *after = next;
-        } else if (in && !*at && !strncmp(l, key, k) && l[k] == '=') *at = l, *end = e;
-        l = next;
-    }
-    if (!*eol) *eol = "\n";
-    return *at != 0;
-}
-
-/* KEY's value into out, 1 when the key is there */
-static int config_get(const char *section, const char *key, char *out, size_t room) {
-    char *t = config_text(), *at, *end, *after;
-    const char *eol;
-    int found = t && config_find(t, section, key, &at, &end, &after, &eol);
-    if (found) {
-        size_t n = (size_t)(end - at) - strlen(key) - 1;
-        n = n < room - 1 ? n : room - 1;
-        memcpy(out, at + strlen(key) + 1, n), out[n] = 0;
-    }
-    free(t);
-    return found;
-}
-
-/* KEY=value in [SECTION]: 0 written, 1 already so (nothing written), -1 not written */
-static int config_put(const char *section, const char *key, const char *value) {
-    char *t = config_text(), *at, *end, *after, tmp[440];
-    const char *eol;
-    if (!t) return -1;
-    if (config_find(t, section, key, &at, &end, &after, &eol) && (size_t)(end - at) == strlen(key) + 1 + strlen(value) &&
-        !memcmp(at + strlen(key) + 1, value, strlen(value)))
-        return free(t), 1;
-    snprintf(tmp, sizeof tmp, "%s.q2sysd", path(CONFIG));
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return say("%s: %s", tmp, strerror(errno)), free(t), -1;
-    if (at) fprintf(f, "%.*s%s=%s%s", (int)(at - t), t, key, value, end);
-    else if (after) /* a header with no line end, the file's last, is given one */
-        fprintf(f, "%.*s%s%s=%s%s%s", (int)(after - t), t, after > t && (after[-1] == '\n' || after[-1] == '\r') ? "" : eol, key,
-                value, eol, after);
-    else fprintf(f, "%s%s[%s]%s%s=%s%s", t, *t && t[strlen(t) - 1] != '\n' ? eol : "", section, eol, key, value, eol);
-    free(t);
-    int bad = fflush(f) || fsync(fileno(f));
-    if (fclose(f) || bad || rename(tmp, path(CONFIG))) return say("%s not written: %s", CONFIG, strerror(errno)), unlink(tmp), -1;
-    return 0;
-}
-
-/* a section's or key's name: stock's are capitals, digits and _ */
-static int config_name_ok(const char *s) {
-    size_t n = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
-    return n && n < 40 && !s[n];
-}
-
-/* What a package (not root) may get and set: the system page's own keys, the screen's, the power's and the clock's.
- * Root, the image's services and q2ui, may get and set any key. */
-static int config_open(const char *section, const char *key) {
-    static const char *const KEYS[] = {"LIGHTNESS", "LIGHTTIME", "STANDBYMODE", "SAVEPOWERMODE", "TIME24H", "TIMEZONE"};
-    if (strcmp(section, "SYSSET")) return 0;
-    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; ++i)
-        if (!strcmp(key, KEYS[i])) return 1;
-    return 0;
-}
-
-/* a value on the wire, Vamp API 1's percent-encoding (docs/platform/README.md#the-common-shape): a byte under 0x21,
- * %, ", = and DEL as %XX, so a line splits on its spaces */
-static void config_encode(char *out, size_t room, const char *in) {
-    static const char hex[] = "0123456789ABCDEF";
-    size_t j = 0;
-    for (const unsigned char *p = (const unsigned char *)in; *p && j + 4 < room; ++p)
-        if (*p < 0x21 || *p == '%' || *p == '"' || *p == '=' || *p == 0x7f) out[j++] = '%', out[j++] = hex[*p >> 4], out[j++] = hex[*p & 15];
-        else out[j++] = (char)*p;
-    out[j] = 0;
-}
-
-/* %XX back to its byte; -1 for a bad escape or a byte no value may hold (NUL, CR, LF) */
-static int config_decode(char *out, size_t room, const char *in) {
-    size_t j = 0;
-    for (const char *p = in; *p; ++p) {
-        int c = (unsigned char)*p;
-        if (c == '%') {
-            unsigned v;
-            if (!p[1] || !p[2] || sscanf(p + 1, "%2x", &v) != 1 || !strchr("0123456789abcdefABCDEF", p[2])) return -1;
-            c = (int)v, p += 2;
-        }
-        if (!c || c == '\r' || c == '\n' || j + 1 >= room) return -1;
-        out[j++] = (char)c;
-    }
-    out[j] = 0;
-    return 0;
-}
-
 /* ---- the screen off time (docs/sysd.md#the-screen-off-time) ----
  * Stock's Screen Off Time, [SYSSET] LIGHTTIME: its six choices are setlight_time's table in demo, 15 s, 30 s, 1, 2, 5
  * and 30 minutes; any other value gives 0 there, never off. Stock's file says 1; a file without the key reads as
@@ -1126,8 +1000,7 @@ static void read_input(int fd) {
 
 /* ---- Q2SYS/1 ---- */
 
-/* root: the peer is uid 0 (the image's services, q2ui), which may get and set any config.ini key */
-static struct client { int fd, hello, watch, root; char in[256]; size_t n; } cl[CLIENTS];
+static struct client { int fd, hello, watch; char in[256]; size_t n; } cl[CLIENTS];
 static int api_fd = -1;
 
 static void client_say(struct client *c, const char *fmt, ...) {
@@ -1163,10 +1036,10 @@ static void client_line(struct client *c, const char *line) {
             close(c->fd), c->fd = -1;
             return;
         }
-        c->hello = 1, c->root = q2perm_peer_uid(c->fd) == 0;
+        c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold get set watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery time find click hold watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
@@ -1193,27 +1066,6 @@ static void client_line(struct client *c, const char *line) {
         client_say(c, "ok");
     } else if (!strcmp(line, "find state")) {
         client_say(c, "find %d", fm.live);
-    } else if (!strncmp(line, "get ", 4) || !strncmp(line, "set ", 4)) { /* config.ini's (docs/sysd.md#the-settings) */
-        char sec[48] = "", key[48] = "", raw[200] = "", val[200], wire[600];
-        int n = sscanf(line + 4, "%47s %47s %199s", sec, key, raw), get = line[0] == 'g';
-        if (n < 2 || (get && n != 2) || !config_name_ok(sec) || !config_name_ok(key) || config_decode(val, sizeof val, raw)) {
-            client_say(c, "err config");
-            return;
-        }
-        if (!c->root && !config_open(sec, key)) { client_say(c, "err permission"); return; }
-        if (get) {
-            if (!config_get(sec, key, val, sizeof val)) { client_say(c, "err none"); return; }
-            config_encode(wire, sizeof wire, val);
-            client_say(c, "config %s %s%s%s", sec, key, *wire ? " " : "", wire);
-            return;
-        }
-        int r = config_put(sec, key, val);
-        if (r < 0) { client_say(c, "err config"); return; }
-        client_say(c, "ok");
-        if (r) return;
-        config_encode(wire, sizeof wire, val); /* told as get answers it, however the setter escaped it */
-        say("config.ini: [%s] %s set", sec, key);
-        tell("config %s %s%s%s", sec, key, *wire ? " " : "", wire);
     } else if (!strcmp(line, "hold drop")) { /* the Centre press down now is the UI's: no power off from its hold */
         /* q2ui reads the press from the same evdev queue, so it is queued here already: read before judging */
         for (int i = 0; i < n_in; ++i) read_input(in_fd[i]);
