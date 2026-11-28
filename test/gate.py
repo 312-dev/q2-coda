@@ -300,6 +300,40 @@ def test_date_and_time_is_written_where_q2sysd_and_q2netd_read_it(gate):
     assert until(lambda: f'\nTIMEZONE={zones - 1}\n' in config(root)), 'the table\'s last zone, UTC'
 
 
+def test_usb_s_row_is_the_pickers_setting_and_the_status_file_reads_it_back(gate):
+    """General > USB, today's USB picker (patch/usb_ui.c usb_remember): [Q2POD] USBPICK 0 Automatic, 1 Charge Only,
+    2 Transfer Files, 3 USB Audio, 4 USB Debugging, 5 Ask Every Time, which q2sysd follows (docs/sysd.md#the-cable);
+    Transfer Files and USB Audio with stock's own [SYSSET] USBMODE (2 storage, 1 the DAC) as the picker saves it, the
+    others leaving it; a value past the six refused; the status file's usb= the setting's name. With a cable in
+    (Q2SYS/1 battery's cable=1) a mode picked is the cable's at once, as usb_pick_set's usb_switch makes it (usb dac,
+    usb storage, usb adb for Charge Only and USB Debugging), Automatic and Ask Every Time the next cable's; with none,
+    every pick is the next cable's"""
+    root, s, ctl = gate
+    usb = lambda: [l for l in s['sys'].asked() if l.startswith('usb')]  # noqa: E731
+    send(ctl, 'set usbpick 3')
+    assert until(lambda: '\nUSBPICK=3\n' in config(root) and '\nUSBMODE=1\n' in config(root)), config(root)
+    assert until(lambda: '\nusb=USB Audio\n' in text(root, 'q2ui.status')), text(root, 'q2ui.status')
+    send(ctl, 'set usbpick 2')
+    assert until(lambda: '\nUSBPICK=2\n' in config(root) and '\nUSBMODE=2\n' in config(root)), config(root)
+    send(ctl, 'set usbpick 6', 'set usbpick -1', 'set usbpick 1')
+    assert until(lambda: '\nUSBPICK=1\n' in config(root)), config(root)
+    assert until(lambda: '\nusb=Charge Only\n' in text(root, 'q2ui.status')), text(root, 'q2ui.status')
+    time.sleep(0.3)
+    c = config(root)
+    assert '\nUSBMODE=2\n' in c, 'Charge Only leaves stock\'s mode'
+    assert c.index('[SYSSET]') < c.index('USBMODE=2') < c.index('[PLAYSET]') and c.index('[Q2POD]') < c.index('USBPICK=1')
+    for bad in ('USBPICK=6', 'USBPICK=-1'):
+        assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+    send(ctl, 'set usbpick 4', 'set usbpick 0', 'set usbpick 5')
+    assert until(lambda: '\nUSBPICK=5\n' in config(root)), config(root)
+    assert usb() == ['usb dac', 'usb storage', 'usb adb', 'usb adb'], usb()
+    s['sys'].answers['battery'] = 'battery level=73 mv=3912 status=Discharging cable=0'
+    send(ctl, 'set usbpick 2')
+    assert until(lambda: '\nUSBPICK=2\n' in config(root)), config(root)
+    time.sleep(0.3)
+    assert usb() == ['usb dac', 'usb storage', 'usb adb', 'usb adb'], ('no cable: the next cable\'s', usb())
+
+
 def test_network_s_rows_are_dlna_s_switch_and_localsend_s_service(gate):
     """General > Network (patch/smart_wifi.c ringnav_netservice_row): stock's DLNA switch ([SYSSET] DLNA, which q2dlnad
     reads every 5 s) and Wi-Fi Transfer, today's LocalSend page, which starts q2send while it is open: the q2sendd

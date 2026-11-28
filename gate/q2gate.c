@@ -376,6 +376,19 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "clock24") && v >= 0 && v <= 1) return ini_set("SYSSET", "TIME24H", v);
     if (!strcmp(name, "autozone") && v >= 0 && v <= 1) return ini_set("Q2POD", "AUTOZONE", v);
     if (!strcmp(name, "timezone") && v >= 0 && v < zones()) return ini_set("Q2POD", "AUTOZONE", 0) | ini_set("SYSSET", "TIMEZONE", v);
+    /* General > USB, today's USB picker (patch/usb_ui.c): [Q2POD] USBPICK as usb_remember saves it, 0 Automatic, 1 Charge
+     * Only, 2 Transfer Files, 3 USB Audio, 4 USB Debugging, 5 Ask Every Time, Transfer Files and USB Audio with stock's
+     * own [SYSSET] USBMODE (2 storage, 1 the DAC) after it. With a cable in, a mode picked is that cable's at once, as
+     * usb_pick_set's usb_switch makes it: Q2SYS/1 usb storage, usb dac, or usb adb for Charge Only and USB Debugging
+     * (docs/sysd.md#the-cable); Automatic and Ask Every Time are the next cable's */
+    if (!strcmp(name, "usbpick") && v >= 0 && v <= 5) {
+        int r = ini_set("Q2POD", "USBPICK", v);
+        if (v == 2 || v == 3) r |= ini_set("SYSSET", "USBMODE", v == 3 ? 1 : 2);
+        char bat[200];
+        if (!r && v >= 1 && v <= 4 && !ask(SYS, "battery", bat, sizeof bat, 2) && field_int(bat, "cable", 0) == 1)
+            r = ask_ok(SYS, v == 2 ? "usb storage" : v == 3 ? "usb dac" : "usb adb", 5);
+        return r;
+    }
     /* General > Network: stock's DLNA switch, which q2dlnad reads every 5 s (docs/dlnad.md#on-and-off) */
     if (!strcmp(name, "dlna") && v >= 0 && v <= 1) return ini_set("SYSSET", "DLNA", v);
     return -1; /* eq: the EQ's state is q2player's file, not set from here yet */
