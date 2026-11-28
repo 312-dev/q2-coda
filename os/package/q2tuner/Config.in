@@ -1,0 +1,7 @@
+config BR2_PACKAGE_Q2TUNER
+	bool "q2tuner"
+	select BR2_PACKAGE_LIBCURL
+	help
+	  The radio (tuner/, docs/tuner.md): Q2RADIO/1 on /run/vamp/radio.sock, the local FM
+	  stations from q2radiofetch through today's simulated FM receiver, played by q2player
+	  over Q2PLAY/1's source pcm. Installs q2radiofetch and its FCC and Census tables.

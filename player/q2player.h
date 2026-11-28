@@ -71,6 +71,9 @@ struct ctl {
 };
 extern struct ctl ctl;
 
+/* decode.c: q2player --decode URL, 48 kHz 16-bit stereo on stdout (q2tuner's decoder) */
+int decode_main(const char *url);
+
 /* ipc.c */
 int ipc_connect(const char *path);
 void ipc_send(const char *text);
@@ -109,6 +112,7 @@ struct stream *stream_open(const struct song *, const int *cancel, int *error);
 void stream_keep(struct stream *); /* as source_keep */
 struct AVIOContext *stream_avio(struct stream *);
 void stream_close(struct stream *);
+int stream_icy_title(struct stream *, char *out, size_t room); /* an uncached stream's last ICY StreamTitle */
 void stream_playing(struct stream *); /* the playing song's: its cache is what get_cache_buffer reports */
 int stream_cache_fill(void);         /* get_cache_buffer's answer: the playing song's cache fill in percent, or 0 */
 /* qq.c: QQ Music's songs, a URL with qm_songid=ID; NULL when it has none or it cannot be decrypted (read as it is) */

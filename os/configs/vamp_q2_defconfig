@@ -54,6 +54,12 @@ BR2_PACKAGE_Q2_IAP=y
 BR2_PACKAGE_Q2CARRD=y
 BR2_PACKAGE_Q2_IROH=y
 BR2_PACKAGE_Q2SCROBD=y
+# the radio (docs/tuner.md); q2radiofetch's libcurl on OpenSSL, already in the image for q2sendd: Buildroot's mbedtls
+# would share staging's headers with q2-mbedtls, whose configuration the player and q2scrobd are built against
+BR2_PACKAGE_Q2TUNER=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
 BR2_PACKAGE_Q2DLNAD=y
 BR2_PACKAGE_Q2SENDD=y
 BR2_PACKAGE_Q2_GUEST=y

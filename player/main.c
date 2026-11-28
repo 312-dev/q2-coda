@@ -1,11 +1,13 @@
 /* q2player [-ao alsa]: the player, installed as /usr/bin/hciplayer, so demo's `nice -n -5 hciplayer -ao alsa &` starts
- * it and `killall -9 hciplayer` stops it (docs/player.md#start); the arguments are accepted and unused. */
+ * it and `killall -9 hciplayer` stops it (docs/player.md#start); the arguments are accepted and unused. q2player
+ * --decode URL is another program in the same binary: one stream decoded to stdout for q2tuner (decode.c). */
 #include "q2player.h"
 #include "peq.h" /* PEQ_ROOT: the Q2's paths, or a host test's directory */
 #include "ulog_line.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -78,7 +80,7 @@ int main(int argc, char **argv) {
     const char *path = getenv("Q2PLAYER_SOCK");
     pthread_t engine;
     struct timespec now;
-    (void)argc, (void)argv;
+    if (argc == 3 && !strcmp(argv[1], "--decode")) return decode_main(argv[2]); /* q2tuner's decoder (decode.c) */
     setvbuf(stderr, NULL, _IOLBF, 0);
     clock_gettime(CLOCK_MONOTONIC, &now);
     started = now.tv_sec;

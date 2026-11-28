@@ -73,6 +73,7 @@ Then init starts `runsvdir`, which starts the services below ([`/etc/sv`](../os/
 | `q2pkgd-confirm` | After an install ([q2pkgd](pkgd.md#the-rescue-copy)), a minute after the boot: `q2pkgd confirm`, the install no longer pending | a minute |
 | `q2dacloop` | `/usr/bin/q2dacloop` ([dacloop](dacloop.md)): USB DAC mode's audio, the gadget's capture to the DAC. Down at boot (its `down` file) | q2sysd's `usb dac` (`sv up`) |
 | `q2scrobd` | `/usr/bin/q2scrobd` ([scrobbling](vamp-os-services.md#scrobbling)): each listen heard over Q2PLAY/1 into the card's `.scrobbler.log`, uploaded by itself with `[SCROBBLE] AUTO=1` | Q2PLAY/1 (tried every 2 s) |
+| `q2tuner` | `/usr/bin/q2tuner` ([q2tuner](tuner.md)): Radio, Q2RADIO/1 on `/run/vamp/radio.sock`; the stations from `q2radiofetch` at its start, the receiver's sound through `q2player` once tuned | Q2PLAY/1 at the first `tune` |
 | `q2-airplay` | `q2pkgd app-run /mnt/mmc/.airplay` ([q2playd: AirPlay](playd.md#airplay)): the AirPlay sender, a service package, once `q2pkgd app-add` has added it; else a look every minute | the app on the card, added |
 | `q2dlnad` | `/usr/bin/q2dlnad` ([dlnad](dlnad.md)): the DLNA renderer, listening only while `[SYSSET] DLNA=1` (stock's switch, off by default) | Q2PLAY/1 (tried every 2 s) |
 | `q2sendd` | `/usr/bin/q2sendd` ([LocalSend](vamp-os-services.md#localsend)): LocalSend's receive side, today's `q2send` with its questions over Q2UI/1. Down at boot (its `down` file) | the LocalSend page's `sv up` |

@@ -10,6 +10,7 @@ import urllib.parse
 import pathlib
 import re
 import socket
+import stat
 import sqlite3
 import struct
 import subprocess
@@ -1272,6 +1273,26 @@ def test_a_holder_that_goes_away_gives_the_queue_back(run):
     assert (n['title'], n['state'], n['pos']) == ('Beta', '2', '42000')
     pl.pump()
     assert pl.names()[-1] == 'mcl-stop'
+
+
+def test_source_pcm_plays_the_fifo_the_holder_writes(run):
+    """`source pcm` (q2tuner's receiver, docs/playd.md#a-pcm-source): q2playd's own FIFO, made at its start and the
+    playback group's, sent to the player as the song; focus as for a URL"""
+    root, pl = run
+    fifo = root/'run/vamp/play.pcm'
+    assert stat.S_ISFIFO(os.stat(fifo).st_mode) and stat.S_IMODE(os.stat(fifo).st_mode) == 0o660
+    a = api(root)
+    a.say('source pcm title=Radio')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1] == ('set-songurl', f'{fifo}|ss=0|512|20|1|17|90')
+    a.say('now')
+    got = fields(a.line())
+    assert (got['title'], got['state'], got['id']) == ('Radio', '1', '0')
+    a.say('focus')
+    assert a.line() == 'focus source=1 held=1'
+    a.say('source pcmx')
+    assert a.line() == 'err source', 'pcm alone names the FIFO'
 
 
 @pytest.mark.parametrize('url', ['ftp://h/a.mp3', '/mnt/mmc/Music/a.flac', 'http://h/a%20b.mp3', 'http://h/a%7Cb.mp3', 'http://h/a%0Ab'])

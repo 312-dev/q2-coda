@@ -172,6 +172,22 @@ static int64_t plain_seek(void *opaque, int64_t offset, int whence) {
     return r;
 }
 
+/* The stream's last ICY StreamTitle (FFmpeg's http asks for the metadata, Icy-MetaData: 1, and keeps its last packet:
+ * StreamTitle='TEXT';...), into out; 0 when it has sent none. For an uncached stream alone (decode.c's), whose bytes
+ * are read on the caller's thread: a cache's thread would be replacing the packet under the read. */
+int stream_icy_title(struct stream *s, char *out, size_t room) {
+    uint8_t *meta = NULL;
+    if (!s || !s->in || s->threaded || av_opt_get(s->in, "icy_metadata_packet", AV_OPT_SEARCH_CHILDREN, &meta) < 0 || !meta) return 0;
+    const char *t = strstr((const char *)meta, "StreamTitle='");
+    if (t) {
+        t += 13;
+        const char *e = strstr(t, "';");
+        snprintf(out, room, "%.*s", (int)(e ? (size_t)(e - t) : strlen(t)), t);
+    }
+    av_free(meta);
+    return t != NULL;
+}
+
 void stream_close(struct stream *s) {
     if (!s) return;
     pthread_mutex_lock(&current_mu);
