@@ -168,7 +168,7 @@ static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sys
 static struct {
     int live, rated;
     char title[256], artist[256], album[256];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream;
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
@@ -335,6 +335,8 @@ static void play_line(char *line) {
         pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
         pl.wait = num(line, "wait", 0), pl.down = num(line, "down", 0);
+        char src[8];
+        pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
@@ -644,7 +646,7 @@ int api_now_overlay(ui_now *n) {
     if (pl.shuffle != -2) n->shuffle = pl.shuffle;
     if (pl.repeat != -2) n->repeat = pl.repeat;
     n->hearts = pl.rated ? pl.stars : 0, n->liked = pl.rated ? pl.liked : -1;
-    n->wait = pl.wait, n->down = pl.down;
+    n->wait = pl.wait, n->down = pl.down, n->stream = pl.stream;
     n->read_us = pl.at_us;
     return 1;
 }

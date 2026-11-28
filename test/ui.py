@@ -5540,17 +5540,18 @@ SIDE_CAPS = PLAY_CAPS + ' scan'  # Q2PLAY/1's caps with its scan (docs/platform/
 SIDE_VERBS = ('toggle', 'next', 'previous', 'scan')
 
 
-def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None):
+def side_run(binary, work, lines, *options, state=1, clicks=False, extra=None, source=''):
     """A script over Vamp OS's Q2PLAY/1 stand-in (with --api demo it is there and must hear nothing) with what plays
     in `state` (1 playing, 2 paused, 0 nothing): the transport verbs it heard, the lines down demo's queue, the side
     keys' trace ((ms, "down KEY" or "sent VERB") at q2ui's own clock, ui/sidekeys.c side_said), the top page and,
-    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them."""
+    with clicks, the key clicks down the settings pipe. extra(d), given, starts other services and returns them; source,
+    given, is the now line's source= (a stream's URL, pcm for the tuner)."""
     held = {}
 
     def start(d):
         (d/'vamp').mkdir()
         held['extra'] = extra(d) if extra else []
-        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}')],
+        held['svc'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW.replace('state=1', f'state={state}') + (f' source={source}' if source else '')],
                                                                 'rating 0': ['rating id=2 stars=3 liked=1']})
     out = script(binary, work, 40, ['api', 'rest'] + lines + ['api', 'rest'], '--api-dir', '@vamp', *options, queue=True,
                  ctl=clicks, clicks=True, now=PLAY_FILE.replace('state=1', f'state={state}'), before=start)
@@ -5596,6 +5597,9 @@ def side_keys(binary, work):
     good &= check('Paused, a held Next scans (the song stays paused: the service\'s)', verbs == ['scan 1', 'scan 0'], verbs)
     verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], state=0)
     good &= check('With nothing loaded a held Next is no scan: its release skips', verbs == ['next'], verbs)
+    for source in ('http%3A%2F%2Fradio.example%2Fs', 'pcm'):
+        verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 600', 'hold next', 'run 400', 'let next'], source=source)
+        good &= check(f'With now naming a source ({source.split("%")[0]}) a held Next is no scan: its release skips', verbs == ['next'], verbs)
     verbs, _, _, _, _ = side_run(binary, work, ['down next', 'run 100', 'key prev', 'run 200', 'up next',
                                                 'down prev', 'run 700', 'key next', 'run 200', 'hold prev', 'let prev'])
     good &= check('The other button pressed while one is down is dropped whole, before the hold and during a scan',

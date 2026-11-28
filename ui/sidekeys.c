@@ -37,8 +37,8 @@
  * Play/Pause held SIDE_MENU_MS on a song's row (a list's selection with a song and a hold) opens that row's hold menu,
  * as the payload's does (docs/internals.md#queue-menu, patch/nav/hold_menu.c ringnav_keylong), and its release plays
  * nothing; elsewhere it toggles at the release. ponytail: the payload's Play/Pause hold also takes other rows (a saved
- * network's Forget card, a Bluetooth device's, Internet Radio's favourite); here those are Centre held alone. A
- * stream or a source holding the player, where the payload's hold skips, sends the scan, which Q2PLAY/1 refuses. */
+ * network's Forget card, a Bluetooth device's, Internet Radio's favourite); here those are Centre held alone. On
+ * a stream or the tuner (now's source= not empty) a hold is no scan and the release skips, as the payload's hold does. */
 #include <stdio.h>
 #include <string.h>
 
@@ -113,7 +113,7 @@ int side_event(const input_t *e) {
     if (!dark) ui_click(1);
     said("down", e->value == KEY_UI_PLAY ? "play" : e->value == KEY_UI_NEXT ? "next" : "prev");
     sk.key = e->value, sk.at = ui_time(), sk.scanning = 0;
-    sk.can = now_get()->playing || now_get()->paused;
+    sk.can = (now_get()->playing || now_get()->paused) && !now_get()->stream; /* a stream is not scanned */
     sk.menu = sk.key == KEY_UI_PLAY && !dark && list_song_hold(0);
     if (sk.key != KEY_UI_PLAY && sk.can) ui_wake_ms(SIDE_HOLD_MS);
     if (sk.menu) ui_wake_ms(SIDE_MENU_MS);
