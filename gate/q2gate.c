@@ -325,6 +325,7 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "standby") && v >= 0 && v <= 1) return ini_set("SYSSET", "STANDBYMODE", v);
     if (!strcmp(name, "autooff") && v >= 0 && v <= 4) return ini_set("SYSSET", "SAVEPOWERMODE", v);
     if (!strcmp(name, "carmode") && v >= 0 && v <= 1) return ini_set("SYSSET", "CARMODE", v);
+    if (!strcmp(name, "ahead") && v >= 0 && v <= 3) return ini_set("Q2POD", "AHEAD", v); /* Download Ahead: q2playd's */
     if (!strcmp(name, "standbylimit") && v >= 0 && v <= 3) return ini_set("Q2POD", "STANDBYLIMIT", v); /* 1, 8, 24 h */
     /* USB DAC Charging, as usb_charge.c dac_click writes it, with dac_default's mark that the choice is the owner's
      * (written first, so q2sysd never reads the choice without it) */
@@ -474,8 +475,39 @@ static void click(int button) {
     if (mode == 0 || (mode == 1 && !listening)) ask_ok(SYS, "click", 1);
 }
 
+/* Streaming > Configuration's Show in Streaming (patch/stream_config.c svc_toggle): [Q2POD] STREAMHIDE, the hidden
+ * services' keys comma separated (a fixed row's upper case TIDAL, SPOTIFY, DOWNLOADS, RADIO, AIRPLAY, or a card app's
+ * lower case id), key taken out (hide 0) or added at the end (hide 1) as csv_toggle does, within SVC_LINE (200) bytes,
+ * stock's config line. The read and the write are two steps, as the payload's are; the write is q2ini_set's. */
+#define SVC_LINE 200
+static int stream_hide(const char *key, int hide) {
+    char list[SVC_LINE + 1] = "", head[] = "[Q2POD]", out[SVC_LINE + 1];
+    char *t = read_all(path("/mnt/data/config.ini"));
+    int in = 0;
+    for (char *l = t; l && *l;) {
+        size_t len = strcspn(l, "\n");
+        if (*l == '[') in = !strncmp(l, head, strlen(head));
+        else if (in && !strncmp(l, "STREAMHIDE=", 11)) snprintf(list, sizeof list, "%.*s", (int)(len - 11), l + 11);
+        l += len + (l[len] == '\n');
+    }
+    free(t);
+    size_t n = strlen(key), k = 0, found = 0;
+    *out = 0;
+    for (char *p = list, *e; *p; p = e + (*e == ',')) {
+        e = p + strcspn(p, ",");
+        if ((size_t)(e - p) == n && !strncmp(p, key, n)) { found = 1; continue; }
+        k += (size_t)snprintf(out + k, sizeof out - k, "%s%.*s", k ? "," : "", (int)(e - p), p);
+    }
+    if (found == (size_t)hide) return 0; /* already so */
+    if (hide) {
+        if (k + !!k + n >= SVC_LINE) return -1;
+        snprintf(out + k, sizeof out - k, "%s%s", k ? "," : "", key);
+    }
+    return q2ini_set(path("/mnt/data/config.ini"), "Q2POD", "STREAMHIDE", out) < 0 ? -1 : 0;
+}
+
 static void line(char *l) {
-    char word[16], mac[18];
+    char word[16], mac[18], word40[41];
     int v;
     if (sscanf(l, "set %15s %d", word, &v) == 2) {
         if (set(word, v)) say("set %s %d refused", word, v);
@@ -505,6 +537,8 @@ static void line(char *l) {
         char cmd[40];
         snprintf(cmd, sizeof cmd, "forget %s", mac);
         if (ask_ok(BT, cmd, 5)) say("Bluetooth: %s refused", cmd);
+    } else if (sscanf(l, "streamhide %40s %d", word40, &v) == 2 && (v == 0 || v == 1) && strspn(word40, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == strlen(word40)) {
+        if (stream_hide(word40, v)) say("streamhide %s %d refused", word40, v);
     } else if (!strcmp(l, "carpair")) { /* Pair a Phone opened: a code for the daemon's next pairing */
         car_pairing = 1;
         car_code();

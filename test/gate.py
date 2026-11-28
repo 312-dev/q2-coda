@@ -271,6 +271,26 @@ def test_the_car_remote_page_reads_coda_rc_s_files_without_the_keys(gate):
     assert 'aa' * 4 not in text(root, 'q2ui.car')
 
 
+def test_streaming_s_configuration_is_written_as_the_payload_writes_it(gate):
+    """Streaming > Configuration (patch/stream_state.c ahead_step, patch/stream_config.c svc_toggle): Download Ahead,
+    [Q2POD] AHEAD 0 to 3, which q2playd reads again (docs/playd.md#download-ahead); Show in Streaming, [Q2POD]
+    STREAMHIDE, the hidden services' keys comma separated, one taken out or added as csv_toggle does (an upper-case
+    fixed row's key or a card app's lower-case id), at most 200 bytes (SVC_LINE)"""
+    root, s, ctl = gate
+    send(ctl, 'set ahead 3', 'set ahead 4', 'streamhide TIDAL 1', 'streamhide navi 1', 'streamhide RADIO 1',
+         'streamhide navi 1', 'streamhide TIDAL 0', 'streamhide bad,key 1', 'streamhide x 2')
+    assert until(lambda: '\nSTREAMHIDE=navi,RADIO\n' in config(root)), config(root)
+    c = config(root)
+    assert '\nAHEAD=3\n' in c and 'AHEAD=4' not in c and c.index('[Q2POD]') < c.index('STREAMHIDE=')
+    send(ctl, 'streamhide RADIO 0', 'streamhide navi 0')
+    assert until(lambda: '\nSTREAMHIDE=\n' in config(root)), config(root)
+    send(ctl, *[f'streamhide app{i:02d}xxxxxxxxxxxx 1' for i in range(12)])  # 17 bytes and a comma each: 11 fit in 200
+    assert until(lambda: 'app10' in config(root))
+    time.sleep(0.3)
+    want = ','.join(f'app{i:02d}xxxxxxxxxxxx' for i in range(11))
+    assert f'\nSTREAMHIDE={want}\n' in config(root), 'past 200 bytes: refused whole, no key cut short'
+
+
 def test_a_setting_waits_for_the_lock_every_writer_of_config_ini_takes(gate):
     """config.ini.lock held, as q2btd or q2playd hold it while they write their own key (ini/q2ini.h,
     docs/vamp-os.md#user-data): q2gate's write waits for it, then reads the file as the holder left it"""
