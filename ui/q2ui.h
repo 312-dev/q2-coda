@@ -398,6 +398,10 @@ void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* the same with a switch row labelled toggle above the answers (Delete Song's "Also delete source file"), on as it
+ * opens; Centre on it turns it, and done is told the answer and the switch's state then */
+int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                      const char *toggle, int on, void (*done)(int n, int on));
 /* one that counts its timeout down (Guest Play's): from as the card names who asks ("" no one), a code shown large
  * (0 none), secs counted on the row of answer timed (from 0), the asker's for done's 0; opens on the first answer.
  * Its serial, -1 full */

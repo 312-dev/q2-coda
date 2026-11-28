@@ -296,12 +296,13 @@ static void centre(struct now_st *s) {
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
  *   once more, its value following the answer.
  * - Delete Song, last and in Negative, for a card song while Q2LIB/1's caps name `delete` and Q2PLAY/1's `queue`: the
- *   danger card as today's confirm words it (patch/feedback.c asks[]: "Delete This Song?", Cancel and Delete), opening
- *   on Cancel; Delete sends Q2LIB/1's `delete ID` once (with q2=N when q2ui started the queue from the Q2's playlist N,
- *   player_q2list, where today's takes the song's row out of that playlist alone), then on its ok Q2PLAY/1's `queue
- *   drop ID`; a refusal is a toast and nothing else changes. ponytail: the card has no switch row, so today's "Also
- *   delete source file" is not offered and `file` is never sent: the song leaves the library (or the playlist) and
- *   its file stays on the card; and a queue started by another program (the car, a phone) counts as the Library's;
+ *   danger card as today's confirm words it (patch/feedback.c asks[]: "Delete This Song?", Cancel and Delete), with
+ *   today's switch row "Also delete source file" above them (stock's check, off as it opens, a wheel stop of its own
+ *   that Centre turns), opening on Cancel; Delete sends Q2LIB/1's `delete ID` once, `file` after the ID with the
+ *   switch on (the file off the card too) and q2=N last when q2ui started the queue from the Q2's playlist N
+ *   (player_q2list, where today's takes the song's row out of that playlist alone), then on its ok Q2PLAY/1's `queue
+ *   drop ID`; a refusal is a toast and nothing else changes (err cue: `file` on a CUE track, whose file holds the
+ *   album's other tracks). ponytail: a queue started by another program (the car, a phone) counts as the Library's;
  * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
  * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
 enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_DELETE,
@@ -366,11 +367,11 @@ static int deleted(void *ctx, const char *l) {
                                                  : "Could not delete the song");
     return 1;
 }
-static void delete_answered(int c) {
-    char cmd[48];
+static void delete_answered(int c, int file) {
+    char cmd[48], q2[16] = "";
     if (c != 2 || del.busy || del.id != now_get()->id) return; /* Cancel, an answer already asked, another song now */
-    if (player_q2list >= 0) snprintf(cmd, sizeof cmd, "delete %d q2=%d", del.id, player_q2list);
-    else snprintf(cmd, sizeof cmd, "delete %d", del.id);
+    if (player_q2list >= 0) snprintf(q2, sizeof q2, " q2=%d", player_q2list);
+    snprintf(cmd, sizeof cmd, "delete %d%s%s", del.id, file ? " file" : "", q2); /* library.md's order: ID [file] [q2=N] */
     if (lib_ask(cmd, deleted, 0)) notice_toast("Could not delete the song");
     else del.busy = 1;
 }
@@ -396,7 +397,7 @@ static void more_picked(void *ctx, int i) {
     if (kind == MORE_DELETE) {
         static const char *const answers[] = { "Cancel", "Delete" };
         del.id = nm.id;
-        notice_ask_local("Delete This Song?", "", answers, 2, 0, 1, delete_answered);
+        notice_ask_switch("Delete This Song?", "", answers, 2, 0, 1, "Also delete source file", 0, delete_answered);
     } else if (kind == MORE_PLAYLIST) {
         if (q2lists_ask(lists_ready)) notice_toast("Could not save playlist");
     } else if (kind == MORE_LYRICS) lyrics_fetch(nm.id);

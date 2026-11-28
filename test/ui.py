@@ -3404,7 +3404,8 @@ def vamp_docs_drift(strict):
 class Service:
     """A stand-in for one of Vamp OS's services on its socket (docs/platform/README.md's common shape): the hello, an
     answer a line from answers (a command's first word, or the whole command, to its lines; 'ok' otherwise), and a
-    command's id lines taken after it when its last word is their count (play, queue). Every line kept in order.
+    command's id lines taken after it when its last word is their count (play, queue); an answer may be a function of
+    the command, called for its lines. Every line kept in order.
     hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released."""
@@ -3448,6 +3449,8 @@ class Service:
                         time.sleep(0.01)
                     self.released.append(self.at_release() if self.at_release else None)
                 out = self.answers.get(line, self.answers.get(word, ['ok']))
+                if callable(out):  # an answer that depends on what was said before
+                    out = out(line)
                 if out and isinstance(out[0], list):  # answers in turn, the last kept
                     out = out.pop(0) if len(out) > 1 else out[0]
                 c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
@@ -6335,8 +6338,10 @@ def np_delete(binary, work):
     """Delete Song on Vamp OS (ui/page_now.c MORE_DELETE, today's confirm in patch/feedback.c, library.md's delete and
     playback.md's queue drop), over stand-ins only: last in More for a card song while Q2LIB/1's caps name delete and
     Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete, then the card opened and
-    confirmed again while the first delete is unanswered, sends exactly one delete 2 and, on its ok, one queue drop 2; err cue says "Can't delete a track
-    from a CUE album" and drops nothing."""
+    confirmed again while the first delete is unanswered, sends exactly one delete 2 and, on its ok, one queue drop 2;
+    the switch row "Also delete source file" above Cancel, off, a stop up from it, gray when lit; the words for the
+    Library and the Q2's playlist with the switch off and on (delete 2, delete 2 file, delete 3 q2=0, delete 3 file
+    q2=0); err cue for file says "Can't delete a track from a CUE album" and drops nothing."""
     good = True
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
     rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
@@ -6366,13 +6371,85 @@ def np_delete(binary, work):
                   [x for x in said if x.startswith('delete')] == ['delete 2'] and len(seen) == 1 and
                   not [x for x in seen[0] if x.startswith('queue')] and
                   [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {seen} {play}')
-    _, _, play, said, d = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest', 'api', 'rest'],
-                                 {'caps': [NP_CAPS]}, dict(lib, delete=['err cue']))
+    # the switch row "Also delete source file" above Cancel (patch/feedback.c's msg_delcheckbutton row): off as the card
+    # opens on Cancel, a wheel stop up from it that Centre turns without answering, lit on the danger card's gray
+    # (a card up wakes q2ui each second, so `rest` would run its 900 frames: steps on it run 300 ms, past its 200 ms fade)
+    _, pics, _, _, d = ns_run(binary, work, np_now(), to + ['shot @ask.ppm', 'tick -1', 'run 300', 'shot @lit.ppm', 'key centre',
+                                                            'run 300', 'shot @on.ppm'], {'caps': [NP_CAPS]}, dict(lib))
+    cards = [dict(kv.split('=', 1) for kv in line.split(' ')[1:] if '=' in kv) for line in
+             ((d/'trace').read_text().splitlines() if (d/'trace').exists() else []) if ' notice card=q2ui-' in line]
+    states = [(c.get('lit'), c.get('switch')) for c in cards]
+    good &= check('The card has the switch row above Cancel: it opens on Cancel (lit 0) with the switch off, a tick up '
+                  'lights the switch row (lit -1), and Centre there turns it on with the card still asking',
+                  bool(states) and states[0] == ('0', '0') and ('-1', '0') in states and states[-1] == ('-1', '1'), str(states[:1] + states[-1:]))
+    ask, lit, on = pics.get('ask'), pics.get('lit'), pics.get('on')
+    gray = [y for y in range(44, 302) if lit and lit.at(55, y) == (0x3a, 0x3a, 0x3c)]
+    cancel = [y for y in range(44, 302) if ask and ask.at(55, y) == (0x3a, 0x3a, 0x3c)]
+    switch = lambda pic, y0: {pic.at(x, y) for y in range(y0 + 6, y0 + 26) for x in range(270, 324)}  # noqa: E731
+    good &= check('... lit, the switch row sits on the danger card\'s gray platter (#3A3A3C) 32 px above Cancel\'s, no accent '
+                  'on it but the switch; turned on, the switch\'s track is the accent',
+                  len(gray) >= 28 and len(cancel) >= 28 and gray[0] == cancel[0] - 32 and
+                  ACCENT not in {lit.at(x, gray[0] + 16) for x in range(55, 260)} and ACCENT not in switch(lit, gray[0]) and
+                  ACCENT in switch(on, gray[0]), f'{gray[:1]} {cancel[:1]}')
+    # the four words: from the Library or from the Q2's playlist 0, the switch off or on (library.md's order: delete ID
+    # [file] [q2=N]); the switch on is a tick up, Centre, then two ticks down to Delete
+    sw_on = ['tick -1', 'run 300', 'key centre', 'run 300', 'tick 2', 'run 300', 'key centre', 'rest', 'api', 'rest']
+    sw_off = ['tick 1', 'run 300', 'key centre', 'rest', 'api', 'rest']
+    for how, tail, want in (('off', sw_off, 'delete 2'), ('on', sw_on, 'delete 2 file')):
+        _, _, play, said, _ = ns_run(binary, work, np_now(), to + tail, {'caps': [NP_CAPS]}, dict(lib))
+        good &= check(f'From the Library, the switch {how}: exactly {want}, then queue drop 2',
+                      [x for x in said if x.startswith('delete')] == [want] and
+                      [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {play}')
+    for how, tail, want in (('off', sw_off, 'delete 3 q2=0'), ('on', sw_on, 'delete 3 file q2=0')):
+        said, play = np_delete_q2(binary, work, lib, tail)
+        good &= check(f'Played from the Q2\'s Gym (playlist q2=0), the switch {how}: exactly {want}, then queue drop 3',
+                      [x for x in said if x.startswith('delete')] == [want] and
+                      [x for x in play if x.startswith('queue')] == ['queue drop 3'], f'{said} {play}')
+    _, _, play, said, d = ns_run(binary, work, np_now(), to + sw_on, {'caps': [NP_CAPS]}, dict(lib, **{'delete 2 file': ['err cue']}))
     stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
-    good &= check('err cue: the toast says "Can\'t delete a track from a CUE album" and no queue drop is sent',
+    good &= check('err cue for delete 2 file (the switch on, a CUE track): the toast says "Can\'t delete a track from a CUE '
+                  'album" and no queue drop is sent', [x for x in said if x.startswith('delete')] == ['delete 2 file'] and
                   stats.get('toast_text') == "Can't delete a track from a CUE album" and
-                  not [x for x in play if x.startswith('queue')], f'{stats.get("toast_text")} {play}')
+                  not [x for x in play if x.startswith('queue')], f'{said} {stats.get("toast_text")} {play}')
     return good
+
+
+def np_delete_q2(binary, work, lib, tail):
+    """Home > Library > Playlists > Gym (the Q2's playlist 0) > its song x played, so q2ui's queue is that playlist's
+    (page_library.c s_chosen; Q2PLAY/1 says nothing plays until q2ui sends play), then on Now Playing More's Delete
+    Song card opened and tail's lines: Q2LIB/1's and
+    Q2PLAY/1's lines (each after the hello). Each row is found by its label, the song by the title the library
+    gives id 3 (Gym's one row)."""
+    gym = dict(lib, playlists=LIB_PLAYLISTS, **{'playlist q2=0': [
+        'song id=3 title=x artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card', 'ok']})
+    lines, said, play = ['api', 'rest'], [], []
+    # nothing plays until q2ui sends play, then the song does, as the watch tells it (Centre on a song already playing
+    # would only open Now Playing: list.c choose)
+    played = []
+    answers = {'caps': [NP_CAPS], 'rating 0': ['err none'], 'play': lambda line: played.append(line) or ['ok', np_now(id=3, title='x')],
+               'now': lambda line: [np_now(id=3, title='x') if played else PLAY_IDLE + ' wait=0 down=0']}
+    for name in ['Library', 'Playlists', 'Gym', 'song', 'Delete Song', None]:
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            played.clear()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', answers)
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {k: list(v) for k, v in gym.items()})
+        more = ['down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest'] if name == 'Delete Song' else []
+        _, _, _, (_, _, d) = script(binary, work, 20, lines + more + (tail if name is None else ['api', 'rest', 'rows @rows.txt']),
+                                    '--page', 'home', '--api-dir', '@vamp', '--api', 'auto', queue=True, before=start, code=None)
+        said, play = held['lib'].lines[1:], held['play'].lines[1:]
+        held['play'].close(), held['lib'].close()
+        titles = [r.split('\t')[0] for r in ((d/'rows.txt').read_text().splitlines() if (d/'rows.txt').exists() else [])]
+        if name is None:
+            break
+        if name == 'song' and len(titles) == 1:
+            name = titles[0]
+        if name not in titles:
+            return [f'no {name} in {titles}'], play
+        lines += more + [f'tick {titles.index(name)}', 'rest', 'run 1000', 'key centre', 'api', 'rest']
+    return said, play
 
 
 def library_media_vamp(binary, work):
