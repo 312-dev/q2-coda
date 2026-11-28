@@ -3808,6 +3808,9 @@ class Service:
                 c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
         except OSError:  # the client hung up mid-answer (a question it dropped for a newer one): on to the next
             pass
+        finally:  # the client's gone: its descriptor goes too, or a full run holds one per connection
+            f.close()
+            c.close()
 
     def push(self, line):
         """A line between answers, as a watch sends one, to the last connection"""
