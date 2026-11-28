@@ -250,11 +250,14 @@ def test_saved_networks_are_edited_in_stock_s_file(run):
     a.line()
     a.say('networks')
     assert a.until_ok() == (['network ssid=Home'], 'ok')
+    # The RECONFIGURE below needs wpa_supplicant's control socket; under load the stand-in can be slower to make it
+    # than this test is to save a network (q2netd sends RECONFIGURE only to a supplicant that answers).
+    assert wait_for(lambda: (root/'var/run/wpa_supplicant/wlan0').exists()), 'stand-in wpa_supplicant never came up'
     a.say('add Caf%C3%A9%20Two pass%20word9')
     assert a.line() == 'ok'
     text = (root/'mnt/data/wpa_supplicant.conf').read_text()
     assert text == CONF + 'network={\n\tssid="Café Two"\n\tpsk="pass word9"\n}\n'
-    assert wait_for(lambda: 'RECONFIGURE' in (root/'wpa-log').read_text())
+    assert wait_for(lambda: 'RECONFIGURE' in wpa_log(root))
     a.say('add Home secret123')
     assert a.line() == 'err saved already'
     for bad in ('add Bad%22Quote password1', 'add Short abc', 'add ' + 'x' * 33 + ' password1'):

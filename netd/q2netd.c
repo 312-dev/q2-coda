@@ -380,6 +380,9 @@ static int add_network(const char *ssid, const char *psk) {
     int r = write_all(path("/mnt/data/wpa_supplicant.conf"), out);
     free(t), free(out);
     char a[64];
+    /* ponytail: a supplicant that has read the file but not yet opened its control socket misses this RECONFIGURE (and
+     * forget's below), so a network saved in that window joins only at the next radio on. A flag resent once ctrl_open
+     * succeeds would close it; no test reaches the window, since the stand-in wpa_supplicant reads no file. */
     if (!r && radio_on) wpa("RECONFIGURE", a, sizeof a);
     return r;
 }
