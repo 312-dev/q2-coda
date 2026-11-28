@@ -84,9 +84,12 @@ const char *const ui_demo_missing[] = {
     "mostplayed_page", "playermore_page", "podcasts_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+    "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
+/* demo's pages q2ui's rows name only off Vamp OS, where q2ui has a page of its own in their place: Battery
+ * (page_battery.c) on Vamp OS, demo's Power page on today's Vamp, whose settings demo's pipe does not take */
+const char *const ui_demo_vamp_own[] = { "systemset/powermanager_page", 0 };
 
 /* the part of a name before its first '.': a page's kind */
 static size_t kind_len(const char *name) { return strcspn(name, "."); }
