@@ -339,7 +339,8 @@ What the owner needs, and what is built (2026-11-28; host-tested, not yet on a Q
    hand for the rig.
 3. **The owner's headphones at the same time**: not measured. bluealsa can hold two A2DP source links, but stock's
    link thread and demo's output choose one device.
-4. **The laptop's side**: none for listening; Windows plays the Q2 like any source, at the output's volume.
+4. **VampOS**, built (2026-11-28; host-tested): `q2btd`'s `relay on|off` ([Q2BT/1](platform/bt.md), [q2btd: Relay to Computer](btd.md#relay-to-computer)) writes the same `[Q2POD] BTRELAY`, and has runsv start `bluealsa` again, whose run script (`os/board/q2/overlay/etc/sv/bluealsa/run`) reads the key and gives `-p a2dp-source` alone for `1`. The hold is `q2btd`'s `last=`, the device paged at the start: while the relay is on a device connecting is not saved over it, so the startup reconnect pages the device saved before the relay came on, and a headset paired meanwhile is paged only once the relay is off and it has connected again, as with `bt_relay_poll`. `test/btd.py` checks the switch, the hold and the run script.
+5. **The laptop's side**: none for listening; Windows plays the Q2 like any source, at the output's volume.
    It plays nothing to a muted output ([On the laptop](#on-the-laptop)).
 
 ## Tests

@@ -6,7 +6,8 @@ after a drop (and none after a disconnect asked for), scanning,
 pairing through the agent and the agent's refusals, the codec chosen and kept, the battery, the output q2playd is
 told and the pause before the jack, absolute volume both ways, the headset's buttons and its track display, the same
 player as a phone guest's (a stand-in q2-guest on Q2GUEST/1: its song shown, the car's keys its `key` lines), AirPods'
-ears (a stand-in AACP channel), the Q2's name (config.ini's BTNAME) and a device's, forget,
+ears (a stand-in AACP channel), the Q2's name (config.ini's BTNAME) and a device's, Relay to Computer (BTRELAY, bluealsa's run script and the
+device paged at the start held), forget,
 a daemon that comes back, and Q2BT/1's transcripts (docs/platform/bt.md). Run it as python3 test/btd.py (pytest).
 Q2BTD_SOURCE builds another copy, to show a broken one fails here. Needs cc, libdbus-1's headers and dbus-daemon;
 without them it skips."""
@@ -648,6 +649,109 @@ def test_rename_a_device(q2):
     assert a.ask('rename AA:BB:CC:DD:EE:09 Spare') == 'err no such device'
     assert a.ask(f'rename {BUDS}') == 'err name'
     assert a.ask(f'rename {BUDS} Bad%5CName') == 'err name'
+
+
+# ---- Relay to Computer (docs/bt-relay.md#the-relay-as-a-feature): bluealsa in the source role alone ----
+
+LAPTOP = 'AA:BB:CC:DD:EE:04'  # made up: a computer (major class 1), paired, which takes the Q2's A2DP source
+LAPTOP_DEV = f'{LAPTOP},Fixture Laptop,10010c,1,1,-1,SBC'
+
+
+def control(q):
+    """bluealsa's runsv control pipe as a file the test reads: what q2btd wrote to it"""
+    sv = q.tmp/'etc/sv/bluealsa/supervise'
+    sv.mkdir(parents=True, exist_ok=True)
+    (sv/'control').touch()
+    return sv/'control'
+
+
+def test_relay_on_and_off_is_config_inis_btrelay_and_restarts_bluealsa(q2):
+    """`relay on|off` writes today's [Q2POD] BTRELAY (bt_relay_set), every other byte kept, says relay= in `status` (a
+    watcher gets the line) and has runsv end bluealsa, whose run script reads BTRELAY as it starts again"""
+    q = q2()
+    (q.tmp/'mnt/data/config.ini').write_bytes(INI.encode())
+    ctl = control(q)
+    connected(q)
+    a = q.api()
+    assert a.status()['relay'] == '0'
+    assert a.ask('watch') == 'ok'
+    assert a.ask('relay on') == 'ok'
+    a.wait_event(lambda e: e.startswith('status ') and ' relay=1 ' in e)
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=1\r\n').encode()
+    assert ctl.read_text() == 't'
+    assert a.ask('relay on') == 'ok' and ctl.read_text() == 't', 'bluealsa ended for a relay already on'
+    assert a.ask('relay off') == 'ok'
+    assert (q.tmp/'mnt/data/config.ini').read_bytes() == INI.replace('[Q2POD]\r\n', '[Q2POD]\r\nBTRELAY=0\r\n').encode()
+    assert ctl.read_text() == 'tt' and a.status()['relay'] == '0'
+    assert a.ask('relay maybe') == 'err relay maybe'
+    assert a.ask('relay on') == 'ok'
+    q.stop_btd()
+    q.start()
+    assert q.api().status()['relay'] == '1', "the relay's setting was not read again at the start"
+
+
+def test_relay_holds_the_boot_reconnect_device(q2):
+    """bt_relay_poll's hold: while the relay is on, the device paged at the start stays the one saved when it came on, a
+    computer (or any device) connecting meanwhile does not take its place; once it is off the next device connected
+    does, as before"""
+    q = q2(devs=(BUDS_DEV, LAPTOP_DEV))
+    control(q)
+    connected(q)
+    a = q.api()
+    assert a.ask('relay on') == 'ok'
+    assert a.ask('disconnect') == 'ok'
+    assert a.ask(f'connect {LAPTOP}') == 'ok'
+    q.play.got.wait(lambda l: l == f'output bluetooth soft dev={LAPTOP}')
+    time.sleep(0.3)
+    assert f'last={BUDS}' in (q.tmp/'mnt/data/q2btd.state').read_text(), 'the computer became the device paged at the start'
+    q.stop_btd()
+    q.tell(f'drop {LAPTOP}')
+    n = len(q.out.lines)
+    q.start()
+    q.out.wait(lambda l: l == f'Connect {BUDS}', start=n)
+    b = q.api()
+    until(lambda: b.status()['device'] == BUDS, what='the headset again')
+    assert b.ask('relay off') == 'ok'
+    assert b.ask('disconnect') == 'ok'
+    assert b.ask(f'connect {LAPTOP}') == 'ok'
+    until(lambda: f'last={LAPTOP}' in (q.tmp/'mnt/data/q2btd.state').read_text(), what='the computer saved with the relay off')
+
+
+def bluealsa_args(tmp, ini):
+    """the arguments os/board/q2/overlay/etc/sv/bluealsa/run gives bluealsa for a config.ini (None: no file), its paths
+    moved under tmp and bluealsa a stand-in that prints them"""
+    tmp.mkdir(parents=True, exist_ok=True)
+    (tmp/'bin').mkdir(exist_ok=True)
+    (tmp/'bin/bluealsa').write_text('#!/bin/sh\n[ "$1" = --help ] && exit 0\necho "$@"\n')
+    (tmp/'bin/bluealsa').chmod(0o755)
+    (tmp/'log').write_text('step() { :; }\n')
+    bus = tmp/'bus.sock'
+    if not bus.exists():
+        socket.socket(socket.AF_UNIX).bind(str(bus))
+    if ini is not None:
+        (tmp/'config.ini').write_bytes(ini.encode())
+    text = (ROOT/'os/board/q2/overlay/etc/sv/bluealsa/run').read_text()
+    for old, new in (('/usr/libexec/vamp/log', tmp/'log'), ('/run/dbus/system_bus_socket', bus),
+                     ('/mnt/data/config.ini', tmp/'config.ini'), ('/tmp/q2-bluealsa', tmp/'q2-bluealsa')):
+        assert old in text, old
+        text = text.replace(old, str(new))
+    (tmp/'run').write_text(text)
+    r = subprocess.run(['sh', str(tmp/'run')], capture_output=True, text=True, timeout=10,
+                       env=dict(os.environ, PATH=f'{tmp/"bin"}:{os.environ["PATH"]}'))
+    assert r.returncode == 0, r
+    return r.stdout.split()
+
+
+@pytest.mark.parametrize('ini, source_alone', [
+    (None, False), ('[Q2POD]\nTHEME=1\n', False), ('[Q2POD]\nBTRELAY=0\n', False), ('[Q2POD]\r\nBTRELAY=1\r\n', True),
+    ('[SYSSET]\nBTLINKMAC=\n[Q2POD]\nTHEME=2\nBTRELAY=1\n[PLAYSET]\nVOLUME=3\n', True),
+    ('[OTHER]\nBTRELAY=1\n[Q2POD]\nTHEME=2\n', False), ('[Q2POD]\nBTRELAY=1', True)])
+def test_bluealsa_runs_the_source_role_alone_while_the_relay_is_on(tmp_path, ini, source_alone):
+    """bluealsa's run script, as patch/bt_launch.sh with BTRELAY=1: `-p a2dp-source` alone, else every role"""
+    args = bluealsa_args(tmp_path, ini)
+    profiles = [args[i + 1] for i, a in enumerate(args) if a == '-p']
+    assert profiles == (['a2dp-source'] if source_alone else ['a2dp-source', 'a2dp-sink', 'hfp-ag', 'hsp-ag']), args
+    assert '-c' in args and '--keep-alive=5' in args
 
 
 def test_codec_chosen_is_asked_for_and_kept(q2):

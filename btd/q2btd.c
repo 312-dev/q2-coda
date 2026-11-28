@@ -28,6 +28,8 @@
  *   - A guest's phone playing through Guest Play: a client of Q2GUEST/1 (docs/platform/guest.md), it makes that player
  *     the guest's while one plays, its Metadata the guest's song and its keys Q2GUEST/1's `key`, which q2-guest sends
  *     on to the phone, as today's Vamp gives the car the guest's song (patch/q2_guest.c's notify_car).
+ *   - Relay to Computer: config.ini's [Q2POD] BTRELAY, today's switch, written by `relay`, bluealsa started again in
+ *     the A2DP source role alone by its run script, and the device paged at the start held while it is on.
  *
  * Its state, /mnt/data/q2btd.state: power, the last device and the codec chosen, `key=value` lines. A unit with no
  * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written). The
@@ -40,6 +42,7 @@
 #include <ctype.h>
 #include <dbus/dbus.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -279,6 +282,23 @@ static int ini_set(const char *section, const char *key, const char *value) {
     free(t);
     if (fclose(f) || rename(tmp, path(CONFIG))) return say("%s not written: %s", CONFIG, strerror(errno)), unlink(tmp), -1;
     return 0;
+}
+
+/* ---- Relay to Computer (docs/btd.md#relay-to-computer) ----
+ *
+ * Today's patch/bt_relay.c: config.ini's [Q2POD] BTRELAY=1 runs bluealsa in the A2DP source role alone (its run script
+ * reads the key as it starts), so a computer pairs with the Q2 as a source to listen to; while it is on, the device
+ * paged at the start is held at the one saved when it came on (bt_relay_poll's hold of BTLINKMAC), so a computer
+ * connecting does not take a headset's place. Read once at the start, then kept here; `relay` is its one writer. */
+static int relay;
+#define BLUEALSA_SV "/etc/sv/bluealsa"
+/* runsv's control pipe: 't', the service ended (TERM) and started again by runsv */
+static int sv_term(const char *sv) {
+    char p[620];
+    snprintf(p, sizeof p, "%s/supervise/control", path(sv));
+    int fd = open(p, O_WRONLY | O_NONBLOCK | O_APPEND | O_CLOEXEC), ok = fd >= 0 && write(fd, "t", 1) == 1;
+    if (fd >= 0) close(fd);
+    return ok ? 0 : -1;
 }
 
 /* ---- the Q2's Bluetooth name (docs/btd.md#the-bluetooth-name) ----
@@ -1072,9 +1092,9 @@ static void status_line(char *out, size_t room) {
     enc(name, sizeof name, d ? d->name : "");
     enc(alias, sizeof alias, adapter.have ? adapter.alias : "");
     /* alias last: a client that keeps the line in less room loses the name, not the fields before it */
-    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s alias=%s", adapter.powered,
-             state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", d ? d->battery : -1,
-             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", alias);
+    snprintf(out, room, "status power=%d state=%s device=%s name=%s kind=%s codec=%s battery=%d output=%s relay=%d alias=%s",
+             adapter.powered, state_word(), d ? d->addr : "", name, d ? kind(d->cls) : "", m ? m->codec : "", d ? d->battery : -1,
+             !strncmp(out_sent, "bluetooth", 9) ? "bluetooth" : "dac", relay, alias);
 }
 static void device_text(char *out, size_t room, const struct dev *d) {
     char name[400];
@@ -1156,7 +1176,8 @@ static void reconnect_poll(void) {
 static void dev_changed(struct dev *d, int was) {
     if (!was && d->connected) {
         say("connected %s", d->addr);
-        if (d->paired && d->addr[0] && strcasecmp(last, d->addr)) snprintf(last, sizeof last, "%s", d->addr), state_save();
+        if (d->paired && d->addr[0] && strcasecmp(last, d->addr) && relay) say("relay: %s is not saved over %s", d->addr, last[0] ? last : "none");
+        else if (d->paired && d->addr[0] && strcasecmp(last, d->addr)) snprintf(last, sizeof last, "%s", d->addr), state_save();
         rc.on = 0;
     } else if (was && !d->connected) {
         say("disconnected %s%s", d->addr, d->asked_off ? " (asked)" : "");
@@ -1665,7 +1686,7 @@ static void client_line(struct client *c, char *line) {
     struct dev *d = 0;
     if (sscanf(line, "%*s %63s", b) == 1) dec(b), d = dev_by_addr(b);
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps status power scan devices pair connect disconnect forget codec alias rename watch");
+        client_say(c, "caps status power scan devices pair connect disconnect forget codec alias rename relay watch");
     } else if (!strcmp(line, "status")) {
         status_line(a, sizeof a);
         client_say(c, "%s", a);
@@ -1746,6 +1767,15 @@ static void client_line(struct client *c, char *line) {
         if (!d) { client_say(c, "err no such device"); return; }
         if (!name_valid(a)) { client_say(c, "err name"); return; }
         call(set_str(d->path, "org.bluez.Device1", "Alias", a), CALL_MS, answered, waiter(c, "rename", d->path));
+    } else if (!strcmp(line, "relay on") || !strcmp(line, "relay off")) {
+        int on = line[7] == 'n';
+        if (on == relay) { client_say(c, "ok"); return; }
+        if (ini_set("Q2POD", "BTRELAY", on ? "1" : "0")) { client_say(c, "err relay"); return; }
+        relay = on, ++seq;
+        say("relay %s: bluealsa ended, to start again in its new roles%s%s", on ? "on" : "off", on ? ", the device paged at the start held at " : "",
+            on ? (last[0] ? last : "none") : "");
+        if (sv_term(BLUEALSA_SV)) say("%s: not ended: %s", BLUEALSA_SV, strerror(errno));
+        client_say(c, "ok");
     } else if (!strcmp(line, "watch")) {
         c->watch = 1;
         client_say(c, "ok");
@@ -1784,6 +1814,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_term);
     for (int i = 0; i < CLIENTS; ++i) cl[i].fd = -1;
     state_load();
+    char rv[8];
+    ini_get("Q2POD", "BTRELAY", rv, sizeof rv), relay = atoi(rv) == 1;
     DBusError err;
     dbus_error_init(&err);
     bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
@@ -1821,7 +1853,8 @@ int main(int argc, char **argv) {
     if (api < 0 || bind(api, (struct sockaddr *)&a, sizeof a) || listen(api, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
     chmod(a.sun_path, 0600);
     if (rename(a.sun_path, sock)) say("%s: %s", sock, strerror(errno));
-    say("start: power %s, last device %s, codec %s", power_wanted ? "on" : "off", last[0] ? last : "none", codec_choice);
+    say("start: power %s, last device %s, codec %s%s", power_wanted ? "on" : "off", last[0] ? last : "none", codec_choice,
+        relay ? ", relay on" : "");
     int dfd = -1;
     dbus_connection_get_unix_fd(bus, &dfd);
     unsigned seen = ~0u;
