@@ -142,7 +142,8 @@ static const char *tag(AVDictionary *m, const char *k) {
     return e && e->value ? e->value : "";
 }
 
-static sqlite3 *db;
+static sqlite3 *db, *old_db; /* a scan's new library, and the one before it read-only (scan_card) */
+static void ro_uri(char *out, size_t room, const char *p);
 static sqlite3_stmt *ins, *find, *ins_file, *ins_cover;
 static int next_id, songs, read_n;
 
@@ -222,6 +223,28 @@ static void cover_of(int id, AVFormatContext *f, const char *full, const char *u
     sqlite3_reset(ins_cover);
 }
 
+/* Table's rows of id from the old library (old_db) into the new (db), column for column: how many */
+static int copy_row(const char *table, int id) {
+    char q[200];
+    sqlite3_stmt *from = 0, *to = 0;
+    int n = 0;
+    snprintf(q, sizeof q, "select * from %s where id = %d", table, id);
+    if (sqlite3_prepare_v2(old_db, q, -1, &from, 0) == SQLITE_OK) {
+        int cols = sqlite3_column_count(from), k = snprintf(q, sizeof q, "insert into %s values (", table);
+        for (int i = 0; i < cols && k < (int)sizeof q - 4; ++i) k += snprintf(q + k, sizeof q - (size_t)k, i ? ",?" : "?");
+        snprintf(q + k, sizeof q - (size_t)k, ")");
+        if (sqlite3_prepare_v2(db, q, -1, &to, 0) == SQLITE_OK)
+            while (sqlite3_step(from) == SQLITE_ROW) {
+                for (int i = 0; i < cols; ++i) sqlite3_bind_value(to, i + 1, sqlite3_column_value(from, i));
+                if (sqlite3_step(to) == SQLITE_DONE) ++n;
+                else say("%s", sqlite3_errmsg(db));
+                sqlite3_reset(to);
+            }
+    }
+    sqlite3_finalize(from), sqlite3_finalize(to);
+    return n;
+}
+
 /* A row's id by its key in vamp_files (a file's path; a CUE track's path#N), the last scan's when the key is there, and
  * whether its size and time are those the last scan saw: then its rows are copied from the old library, 1, else 0. */
 static int keep_id(const char *key, long long size, long long mtime, int *id) {
@@ -237,14 +260,8 @@ static int keep_id(const char *key, long long size, long long mtime, int *id) {
     }
     if (!*id) *id = next_id++;
     if (same) {
-        char *e = 0;
-        char *q = sqlite3_mprintf("insert into songtable select * from old.songtable where id = %d", *id);
-        if (sqlite3_exec(db, q, 0, 0, &e) != SQLITE_OK) say("%s", e), sqlite3_free(e), same = 0;
-        sqlite3_free(q);
-        if (sqlite3_changes(db) != 1) same = 0;
-        q = sqlite3_mprintf("insert into vamp_cover select * from old.vamp_cover where id = %d", *id);
-        if (same) sqlite3_exec(db, q, 0, 0, 0); /* none in a library from before covers: read again next time it changes */
-        sqlite3_free(q);
+        same = copy_row("songtable", *id) == 1;
+        if (same) copy_row("vamp_cover", *id); /* none in a library from before covers: read again next time it changes */
     }
     return same;
 }
@@ -587,6 +604,50 @@ static void playlist_stamp(char *out, size_t room) {
     if (n >= 0) free(e);
 }
 
+/* Q2LIB/1's delete (docs/libd.md#delete-song) changes library.db in place from the socket's thread while a card scan
+ * may be writing the next one from it: a row the scan copied before the delete, or a file it found again, would come
+ * back when the scan renames its file over the old. So a delete and the end of a scan (the commit and the rename) are
+ * one at a time under del_mu, and each delete made while a scan runs is kept in del_q (the song's fileurl, time and
+ * time_end, its row's identity across scans) and taken out of the scan's new library too, before its commit. */
+static pthread_mutex_t del_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct deleted { char *url; int time, time_end; } *del_q;
+static int del_n, del_cap, scan_on;
+
+static void scan_begin(void) {
+    pthread_mutex_lock(&del_mu);
+    for (int i = 0; i < del_n; ++i) free(del_q[i].url);
+    del_n = 0, scan_on = 1;
+    pthread_mutex_unlock(&del_mu);
+}
+
+/* under del_mu, inside the scan's transaction on d */
+static void scan_deletes(sqlite3 *d) {
+    sqlite3_stmt *st;
+    if (del_n && sqlite3_prepare_v2(d, "delete from vamp_files where id in (select id from songtable where fileurl = ?1"
+                                       " and coalesce(time, 0) = ?2 and coalesce(time_end, 0) = ?3)", -1, &st, 0) == SQLITE_OK) {
+        for (int i = 0; i < del_n; ++i) {
+            sqlite3_bind_text(st, 1, del_q[i].url, -1, SQLITE_STATIC), sqlite3_bind_int(st, 2, del_q[i].time);
+            sqlite3_bind_int(st, 3, del_q[i].time_end), sqlite3_step(st), sqlite3_reset(st);
+        }
+        sqlite3_finalize(st);
+    }
+    if (del_n && sqlite3_prepare_v2(d, "delete from vamp_cover where id in (select id from songtable where fileurl = ?1"
+                                       " and coalesce(time, 0) = ?2 and coalesce(time_end, 0) = ?3)", -1, &st, 0) == SQLITE_OK) {
+        for (int i = 0; i < del_n; ++i) {
+            sqlite3_bind_text(st, 1, del_q[i].url, -1, SQLITE_STATIC), sqlite3_bind_int(st, 2, del_q[i].time);
+            sqlite3_bind_int(st, 3, del_q[i].time_end), sqlite3_step(st), sqlite3_reset(st);
+        }
+        sqlite3_finalize(st);
+    }
+    if (del_n && sqlite3_prepare_v2(d, "delete from songtable where fileurl = ?1 and coalesce(time, 0) = ?2 and coalesce(time_end, 0) = ?3", -1, &st, 0) == SQLITE_OK) {
+        for (int i = 0; i < del_n; ++i) {
+            sqlite3_bind_text(st, 1, del_q[i].url, -1, SQLITE_STATIC), sqlite3_bind_int(st, 2, del_q[i].time);
+            sqlite3_bind_int(st, 3, del_q[i].time_end), sqlite3_step(st), sqlite3_reset(st);
+        }
+        sqlite3_finalize(st);
+    }
+}
+
 /* The library from the card (walk) or, without walk, an empty one. */
 static int scan_card(int walk_card) {
     char final[600], tmp[620];
@@ -594,20 +655,24 @@ static int scan_card(int walk_card) {
     snprintf(tmp, sizeof tmp, "%s.new", final);
     mkdir(path("/mnt/data/vamp"), 0755);
     unlink(tmp);
-    if (sqlite3_open(tmp, &db) != SQLITE_OK || exec_sql(db, SONGTABLE) || exec_sql(db, "begin")) return sqlite3_close(db), -1;
+    scan_begin();
+    if (sqlite3_open(tmp, &db) != SQLITE_OK || exec_sql(db, SONGTABLE) || exec_sql(db, "begin"))
+        return sqlite3_close(db), pthread_mutex_lock(&del_mu), scan_on = 0, pthread_mutex_unlock(&del_mu), -1;
     next_id = 1, songs = read_n = 0, find = 0;
     struct stat st;
+    /* The old library on a connection of its own, read-only, each read its own transaction: attached to the scan's, it
+     * would hold its read lock through the whole walk, and a delete on the socket's thread (del_mu) could not commit. */
     if (!stat(final, &st)) {
-        char *q = sqlite3_mprintf("attach %Q as old", final);
-        if (!exec_sql(db, q) &&
-            sqlite3_prepare_v2(db, "select id, size, mtime from old.vamp_files where fileurl = ?", -1, &find, 0) == SQLITE_OK) {
+        char uri[1400];
+        ro_uri(uri, sizeof uri, final);
+        if (sqlite3_open_v2(uri, &old_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, 0) == SQLITE_OK && !sqlite3_busy_timeout(old_db, 2000) &&
+            sqlite3_prepare_v2(old_db, "select id, size, mtime from vamp_files where fileurl = ?", -1, &find, 0) == SQLITE_OK) {
             sqlite3_stmt *m;
-            if (sqlite3_prepare_v2(db, "select max(id) from old.songtable", -1, &m, 0) == SQLITE_OK) {
+            if (sqlite3_prepare_v2(old_db, "select max(id) from songtable", -1, &m, 0) == SQLITE_OK) {
                 if (sqlite3_step(m) == SQLITE_ROW) next_id = sqlite3_column_int(m, 0) + 1;
                 sqlite3_finalize(m);
             }
         }
-        sqlite3_free(q);
     }
     sqlite3_prepare_v2(db, "insert into songtable(id, filename, fileurl, album, songer, style, name, composer, albumsonger, year,"
                            " track, cd_num, time, time_end, time_create, Initial, bitdepth, samprate)"
@@ -618,9 +683,15 @@ static int scan_card(int walk_card) {
     if (walk_card) walk("/mnt/mmc", 0), playlists();
     sqlite3_finalize(ins), sqlite3_finalize(ins_file), sqlite3_finalize(ins_cover);
     if (find) sqlite3_finalize(find), find = 0;
+    sqlite3_close(old_db), old_db = 0;
+    pthread_mutex_lock(&del_mu);
+    scan_deletes(db);
     int ok = !exec_sql(db, "commit");
     sqlite3_close(db);
-    if (!ok || rename(tmp, final)) return say("library not written"), -1;
+    ok = ok && !rename(tmp, final);
+    scan_on = 0;
+    pthread_mutex_unlock(&del_mu);
+    if (!ok) return say("library not written"), -1;
     say("card: %d songs, %d read", songs, read_n);
     return 0;
 }
@@ -2526,35 +2597,75 @@ out:
     lsay(c, "%s", said);
 }
 
-/* delete ID [file]: Now Playing More's Delete Song (stock's playermore_delete_song, delete_playqueue_file): card song ID
- * out of library.db, in place in one transaction (songtable, vamp_files, vamp_cover), and with file ("Also delete source
- * file") its file removed from the card first, nothing changed when that fails. A CUE track's file is its file's other
- * tracks' too, so only its row goes. A song left on the card comes back, under a new id, at the next scan, as stock's
- * comes back at its next. */
-static void song_delete(struct lclient *c, char *rest, int file) {
+/* delete ID [file] [q2=N]: Now Playing More's Delete Song, as stock's delete_playqueue_file (demo 0x5010d8) does it for
+ * the song playing (docs/libd.md#delete-song). Played from the Library: card song ID out of library.db, in place in one
+ * transaction (songtable, vamp_files, vamp_cover; deleteMusicFromMusicDb), and with file ("Also delete source file")
+ * its file removed from the card first (remove_file), nothing changed when that fails. Played from Q2 playlist N
+ * (mclGetPlayType 0xff13): the song's row in that playlist of stock's database.db goes (deleteMusicFromPlaylist), and
+ * the library's rows and the file only with file. A CUE track's file is its file's other tracks' too, so file is
+ * refused for one. A song left on the card comes back, under a new id, at the next scan, as stock's comes back at its
+ * next; a delete made while a scan runs holds for that scan too (del_q). */
+static void song_delete(struct lclient *c, char *rest, int file, long q2) {
     char *end, url[1100] = "", full[1700];
     long long id = strtoll(rest, &end, 10);
     if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
-    sqlite3 *d = 0;
+    sqlite3 *d = 0, *pl = 0;
     sqlite3_stmt *st = 0;
     const char *said = "err none";
-    int cue = 0;
-    if (sqlite3_open_v2(lib_db, &d, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) return sqlite3_close(d), lsay(c, "err unwritable");
+    int cue = 0, t0 = 0, t1 = 0;
+    pthread_mutex_lock(&del_mu);
+    if (sqlite3_open_v2(lib_db, &d, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) {
+        said = "err unwritable";
+        goto out;
+    }
     sqlite3_busy_timeout(d, 2000);
     if (exec_sql(d, "begin immediate")) {
         said = "err unwritable";
         goto out;
     }
-    if (sqlite3_prepare_v2(d, "select t.fileurl, exists (select 1 from vamp_files f where f.id = t.id and f.fileurl != t.fileurl)"
-                              " from songtable t where t.id = ?1", -1, &st, 0) != SQLITE_OK)
+    if (sqlite3_prepare_v2(d, "select t.fileurl, exists (select 1 from vamp_files f where f.id = t.id and f.fileurl != t.fileurl),"
+                              " coalesce(t.time, 0), coalesce(t.time_end, 0) from songtable t where t.id = ?1", -1, &st, 0) != SQLITE_OK)
         goto back;
     sqlite3_bind_int64(st, 1, id);
     if (sqlite3_step(st) != SQLITE_ROW) goto back;
     snprintf(url, sizeof url, "%s", col(st, 0)), cue = sqlite3_column_int(st, 1);
+    t0 = sqlite3_column_int(st, 2), t1 = sqlite3_column_int(st, 3);
     sqlite3_finalize(st), st = 0;
     if (file && cue) {
         said = "err cue";
         goto back;
+    }
+    if (q2 >= 0) { /* the song's rows in playlist N: stock matches the queue's row (filename, fileurl, time, time_end), the
+                    * playlist's own; here the library's row stands for it, so its path and CUE start alone, as a row
+                    * stock's batch add filed from its own songtable may carry another filename or time_end */
+        if (sqlite3_open_v2(stock_db, &pl, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) {
+            said = "err unwritable";
+            goto back;
+        }
+        sqlite3_busy_timeout(pl, 2000);
+        if (exec_sql(pl, "begin immediate") ||
+            sqlite3_prepare_v2(pl, "delete from playlist where id > 100 and cd_num = ?1 and fileurl = ?2 and coalesce(time, 0) = ?3",
+                               -1, &st, 0) != SQLITE_OK) {
+            said = "err unwritable";
+            goto back;
+        }
+        sqlite3_bind_int64(st, 1, q2), sqlite3_bind_text(st, 2, url, -1, SQLITE_STATIC), sqlite3_bind_int(st, 3, t0);
+        if (sqlite3_step(st) != SQLITE_DONE) {
+            said = "err unwritable";
+            goto back;
+        }
+        sqlite3_finalize(st), st = 0;
+        if (!sqlite3_changes(pl)) goto back; /* not a song of playlist N */
+        if (exec_sql(pl, "commit")) { /* first, as stock takes it out of the playlist first */
+            said = "err unwritable";
+            goto back;
+        }
+        sqlite3_close(pl), pl = 0;
+        say("deleted song %lld (%s) from playlist q2=%ld", id, url, q2);
+        if (!file) {
+            said = "ok";
+            goto back; /* library.db as it was */
+        }
     }
     snprintf(full, sizeof full, "%s%s", root, url);
     if (file && (strncmp(url, "/mnt/mmc/", 9) || strstr(url, "/../") || remove(full))) {
@@ -2569,14 +2680,20 @@ static void song_delete(struct lclient *c, char *rest, int file) {
         said = "err unwritable";
         goto back;
     }
-    say("deleted song %lld (%s)%s", id, url, file ? " and its file" : "");
-    sqlite3_close(d);
-    return lsay(c, "ok");
+    if (scan_on) { /* the scan running copied the song, or finds its file again: its library loses it too */
+        struct deleted *g = del_n < del_cap ? del_q : realloc(del_q, (size_t)(del_cap = del_cap * 2 + 16) * sizeof *del_q);
+        if (g) del_q = g, del_q[del_n].url = strdup(url), del_q[del_n].time = t0, del_q[del_n].time_end = t1, del_n += !!del_q[del_n].url;
+    }
+    say("deleted song %lld (%s)%s%s", id, url, file ? " and its file" : "", q2 >= 0 ? " and its playlist row" : "");
+    said = "ok";
+    goto out;
 back:
     sqlite3_finalize(st), st = 0;
-    exec_sql(d, "rollback");
+    if (d) exec_sql(d, "rollback");
+    if (pl) exec_sql(pl, "rollback");
 out:
-    sqlite3_close(d);
+    sqlite3_close(d), sqlite3_close(pl);
+    pthread_mutex_unlock(&del_mu);
     lsay(c, "%s", said);
 }
 
@@ -2607,15 +2724,22 @@ static void lib_command(struct lclient *c, char *line) {
             return say("refused %s playlist add: no library-write permission", who), lsay(c, "err permission");
         return playlist_add(c, rest + 3 + (rest[3] == ' '));
     }
-    if (!strcmp(line, "delete")) { /* library.db, and with file the card's music: library-write, and music-files too */
-        char who[100], *sp = strchr(rest, ' ');
-        int file = sp && !strcmp(sp + 1, "file");
-        if (sp && !file) return lsay(c, "err argument");
-        if (sp) *sp = 0;
+    if (!strcmp(line, "delete")) { /* library.db, with file the card's music too, with q2=N stock's database.db: library-write,
+                                    * and for file music-files */
+        char who[100], *sp = strchr(rest, ' '), *w, *e;
+        int file = 0;
+        long q2 = -1;
+        if (sp) *sp++ = 0;
+        for (w = sp; w && *w; w = e) {
+            if ((e = strchr(w, ' '))) *e++ = 0;
+            if (!strcmp(w, "file") && !file) file = 1;
+            else if (!strncmp(w, "q2=", 3) && q2 < 0 && isdigit((unsigned char)w[3]) && (q2 = strtol(w + 3, &w, 10), !*w) && q2 <= 99) {}
+            else return lsay(c, "err argument");
+        }
         if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who) ||
             (file && !q2perm_allowed(c->fd, lib_passwd, lib_group, "music-files", who, sizeof who)))
             return say("refused %s delete: no %s permission", who, file ? "library-write or music-files" : "library-write"), lsay(c, "err permission");
-        return song_delete(c, rest, file);
+        return song_delete(c, rest, file, q2);
     }
     struct largs a;
     char q[1500], *end;
