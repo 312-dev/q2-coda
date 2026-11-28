@@ -42,6 +42,7 @@ void now_read(void) {
     FILE *f = fopen(now_file, "r");
     memset(&now, 0, sizeof now);
     now.liked = now.volume = -1; /* the level unknown until the file says it: no file, or no volume line */
+    now.ab_a = now.ab_b = -1;    /* A-B Repeat off: only Q2PLAY/1 says its points */
     while (f && fgets(line, sizeof line, f)) {
         *num = 0;
         field(line, "title", now.title, sizeof now.title);

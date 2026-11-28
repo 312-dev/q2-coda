@@ -98,7 +98,8 @@ static struct {
     station st[ST_MAX], next[ST_MAX]; /* the list, and the one `stations` is giving */
     int n, next_n, listed;            /* listed: a list has come */
     char state[16], call[16], name[96], city[64], title[256], zip[8], near[64];
-    int freq; /* the status line's needle, -1 with none */
+    int freq;     /* the status line's needle, -1 with none */
+    int receiver; /* the status line's receiver=: 1 while a receiver holds the player */
     char why[16];      /* the last failed fetch's */
     int fetching;      /* a list state=loading not yet ended */
 } sv = { .freq = -1 };
@@ -155,6 +156,8 @@ static void status_take(const char *line) {
     api_field(line, "name", sv.name, sizeof sv.name) || (*sv.name = 0);
     api_field(line, "city", sv.city, sizeof sv.city) || (*sv.city = 0);
     api_field(line, "title", sv.title, sizeof sv.title) || (*sv.title = 0);
+    char rx[4];
+    sv.receiver = api_field(line, "receiver", rx, sizeof rx) && *rx == '1';
     api_field(line, "zip", sv.zip, sizeof sv.zip) || (*sv.zip = 0);
     api_field(line, "near", sv.near, sizeof sv.near) || (*sv.near = 0);
 }
@@ -327,11 +330,10 @@ static void zip_find(void) {
 static void play_pause(void) {
     if (!strcmp(sv.state, "paused"))
         api_radio_send("resume");
-    /* the receiver ended (the Library's Play took the player), or could not take the player (error, q2tuner's until
-     * the next tune): started again.
-     * ponytail: error is also a running receiver's stream that will not open, which pause would silence; Q2RADIO/1
-     * has no word telling the two apart (a `receiver=0|1` on the status line would), so both tune again here. */
-    else if (!*sv.state || !strcmp(sv.state, "idle") || !strcmp(sv.state, "error"))
+    /* the receiver ended (the Library's Play took the player), or could not take the player (error with receiver=0,
+     * until the next tune): started again. An error with receiver=1 is a running receiver's stream that will not
+     * open, tried again by the service while the needle stays: Play/Pause pauses it, as any running receiver. */
+    else if (!*sv.state || !strcmp(sv.state, "idle") || (!strcmp(sv.state, "error") && !sv.receiver))
         rd.sent = -1, tune(rd.freq);
     else
         api_radio_send("pause");

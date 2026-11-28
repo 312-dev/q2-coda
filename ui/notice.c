@@ -28,7 +28,10 @@
  * code large under the body, the seconds left on the answer its asker takes a timeout for and a 2 px bar along the
  * card's foot emptying toward it. One may be destructive (docs/oled-design.md#confirmation-card): it opens on Cancel, its verb
  * has the trash before it in Negative, and the lit row, the verb or Cancel, is on a gray platter in
- * Text Primary, never the accent, so red on the card marks only the verb.
+ * Text Primary, never the accent, so red on the card marks only the verb. One may have a switch row above its answers
+ * (notice_ask_switch: Delete Song's "Also delete source file", as demo's feedback.c puts stock's check there): a wheel
+ * stop of its own, its label at the left and the switch at the right, which Centre turns without answering; lit on a
+ * destructive card it is on the same gray platter.
  *
  * Everything here runs in the loop's one thread: the socket and its connections are ui_watch'd,
  * read without waiting, and a command changes state like an input does (the card's motion is
@@ -87,6 +90,9 @@
 #define TIMER_MS 100            /* how often a timed card is drawn again: the bar moves a pixel in about 120 ms */
 #define DANGER_TRASH 18         /* the destructive verb's trash (tools/art.py CARD_TRASH_PX, oled_cardtrash_d/_l) */
 #define DANGER_GAP 8            /* its right to the verb */
+#define SWITCH_IN 12            /* the switch row's label from the bar's left, its switch's right from the bar's right */
+#define SWITCH_W 40             /* the switch: list.c's toggle, 40 by 24, a 10 px knob */
+#define SWITCH_H 24
 #define IN_MS 200
 #define OUT_MS 120
 /* the toast (docs/oled-design.md#dialogs-and-toasts) */
@@ -125,6 +131,9 @@ typedef struct {
     int secs, timed;       /* its timeout (0: TIMEOUT_S), and the answer counting it down (its asker's 0), -1 none */
     /* q2ui's own ask's answer: the choice from 1, 0 (Return, dark, the timeout), or -1 withdrawn */
     void (*done)(int n);
+    char toggle[LOCAL_CHOICE + 1]; /* the switch row's label, "" none */
+    int toggle_on;
+    void (*done_on)(int n, int on); /* in done's place for a card with a switch row: the answer and the switch then */
 } ask_t;
 static ask_t asks[ASKS];
 static int n_asks;
@@ -138,7 +147,7 @@ static struct {
     unsigned changed_at; /* the frame count when it changed last (ui_stats.frames) */
     uint64_t t0, until; /* the fade's start; when it answers itself */
     char line[BODY_LINES][BODY_MAX + 1];
-    run_t from, title, body[BODY_LINES], answer[3], code;
+    run_t from, title, body[BODY_LINES], answer[3], code, toggle;
     int made;
 } card;
 
@@ -284,7 +293,7 @@ static void wrap(void) {
 }
 static float card_h(void) {
     return PAD_TOP + (*card.a.from ? FROM_H : 0) + TITLE_H + (card.lines ? BODY_GAP + card.lines * BODY_LINE : 0) +
-           (*card.a.code ? CODE_GAP + CODE_H : 0) + ANSWER_GAP + card.a.n * ANSWER_H + PAD_FOOT;
+           (*card.a.code ? CODE_GAP + CODE_H : 0) + ANSWER_GAP + (card.a.n + !!*card.a.toggle) * ANSWER_H + PAD_FOOT;
 }
 static float card_y(void) {
     float h = card_h(), y = CARD_MID - h / 2;
@@ -316,17 +325,21 @@ static void ask_drop(int i) {
 static void ask_end(int i, const char *answer) {
     ask_t *a = &asks[i];
     void (*done)(int) = a->done;
-    if (!done && answer && (a->client < 0 || (cl[a->client].fd >= 0 && cl[a->client].gen == a->gen)))
+    void (*done_on)(int, int) = a->done_on;
+    int on = a->toggle_on;
+    if (!done && !done_on && answer && (a->client < 0 || (cl[a->client].fd >= 0 && cl[a->client].gen == a->gen)))
         say(a->client, "answer %s %s", a->id, answer);
     int shown = card.on && !card.leaving && card.a.serial == a->serial;
     ask_drop(i);
-    if (done) done(!answer ? 0 : !strcmp(answer, "gone") ? -1 : atoi(answer));
+    int n = !answer ? 0 : !strcmp(answer, "gone") ? -1 : atoi(answer);
+    if (done) done(n);
+    if (done_on) done_on(n, on);
     if (shown) card.leaving = 1, card.t0 = ui_time(), ui_mark_all(), ui_again();
     changed();
 }
 static void card_answer(const char *answer) {
     int i = ask_find(card.a.serial);
-    if (i >= 0) ask_end(i, answer);
+    if (i >= 0) asks[i].toggle_on = card.a.toggle_on, ask_end(i, answer);
 }
 
 /* ---- the toast ---- */
@@ -415,10 +428,13 @@ static void command(int c, char *line) {
  * answer whose row counts it down (-1 none: the asker's done takes 0 as that answer), and done told the answer. Its
  * serial, or -1 with ASKS waiting. */
 static int ask_local(const char *from, const char *title, const char *body, const char *const *choices, int n, int initial,
-                     int danger, const char *code, int secs, int timed, void (*done)(int n)) {
+                     int danger, const char *code, int secs, int timed, void (*done)(int n), const char *toggle, int on,
+                     void (*done_on)(int n, int on)) {
     if (n_asks == ASKS || n < 1 || n > 3) return -1;
     ask_t a = { .client = -1, .serial = ++serials, .n = n, .initial = initial >= 0 && initial < n ? initial : 0,
-                .danger = danger, .secs = secs, .timed = timed >= 0 && timed < n ? timed : -1, .done = done };
+                .danger = danger, .secs = secs, .timed = timed >= 0 && timed < n ? timed : -1, .done = done,
+                .toggle_on = !!on, .done_on = done_on };
+    snprintf(a.toggle, sizeof a.toggle, "%s", toggle ? toggle : "");
     snprintf(a.id, sizeof a.id, "q2ui-%u", a.serial);
     snprintf(a.from, sizeof a.from, "%s", from);
     snprintf(a.title, sizeof a.title, "%s", title);
@@ -433,13 +449,18 @@ static int ask_local(const char *from, const char *title, const char *body, cons
 /* the card naming "Vamp", no code, TIMEOUT_S answering 0; 0 asked, -1 full */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)) {
-    return ask_local("Vamp", title, body, choices, n, initial, danger, 0, 0, -1, done) < 0 ? -1 : 0;
+    return ask_local("Vamp", title, body, choices, n, initial, danger, 0, 0, -1, done, 0, 0, 0) < 0 ? -1 : 0;
+}
+/* the same with the switch row toggle above the answers, on as it opens; done told the answer and the switch then */
+int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                      const char *toggle, int on, void (*done)(int n, int on)) {
+    return ask_local("Vamp", title, body, choices, n, initial, danger, 0, 0, -1, 0, toggle, on, done) < 0 ? -1 : 0;
 }
 /* a question that answers itself: opens on its first answer, counts secs down on the answer timed (from 0), and
  * answers 0 at the end, as Return does; its serial, -1 full */
 int notice_ask_timed(const char *from, const char *title, const char *body, const char *code, int secs, int timed,
                      const char *const *choices, int n, void (*done)(int n)) {
-    return ask_local(from, title, body, choices, n, 0, -1, code, secs, timed, done);
+    return ask_local(from, title, body, choices, n, 0, -1, code, secs, timed, done, 0, 0, 0);
 }
 /* q2ui's own question serial taken back (its asker settled it): off the card, done told -1 */
 void notice_withdraw_local(int serial) {
@@ -561,13 +582,16 @@ void notice_close(void) {
 int notice_event(const input_t *e) {
     if (!card.on || card.leaving) return 0;
     if (e->type == IN_TICK) {
-        int to = card.sel + e->value;
-        if (to >= 0 && to < card.a.n) card.sel = to, card.told = 0, card.changed_at = ui_stats.frames, ui_click(0), ui_mark_all();
+        int to = card.sel + e->value; /* the switch row, when there is one, is -1 */
+        if (to >= -!!*card.a.toggle && to < card.a.n) card.sel = to, card.told = 0, card.changed_at = ui_stats.frames, ui_click(0), ui_mark_all();
     } else if (e->type == IN_KEY_DOWN)
         card.pressed = e->value;
     else if (e->type == IN_KEY_UP && e->value != card.pressed)
         return 0; /* pressed before the card came: the page's, as it began there; never an answer */
-    else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE) {
+    else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE && card.sel < 0) {
+        card.a.toggle_on = !card.a.toggle_on; /* the switch turns; the card still asks */
+        card.told = 0, card.changed_at = ui_stats.frames, ui_mark_all();
+    } else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE) {
         char n[4];
         snprintf(n, sizeof n, "%d", card.sel + 1);
         card_answer(n);
@@ -658,6 +682,8 @@ static void card_draw_in(rect_t r) {
         for (int k = 0; k < card.lines; ++k) run_make(&card.body[k], FACE_REGULAR, TYPE(15), card.line[k], TEXT_W);
         for (int k = 0; k < card.a.n; ++k) run_make(&card.answer[k], FACE_REGULAR, TYPE(20), card.a.choice[k], TEXT_W);
         if (*card.a.code) run_make(&card.code, FACE_MEDIUM, TYPE(30), card.a.code, TEXT_W);
+        if (*card.a.toggle)
+            run_make(&card.toggle, FACE_REGULAR, TYPE(17), card.a.toggle, CARD_W - 2 * BAR_INSET - 3 * SWITCH_IN - SWITCH_W);
         card.made = 1;
     }
     unsigned ink = (unsigned)(a * 256);
@@ -679,6 +705,21 @@ static void card_draw_in(rect_t r) {
     at += ANSWER_GAP;
     uint64_t now = ui_time();
     float left = card.a.timed >= 0 && card.until > now ? (float)(card.until - now) / 1e6f : 0;
+    if (*card.a.toggle) { /* the switch row: lit, the accent's platter (a destructive card's gray) */
+        rectf_t bar = { CARD_X + BAR_INSET, at, CARD_W - 2 * BAR_INSET, ANSWER_H };
+        int lit = card.sel < 0, plain = lit && card.a.danger < 0;
+        if (lit) fill_round(bar, 8, 0, card.a.danger < 0 ? RGB_ACCENT : ui_light ? DANGER_SEL_L : RGB_OFF, a, 0);
+        run_draw(&card.toggle, bar.x + SWITCH_IN, at + (ANSWER_H - TYPE(17)) / 2.0f, plain ? 0xffffff : tok(TOK_PRIMARY), ink);
+        /* list.c's toggle, faded with the card: the track Track to the accent, a white knob; on the accent's platter a
+         * white track and an accent knob */
+        float on = card.a.toggle_on ? 1.0f : 0.0f, cy = at + ANSWER_H / 2.0f;
+        rectf_t track = { bar.x + bar.w - SWITCH_IN - SWITCH_W, cy - SWITCH_H / 2.0f, SWITCH_W, SWITCH_H };
+        float kx = track.x + 12 + 16 * on;
+        fill_round(track, SWITCH_H / 2.0f, 0, plain ? 0xffffff : rgb_mix(tok(TOK_TRACK), RGB_ACCENT, on), a, 0);
+        if (plain && on < 1) fill_round((rectf_t){ track.x + 1.5f, track.y + 1.5f, 37, 21 }, 10.5f, 0, RGB_ACCENT, a, 0);
+        fill_disc(kx, cy, 10, plain ? rgb_mix(0xffffff, RGB_ACCENT, on) : 0xffffff, a);
+        at += ANSWER_H;
+    }
     for (int k = 0; k < card.a.n; ++k, at += ANSWER_H) {
         int lit = k == card.sel, danger = k == card.a.danger;
         rectf_t bar = { CARD_X + BAR_INSET, at, CARD_W - 2 * BAR_INSET, ANSWER_H };
@@ -752,6 +793,7 @@ void notice_stats(char *out, size_t room) {
 
 int notice_trace(char *out, size_t room) {
     if (!card.on && !toast.on) return 0;
-    return snprintf(out, room, "notice card=%s lit=%d level=%.3f toast=%s waiting=%d", card.on ? card.a.id : "-", card.sel,
-                    card_level(), toast.on ? (toast.leaving ? "leaving" : "on") : "-", n_toasts);
+    return snprintf(out, room, "notice card=%s lit=%d switch=%d level=%.3f toast=%s waiting=%d", card.on ? card.a.id : "-",
+                    card.sel, card.on && *card.a.toggle ? card.a.toggle_on : -1, card_level(),
+                    toast.on ? (toast.leaving ? "leaving" : "on") : "-", n_toasts);
 }
