@@ -590,6 +590,7 @@ typedef struct {
     int shuffle, repeat, hearts; /* the modes (repeat: 0 off, 1 one, 2 all) and the song's stars, -1 unknown */
     int liked;                   /* its like, the heart: 1, 0, -1 none here (a stream) or unknown */
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
+    int wait, down; /* Q2PLAY/1's: the queue waits for an app's song not there yet; that app says its server is down */
     uint64_t read_us; /* when this was read: the position is that old */
 } ui_now;
 void now_open(void);              /* watch for changes; a change wakes the loop */

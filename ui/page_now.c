@@ -16,7 +16,9 @@
  * the same track, easing to each level, and the times stand aside (demo shows its own volume window then, which
  * q2ui's page is over); a finger on it then drags or taps the level (vol_touch). The cover is a card of layers (docs/ui-rewrite.md#cards): it lifts as the page
  * opens, settles smaller on pause, and each wheel tick pushes it. A swipe to the left opens the song's lyrics
- * (ui/page_lyrics.c). */
+ * (ui/page_lyrics.c). On Vamp OS a server song the queue waits for turns a spinner in the times row, and once its
+ * server has been down 10 s says why with Retry and Skip in the modes row's place (NS_* below). */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,6 +93,40 @@ enum { STAGE_REST, STAGE_SHUFFLE, STAGE_REPEAT, STAGE_HEART };
 #define VOL_WRITE_MS 30
 #define VOL_TOUCH_H 36
 #define MODE_BOX 22 /* a mode's glyph's box (tools/art.py MODE_PX), the row's spacing's unit */
+/* A server song the queue waits for (patch/np_stream.c, docs/server-library.md#download-ahead-and-the-streaming-state):
+ * Q2PLAY/1's now says wait=1 while the queue waits for an app's song not there yet and down=1 while that app says its
+ * server is down. Waiting, the 12-spoke spinner turns centred in the times row between the elapsed and the remaining
+ * time, NS_FRAME_US a spoke (a turn a second; it reports progress, so it turns under Reduce Motion too). Waiting with
+ * the server down, why goes beside it, "Can't reach the server · trying again", for NS_TRYING_US from when the page
+ * saw it so, then why alone in the spinner's place and Retry (selected) and Skip, the empty states' capsule pair, in
+ * the modes row's place: Retry (a tap on its half, or Centre at rest) sends `retry`, Skip sends `next`, which waits on
+ * the song after it as Next does; the wheel stays the volume's.
+ * ponytail: the now line has no word for the bytes come and the song's size (today's "7.0 of 20 MB" beside the
+ * spinner, the app's .stream line) nor for why the server is down (the app's reach= code, today's "Server error 502"):
+ * the spinner turns alone and why is "Can't reach the server" until Q2PLAY/1 says them (say have= total= and reach=). */
+#define NS_TRYING_US 10000000u /* patch/np_stream.c NS_TRYING_MS */
+#define NS_FRAME_US 83000u     /* NS_FRAME_MS */
+#define NS_SPOKES 12
+#define NS_SPIN 14 /* tools/art.py NP_SPIN_PX, NP_SPIN_R, NP_SPIN_STROKE, SW_SPIN_FADE */
+#define NS_R0 3.25f
+#define NS_R1 6.5f
+#define NS_STROKE 1.5f
+#define NS_FADE (0.75f / 11)
+#define NS_GAP 6 /* between the spinner and the words */
+#define NS_PX 13
+#define NS_WHY "Can't reach the server"
+/* the empty states' capsule pair (patch/ui_kit.h CTA_*, docs/oled-design.md#buttons): equal capsules CTA_H tall, each
+ * its label's width and CTA_PAIR_PAD each side but at least CTA_PAIR_MIN, CTA_GAP apart and centred; the first in the
+ * accent with its label white, the second grey with its label in Text Primary, the selected one ringed CTA_RING_W of
+ * Text Primary CTA_RING_OFF out. Inter Medium 17. */
+#define CTA_H 38
+#define CTA_PX 17
+#define CTA_PAIR_PAD 20
+#define CTA_PAIR_MIN 120
+#define CTA_PAIR_MAX ((SCREEN_W - 48 - CTA_GAP) / 2)
+#define CTA_GAP 10
+#define CTA_RING_OFF 3
+#define CTA_RING_W 2
 
 struct now_st {
     spring_t push, lift;
@@ -125,6 +161,11 @@ struct now_st {
      * last went */
     int vol_touch, vol_want;
     uint64_t vol_sent_at;
+    /* a server song waited for (NS_*): its server down (stuck) since stuck_at, then Retry and Skip shown (err); the
+     * spinner's head spoke, 1 to NS_SPOKES while it turns (0 still) */
+    int stuck, err, spin;
+    uint64_t stuck_at;
+    run_t ns_words[2]; /* why beside the spinner, and why alone */
 };
 
 /* Every glyph a draw may use, in either mode and either theme, loaded now: a draw reads no file (icon() loads a glyph
@@ -299,6 +340,10 @@ static void n_event(void *st, const input_t *e) {
             ui_push(&page_lyrics, 0);
             return;
         }
+        if (s->err && abs(e->y - MODE_Y) <= CTA_H / 2 + CTA_RING_OFF + CTA_RING_W) { /* Retry or Skip: the pair's halves */
+            api_play_send(e->x < SCREEN_W / 2 ? "retry" : "next");
+            return;
+        }
     }
     if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN) {
         if (s->scrub || s->stage != STAGE_REST) { /* np_cancel: the cycle ends, the page stays */
@@ -317,6 +362,8 @@ static void n_event(void *st, const input_t *e) {
             s->scrub = 0, s->scrub_moved = 0;
             stage_set(s, STAGE_REST);
             if (api_screen(0)) player_line("screenoff", 0); /* q2sysd's on Vamp OS, else demo's */
+        } else if (s->err && !s->scrub && s->stage == STAGE_REST) {
+            api_play_send("retry"); /* Retry, the selected capsule (NS_*) */
         } else {
             int was = s->scrub;
             centre(s);
@@ -451,7 +498,65 @@ static void n_step(void *st) {
         s->cover_seen = now_cover_seq(), ui_mark(card_bounds(ART));
     int pos = now_pos_ms() / 1000;
     if (pos != s->pos_s) s->pos_s = pos, ui_mark((rect_t){ 0, BAR_Y - 2, SCREEN_W, 40 });
+    /* a server song waited for (NS_*): Retry and Skip NS_TRYING_US after the page saw its server down, and the
+     * spinner's spoke by the clock while it turns */
+    int stuck = api_vamp && n->wait && n->down;
+    if (stuck && !s->stuck) s->stuck_at = ui_time();
+    s->stuck = stuck;
+    int err = stuck && ui_time() - s->stuck_at >= NS_TRYING_US;
+    if (err != s->err) {
+        s->err = err;
+        if (err) scrub_end(s), stage_set(s, STAGE_REST); /* the modes row the ring stood on gives way to the pair */
+        cycle_mark();
+    }
+    if (stuck && !err) ui_wake_ms((unsigned)((s->stuck_at + NS_TRYING_US - ui_time()) / 1000u) + 1);
+    int spin = api_vamp && n->wait && !err ? (int)(ui_time() / NS_FRAME_US % NS_SPOKES) + 1 : 0;
+    if (spin != s->spin) s->spin = spin, ui_mark((rect_t){ BAR_X, TIMES_Y - 4, BAR_W, 26 });
+    if (spin) ui_wake_ms((unsigned)((NS_FRAME_US - ui_time() % NS_FRAME_US) / 1000u) + 1);
     if (n->playing) ui_wake_ms(250); /* the bar's next pixel and the times' next second */
+}
+/* The times row's middle while a server song is waited for (NS_*): the spinner, why beside it while its app tries
+ * again, or why alone once Retry and Skip show */
+static void ns_draw(struct now_st *s) {
+    const char *words = s->err ? NS_WHY : s->stuck ? NS_WHY " \xc2\xb7 trying again" : 0;
+    run_t *run = &s->ns_words[s->err];
+    if (!s->spin && !s->err) return;
+    if (words && (!run->n || run_stale(run))) run_make(run, FACE_REGULAR, TYPE(NS_PX), words, -1);
+    float mid = TIMES_Y + TYPE(16) / 2.0f, gw = (s->spin ? NS_SPIN + (words ? NS_GAP : 0) : 0) + (words ? run->w : 0),
+          x = (SCREEN_W - gw) / 2;
+    uint32_t ink = tok(TOK_SECONDARY);
+    if (s->spin) { /* tools/art.py spinner: the head spoke whole, each behind it NS_FADE dimmer */
+        float cx = x + NS_SPIN / 2.0f;
+        for (int k = 0; k < NS_SPOKES; ++k) {
+            float a = 6.2831853f * (float)k / NS_SPOKES - 1.5707963f, c = cosf(a), d = sinf(a);
+            float alpha = 1 - NS_FADE * (float)((s->spin - 1 - k + NS_SPOKES) % NS_SPOKES);
+            stroke_line(cx + NS_R0 * c, mid + NS_R0 * d, cx + NS_R1 * c, mid + NS_R1 * d, NS_STROKE, ink, alpha);
+        }
+        x += NS_SPIN + NS_GAP;
+    }
+    if (words) run_draw(run, x, mid - TYPE(NS_PX) / 2.0f, ink, 256);
+}
+/* Retry (selected) and Skip in the modes row's place (NS_*, CTA_*) */
+static void cta_draw(void) {
+    static const char *const label[] = { "Retry", "Skip" };
+    static run_t runs[2];
+    float w = CTA_PAIR_MIN;
+    for (int k = 0; k < 2; ++k) {
+        if (!runs[k].n || run_stale(&runs[k])) run_make(&runs[k], FACE_MEDIUM, TYPE(CTA_PX), label[k], -1);
+        if (runs[k].w + 2 * CTA_PAIR_PAD > w) w = runs[k].w + 2 * CTA_PAIR_PAD;
+    }
+    w = w > CTA_PAIR_MAX ? CTA_PAIR_MAX : w;
+    float x = (SCREEN_W - 2 * w - CTA_GAP) / 2, y = MODE_Y - CTA_H / 2.0f, o = CTA_RING_OFF + CTA_RING_W;
+    rectf_t ring = { x - o, y - o, w + 2 * o, CTA_H + 2 * o };
+    fill_round(ring, ring.h / 2, 0, tok(TOK_PRIMARY), 1, 0);
+    fill_round((rectf_t){ ring.x + CTA_RING_W, ring.y + CTA_RING_W, ring.w - 2 * CTA_RING_W, ring.h - 2 * CTA_RING_W },
+               ring.h / 2 - CTA_RING_W, 0, tok(TOK_CANVAS), 1, 0);
+    for (int k = 0; k < 2; ++k) {
+        rectf_t b = { x + (float)k * (w + CTA_GAP), y, w, CTA_H };
+        fill_round(b, CTA_H / 2.0f, 0, k ? tok(TOK_RAISED_2) : RGB_ACCENT, 1, 0);
+        run_draw(&runs[k], b.x + (w - runs[k].w) / 2, MODE_Y - TYPE(CTA_PX) / 2.0f, k ? tok(TOK_PRIMARY) : tok(TOK_ON_ACCENT),
+                 256);
+    }
 }
 /* The box of im's ink (its alpha's bounds) within dst, which im fills at its own size. */
 static void ink_box(const image_t *im, rectf_t *dst) {
@@ -477,33 +582,7 @@ static void ring(rectf_t ink) {
 static void clock_text(char *out, size_t room, int s, int minus) {
     snprintf(out, room, "%s%d:%02d", minus ? "-" : "", s / 60, s % 60);
 }
-static void n_draw(void *st, rect_t r) {
-    struct now_st *s = st;
-    const ui_now *n = now_get();
-    const image_t *cover = now_cover();
-    fill(r, tok(TOK_CANVAS));
-    ui_layer layers[] = { { cover, tok(TOK_RAISED), -5, 1.10f, 0 } };
-    /* paused, the art is 88% of its size about its middle; the card's lift takes it the rest */
-    float small = 0.06f * (1 - (float)s->lift.x);
-    rectf_t art = { ART.x + ART.w * small, ART.y + ART.h * small, ART.w * (1 - 2 * small),
-                    ART.h * (1 - 2 * small) };
-    card_draw(art, 6, layers, 1, (float)s->push.x, 0);
-    int room = SCREEN_W - TEXT_X - 24;
-    if (!s->title.n)
-        run_make(&s->title, FACE_MEDIUM, TYPE(22), *n->title ? n->title : "Not Playing", room);
-    if (!s->artist.n && *n->artist) run_make(&s->artist, FACE_REGULAR, TYPE(18), n->artist, room);
-    if (!s->album.n && *n->album) run_make(&s->album, FACE_REGULAR, TYPE(18), n->album, room);
-    if (s->title.cut) {
-        /* the title whole, slid in its column with its ends faded while it is away from them */
-        if (!s->whole.n) run_make(&s->whole, FACE_MEDIUM, TYPE(22), n->title, -1);
-        fade_set(TEXT_X, TEXT_X + room, s->mq_x > 0.5f ? MQ_FADE : 0,
-                 s->whole.w - s->mq_x > (float)room + 0.5f ? MQ_FADE : 0);
-        run_draw(&s->whole, TEXT_X - s->mq_x, TITLE_Y, tok(TOK_PRIMARY), 256);
-        fade_clear();
-    } else
-        run_draw(&s->title, TEXT_X, TITLE_Y, tok(TOK_PRIMARY), 256);
-    if (*n->artist) run_draw(&s->artist, TEXT_X, 96, tok(TOK_SECONDARY), 256);
-    if (*n->album) run_draw(&s->album, TEXT_X, 120, tok(TOK_SECONDARY), 256);
+static void modes_draw(const struct now_st *s, const ui_now *n) {
     /* the row of modes at the foot, as marks of what is set: shuffle, the radio, repeat, Up Next,
      * each in the theme's own ink for its state (the accent when on), a lit shuffle or repeat with
      * the accent's dot under it as demo's. Repeat is demo's file's: 0 off, 1 one, 2 all
@@ -571,6 +650,38 @@ static void n_draw(void *st, rect_t r) {
             fill_round((rectf_t){ cx - DOT / 2, MODE_Y + DOT_DY - DOT / 2, DOT, DOT }, DOT / 2, 0,
                        RGB_ACCENT, 1, 0);
     }
+}
+static void n_draw(void *st, rect_t r) {
+    struct now_st *s = st;
+    const ui_now *n = now_get();
+    const image_t *cover = now_cover();
+    fill(r, tok(TOK_CANVAS));
+    ui_layer layers[] = { { cover, tok(TOK_RAISED), -5, 1.10f, 0 } };
+    /* paused, the art is 88% of its size about its middle; the card's lift takes it the rest */
+    float small = 0.06f * (1 - (float)s->lift.x);
+    rectf_t art = { ART.x + ART.w * small, ART.y + ART.h * small, ART.w * (1 - 2 * small),
+                    ART.h * (1 - 2 * small) };
+    card_draw(art, 6, layers, 1, (float)s->push.x, 0);
+    int room = SCREEN_W - TEXT_X - 24;
+    if (!s->title.n)
+        run_make(&s->title, FACE_MEDIUM, TYPE(22), *n->title ? n->title : "Not Playing", room);
+    if (!s->artist.n && *n->artist) run_make(&s->artist, FACE_REGULAR, TYPE(18), n->artist, room);
+    if (!s->album.n && *n->album) run_make(&s->album, FACE_REGULAR, TYPE(18), n->album, room);
+    if (s->title.cut) {
+        /* the title whole, slid in its column with its ends faded while it is away from them */
+        if (!s->whole.n) run_make(&s->whole, FACE_MEDIUM, TYPE(22), n->title, -1);
+        fade_set(TEXT_X, TEXT_X + room, s->mq_x > 0.5f ? MQ_FADE : 0,
+                 s->whole.w - s->mq_x > (float)room + 0.5f ? MQ_FADE : 0);
+        run_draw(&s->whole, TEXT_X - s->mq_x, TITLE_Y, tok(TOK_PRIMARY), 256);
+        fade_clear();
+    } else
+        run_draw(&s->title, TEXT_X, TITLE_Y, tok(TOK_PRIMARY), 256);
+    if (*n->artist) run_draw(&s->artist, TEXT_X, 96, tok(TOK_SECONDARY), 256);
+    if (*n->album) run_draw(&s->album, TEXT_X, 120, tok(TOK_SECONDARY), 256);
+    if (s->err)
+        cta_draw();
+    else
+        modes_draw(s, n);
     /* liked, and not: the image's box at y 146 puts its ink's top on demo's, y 155
      * (ui/tools/compare.py on the emulator's shots of the same song, m17c-04 and -09) */
     const image_t *heart = icon(n->liked > 0 ? "np_fav_d." : "np_unfav_d."); /* the like; the stars are the rating page's */
@@ -632,6 +743,7 @@ static void n_draw(void *st, rect_t r) {
         run_make(&s->right, FACE_REGULAR, TYPE(16), text, -1);
         run_draw(&s->right, BAR_X + BAR_W - s->right.w, TIMES_Y, tok(TOK_PRIMARY), 256);
     }
+    ns_draw(s);
 }
 static void n_close(void *st) { free(st); }
 static int n_where(void *st, char *name, size_t room) {
@@ -639,11 +751,12 @@ static int n_where(void *st, char *name, size_t room) {
     snprintf(name, room, "now");
     return -1;
 }
-/* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage) */
+/* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage), the volume bar, and a server
+ * song waited for (NS_*: its server down, Retry and Skip shown, the spinner's spoke) */
 static int n_trace(void *st, char *out, size_t room) {
     const struct now_st *s = st;
-    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d", s->scrub,
-                    s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want);
+    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d",
+                    s->scrub, s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want, s->stuck, s->err, s->spin);
 }
 const ui_page page_now = {
     "now", n_open, n_event, n_step, n_draw, n_close, 0, n_where, 0, n_trace

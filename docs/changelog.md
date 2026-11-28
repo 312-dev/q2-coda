@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Now Playing turns a spinner in the times row while a server song is on its way, and when the server can't be reached it says so beside it; after 10 seconds it shows Retry and Skip under the bar, as the old menus do. Press Center or tap Retry to try again, tap Skip to go on to the next song; the wheel stays the volume. The new UI can't yet show how many MB have come or the server's own error.
   - New UI (preview): on VampOS, Settings > Wi-Fi works in the new UI: the switch, the networks nearby with their signal and a lock on the ones that need a password, the one you are on first, and Search Again. Press Center on a network to join it; one that needs a password opens the letter strip for it, and a password the Q2 can't save says why and lets you fix it. Hold Center on a saved network to forget it. The page can't yet tell you a password was wrong: the network just stops saying Connecting.
   - New UI (preview): on Vamp OS a song's hold menu has Get Lyrics and Get Album Lyrics, which save LRCLIB's synced lyrics beside the song or every song of its album on the card, as Now Playing's More does in the old menus, and a toast says how it went.
   - New UI (preview): tap a lyric line on the lyrics page to play the song from that line.
