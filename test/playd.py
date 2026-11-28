@@ -3397,8 +3397,9 @@ def test_thirty_seconds_with_nothing_playing_power_the_dac_off_and_play_powers_i
 
 # ---- Key Tone (docs/playd.md#key-tone) ----
 
-def test_a_click_goes_to_the_player_and_not_under_a_source(run):
-    """clicker.c clicker_route: {mcl-click\\KIND} to q2player, only while the Library's player owns the output"""
+def test_a_click_goes_to_the_player_whoever_holds_it(run):
+    """{mcl-click\\KIND} to q2player, the queue's or a source's (the radio's receiver, a cast): a source plays through
+    the same q2player, so its click mixes in as the queue's does"""
     root, pl = run
     a = api(root)
     a.say('click wheel')
@@ -3410,7 +3411,9 @@ def test_a_click_goes_to_the_player_and_not_under_a_source(run):
     a.say('source http://192.0.2.1/a.flac')
     assert a.line() == 'ok'
     a.say('click wheel')
-    assert a.line() == 'err click', 'a source owns the output'
+    assert a.line() == 'ok', 'a source holds the player'
+    pl.pump()
+    assert [g for g in pl.got if g[0] == 'mcl-click'][2:] == [('mcl-click', 'wheel')]
 
 
 # ---- the EQ switch (docs/playd.md#the-eq-switch) ----

@@ -84,7 +84,7 @@ class Play:
     """Q2PLAY/1 as q2playd serves `source pcm`: each line kept, `ok` to each, and the FIFO read at 48 kHz's pace once
     a source has been taken. lost(why) sends `focus lost why=WHY`, as the Library's Play would."""
     def __init__(self, root):
-        self.root, self.got, self.pcm, self.ended = root, [], bytearray(), threading.Event()
+        self.root, self.got, self.pcm, self.ended, self.refuse = root, [], bytearray(), threading.Event(), False
         os.mkfifo(root/'run/vamp/play.pcm')
         self.srv = socket.socket(socket.AF_UNIX)
         self.srv.bind(str(root/'run/vamp/play.sock'))
@@ -100,8 +100,9 @@ class Play:
                 for l in c.makefile('r'):
                     l = l.rstrip('\n')
                     self.got.append(l)
-                    c.sendall(b'Q2PLAY/1 ok\n' if l == 'Q2PLAY/1' else b'ok\n')
-                    if l.startswith('source pcm'):
+                    refused = self.refuse and l.startswith('source pcm')
+                    c.sendall(b'Q2PLAY/1 ok\n' if l == 'Q2PLAY/1' else b'err source\n' if refused else b'ok\n')
+                    if l.startswith('source pcm') and not refused:
                         threading.Thread(target=self.drain, daemon=True).start()
             except OSError:  # the tuner gone at a test's end
                 pass
@@ -270,6 +271,25 @@ def test_a_dead_stream_is_tried_after_1_2_4_8_then_every_15_s(run):
     for got, want in zip(gaps, [0.1, 0.2, 0.4, 0.8, 1.5, 1.5]):
         assert want - 0.02 <= got <= want + 0.12, (gaps, 'the waits of 100 ms seconds')
     assert fields(c.ask('status'))['state'] == 'error', 'a stream that will not open, the needle on it'
+
+
+def test_receiver_tells_a_player_not_given_from_a_dead_stream(run):
+    """status receiver=0|1: error with receiver=0 is the player not given (no receiver), with receiver=1 a stream
+    that will not open; idle is receiver=0"""
+    r = run(second_ms=100)
+    c = r.listed()
+    assert fields(c.ask('status'))['receiver'] == '0'
+    r.play.refuse = True
+    assert c.ask('tune 9990') == 'ok'
+    s = fields(c.ask('status'))
+    assert (s['state'], s['receiver']) == ('error', '0'), s
+    r.play.refuse = False
+    (r.root/'decoder.mode').write_text('dead')
+    c.ask('watch')
+    assert c.ask('tune 9990') == 'ok'
+    c.until('state=error')
+    s = fields(c.ask('status'))
+    assert (s['state'], s['receiver']) == ('error', '1'), s
 
 
 def test_seek_goes_round_the_band_past_stations_with_no_stream(run):

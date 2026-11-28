@@ -679,8 +679,9 @@ static const char *state_word(void) { /* mu held */
 static void status_text(char *out, size_t room, int what) {
     int here = at(rx.freq), heard = here >= 0 && here == rx.feed;
     const station *s = here >= 0 ? &st[here] : 0;
-    int n = snprintf(out, room, "status state=%s freq=%d call=%s name=%s city=%s title=%s", state_word(), rx.freq,
-                     s ? enc(s->call) : "", s ? enc(s->name) : "", s ? enc(s->city) : "", heard ? enc(rx.title) : "");
+    int n = snprintf(out, room, "status state=%s freq=%d call=%s name=%s city=%s title=%s receiver=%d", state_word(),
+                     rx.freq, s ? enc(s->call) : "", s ? enc(s->name) : "", s ? enc(s->city) : "", heard ? enc(rx.title) : "",
+                     rx.on);
     if (!what && n > 0 && (size_t)n < room) snprintf(out + n, room - (size_t)n, " zip=%s near=%s", zip, enc(near));
 }
 

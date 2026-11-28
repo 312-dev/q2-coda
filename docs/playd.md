@@ -117,7 +117,7 @@ Car Remote's Find reaches the FIFO as the shim's `find` and `find stop` (`coda_r
 
 ## Key Tone
 
-The Clicker's click in the headphones is `q2player`'s ([player](player.md), `mcl-click`): Q2PLAY/1 `click wheel`, `click button` or `click beep` sends `{mcl-click\KIND}` to the player, which mixes it into the song playing or plays it in silence of its own, while the queue's player owns the output; with a source holding the player, or no player, it answers `err click`, as `clicker.c` sends nothing while another source owns the output. The route (Key Tone, the Clicker's choice, what listens) is [q2gate](gate.md#key-tone)'s.
+The Clicker's click in the headphones is `q2player`'s ([player](player.md), `mcl-click`): Q2PLAY/1 `click wheel`, `click button` or `click beep` sends `{mcl-click\KIND}` to the player, which mixes it into the song playing or plays it in silence of its own, whether the queue or a source holds the player (a source, the radio's receiver among them, plays through the same `q2player`); with no player it answers `err click`. Today's `clicker.c` sends nothing while another source owns the output, because there the source is another program; here it is not. The route (Key Tone, the Clicker's choice, what listens) is [q2gate](gate.md#key-tone)'s.
 
 ## The EQ switch
 
