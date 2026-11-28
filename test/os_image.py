@@ -217,7 +217,7 @@ def check_image(build, fs, manifest, perturb=None):
     q2_iroh = fs/'usr/bin/q2-iroh'
     check(os.access(q2_iroh, os.X_OK) and hashlib.sha256(q2_iroh.read_bytes()).hexdigest() == iroh.PIN[0],
           "Car Remote across networks: tools/iroh.py's pinned q2-iroh")
-    check(services == ['adb-wifi', 'adbd', 'bluealsa', 'bluetoothd', 'bt-attach', 'dbus', 'q2-airplay', 'q2-guest', 'q2btd', 'q2carrd', 'q2dacloop', 'q2dlnad', 'q2gate', 'q2libd',
+    check(services == ['adb-wifi', 'adbd', 'bluealsa', 'bluetoothd', 'bt-attach', 'dbus', 'log-keep', 'q2-airplay', 'q2-guest', 'q2btd', 'q2carrd', 'q2dacloop', 'q2dlnad', 'q2gate', 'q2libd',
                        'q2netd', 'q2pkgd', 'q2pkgd-confirm', 'q2playd', 'q2player', 'q2scrobd', 'q2sendd', 'q2sysd', 'q2tuner', 'q2ui'] and all(os.access(fs/'etc/sv'/s/'run', os.X_OK) for s in services),
           f'services: {", ".join(services)}')
     tables = [(fs/'usr/share/q2radio'/n, ROOT/'assets/radio'/n) for n in ('stations.bin', 'zcta.bin')]
@@ -935,6 +935,13 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
             while time.monotonic() < end and not adb_open(7720):
                 time.sleep(0.5)
             check(adb_open(7720), "card boot: the image's Car Remote on 7720, as nothing of today's Vamp's holds it")
+            # services.log is on the tmpfs, gone after the return: a card boot keeps a copy on the card (/etc/sv/log-keep)
+            kept = fs/'mnt/mmc/.vamp/os/services.log'
+            end = time.monotonic() + 15
+            while time.monotonic() < end and not (kept.exists() and b'q2sysd: ' in kept.read_bytes()):
+                time.sleep(0.5)
+            check(kept.exists() and b'q2sysd: ' in kept.read_bytes() and kept.stat().st_size <= 262144,
+                  "card boot: the services' log copied to the card's .vamp/os/services.log within 15 s, at most 256 KB")
             if not outer_adbd:
                 adb_checks(fs, emu/'data/adb_keys')
         if proc.poll() is None:

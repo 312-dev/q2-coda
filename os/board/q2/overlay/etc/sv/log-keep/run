@@ -1,0 +1,22 @@
+#!/bin/sh
+# log-keep (docs/vamp-os-base.md#where-the-services-say-things): on a card boot, the services' log copied to the
+# card, /mnt/mmc/.vamp/os/services.log, so it outlives the tmpfs and the return to today's Vamp. Its last 256 KB, each
+# 5 s that its size has changed (grown, or emptied by rotation), and once more on TERM (runsv's at a shutdown);
+# written beside and renamed, so a reset leaves the last whole copy. A flash boot keeps nothing here: there
+# /mnt/data/vamp/boot.log and adb are the way in.
+. /usr/libexec/vamp/log
+exec 2>&1
+[ -e /run/vamp/card-boot ] || exec sleep 3600
+S=/run/vamp/services.log K=/mnt/mmc/.vamp/os/services.log
+keep() {
+    tail -c 262144 $S > $K.part 2>/dev/null && mv -f $K.part $K
+}
+trap 'keep; exit 0' TERM
+step "log-keep: services.log to $K"
+was=
+while :; do
+    now=$(wc -c < $S 2>/dev/null) # its size: rotation empties it in place
+    [ "$now" != "$was" ] && keep && was=$now
+    sleep 5 &
+    wait $!
+done

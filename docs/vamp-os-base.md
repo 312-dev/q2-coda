@@ -84,6 +84,8 @@ Then init starts `runsvdir`, which starts the services below ([`/etc/sv`](../os/
 
 Each service's script sources `/usr/libexec/vamp/log`, which sends the script's stdout and stderr, and so its program's once it execs, to `/run/vamp/services.log` on the tmpfs: every `q2netd:`, `q2sysd:` or `wpa_supplicant` line is there. Without it they reach `runsvdir`'s output, the console, which is the serial port: on the first two card boots on the owner's Q2 every service's word was lost to it. At each service start a log over 256 KB is copied to `services.log.1` and emptied in place, so the two stay near 512 KB. rcS's and the run scripts' own steps stay in `/run/vamp/boot.log` (and `/mnt/data/vamp/boot.log`).
 
+On a card boot `log-keep` (`/etc/sv/log-keep`) copies that log's last 256 KB to the card, `/mnt/mmc/.vamp/os/services.log`, every 5 s that its size has changed and once more when runsv stops it, written beside and renamed: the tmpfs is gone after the return to today's Vamp, and the fourth card boot lost its services' words that way. `test/os_image.py --card-boot` wants the copy, with a `q2sysd:` line, within 15 s.
+
 `/var/run` is a link to `../run`, the tmpfs, as Buildroot's sysv and systemd skeletons make it (`BR2_INIT_NONE` makes none, so a package's install left a directory on the read-only root): `wpa_supplicant` makes its control socket in `/var/run/wpa_supplicant`, and with a directory there it ended at once (`Read-only file system ... Failed to add interface wlan0`), which is why the first card boot's `q2netd` sat at `state=searching`.
 
 ## adb
