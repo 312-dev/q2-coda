@@ -137,10 +137,19 @@ static int initial(const char *t) { /* songtable's Initial as patch/catalogue.c 
     return c >= 'A' && c <= 'Z' ? c : '#';
 }
 
+/* A tag by its whole key (any case): with AV_DICT_IGNORE_SUFFIX FFmpeg answers a key that only starts with it, so
+ * "album" took a file's album_artist or ALBUMSORT, "track" its TRACKTOTAL, whichever came first in the file. */
 static const char *tag(AVDictionary *m, const char *k) {
-    AVDictionaryEntry *e = av_dict_get(m, k, 0, AV_DICT_IGNORE_SUFFIX);
+    AVDictionaryEntry *e = av_dict_get(m, k, 0, 0);
     return e && e->value ? e->value : "";
 }
+
+/* The tag reader's version, kept as the library's user_version: a library an older reader made is read again whole at
+ * the next scan, its ids kept (keep_id), so rows stored by a reader since fixed are corrected without a file changed.
+ * 1: tags by their whole key (tag). */
+#define READER 1
+#define READER_S "1" /* READER, for the pragma */
+static int old_reader_current;
 
 static sqlite3 *db, *old_db; /* a scan's new library, and the one before it read-only (scan_card) */
 static void ro_uri(char *out, size_t room, const char *p);
@@ -254,7 +263,7 @@ static int keep_id(const char *key, long long size, long long mtime, int *id) {
         sqlite3_bind_text(find, 1, key, -1, SQLITE_STATIC);
         if (sqlite3_step(find) == SQLITE_ROW) {
             *id = sqlite3_column_int(find, 0);
-            same = sqlite3_column_int64(find, 1) == size && sqlite3_column_int64(find, 2) == mtime;
+            same = old_reader_current && sqlite3_column_int64(find, 1) == size && sqlite3_column_int64(find, 2) == mtime;
         }
         sqlite3_reset(find);
     }
@@ -656,9 +665,10 @@ static int scan_card(int walk_card) {
     mkdir(path("/mnt/data/vamp"), 0755);
     unlink(tmp);
     scan_begin();
-    if (sqlite3_open(tmp, &db) != SQLITE_OK || exec_sql(db, SONGTABLE) || exec_sql(db, "begin"))
+    if (sqlite3_open(tmp, &db) != SQLITE_OK || exec_sql(db, SONGTABLE) || exec_sql(db, "pragma user_version = " READER_S) ||
+        exec_sql(db, "begin"))
         return sqlite3_close(db), pthread_mutex_lock(&del_mu), scan_on = 0, pthread_mutex_unlock(&del_mu), -1;
-    next_id = 1, songs = read_n = 0, find = 0;
+    next_id = 1, songs = read_n = 0, find = 0, old_reader_current = 0;
     struct stat st;
     /* The old library on a connection of its own, read-only, each read its own transaction: attached to the scan's, it
      * would hold its read lock through the whole walk, and a delete on the socket's thread (del_mu) could not commit. */
@@ -670,6 +680,10 @@ static int scan_card(int walk_card) {
             sqlite3_stmt *m;
             if (sqlite3_prepare_v2(old_db, "select max(id) from songtable", -1, &m, 0) == SQLITE_OK) {
                 if (sqlite3_step(m) == SQLITE_ROW) next_id = sqlite3_column_int(m, 0) + 1;
+                sqlite3_finalize(m);
+            }
+            if (sqlite3_prepare_v2(old_db, "pragma user_version", -1, &m, 0) == SQLITE_OK) {
+                old_reader_current = sqlite3_step(m) == SQLITE_ROW && sqlite3_column_int(m, 0) >= READER;
                 sqlite3_finalize(m);
             }
         }

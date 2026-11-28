@@ -132,6 +132,38 @@ def test_ids_stay_unchanged_files_are_not_read_and_changes_are(binary, card):
     assert got['/mnt/mmc/new.flac'][1] > max(ids.values()) and 'card: 3 songs, 2 read' in log
 
 
+def test_each_tag_by_its_own_key_whatever_comes_before_it(binary, card):
+    # FFmpeg names a tag by its key's start too: asked for "album" with no exact-key match, a file whose album_artist (or
+    # ALBUMSORT) comes first answers with that. Each key below has a longer one sharing its start written before it.
+    m = card/'mnt/mmc'
+    for name in ('x.flac', 'x.mp3'):
+        song(m/'Trap'/name, album_artist='The AA', album='The Album', artistsort='Sort, Art', artist='Art',
+             titlesort='Sort Title', title='Title', composersort='Sort, Comp', composer='Comp', tracktotal='12', track='3',
+             disctotal='2', disc='1', date_released='1980', date='2004')
+    scan(binary, card)
+    got = rows(card, "select fileurl, album, albumsonger, songer, name, composer, track, cd_num, year from songtable"
+                     " where fileurl like '/mnt/mmc/Trap/%' order by fileurl")
+    want = ('The Album', 'The AA', 'Art', 'Title', 'Comp', 3, 1, 2004)
+    assert got == [('/mnt/mmc/Trap/x.flac', *want), ('/mnt/mmc/Trap/x.mp3', *want)]
+
+
+def test_a_library_read_by_an_older_reader_is_read_again_its_ids_kept(binary, card):
+    scan(binary, card)
+    lib = card/'mnt/data/vamp/library.db'
+    ids = {r[0]: r[7] for r in rows(card)}
+    c = sqlite3.connect(lib)
+    c.execute("update songtable set album = 'Wrong' where fileurl like '%Alpha.flac'")
+    c.commit(), c.close()
+    log = scan(binary, card)  # same reader: an unchanged file keeps its row, even one that differs from its tags
+    assert 'card: 3 songs, 0 read' in log and rows(card)[0][3] == 'Wrong'
+    c = sqlite3.connect(lib)
+    c.execute('pragma user_version = 0')  # as the scanner before reader 1 left it
+    c.commit(), c.close()
+    log = scan(binary, card)
+    assert 'card: 3 songs, 3 read' in log and rows(card)[0][3] == 'First' and {r[0]: r[7] for r in rows(card)} == ids
+    assert sqlite3.connect(lib).execute('pragma user_version').fetchone()[0] >= 1
+
+
 def catalogue(root, app, lines, rows=None, signed_in=True):
     d = root/'mnt/mmc'/f'.{app}'
     d.mkdir(parents=True, exist_ok=True)
