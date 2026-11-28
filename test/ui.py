@@ -3850,6 +3850,14 @@ def strip_touch(binary, work):
                   card is not None and after is not None and frames[after]['strip'] == 0 and len(frames) > after + 3
                   and not verbs and 'gpage=1' in text.splitlines()[-1] and 'fill0=' not in text, f'{frames[after:after + 1]} {verbs}')
 
+    # a press of Return shuts the strip whatever frame it falls on: a frame's time is odd or even by turns (16667 us)
+    kept = []
+    for extra in ([], ['run 1']):
+        _, verbs, frames, text = strip_run(binary, work, 'press', TO_NAME + extra + ['key return', 'run 100'])
+        kept.append(' strip=0 ' in text.splitlines()[-1] and not verbs)
+    good &= check('A press of Return shuts the strip and keeps the page, on frames an odd and an even number of us in', kept == [True, True],
+                  kept)
+
     # a hold whose press the strip never saw leaves at once
     _, verbs, frames, text = strip_run(binary, work, 'unseen', TO_NAME + ['hold return', 'run 300', 'api', 'rest'])
     good &= check("A Return hold whose press the strip never saw closes its page at once, not Control Center",

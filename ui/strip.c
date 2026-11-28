@@ -233,7 +233,8 @@ static int in_run(const strip_st *s) { return s->stop > 0 && !on_ret(s); }
 static char char_of(const strip_st *s, int e) { return e < run_len(s) - 1 ? sets[s->set][e] : ' '; }
 static int cell_x(const strip_st *s, int e) { return RUN_L + PAD + (e - s->off) * CELL; }
 static uint64_t ms_us(unsigned ms) { return (uint64_t)ms * 1000u; }
-/* when Return's hold closed the strip (ui_time() | 1), for that hold's IN_KEY_HOLD (strip_hold); 0 none */
+/* when Return's hold closed the strip, for that hold's IN_KEY_HOLD (strip_hold); 0 none. Never the
+ * time | 1, which is a microsecond after an even time: the same frame's time less it would wrap. */
 static uint64_t hold_closed;
 /* the hold card's ring, its middle 44 px under the card's top, and its box with the line's width */
 #define RING_CY (HOLD_MID - HOLD_CARD_H / 2 + 44)
@@ -665,7 +666,7 @@ static void strip_event(void *st, const input_t *e) {
         s->erase_at = now + ms_us(ERASE_HOLD_MS);
         return;
     } else if (e->type == IN_KEY_DOWN && e->value == KEY_UI_RETURN) {
-        if (!s->hold_at) s->hold_at = now | 1, s->held = 0; /* the hold's clock (strip_step) */
+        if (!s->hold_at) s->hold_at = now ? now : 1, s->held = 0; /* the hold's clock (strip_step) */
         return;
     } else if (e->type == IN_KEY_UP) {
         int erased = s->erased;
@@ -704,7 +705,7 @@ static void strip_step(void *st) {
     if (s->hold_at) { /* Return held: the card from HOLD_SHOW_MS, its ring a frame at a time, and the page closed at HOLD_MS */
         uint64_t t = now - s->hold_at;
         if (t >= ms_us(HOLD_MS)) {
-            hold_closed = now | 1;
+            hold_closed = now ? now : 1;
             ui_pop_still(); /* the state is gone */
             return;
         }
