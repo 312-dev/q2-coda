@@ -2641,12 +2641,22 @@ static void song_delete(struct lclient *c, char *rest, int file, long q2) {
     if (q2 >= 0) { /* the song's rows in playlist N: stock matches the queue's row (filename, fileurl, time, time_end), the
                     * playlist's own; here the library's row stands for it, so its path and CUE start alone, as a row
                     * stock's batch add filed from its own songtable may carry another filename or time_end */
+        struct stat sb;
+        if (stat(stock_db, &sb)) goto back; /* no stock database: no Q2 playlist holds it */
         if (sqlite3_open_v2(stock_db, &pl, SQLITE_OPEN_READWRITE, 0) != SQLITE_OK) {
             said = "err unwritable";
             goto back;
         }
         sqlite3_busy_timeout(pl, 2000);
-        if (exec_sql(pl, "begin immediate") ||
+        if (exec_sql(pl, "begin immediate")) {
+            said = "err unwritable";
+            goto back;
+        }
+        if (sqlite3_prepare_v2(pl, "select 1 from sqlite_master where type = 'table' and name = 'playlist'", -1, &st, 0) != SQLITE_OK ||
+            sqlite3_step(st) != SQLITE_ROW)
+            goto back; /* a database.db with no playlists: none holds it */
+        sqlite3_finalize(st), st = 0;
+        if (
             sqlite3_prepare_v2(pl, "delete from playlist where id > 100 and cd_num = ?1 and fileurl = ?2 and coalesce(time, 0) = ?3",
                                -1, &st, 0) != SQLITE_OK) {
             said = "err unwritable";

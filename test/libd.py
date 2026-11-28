@@ -568,6 +568,18 @@ def test_q2lib_delete_from_a_q2_playlist_takes_its_row_and_the_library_s_only_wi
     assert lib.execute('select id from songtable where id in (1, 2)').fetchall() == [(1,)]
 
 
+def test_q2lib_delete_from_a_q2_playlist_with_no_stock_database_is_none(binary, card):
+    """a card whose stock database.db has no playlist table (or no file): no Q2 playlist holds the song"""
+    s = Served(binary, card, no_stock=True)
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1 q2=0', 'song 1', want=3)[1:2] == ['err none']
+        (card/'mnt/data/database.db').unlink()
+        assert lines(s.sock, 'Q2LIB/1', 'delete 1 q2=0', want=2)[1:] == ['err none']
+        assert not (card/'mnt/data/database.db').exists(), 'nothing made'
+    finally:
+        s.stop()
+
+
 # A card scan held at a chosen point, so a delete lands inside it every run: preloaded into q2libd, it stops the scan
 # when it reads the card's folder named Hold (walk's scandir, the old library attached and its new one half written) or
 # when it renames the new library over the old (the old one written by then, closed), while ROOT/hold-<point> exists:
