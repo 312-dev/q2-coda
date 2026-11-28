@@ -232,6 +232,44 @@ def test_the_controls_page_s_settings_are_written_as_the_payload_writes_them(gat
     assert until(lambda: '\nLOCKFLAG=0\n' in config(root)) and '\nLOCKMODE=2\n' in config(root), 'Off leaves the mode'
 
 
+def peer(pid, name, created):
+    """coda_rc.c crc_peers_save's record: id[8] ltk[32] name[32] created[4], little-endian"""
+    return bytes.fromhex(pid) + b'\xaa' * 32 + name.encode().ljust(32, b'\0') + created.to_bytes(4, 'little')
+
+
+def test_the_car_remote_page_reads_coda_rc_s_files_without_the_keys(gate):
+    """Settings > Car Remote (patch/carremote_page.c cr_read, cr_howto_mode): /tmp/q2ui.car has the switch, Bluetooth's
+    advertising, the pairing code, q2-iroh's id and relay, the Wi-Fi address, then each paired phone in the peers
+    file's order with whether it is connected and by what, when it paired and was last connected; its key never"""
+    root, s, ctl = gate
+    (root/'mnt/data/coda-rc').mkdir(parents=True)
+    a, b = '0102030405060708', 'a1b2c3d4e5f60718'
+    (root/'mnt/data/coda-rc/peers').write_bytes(peer(a, 'Pixel', 1700000000) + peer(b, 'Car\nKit', 1700000100))
+    (root/'mnt/data/coda-rc/seen').write_bytes(bytes.fromhex(b) + (1700000500).to_bytes(4, 'little'))
+    (root/'tmp/coda-rc.online').write_bytes(bytes.fromhex(a) + b'\x01')
+    (root/'tmp/coda-rc.ble').write_text('1\n')
+    (root/'tmp/coda-rc.iroh').write_text('id ' + 'f' * 64 + '\nrelay https://relay.example/\n')
+    want = ('on 1\nble 1\ncode -\niroh ' + 'f' * 64 + '\nrelay https://relay.example/\naddr 10.0.0.5\n'
+            f'{a} 1 1 1700000000 0 Pixel\n{b} 0 0 1700000100 1700000500 Car\\nKit\n')
+    assert until(lambda: text(root, 'q2ui.car') == want), text(root, 'q2ui.car')
+    (root/'dev').mkdir()
+    (root/'dev/urandom').write_bytes((4294000000).to_bytes(4, 'little') + (1234567).to_bytes(4, 'little'))
+    send(ctl, 'carpair')
+    assert until(lambda: (root/'tmp/coda-rc.qr').exists())
+    code = (root/'tmp/coda-rc.qr').read_text()
+    assert code == '234567\n', 'six digits, a draw past the last whole million taken again: ' + code
+    assert until(lambda: f'\ncode {code[:6]}\n' in text(root, 'q2ui.car')), text(root, 'q2ui.car')
+    os.unlink(root/'tmp/coda-rc.qr')  # the daemon spends it at a pairing (coda_rc.c crc_code_spent)
+    assert until(lambda: (root/'tmp/coda-rc.qr').exists()), 'a new code while Pair a Phone is up'
+    send(ctl, 'carpairend')
+    assert until(lambda: not (root/'tmp/coda-rc.qr').exists()) and until(lambda: '\ncode -\n' in text(root, 'q2ui.car'))
+    send(ctl, f'carrename {b} Road\\\\Trip', f'carforget {a}', 'carforget 00000000000000zz')
+    assert until(lambda: (root/'mnt/data/coda-rc/peers').read_bytes() == peer(b, 'Road\\Trip', 1700000100))
+    assert oct((root/'mnt/data/coda-rc/peers').stat().st_mode & 0o777) == '0o600', 'the keys stay the owner\'s'
+    assert until(lambda: text(root, 'q2ui.car').endswith(f'\n{b} 0 0 1700000100 1700000500 Road\\\\Trip\n'))
+    assert 'aa' * 4 not in text(root, 'q2ui.car')
+
+
 def test_a_setting_waits_for_the_lock_every_writer_of_config_ini_takes(gate):
     """config.ini.lock held, as q2btd or q2playd hold it while they write their own key (ini/q2ini.h,
     docs/vamp-os.md#user-data): q2gate's write waits for it, then reads the file as the holder left it"""

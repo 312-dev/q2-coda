@@ -344,6 +344,120 @@ static int set(const char *name, int v) {
     return -1; /* eq: the EQ's state is q2player's file, not set from here yet */
 }
 
+/* ---- Settings > Car Remote (patch/carremote_page.c, docs/gate.md#car-remote) ----
+ * What the page shows is coda-rc's files, read as the payload's page reads them: the peers file (a phone's id, its
+ * key, its name and when it paired: 76 bytes a phone), /tmp/coda-rc.online (the phones connected: id and link, 0
+ * Wi-Fi, 1 Bluetooth), the seen file (id and when each was last connected), /tmp/coda-rc.ble (while a Bluetooth scan
+ * finds the Q2), /tmp/coda-rc.iroh (q2-iroh's "id HEX" and "relay URL") and /tmp/coda-rc.qr (the code Pair a Phone
+ * shows, which the daemon takes for the next pairing). /tmp/q2ui.car carries them without the keys; Rename and Forget
+ * rewrite the peers file whole as the page does, and the daemon follows it within a second. */
+#define CR_PEERS "/mnt/data/coda-rc/peers"
+#define CR_SEEN "/mnt/data/coda-rc/seen"
+#define CR_ONLINE "/tmp/coda-rc.online"
+#define CR_BLE "/tmp/coda-rc.ble"
+#define CR_IROH "/tmp/coda-rc.iroh"
+#define CR_QR "/tmp/coda-rc.qr"
+#define CR_REC 76 /* coda_rc.c crc_peers_save: id[8] ltk[32] name[32] created[4], little-endian */
+#define CR_MAX 8
+static int car_pairing; /* between carpair and carpairend: Pair a Phone is up, so a spent code is made again */
+
+static int read_bytes(const char *rel, void *buf, size_t room) {
+    FILE *f = fopen(path(rel), "rb");
+    if (!f) return 0;
+    int n = (int)fread(buf, 1, room, f);
+    fclose(f);
+    return n;
+}
+static unsigned le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+
+/* A new code in CR_QR, drawn as the page draws it (carremote_page.c cr_qr_code): six digits from /dev/urandom, a
+ * draw past the last whole million taken again; none without randomness */
+static void car_code(void) {
+    unsigned v = 0xffffffffu;
+    FILE *r = fopen(path("/dev/urandom"), "rb");
+    for (int i = 0; r && i < 8 && v >= 4294000000u; ++i)
+        if (fread(&v, sizeof v, 1, r) != 1) v = 0xffffffffu, i = 8;
+    if (r) fclose(r);
+    if (v >= 4294000000u) return;
+    char line[8], tmp[720];
+    snprintf(line, sizeof line, "%06u\n", v % 1000000);
+    snprintf(tmp, sizeof tmp, "%s.new", path(CR_QR));
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    int ok = fputs(line, f) >= 0;
+    if (fclose(f) || !ok || rename(tmp, path(CR_QR))) unlink(tmp);
+}
+
+/* The peers file with phone hex's record renamed (name) or taken out (name 0: Forget), written whole beside itself and
+ * renamed, as carremote_page.c cr_rewrite does; -1 when it could not be */
+static int car_rewrite(const char *hex, const char *name) {
+    unsigned char b[CR_MAX * CR_REC], id[8];
+    for (int i = 0; i < 8; ++i)
+        if (sscanf(hex + 2 * i, "%2hhx", &id[i]) != 1) return -1;
+    int n = read_bytes(CR_PEERS, b, sizeof b) / CR_REC, i = 0, r = -1; /* -1: no such phone */
+    while (i < n && memcmp(b + i * CR_REC, id, 8)) ++i;
+    if (i < n) {
+        unsigned char *rec = b + i * CR_REC;
+        if (name) memset(rec + 40, 0, 32), snprintf((char *)rec + 40, 32, "%s", name);
+        else memmove(rec, rec + CR_REC, (size_t)(n - i - 1) * CR_REC), --n;
+        char tmp[720];
+        snprintf(tmp, sizeof tmp, "%s.new", path(CR_PEERS));
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); /* the keys': the owner's alone */
+        FILE *f = fd < 0 ? 0 : fdopen(fd, "wb");
+        if (fd >= 0 && !f) close(fd);
+        if (f) {
+            int ok = fwrite(b, CR_REC, (size_t)n, f) == (size_t)n;
+            if (fflush(f) || fsync(fileno(f))) ok = 0;
+            if (fclose(f)) ok = 0;
+            r = ok && !rename(tmp, path(CR_PEERS)) ? 0 : -1;
+            if (r) unlink(tmp);
+        }
+    }
+    memset(b, 0, sizeof b); /* the keys were in it */
+    return r;
+}
+
+/* /tmp/q2ui.car: "on N" (the switch), "ble N", "code CODE" (- with none), "iroh ID" and "relay URL" (- unknown),
+ * "addr A.B.C.D" (the Wi-Fi address, - with none), then "ID ONLINE LINK CREATED SEEN NAME" a phone in the peers
+ * file's order: ID 16 hex digits, CREATED and SEEN seconds since 1970 (0 unknown), NAME escaped as the lists' */
+static char last_car[ROOM];
+static void car_tick(const char *net) {
+    unsigned char b[CR_MAX * CR_REC], on[(CR_MAX + 1) * 9], seen[CR_MAX * 12];
+    char out[ROOM], raw[400] = "", id[72] = "-", relay[200] = "-", code[8] = "-", addr[40], e[80], one[200];
+    if (car_pairing && access(path(CR_QR), F_OK)) car_code(); /* a pairing on its code ended: a new one shown */
+    int k = read_bytes(CR_QR, raw, 7);
+    if (k >= 6 && strspn(raw, "0123456789") == 6) snprintf(code, sizeof code, "%.6s", raw);
+    raw[read_bytes(CR_IROH, raw, sizeof raw - 1)] = 0;
+    for (char *l = raw; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : 0) {
+        if (!strncmp(l, "id ", 3)) snprintf(id, sizeof id, "%.*s", (int)strcspn(l + 3, "\n"), l + 3);
+        if (!strncmp(l, "relay ", 6)) snprintf(relay, sizeof relay, "%.*s", (int)strcspn(l + 6, "\n"), l + 6);
+    }
+    if (!field(net, "ip", addr, sizeof addr) || !*addr) snprintf(addr, sizeof addr, "-");
+    size_t len = (size_t)snprintf(out, sizeof out, "on %d\nble %d\ncode %s\niroh %s\nrelay %s\naddr %s\n",
+                                  ini_get("Q2POD", "CARREMOTE", 0) == 1, !access(path(CR_BLE), F_OK), code, id, relay, addr);
+    int n = read_bytes(CR_PEERS, b, sizeof b) / CR_REC, m = read_bytes(CR_ONLINE, on, sizeof on) / 9,
+        s = read_bytes(CR_SEEN, seen, sizeof seen) / 12;
+    for (int i = 0; i < n; ++i) {
+        const unsigned char *r = b + i * CR_REC;
+        int online = 0, link = 0;
+        unsigned when = 0;
+        char name[33], hex[17];
+        for (int j = 0; j < m; ++j)
+            if (!memcmp(on + j * 9, r, 8)) online = 1, link = on[j * 9 + 8];
+        for (int j = 0; j < s; ++j)
+            if (!memcmp(seen + j * 12, r, 8)) when = le32(seen + j * 12 + 8);
+        for (int j = 0; j < 8; ++j) snprintf(hex + 2 * j, 3, "%02x", r[j]);
+        memcpy(name, r + 40, 32), name[32] = 0, escaped(e, sizeof e, name);
+        int w = snprintf(one, sizeof one, "%s %d %d %u %u %s\n", hex, online, link, le32(r + 72), when, e);
+        if (len + (size_t)w >= sizeof out) break;
+        memcpy(out + len, one, (size_t)w + 1), len += (size_t)w;
+    }
+    memset(b, 0, sizeof b); /* the keys were in it */
+    put("/tmp/q2ui.car", out, last_car, sizeof last_car);
+}
+
+static int hex16(const char *s) { return strspn(s, "0123456789abcdefABCDEF") == 16 && (!s[16] || s[16] == ' '); }
+
 /* Key Tone (clicker.c clicker_route, docs/gate.md#key-tone): Off ([SYSSET] KEYTONE not 1) nothing; [IPOD] CLICKER 0
  * Both, the click mixed into what q2player plays (Q2PLAY/1 click) and the buzzer (Q2SYS/1 click); 1 Speaker, the
  * buzzer alone and only while nothing listens (no jack plugged and the music on the DAC); 2 Headphones, the player's
@@ -387,6 +501,21 @@ static void line(char *l) {
         char cmd[40];
         snprintf(cmd, sizeof cmd, "forget %s", mac);
         if (ask_ok(BT, cmd, 5)) say("Bluetooth: %s refused", cmd);
+    } else if (!strcmp(l, "carpair")) { /* Pair a Phone opened: a code for the daemon's next pairing */
+        car_pairing = 1;
+        car_code();
+    } else if (!strcmp(l, "carpairend")) { /* and closed: no code stands */
+        car_pairing = 0;
+        unlink(path(CR_QR));
+    } else if (!strncmp(l, "carforget ", 10) && hex16(l + 10) && !l[26]) {
+        if (car_rewrite(l + 10, 0)) say("Car Remote: %s not forgotten", l + 10);
+    } else if (!strncmp(l, "carrename ", 10) && hex16(l + 10) && l[26] == ' ' && l[27]) {
+        char name[32], hex[17];
+        size_t k = 0;
+        for (const char *s = l + 27; *s && k < sizeof name - 1; ++s) name[k++] = *s == '\\' && s[1] ? (*++s == 'n' ? '\n' : *s) : *s;
+        name[k] = 0;
+        snprintf(hex, sizeof hex, "%.16s", l + 10);
+        if (car_rewrite(hex, name)) say("Car Remote: %s not renamed", hex);
     } else if (!strcmp(l, "screenoff")) {
         ask_ok(SYS, "screen off", 3);
     } else if (!strcmp(l, "wake")) {
@@ -468,6 +597,7 @@ static void tick(void) {
             }
     free(devl);
     put("/tmp/q2ui.bt", b, last_bt, sizeof last_bt);
+    car_tick(net);
 }
 
 static volatile sig_atomic_t stopping;
