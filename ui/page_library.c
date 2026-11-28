@@ -40,7 +40,9 @@ static void s_row(void *ctx, int i, ui_row *out) {
 }
 static void s_chosen(void *ctx, int i) {
     struct songs_st *s = ctx;
-    if (!player_play(s->ids, s->n, i, 0)) ui_push(&page_now, 0); /* as demo's Now Playing comes up for a song chosen */
+    if (player_play(s->ids, s->n, i, 0)) return;
+    if (s->kind == PLAYLIST && s->group < 0) player_q2list = -1 - s->group; /* one of the Q2's own (q2_songs) */
+    ui_push(&page_now, 0); /* as demo's Now Playing comes up for a song chosen */
 }
 static void s_held(void *ctx, int i) { song_menu(((struct songs_st *)ctx)->songs[i]); }
 static int s_song(void *ctx, int i) { return ((struct songs_st *)ctx)->ids[i]; }

@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Now Playing's More ends with Delete Song for a song on the card. It asks first ("Delete This Song?", on Cancel), then takes the song out of the library, or out of the Q2 playlist you played it from, and skips to the next song. The song's file stays on the card: the old menus' "Also delete source file" switch is not there yet.
   - New UI (preview): on VampOS, Now Playing's More has Add to Playlist: pick New Playlist or one of your playlists, and a toast says it was added or was already there. Library > Playlists now lists the playlists you made on the Q2 too, and opens them.
   - New UI (preview): on VampOS, Now Playing's More has the old More's rows in its order: AirPlay with the speaker's name while one plays, Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB Repeat and Speed. AB Repeat shows its points; press Center on it to set A, again to set B, and once more to turn it off. Queue is not there yet.
   - New UI (preview): on VampOS, Now Playing's loading line shows how much of a server song has come ("7.0 of 20 MB") and, when its server can't be reached, why, as the old menus do ("Server error 502", "Server not answering", "Server not found"), with Retry and Skip 10 seconds later.

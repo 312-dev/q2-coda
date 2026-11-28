@@ -6308,6 +6308,42 @@ def np_playlists(binary, work):
     return good
 
 
+def np_delete(binary, work):
+    """Delete Song on Vamp OS (ui/page_now.c MORE_DELETE, today's confirm in patch/feedback.c, library.md's delete and
+    playback.md's queue drop), over stand-ins only: last in More for a card song while Q2LIB/1's caps name delete and
+    Q2PLAY/1's queue; the card opens on Cancel, so Centre at once sends nothing; Delete then a second Centre at once
+    sends exactly one delete 2 and, on its ok, one queue drop 2, never with file; err cue says "Can't delete a track
+    from a CUE album" and drops nothing."""
+    good = True
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    rows = lambda d, name: (d/name).read_text().splitlines() if (d/name).exists() else []  # noqa: E731
+    lib = {'caps': [LIB_CAPS]}
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
+    names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
+    good &= check('Delete Song is More\'s last row while caps name delete and queue', names[-1:] == ['Delete Song'], str(names))
+    _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]},
+                           {'caps': [LIB_CAPS.replace(' delete', '')]})
+    good &= check('... and none without delete in Q2LIB/1\'s caps', 'Delete Song' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
+                  str(rows(d, 'more.txt')))
+    to = held + [f'tick {len(names) - 1}', 'rest', 'run 1000', 'key centre', 'rest', 'api', 'rest']
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['key centre', 'rest', 'api', 'rest'], {'caps': [NP_CAPS]}, dict(lib))
+    good &= check('The card opens on Cancel: Centre at once sends no delete and no queue drop',
+                  not [x for x in said if x.startswith('delete')] and not [x for x in play if x.startswith('queue')],
+                  f'{said} {play}')
+    _, _, play, said, _ = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'key centre', 'rest', 'api', 'rest'],
+                                 {'caps': [NP_CAPS]}, dict(lib))
+    good &= check('Delete, then a second Centre at once: exactly one delete 2 (no file) and one queue drop 2',
+                  [x for x in said if x.startswith('delete')] == ['delete 2'] and
+                  [x for x in play if x.startswith('queue')] == ['queue drop 2'], f'{said} {play}')
+    _, _, play, said, d = ns_run(binary, work, np_now(), to + ['tick 1', 'rest', 'key centre', 'rest', 'api', 'rest'],
+                                 {'caps': [NP_CAPS]}, dict(lib, delete=['err cue']))
+    stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
+    good &= check('err cue: the toast says "Can\'t delete a track from a CUE album" and no queue drop is sent',
+                  stats.get('toast_text') == "Can't delete a track from a CUE album" and
+                  not [x for x in play if x.startswith('queue')], f'{stats.get("toast_text")} {play}')
+    return good
+
+
 def np_loading(binary, work):
     """Now Playing's loading row on Vamp OS (ui/page_now.c NS_*, today's patch/np_stream.c) over now's have=, total= and
     reason=: the bytes beside the spinner ("7.0 of 20 MB", "12.3 MB" with no size, what has come
@@ -7002,7 +7038,7 @@ def main():
         if not only or 'npstream' in only:
             good &= np_stream(binary, work) & np_more(binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
-            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work)
+            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

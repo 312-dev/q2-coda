@@ -75,8 +75,10 @@ static int list_write(const int *ids, int n) {
     free(text);
     return !ok || rename(tmp, player_list) ? -1 : 0;
 }
+int player_q2list = -1;
 int player_play(const int *ids, int n, int at, int shuffle) {
     char verb[48];
+    player_q2list = -1; /* the caller that played a Q2 playlist says so after (page_library.c s_chosen) */
     if (n > PLAY_MAX) { /* the part of the list round the song chosen */
         int from = at - PLAY_MAX / 2 < 0 ? 0 : at - PLAY_MAX / 2;
         if (from + PLAY_MAX > n) from = n - PLAY_MAX;

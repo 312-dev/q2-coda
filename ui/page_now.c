@@ -295,9 +295,17 @@ static void centre(struct now_st *s) {
  *   asked as the sheet opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
  *   once more, its value following the answer.
+ * - Delete Song, last and in Negative, for a card song while Q2LIB/1's caps name `delete` and Q2PLAY/1's `queue`: the
+ *   danger card as today's confirm words it (patch/feedback.c asks[]: "Delete This Song?", Cancel and Delete), opening
+ *   on Cancel; Delete sends Q2LIB/1's `delete ID` once (with q2=N when q2ui started the queue from the Q2's playlist N,
+ *   player_q2list, where today's takes the song's row out of that playlist alone), then on its ok Q2PLAY/1's `queue
+ *   drop ID`; a refusal is a toast and nothing else changes. ponytail: the card has no switch row, so today's "Also
+ *   delete source file" is not offered and `file` is never sent: the song leaves the library (or the playlist) and
+ *   its file stays on the card; and a queue started by another program (the car, a phone) counts as the Library's;
  * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
  * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
-enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_KINDS };
+enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_DELETE,
+       MORE_KINDS };
 static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
     menu_t m, pick, lists;
@@ -309,6 +317,7 @@ static void more_open(void);
 static void more_rowed(void *ctx, int i, ui_row *out) {
     (void)ctx;
     const ui_now *n = now_get();
+    if (nm.kind[i] == MORE_DELETE) out->flags |= ROW_DANGER;
     if (nm.kind[i] == MORE_SPEED) {
         int m = api_play_speed();
         out->value = m >= 0 && m < 4 ? speeds[m] : "", out->icon = icon("menu_speedometer_d."), out->marks[0] = 0;
@@ -336,6 +345,35 @@ static void speed_picked(void *ctx, int i) {
     nm.sel = MORE_SPEED;
     more_open(); /* which asks `speed` again: the row's value is the answer's */
 }
+/* Delete Song (MORE_DELETE): one ask at a time, for the song the card was opened on */
+static struct {
+    int id, busy;
+} del;
+static int deleted(void *ctx, const char *l) {
+    (void)ctx;
+    char verb[32];
+    del.busy = 0;
+    if (l && !strcmp(l, "ok")) {
+        snprintf(verb, sizeof verb, "queue drop %d", del.id);
+        api_play_send(verb);
+        return 1;
+    }
+    notice_toast(!l                              ? "Could not delete the song"
+                 : !strcmp(l, "err cue")         ? "Can't delete a track from a CUE album"
+                 : !strcmp(l, "err none")        ? "Song not in the library"
+                 : !strcmp(l, "err permission")  ? "Not allowed to delete songs"
+                 : !strcmp(l, "err unwritable")  ? "Can't write to the card"
+                                                 : "Could not delete the song");
+    return 1;
+}
+static void delete_answered(int c) {
+    char cmd[48];
+    if (c != 2 || del.busy || del.id != now_get()->id) return; /* Cancel, an answer already asked, another song now */
+    if (player_q2list >= 0) snprintf(cmd, sizeof cmd, "delete %d q2=%d", del.id, player_q2list);
+    else snprintf(cmd, sizeof cmd, "delete %d", del.id);
+    if (lib_ask(cmd, deleted, 0)) notice_toast("Could not delete the song");
+    else del.busy = 1;
+}
 static void list_picked(void *ctx, int i) {
     (void)ctx;
     q2lists_add(i - 1, nm.id); /* New Playlist first */
@@ -355,7 +393,11 @@ static void more_picked(void *ctx, int i) {
     (void)ctx;
     const ui_now *n = now_get();
     int kind = nm.kind[i];
-    if (kind == MORE_PLAYLIST) {
+    if (kind == MORE_DELETE) {
+        static const char *const answers[] = { "Cancel", "Delete" };
+        del.id = nm.id;
+        notice_ask_local("Delete This Song?", "", answers, 2, 0, 1, delete_answered);
+    } else if (kind == MORE_PLAYLIST) {
         if (q2lists_ask(lists_ready)) notice_toast("Could not save playlist");
     } else if (kind == MORE_LYRICS) lyrics_fetch(nm.id);
     else if (kind == MORE_ALBUM_LYRICS) lyrics_fetch_album(nm.album);
@@ -397,6 +439,8 @@ static void more_open(void) {
         api_play_send("speed");
         icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
     }
+    if (n->id > 0 && n->id < LIB_SERVER_ID && lib_has("delete") && api_play_has("queue"))
+        MORE_ROW(MORE_DELETE, "Delete Song", "menu_trash");
 #undef MORE_ROW
     for (int i = 0; i < 4; ++i) nm.picks[i] = (menu_row){ speeds[i], 0 };
     nm.m = (menu_t){ nm.title, nm.line, now_cover(), nm.rows, k, more_picked, 0, more_rowed, sel };
