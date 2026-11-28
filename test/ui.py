@@ -2817,6 +2817,40 @@ def fallback_readahead(binary, work):
         shutil.rmtree(fonts)
 
 
+def input_log(binary, work):
+    """The stats' input_log (ui/ui.c input_logged): the last inputs the loop dispatched, each with what took it and the
+    top page's trace after it, for reading a gesture on a Q2. A drag along Now Playing's shown volume bar, written as
+    a Q2's hyn_ts writes it (tools of the device read, 16 ms a step), sets the volume under the finger, and the log
+    shows the finger's down, moves and lift taken by the page with the bar dragging."""
+    def finger(x, y):
+        return event(EV_ABS, ABS_X, 319 - y) + event(EV_ABS, ABS_Y, x)
+    r = Run(binary, work, 5, '--page', 'now')
+    try:
+        (r.dir/'now').write_text(NOW)
+        time.sleep(1.0)
+        r.ticks(1)  # the bar shows
+        time.sleep(0.3)
+        r.touch.write(finger(156, 231) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_SYN, 0, 0))
+        for i in range(1, 9):
+            time.sleep(0.016)
+            r.touch.write(finger(156 + (300 - 156) * i // 8, 231) + event(EV_SYN, 0, 0))
+        time.sleep(0.016)
+        r.touch.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.4)
+        r.ticks(1)  # a move so the stats are written, at the next rest
+        log = r.rest().get('input_log', [])
+        sent = os.read(r.queue, 65536).decode().split()
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+    touch = [x for x in log if x[0] in 'dmu']
+    kinds = ''.join(x[0] for x in touch)
+    return check('the input log shows a drag on the volume bar as the page took it: down, moves, lift, the bar dragging',
+                 kinds[:1] == 'd' and 'm' in kinds and kinds.endswith('u') and all(' g ' in x for x in touch)
+                 and any('vol_touch=2' in x for x in touch) and 'volume' in sent, f'{log[-12:]} {sent[-6:]}')
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -4107,6 +4141,7 @@ def main():
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
             good &= fallback_readahead(binary, work)
+            good &= input_log(binary, work)
             good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
@@ -4163,6 +4198,8 @@ def main():
             good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
+        if 'inputlog' in only:  # the stats' input log alone ('live' runs it too)
+            good &= input_log(binary, work)
         if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
             good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)

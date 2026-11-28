@@ -626,7 +626,8 @@ static int n_where(void *st, char *name, size_t room) {
 /* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage) */
 static int n_trace(void *st, char *out, size_t room) {
     const struct now_st *s = st;
-    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d", s->scrub, s->scrub_to, s->stage);
+    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d", s->scrub,
+                    s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want);
 }
 const ui_page page_now = {
     "now", n_open, n_event, n_step, n_draw, n_close, 0, n_where, 0, n_trace

@@ -355,6 +355,17 @@ extern int list_drawn;
 #define UI_SINCE_SLIDE 8  /* the frame before was a slide's */
 #define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
+/* the last inputs the loop dispatched, oldest first from ui_input_log_at, for a device read of a gesture (the stats'
+ * input_log): the kind (IN_*), the place, what took it ('n' the notice card, 'p' a pull, 'g' the top page) and the
+ * top page's trace line after it */
+#define UI_INPUT_LOG 24
+struct ui_input_rec {
+    unsigned char kind, by;
+    short x, y;
+    char page[64];
+};
+extern struct ui_input_rec ui_input_log[UI_INPUT_LOG];
+extern unsigned ui_input_log_at;
 void ui_stats_reset(void);
 
 /* ---- theme.c ---- */
