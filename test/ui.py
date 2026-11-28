@@ -1887,6 +1887,130 @@ def wheel_volume(binary, work):
     return good
 
 
+VOL_X0, VOL_Y, VOL_W = 48, 231, W - 96  # Now Playing's volume track (ui/page_now.c BAR_X + VOL_INSET, BAR_Y + 2)
+VOL_UNIT = (VOL_W - 4) / 100  # the fill's pixels a volume step (its length BAR_H + (w - BAR_H) * level)
+
+
+def vol_fill(p):
+    """The volume bar's drawn length on Now Playing, in pixels to a tenth: each pixel of the track's middle row counted
+    by how far it is from the track's grey to white, so an eased fill's soft end reads between pixels."""
+    track = p.at(VOL_X0 + VOL_W - 1, VOL_Y)[0]
+    return sum(max(0, min(1, (p.at(x, VOL_Y)[0] - track) / max(1, 255 - track))) for x in range(VOL_X0, VOL_X0 + VOL_W))
+
+
+def recorded(binary, work, walk, now=NOW):
+    """Now Playing over walk with every shown frame saved from its 'record @rec' on: the pictures in order, the volumes
+    sent and the folder."""
+    box = []
+
+    def before(d):
+        (d/'rec').mkdir()
+        box.append(d)
+    _, _, _, (sent, _, _) = script(binary, work, 5, walk, '--page', 'now', now=now, queue=True, before=before)
+    return [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))], [int(s.split()[-1]) for s in sent if ' volume ' in f' {s} '], box[0]
+
+
+def vol_shown(p):
+    """Now Playing's volume is up: its track starts VOL_INSET in, so the song bar's first 24 px (filled from the left,
+    the song under way) are bare, and its track is drawn."""
+    return all(max(p.at(x, VOL_Y)) < 30 for x in range(26, 44)) and max(p.at(VOL_X0 + VOL_W - 10, VOL_Y)) > 30
+
+
+def vol_level_at(x):
+    """The level a finger at x sets on Now Playing's volume track (ui/page_now.c vol_at), rounded."""
+    return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
+
+
+def cc_slider_motion(binary, work):
+    """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
+    fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
+    0.01 fell under spring_step's rest test (0.01) on the first frame and landed. Measured from the trace's fill1."""
+    told = cc_told(work)
+    lines = ['rest', 'hold return', 'rest', 'tick 1', 'run 50', 'tick 7', 'run 50', 'key centre', 'run 200'] + \
+        ['tick 1', 'run 150'] * 4
+    trace, _, _, (sent, _, _) = script(binary, work, 60, lines, '--page', 'home', '--told', told, queue=True)
+    fills = [t['fill1'] for t in trace if 'fill1' in t]
+    steps = [b - a for a, b in zip(fills, fills[1:]) if b != a]
+    return check("Control Center's Volume, grabbed, eases each wheel tick over several frames, none more than three quarters "
+                 'of the step', len(sent) >= 3 and len(steps) > 2 * len(sent) and max(steps or [99]) < 7.5,
+                 f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
+
+
+def volume_bar_touch(binary, work):
+    """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
+    control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
+    sideways it follows the finger (to 0 and 100 past either end), a tap sets the level where it lands, the bar stays
+    while the finger is down and goes VOLUME_SHOW_US after the lift. Its touch target is 36 px tall round the 4 px
+    track. Not shown, the same drag is not the volume's, and a drag up or down on it is never the volume's."""
+    good = True
+
+    def walk(lines):
+        trace, pics, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=NOW, queue=True)
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], pics
+
+    up = ['tick 1', 'run 200']  # the bar up at 41
+    sent, pics = walk(up + ['swipe 150 231 300 231 300', 'run 100', 'shot @after.ppm'])
+    good &= check('a finger dragged along the shown volume bar sets the level under it, sent as it goes, and the bar stays',
+                  sent[:1] == [41] and len(sent) > 3 and sent == sorted(sent) and sent[-1] == vol_level_at(300) and vol_shown(pics['after']),
+                  f'{sent}, wanted ...{vol_level_at(300)}, shown {vol_shown(pics["after"])}')
+    ends = {}
+    for name, x in (('right', 372), ('left', 2)):
+        sent, pics = walk(up + [f'swipe 150 231 {x} 231 200', 'run 100', 'shot @after.ppm'])
+        ends[name] = (sent[-1:], vol_shown(pics['after']))
+    good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
+                  ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
+    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+                            'shot @gone.ppm'])
+    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+                  vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
+                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+    sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
+    good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
+    sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])
+    good &= check('the touch target is taller than the drawn bar: a tap 15 px above the track sets the level', sent == [41, vol_level_at(200)], str(sent))
+    sent, _ = walk(up + ['touch 200 250', 'lift', 'run 100'])
+    good &= check('a tap 19 px below the track is not the volume', sent == [41], str(sent))
+    sent, _ = walk(['swipe 150 231 300 231 300', 'run 100'])
+    good &= check('with the bar not shown, the same drag over the song bar sends no volume', sent == [], str(sent))
+    sent, _ = walk(up + ['swipe 150 231 156 300 200', 'run 100'])
+    good &= check('a drag down from the shown bar is not the volume', sent == [41], str(sent))
+    return good
+
+
+def volume_bar_motion(binary, work):
+    """The owner's report (2026-11-28): Now Playing's volume bar was "very jumpy, not smooth like" Control Center's
+    sliders. Measured frame by frame over a paced turn it held still between ticks and jumped the whole step at each
+    (2.7 px a volume step, 8 px at three), and it came up snapped to the new level. It eases now as Control Center's
+    fills do (page_control.c LEVEL_EASE): it comes up short of the tick's level and goes on to it over the next frames,
+    each tick of a steady turn moves it over several frames, no frame takes more than three quarters of a tick's change,
+    and at rest it is the exact picture of its level (as the same level set from elsewhere and settled draws it)."""
+    good = True
+    walk = ['rest', 'record @rec', 'wheel 60 4', 'wheel lift', 'run 500', 'record off']
+    pics, sent, _ = recorded(binary, work, walk)
+    fills = [vol_fill(p) for p in pics]
+    song = fills[0]  # the song's bar before the first tick
+    shown = [f for f in fills if f > song + 20]
+    steps = [b - a for a, b in zip(shown, shown[1:])]
+    biggest = max([b - a for a, b in zip([40] + sent, sent)] or [0]) * VOL_UNIT
+    rim = fills[-1] - (4 + sent[-1] * VOL_UNIT) if sent else 0  # what vol_fill reads past the length: the round end's soft pixels
+    good &= check('the volume bar comes up short of the level the tick set and goes on to it on the next frames',
+                  len(shown) > 2 and shown[0] < shown[1] < shown[2] and shown[0] < 4 + sent[0] * VOL_UNIT + rim,
+                  f'first {[round(f, 1) for f in shown[:3]]} px, sent {sent[:1]}, that level {4 + sent[0] * VOL_UNIT + rim:.1f} px')
+    moving = sum(1 for d in steps if abs(d) > 0.05)
+    good &= check(f'a steady turn ({len(sent)} ticks) moves the volume bar over several frames a tick, each frame within '
+                  "three quarters of a tick's change", len(sent) >= 6 and moving > 2 * len(sent) and max(steps or [0]) < 0.75 * biggest,
+                  f'{moving} of {len(steps)} frames move, the largest {max(steps or [0]):.1f} px, a tick up to {biggest:.1f} px; '
+                  f'{[round(d, 1) for d in steps[:28]]}')
+    # at rest: the same pixels as the level set from elsewhere (the side buttons) and left to settle
+    loud = pathlib.Path(work)/'loud-now'
+    loud.write_text(NOW.replace('seq=3', 'seq=4').replace('volume=40', f'volume={sent[-1]}'))
+    _, pics_b, _ = script(binary, work, 5, ['rest', f'plays {loud}', 'run 1000', 'shot @still.ppm'], '--page', 'now', now=NOW)
+    row = lambda p: [p.at(x, y) for y in range(229, 233) for x in range(VOL_X0, VOL_X0 + VOL_W)]  # noqa: E731
+    good &= check('at rest after the turn the bar is the exact picture of its level', row(pics[-1]) == row(pics_b['still']),
+                  f'{fills[-1]:.1f} px against {vol_fill(pics_b["still"]):.1f} px at volume {sent[-1]}')
+    return good
+
+
 def playing_row(binary, work):
     """The playing song's row (docs/oled-design.md): in a song list the song playing or paused, known by its id (demo's
     now file's id=, never its title), has its title in the accent and four level bars on the right column; Centre on it
@@ -3753,6 +3877,9 @@ def main():
             good &= song_rows(binary, work, ('--page', 'home'))
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
+            good &= volume_bar_motion(binary, work)
+            good &= volume_bar_touch(binary, work)
+            good &= cc_slider_motion(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
