@@ -5,8 +5,9 @@
  * the flip till then). Off, the switch is the page, as on demo's. On, the devices demo lists in
  * their own file (--bt-devices, patch/bt_ui.c bt_q2ui_devices: a line each, "PAIRED STATE MAC
  * NAME"), as demo's page has them: My Devices, the paired ones with their state after the name,
- * each opening its own page (Connect or Disconnect, Forget This Device); Other Devices, the ones a
- * scan heard, Centre pairing and connecting one ("btlink MAC" down the pipe, stock's own row click
+ * each leading with the Bluetooth rune (demo's list says no kind) and opening its own page
+ * (Connect or Disconnect, Forget This Device, under the head dev_draw draws); Other Devices, the
+ * ones a scan heard, Centre pairing and connecting one ("btlink MAC" down the pipe, stock's own row click
  * in demo). The page asks demo to scan as it opens and as Bluetooth comes on ("btscan"). Then
  * Guest Play while its service is there (Q2GUEST/1 has said a status line), its value Off, Ask or
  * Trusted, opening its settings (ui/guest_set.c); Quality and Bluetooth Headset Volume Control,
@@ -18,10 +19,11 @@
  * follows it; the devices are `devices`' lines, asked again at each change of the status line and after each verb's
  * answer, a scan's `found` lines added to Other Devices as they come, and a device connecting is the status line's
  * device while its state is connecting. The page asks for a `scan` as Bluetooth comes on; a found device's row sends
- * `pair ADDR`. A paired device's page has the payload's rows: Battery (connected, when the headset sends one),
- * Connect or Disconnect (`connect ADDR`, `disconnect ADDR`), Volume Limit (an inline slider, 0 to No Limit), Volume
- * Curve (Even or Gentle, its picker), Rename and Forget This Device (`forget ADDR` at the card's Forget Device). The
- * Volume Limit and Volume Curve are today's file's, bt_limits_file (patch/bt_vol_limit.c's form,
+ * `pair ADDR`. Each device row leads with its kind's glyph (kind_glyph, from kind=). A paired device's page has the
+ * payload's head (dev_draw: "Q2 → name" and the codec line) over the payload's rows: Battery (connected, when the
+ * headset sends one), Connect or Disconnect (`connect ADDR`, `disconnect ADDR`), Volume Limit (an inline slider, 0 to
+ * No Limit), Volume Curve (Even or Gentle, its picker), Rename and Forget This Device (ROW_DANGER: Negative, the gray
+ * platter when selected; `forget ADDR` at the card's Forget Device). The Volume Limit and Volume Curve are today's file's, bt_limits_file (patch/bt_vol_limit.c's form,
  * docs/playd.md#bluetooth-volume-limit): one "AA:BB:CC:DD:EE:FF 60" line a device with a limit and one
  * "AA:BB:CC:DD:EE:FF gentle" a device with Gentle, which q2playd and q2btd read; this page rewrites its device's lines,
  * keeps every other line, and drops the device's at a Forget. Guest Play follows the devices, then Relay to Computer,
@@ -49,7 +51,7 @@ const char *bt_devices_file = "/tmp/q2ui.bt";
 const char *bt_limits_file = "/mnt/data/q2-btvollimit"; /* today's Volume Limits and Curves (--bt-limits) */
 
 struct dev {
-    char mac[18], name[65];
+    char mac[18], name[65], kind[12]; /* kind: Q2BT/1's kind=, "" when not said (demo's list) */
     int paired, state, battery; /* state 0 not connected, 1 connecting, 2 connected; battery -1 not said */
 };
 static struct dev devs[DEVS_MAX], next[DEVS_MAX]; /* next: `devices`' lines as they come, devs at their end */
@@ -85,6 +87,7 @@ static int dev_line(const char *line, struct dev *d) {
     char v[12];
     if (!api_field(line, "addr", d->mac, sizeof d->mac) || strlen(d->mac) != 17) return 0;
     if (!api_field(line, "name", d->name, sizeof d->name) || !*d->name) snprintf(d->name, sizeof d->name, "%s", d->mac);
+    if (!api_field(line, "kind", d->kind, sizeof d->kind)) *d->kind = 0;
     d->paired = api_field(line, "paired", v, sizeof v) && atoi(v) == 1;
     d->state = api_field(line, "connected", v, sizeof v) && atoi(v) == 1 ? 2 : 0;
     d->battery = api_field(line, "battery", v, sizeof v) ? atoi(v) : -1;
@@ -153,7 +156,7 @@ static void read_devices(void) {
         for (const char *s = line + at; *s && *s != '\n' && k < sizeof d->name - 1; ++s)
             d->name[k++] = *s == '\\' && s[1] ? (*++s == 'n' ? '\n' : *s) : *s;
         d->name[k] = 0;
-        d->paired = paired, d->state = state;
+        d->paired = paired, d->state = state, *d->kind = 0;
         n_paired += paired != 0;
         ++n_devs;
     }
@@ -165,9 +168,21 @@ static void read_devices(void) {
  * service), then Quality, Headset Volume and demo's page, or on VampOS Relay to Computer. Off, the
  * switch (and on VampOS Name). */
 enum { R_SWITCH, R_NAME }; /* R_NAME: VampOS's */
-#define RELAY_CAPTION                                                                              \
-    "Lets a computer receive the Q2's sound. A headset you pair while this is on won't reconnect " \
-    "at startup until you turn this off and connect it again."
+/* Relay to Computer's caption on VampOS. Today's payload warns there that a headset paired while the relay is on won't
+ * reconnect at startup (patch/bt_relay.c: stock keeps one saved link, which the relay takes); VampOS's q2btd keeps
+ * whichever device connected last, relay or not (docs/btd.md), so that warning would not be true here. */
+#define RELAY_CAPTION "Lets a computer receive the Q2's sound."
+/* A device row's leading glyph by its kind (tools/art.py BT_ROW_GLYPHS, oled_btdev_<stem>_w.png), as the payload chooses
+ * it from the device's Class (patch/bt_ui.c bt_kind): headphones and headsets the headphones, a car, a speaker, a
+ * phone, anything else (a computer, another audio device, a kind not said) the Bluetooth rune. */
+static const image_t *kind_glyph(const char *kind) {
+    static const char *const kinds[][2] = { { "headphones", "btdev_headphones" }, { "headset", "btdev_headphones" },
+                                            { "car", "btdev_car" },               { "speaker", "btdev_speaker" },
+                                            { "phone", "btdev_phone" } };
+    for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; ++k)
+        if (!strcmp(kind, kinds[k][0])) return icon(kinds[k][1]);
+    return icon("btdev_bt");
+}
 static int r_mine(void) { return api_vamp ? 2 : 1; }
 static int others(void) { return n_devs - n_paired ? n_devs - n_paired : 1; }
 static int other_head(void) { return r_mine() + 1 + n_paired; }
@@ -197,14 +212,14 @@ static void row(void *ctx, int i, ui_row *out) {
     else if (i < other_head()) {
         const struct dev *d = &devs[i - r_mine() - 1];
         out->title = d->name, out->value = states[d->state >= 0 && d->state <= 2 ? d->state : 0];
-        out->flags = ROW_CHEVRON;
+        out->icon = kind_glyph(d->kind), out->flags = ROW_CHEVRON;
     } else if (i == other_head())
         out->title = "Other Devices", out->flags = ROW_HEADER;
     else if (other < others() && n_devs == n_paired)
         out->title = scanning ? "Searching\xe2\x80\xa6" : "No Devices", out->flags = ROW_GREY;
     else if (other < others()) {
         const struct dev *d = &devs[n_paired + other];
-        out->title = d->name, out->value = d->state == 1 ? states[1] : 0;
+        out->title = d->name, out->value = d->state == 1 ? states[1] : 0, out->icon = kind_glyph(d->kind);
     } else if (i == tail() && guest_row())
         out->title = "Guest Play", out->value = guest_set_value(), out->flags = ROW_CHEVRON;
     else if (api_vamp)
@@ -304,7 +319,7 @@ static void dev_row(void *ctx, int i, ui_row *out) {
         break;
     case D_CURVE: out->title = "Volume Curve", out->value = gentle ? "Gentle" : "Even", out->flags = ROW_CHEVRON; break;
     case D_RENAME: out->title = "Rename", out->value = d ? d->name : "", out->flags = ROW_GREY; break;
-    case D_FORGET: out->title = "Forget This Device"; break;
+    case D_FORGET: out->title = "Forget This Device", out->flags = ROW_DANGER; break;
     }
 }
 /* the Volume Limit's slider turned: a step a tick, 0 to No Limit, saved at each step so q2playd pulls the volume down
@@ -388,6 +403,54 @@ static int curve_trace(void *st, char *out, size_t room) {
     int n = list_trace(out, room);
     return n + snprintf(out + n, n < (int)room ? room - (size_t)n : 0, " checked=%d", gentle);
 }
+/* The device page's head, as the payload's (patch/bt_detail.c fill): under the status row the path the sound takes,
+ * "Q2 → name" in 17 px Text Primary, and under it the codec line in 14 px Text Tertiary: "Not Connected" while the
+ * device is not connected; connected, the codec Q2BT/1's status line gives for it (codec=, aptX-HD written aptX HD as
+ * the payload writes it), or no line when none is said (demo's list says none), never a guessed one. The rows start
+ * under the head and run on to the screen's foot.
+ * ponytail: the payload's line goes on with the rate and, where the codec fixes it, the bit rate ("LDAC · 96 kHz ·
+ * 990 kbps"); Q2BT/1 has the rate in the `codec` command's answer (rate=), which this page does not ask; lifted by asking
+ * `codec` as the page opens (ui/api.c bt_kind and an answer kind for it) and the payload's bt_kbps. */
+#define HEAD_TOP 58                 /* where a list page's first row rests (ui/list.c LIST_TOP) */
+#define HEAD_H 64                   /* the head above the rows (bt_detail.c BD_HEAD) */
+#define HEAD_PATH_MID (HEAD_TOP + 21) /* the path's line: its 22 px box 10 px into the head (BD_PATH_Y) */
+#define HEAD_CODEC_MID (HEAD_TOP + 47) /* the codec line's, 36 px in (BD_CODEC_Y) */
+#define HEAD_TEXT_X 26              /* a row's title's x (ui/list.c TEXT_X and TEXT_MARGIN) */
+#define HEAD_TEXT_W (SCREEN_W - 2 * 24)
+#define DEV_LIST_END 282 /* whole rows end here, as on a list page (ui/list.c LIST_END) */
+#define DEV_FOOT 311     /* ... and the rows past it fade out by the screen's foot (ui/list.c FOOT_END) */
+static const char *codec_words(char *out, size_t room) {
+    const struct dev *d = picked_dev();
+    char dev[18], state[16];
+    *out = 0;
+    if (!d || d->state != 2) return snprintf(out, room, "Not Connected"), out;
+    if (!api_vamp || strcmp(told("state", state, sizeof state), "connected") ||
+        strcasecmp(told("device", dev, sizeof dev), d->mac))
+        return out;
+    told("codec", out, room);
+    for (char *c = out; *c; ++c)
+        if (*c == '-') *c = ' ';
+    return out;
+}
+static void head_line(const char *s, int px, float mid, uint32_t rgb) {
+    run_t run;
+    if (!*s) return;
+    run_make(&run, FACE_REGULAR, TYPE(px), s, HEAD_TEXT_W);
+    run_draw(&run, HEAD_TEXT_X, mid - TYPE(px) / 2.0f, rgb, 256);
+}
+static void dev_draw(void *st, rect_t r) {
+    const struct dev *d = picked_dev();
+    char path[96], codec[24];
+    rect_t head;
+    list_page.draw(st, r);
+    if (!rect_meet(r, (rect_t){ 0, 0, SCREEN_W, HEAD_TOP + HEAD_H }, &head)) return;
+    clip_set(head);
+    fill(head, tok(TOK_CANVAS));
+    snprintf(path, sizeof path, "Q2 \xe2\x86\x92 %s", d ? d->name : "");
+    head_line(path, 17, HEAD_PATH_MID, tok(TOK_PRIMARY));
+    head_line(codec_words(codec, sizeof codec), 14, HEAD_CODEC_MID, tok(TOK_TERTIARY));
+    clip_set(r);
+}
 static ui_page curve_page, dev_page;
 static void curve_push(void) {
     if (!curve_page.step) curve_page = list_page, curve_page.name = "btcurve", curve_page.trace = curve_trace;
@@ -401,8 +464,9 @@ int bluetooth_curve_push(void) { return picked_dev() ? curve_push(), 1 : 0; }
 static void device_push(int k) {
     snprintf(picked, sizeof picked, "%s", devs[k].mac);
     limits_read();
-    if (!dev_page.step) dev_page = list_page, dev_page.trace = dev_trace;
-    ui_source src = { .count = dev_count, .row = dev_row, .chosen = dev_chosen, .adjust = dev_adjust };
+    if (!dev_page.step) dev_page = list_page, dev_page.trace = dev_trace, dev_page.draw = dev_draw;
+    ui_source src = { .count = dev_count, .row = dev_row, .chosen = dev_chosen, .adjust = dev_adjust,
+                      .box = { 0, HEAD_TOP + HEAD_H, SCREEN_W, DEV_LIST_END - HEAD_TOP - HEAD_H }, .fade_to = DEV_FOOT };
     ui_push(&dev_page, &src);
     if (dev_kind(0) == D_BATTERY) ui_select_top(1);
 }
