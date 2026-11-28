@@ -6166,11 +6166,11 @@ PLAY_IDLE = 'now title= artist= album= state=0 pos=0 len=0 volume=40 id=0'  # no
 TO_RADIO = ['api', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Home's second row with nothing playing
 
 
-def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345'):
+def rstatus(state='idle', freq=9990, on=True, title='', zip_='12345', receiver=None):
     """A Q2RADIO/1 status line: on 99.9's WXYZ (on) or no station, in radio.md's field order; the receiver running
-    (receiver=1) in every state but idle."""
+    (receiver=1) in every state but idle, unless receiver says otherwise."""
     who = 'call=WXYZ name=Example%2099 city=Springfield' if on else 'call= name= city='
-    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle")} zip={zip_} near=Springfield'
+    return f'status state={state} freq={freq} {who} title={title} receiver={int(state != "idle") if receiver is None else receiver} zip={zip_} near=Springfield'
 
 
 def radio(binary, work):
@@ -6272,11 +6272,16 @@ def radio(binary, work):
                                       'resume': ['ok', rstatus('playing', title='Ann%20-%20Alpha')]})
     good &= check('Play/Pause on the tuner sends pause, then resume to the paused receiver',
                   [s for s in sent if s in ('pause', 'resume')] == ['pause', 'resume'], sent[-3:])
-    # a receiver that could not take the player (state=error, q2tuner's until the next tune): Play/Pause tunes again
+    # a receiver that could not take the player (error with receiver=0, until the next tune): Play/Pause tunes again
     _, sent, _, _, _, _, _ = run('refused', TO_RADIO + ['key play', 'api', 'rest'],
-                                 {'tune 9990': [['ok', rstatus('error')], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
-    good &= check('Play/Pause over a receiver in error (the player refused) tunes again, as pause would do nothing',
+                                 {'tune 9990': [['ok', rstatus('error', receiver=0)], ['ok', rstatus('playing', title='Ann%20-%20Alpha')]]})
+    good &= check('Play/Pause over a receiver in error (the player refused, receiver=0) tunes again, as pause would do nothing',
                   sent.count('tune 9990') == 2 and 'pause' not in sent, sent)
+    # a running receiver whose stream will not open (error with receiver=1, retried by the service): Play/Pause pauses
+    _, sent, _, _, _, _, _ = run('noopen', TO_RADIO + ['key play', 'api', 'rest'],
+                                 {'tune 9990': ['ok', rstatus('error', receiver=1)], 'pause': ['ok', rstatus('paused')]})
+    good &= check('Play/Pause over a stream that will not open (receiver=1) pauses it and tunes nothing more',
+                  sent.count('tune 9990') == 1 and 'pause' in sent, sent)
     # the words stay with the receiver: Radio left paused and opened again shows them at once (Paused under the name);
     # left playing and found idle (the Library's Play took the player), they wait for its sound again
     again = ['key return', 'api', 'rest', 'key centre', 'api', 'rest']
