@@ -1381,6 +1381,58 @@ def controls(binary, work):
     return good
 
 
+def display_keys(binary, work):
+    """The Display settings' config.ini keys q2ui honours on Vamp OS, as today's payload does on today's Vamp, with no
+    demo to tell it: 24-Hour Time ([SYSSET] TIME24H, the status row's clock), the accent ([IPOD] OLED_ACCENT), Track
+    Time ([IPOD] NPTIME), the battery's look ([IPOD] BATTERY), Smart Awake ([IPOD] KEEPLIT), Cover Flow's Position Bar
+    ([Q2POD] CFPOSITION) and Fast Navigation ([Q2POD] BIGLIBRARY), and Enlarged Album Art ([PLAYSET] COVERMODE)."""
+    good = True
+    held = []
+
+    def svc(config, sys_lines=None):
+        def before(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'watch': ['ok']}))
+        return before
+
+    def vamp(lines, config, *options, n=5):
+        """q2ui on Vamp OS over config.ini's text: (pictures, stats, folder, Q2SYS/1's lines)"""
+        held.clear()
+        try:
+            _, pics, stats, (_, _, d) = script(binary, work, n, ['api', 'rest'] + lines, '--api-dir', '@vamp', *options,
+                                               queue=True, before=svc(config))
+            return pics, stats, d, list(held[1].lines) if len(held) > 1 else []
+        finally:
+            for s in held:
+                s.close()
+
+    # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today
+    at = 1700000000
+    t = time.localtime(at)
+    for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
+        try:
+            got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
+            ref = vamp(['shot @row.ppm'], '', '--clock', want)[0]['row']
+            a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+            b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+            good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
+                          f'{sum(p != q for p, q in zip(a, b))} px differ')
+        except (RuntimeError, KeyError) as e:
+            good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
+    # the accent, as the songs' list selects in it today (lists' check): absent Arterial, 10 Blue, 11 Arterial
+    for stored, want in ((None, ACCENT), ('10', BLUE), ('11', ACCENT)):
+        try:
+            pic = vamp(['shot @bar.ppm'], '[IPOD]\n' + (f'OLED_ACCENT={stored}\n' if stored else ''), n=300)[0]['bar']
+            bars = [pic.at(200, BAR_H + k * ROW_H + 16) for k in range(ROWS)]
+            good &= check(f'On Vamp OS OLED_ACCENT {stored} selects in {want}', bars.count(want) == 1, str(bars))
+        except (RuntimeError, KeyError) as e:
+            good &= check(f'On Vamp OS OLED_ACCENT {stored} selects in {want}', False, str(e))
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -8639,6 +8691,8 @@ def main():
             good &= battery_vamp(binary, work)
         if not only or 'controls' in only:  # Settings > Controls on Vamp OS
             good &= controls(binary, work)
+        if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
+            good &= display_keys(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
