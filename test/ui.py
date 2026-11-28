@@ -3876,6 +3876,31 @@ def lyrics_fetch(binary, work):
     return good
 
 
+def lyrics_tap(binary, work):
+    """A tap on a timed line of the lyrics page other than the playing one seeks the song to its start, a whole second
+    (Q2PLAY/1 `seek`, patch/nav/now_playing.c np_lyric_line); a tap on the playing line seeks nothing. Four one-row
+    lines 51 px apart (page_lyrics.c: PITCH 30 and GAP 21), the second playing one second in, centred."""
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    answer = ['lyrics id=2 kind=line source=file lines=4'] + [f'line at={ms} text=Line%20{i} words=' for i, ms in enumerate((0, 1000, 3000, 5000))] + ['ok']
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': answer})
+    view_y, step = 36, 51
+    scroll = step + 30 / 2 - (320 - view_y) / 2  # the second line centred
+    mid = lambda i: int(view_y + i * step - scroll + 15)
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest', f'touch 100 {mid(1)}', 'lift', 'rest', 'api',
+                                               f'touch 100 {mid(2)}', 'lift', 'rest', 'api'],
+                            '--api-dir', '@vamp', '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+    seeks = [x for x in held['play'].lines if x.startswith('seek')]
+    for svc in held.values():
+        svc.close()
+    return check('a tap on the third line seeks to its 3 s, one on the playing line nothing',
+                 seeks == ['seek 3'] and [t.get('scroll') for t in trace if t.get('lines') == 4][:1] == [scroll], f'{seeks} {trace[-1:]}')
+
+
 
 def api_checks(runs, sent, mode):
     good = True
@@ -4762,6 +4787,7 @@ def main():
         if not only or 'lyrics' in only:
             good &= lyrics_page(binary, work)
             good &= lyrics_fetch(binary, work)
+            good &= lyrics_tap(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
             good &= live_stats(binary, work)
