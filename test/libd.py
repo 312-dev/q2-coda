@@ -381,6 +381,8 @@ class Served:
         if certs:
             (root/'etc').mkdir(parents=True, exist_ok=True)
             (root/'etc/scrobble-ca.pem').write_bytes((certs/'ca.pem').read_bytes())
+            (root/'etc/ssl/certs').mkdir(parents=True, exist_ok=True)
+            (root/'etc/ssl/certs/ca-certificates.crt').write_bytes((certs/'ca.pem').read_bytes())
             self.server = Subsonic(certs)
             self.server.lyrics['sid1'] = [{'synced': False, 'line': [{'value': 'Not this'}]},
                                           {'synced': True, 'offset': 0, 'line': [{'start': 1000, 'value': 'Hello server'},
@@ -961,6 +963,56 @@ def test_server_lyrics_offline(served, card):
     net.state = 'connected'
     sign_in(card, 'https://localhost:1/music')
     assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err offline', 'the server unreachable'
+
+
+def test_server_lyrics_trust_mozilla_s_roots_not_only_vamp_s_few(served, card):
+    """a server's certificate is checked against the image's whole Mozilla bundle (/etc/ssl/certs/ca-certificates.crt):
+    a root outside /etc/scrobble-ca.pem's few is trusted, and one in neither is offline"""
+    (card/'etc/scrobble-ca.pem').write_bytes((ROOT/'assets/scrobble-ca.pem').read_bytes())
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == f'lyrics id={SERVER_SONG} kind=line source=server lines=2'
+    (card/'etc/ssl/certs/ca-certificates.crt').write_bytes((ROOT/'assets/mozilla-ca.pem').read_bytes())
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err offline', 'a root in neither'
+
+
+def none_key(server, user='sam'):
+    """q2-subsonic's acctDir: the account's part of a lyrics-none.txt line, from the credentials' Server and User"""
+    return hashlib.sha1(f'{server}\0{user}'.encode()).hexdigest()[:8]
+
+
+def test_server_lyrics_none_remembered_for_30_days_in_q2_subsonic_s_file(served, card):
+    """docs/libd.md#lyrics-from-a-server: a song the server had none for is a line of .subsonic/lyrics-none.txt,
+    "<account> <id> <unix seconds>" as q2-subsonic keeps it, and is not asked again for 30 days; a line q2-subsonic
+    wrote counts the same, an older one is asked again, another account's is not this one's"""
+    s, f = served.server, card/'mnt/mmc/.subsonic/lyrics-none.txt'
+    url = s.url  # the credentials' Server as written, as q2-subsonic hashes it
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none'
+    key, at = f.read_text().split('\n')[0].rsplit(' ', 1)
+    assert key == f'{none_key(url)} sid2' and abs(int(at) - time.time()) < 60
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none'
+    assert s.calls() == ['getOpenSubsonicExtensions', 'getLyricsBySongId'], 'asked once'
+    f.write_text(f'{none_key(url)} sid1 {int(time.time()) - 3600}\n{none_key(url)} sid2 {int(time.time()) - 31 * 86400}\n')
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err none', "q2-subsonic's line"
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none'
+    assert s.calls()[2:] == ['getLyricsBySongId'] and f.read_text().count(' sid2 ') == 2, '31 days old: asked and kept again'
+    f.write_text(f'{none_key(url, "ann")} sid1 {int(time.time())}\n')
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == f'lyrics id={SERVER_SONG} kind=line source=server lines=2'
+
+
+def test_server_lyrics_none_file_kept_to_5000_songs(served, card):
+    """lyrics-none.txt gets a line added while it holds under a quarter more than 5000 lines, then is written again
+    whole: lines past 30 days dropped, the newest 5000 kept, newest first, as q2-subsonic's lyricsNoneAdd"""
+    s, f = served.server, card/'mnt/mmc/.subsonic/lyrics-none.txt'
+    k, now = none_key(s.url), int(time.time())
+    f.write_text(''.join(f'{k} old{i} {now - 40 * 86400}\n' for i in range(1000)) +
+                 ''.join(f'{k} new{i} {now - 6000 + i}\n' for i in range(5249)))
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {OTHER_SONG}', want=2)[1] == 'err none'
+    assert len(f.read_text().splitlines()) == 6250, 'a line added under the limit'
+    s.lyrics.pop('sid1')
+    assert lines(served.sock, 'Q2LIB/1', f'lyrics {SERVER_SONG}', want=2)[1] == 'err none'
+    got = f.read_text().splitlines()
+    assert len(got) == 5000 and not any(' old' in g for g in got), 'past 30 days gone, the newest 5000 kept'
+    assert {g.rsplit(' ', 1)[0] for g in got[:2]} == {f'{k} sid1', f'{k} sid2'}, 'newest first'
+    assert got[-1] == f'{k} new251 {now - 6000 + 251}' and not any(' new250 ' in g for g in got)
 
 
 def test_server_lyrics_keep_the_socket_answering(served, card):

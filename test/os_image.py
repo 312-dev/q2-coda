@@ -208,6 +208,11 @@ def check_image(build, fs, manifest, perturb=None):
     missing = [g for g in glyphs if not (fs/g).read_bytes()[:8] == bytes.fromhex('89504e470d0a1a0a')] if all((fs/g).exists() for g in glyphs) else glyphs
     check(not missing and len(list((fs/'usr/share/vamp/icons').glob('oled_*.png'))) > 500,
           f"q2ui's glyphs in /usr/share/vamp/icons{': missing ' + ', '.join(missing) if missing else ''}")
+    # q2player's https:// streams (player/stream.c CA_FILE) and q2libd's server lyrics verify against Mozilla's bundle,
+    # assets/mozilla-ca.pem (tools/build.py STOCK_CA_SHA pins its release)
+    bundle = fs/'etc/ssl/certs/ca-certificates.crt'
+    check(bundle.is_file() and bundle.read_bytes() == (ROOT/'assets/mozilla-ca.pem').read_bytes(),
+          "Mozilla's CA bundle at /etc/ssl/certs/ca-certificates.crt")
     for name in ('usr/bin/q2player', 'usr/bin/q2ui', 'lib/libc.so.6'):
         fp = subprocess.run(['readelf', '-A', fs/name], capture_output=True, text=True).stdout
         check('FP ABI: Hard float (32-bit CPU, 64-bit FPU)' in fp, f'{name}: hard float, 64-bit FPU')

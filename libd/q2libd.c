@@ -33,6 +33,7 @@
  * connection's answer waiting for it (docs/libd.md#lyrics-from-a-server). */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <iconv.h>
@@ -63,6 +64,7 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/md5.h>
 #include <mbedtls/net_sockets.h>
+#include <mbedtls/sha1.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
@@ -912,7 +914,7 @@ static int scan_catalogue(void) {
 /* pending: its lyrics ID waits for a server (srv_run), and nothing more is read from it until it is answered; gen tells a
  * connection from a later one in the same slot */
 static struct lclient { int fd, hello, watch, pending; unsigned gen; size_t n; char in[513]; } lc[LIB_CLIENTS];
-static char lib_db[600], cat_db[600], lib_passwd[600], lib_group[600], lib_sock[600], lib_ca[600], lib_net[600];
+static char lib_db[600], cat_db[600], lib_passwd[600], lib_group[600], lib_sock[600], lib_ca[600], lib_webca[600], lib_net[600];
 
 static void lenc(char *out, size_t room, const char *in) { /* Vamp API 1's percent-encoding (docs/platform/README.md) */
     static const char hex[] = "0123456789ABCDEF";
@@ -1502,11 +1504,11 @@ static long lrc_unchunk(char *b, size_t n) {
     }
 }
 
-/* url's answer, over TLS verified against the image's CA file for https:// (plain http:// is a server app's on a
- * private address, srv_base): its body, NUL-ended, under LRCLIB_MAX bytes, to free; 0 when no whole answer came (no
+/* url's answer, over TLS verified against the CA file ca for https:// (plain http:// is a server app's on a private
+ * address, srv_base): its body, NUL-ended, under LRCLIB_MAX bytes, to free; 0 when no whole answer came (no
  * link, TLS refused, LRC_TOTAL_S passed, too big), as onlinematch.c get() fails a transfer. Any HTTP status is an
  * answer: LRCLIB's 503 is told by its body. */
-static char *lrc_get(const char *url) {
+static char *lrc_get(const char *url, const char *ca) {
     int tls = !strncmp(url, "https://", 8);
     char host[256], port[8], where[6400];
     const char *h = url + (tls ? 8 : 7), *slash, *colon;
@@ -1519,11 +1521,11 @@ static char *lrc_get(const char *url) {
     snprintf(where, sizeof where, "%s", *slash ? slash : "/");
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
-    mbedtls_x509_crt ca;
+    mbedtls_x509_crt chain;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context ent;
     struct lrc_io io = {-1, lrc_now_ms() + LRC_TOTAL_S * 1000};
-    mbedtls_ssl_init(&ssl), mbedtls_ssl_config_init(&conf), mbedtls_x509_crt_init(&ca), mbedtls_ctr_drbg_init(&drbg);
+    mbedtls_ssl_init(&ssl), mbedtls_ssl_config_init(&conf), mbedtls_x509_crt_init(&chain), mbedtls_ctr_drbg_init(&drbg);
     mbedtls_entropy_init(&ent);
     psa_crypto_init();
     size_t room = LRCLIB_MAX + 16384, got = 0; /* the body and a head */
@@ -1532,11 +1534,11 @@ static char *lrc_get(const char *url) {
                      "Connection: close\r\n\r\n", where, host, colon ? ":" : "", colon ? port : "");
     int ok = all && n > 0 && n < (int)sizeof req &&
              (!tls || (!mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"q2libd", 6) &&
-                       mbedtls_x509_crt_parse_file(&ca, lib_ca) >= 0 &&
+                       mbedtls_x509_crt_parse_file(&chain, ca) >= 0 &&
                        !mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)));
     if (ok && tls) {
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-        mbedtls_ssl_conf_ca_chain(&conf, &ca, 0);
+        mbedtls_ssl_conf_ca_chain(&conf, &chain, 0);
         mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
         ok = !mbedtls_ssl_setup(&ssl, &conf) && !mbedtls_ssl_set_hostname(&ssl, host);
     }
@@ -1578,7 +1580,7 @@ static char *lrc_get(const char *url) {
     }
     if (io.fd >= 0) close(io.fd);
     free(all);
-    mbedtls_ssl_free(&ssl), mbedtls_ssl_config_free(&conf), mbedtls_x509_crt_free(&ca);
+    mbedtls_ssl_free(&ssl), mbedtls_ssl_config_free(&conf), mbedtls_x509_crt_free(&chain);
     mbedtls_ctr_drbg_free(&drbg), mbedtls_entropy_free(&ent);
     return body;
 }
@@ -1703,7 +1705,7 @@ static int lrc_search(const char *title, const char *artist, const char *out) {
     char url[3 * 2048 + 200];
     int found = LRC_NONE;
     if (!*title || !lrc_url(url, sizeof url, title, artist)) return LRC_NONE;
-    char *body = lrc_get(url);
+    char *body = lrc_get(url, lib_ca);
     if (!body) return LRC_OFFLINE;
     if (*body != '[') return free(body), LRC_BUSY; /* the search's results are an array, even when empty */
     const char *p = body;
@@ -2102,7 +2104,7 @@ static char *srv_call(const struct srv_sign *g, int anon, const char *op, const 
         if (k) ok = srv_put(url, sizeof url, &at, "&", 0) && srv_put(url, sizeof url, &at, k, 0) && srv_put(url, sizeof url, &at, "=", 0) &&
                     srv_put(url, sizeof url, &at, v, 1);
     }
-    return ok ? lrc_get(url) : 0;
+    return ok ? lrc_get(url, lib_webca) : 0;
 }
 
 /* body's subsonic-response when its status is ok, else 0 (an error, or an answer that is none) */
@@ -2177,6 +2179,99 @@ static char *srv_structured(const char *r) {
 }
 
 /* a server song's lyrics from its app's server: j->state, and j->text (LRC) for SRV_LYRICS */
+/* Songs the server had no lyrics for, kept as q2-subsonic keeps them (lyrics.go's lyricsNone*), in the same file, so
+ * either firmware's ask counts for the other: the app's card folder's lyrics-none.txt, "<account> <id> <unix seconds>"
+ * a line, the account the first 4 bytes of SHA-1 of the credentials' Server and User as written (acctDir), a later
+ * line for the same song winning. A song in it under SRV_NONE_DAYS old is none without asking. */
+#define SRV_NONE_DAYS 30
+#define SRV_NONE_MAX 5000 /* songs kept when the file is written again, the newest; it is, at a quarter more lines */
+struct srv_none { char *key; long long at; };
+
+static void srv_none_file(char *f, size_t n, const char *app) { snprintf(f, n, "%s/mnt/mmc/.%s/lyrics-none.txt", root, app); }
+
+/* "<account> <sid>" for server and user as the credentials hold them, into key; 0 when it does not fit */
+static int srv_none_key(char *key, size_t n, const char *server, const char *user, const char *sid) {
+    unsigned char h[20];
+    size_t a = strlen(server), b = strlen(user);
+    char *both = malloc(a + b + 2);
+    int ok = both && (memcpy(both, server, a), both[a] = 0, memcpy(both + a + 1, user, b + 1),
+                      !mbedtls_sha1((const unsigned char *)both, a + b + 1, h));
+    free(both);
+    return ok && snprintf(key, n, "%02x%02x%02x%02x %s", h[0], h[1], h[2], h[3], sid) < (int)n;
+}
+
+/* the file's lines as entries (pointing into *text, to free with it), one more slot spare; *lines counts every line */
+static struct srv_none *srv_none_read(const char *f, char **text, size_t *n, size_t *lines) {
+    struct srv_none *e = 0;
+    *n = *lines = 0;
+    if (!(*text = srv_file(f, 1 << 20))) return calloc(1, sizeof *e);
+    for (char *l = *text; *l; ++*lines) {
+        char *end = l + strcspn(l, "\n"), *sp, *sp2;
+        if (*end) *end++ = 0;
+        if ((sp = strchr(l, ' ')) && (sp2 = strchr(sp + 1, ' ')) && !strchr(sp2 + 1, ' ') && sp2[1]) {
+            struct srv_none *g = realloc(e, (*n + 2) * sizeof *e);
+            if (!g) break;
+            e = g, *sp2 = 0, e[(*n)++] = (struct srv_none){l, atoll(sp2 + 1)};
+        }
+        l = end;
+    }
+    return e ? e : calloc(1, sizeof *e);
+}
+
+static int srv_none_fresh(long long at) { return (long long)time(0) - at < SRV_NONE_DAYS * 86400LL; }
+
+/* whether key's latest line in app's file is under SRV_NONE_DAYS old */
+static int srv_none_has(const char *app, const char *key) {
+    char f[800], *text = 0;
+    size_t n, lines;
+    srv_none_file(f, sizeof f, app);
+    struct srv_none *e = srv_none_read(f, &text, &n, &lines);
+    long long at = LLONG_MIN;
+    for (size_t i = 0; e && i < n; ++i)
+        if (!strcmp(e[i].key, key)) at = e[i].at;
+    free(e), free(text);
+    return at != LLONG_MIN && srv_none_fresh(at);
+}
+
+static int srv_none_by_key(const void *a, const void *b) { /* the same key together, its newest first */
+    const struct srv_none *x = a, *y = b;
+    int k = strcmp(x->key, y->key);
+    return k ? k : (x->at < y->at) - (x->at > y->at);
+}
+static int srv_none_by_age(const void *a, const void *b) { /* newest first */
+    const struct srv_none *x = a, *y = b;
+    return (x->at < y->at) - (x->at > y->at);
+}
+
+/* key remembered now: a line added to the file's end while it holds under SRV_NONE_MAX and a quarter lines, else the
+ * file written again whole (renamed into place) with each song's latest line under SRV_NONE_DAYS old, the newest
+ * SRV_NONE_MAX, newest first, as lyricsNoneAdd */
+static void srv_none_add(const char *app, char *key) {
+    char f[800], tmp[820], *text = 0;
+    size_t n, lines;
+    long long now = (long long)time(0);
+    srv_none_file(f, sizeof f, app);
+    struct srv_none *e = srv_none_read(f, &text, &n, &lines);
+    FILE *o = 0;
+    if (lines < SRV_NONE_MAX + SRV_NONE_MAX / 4) {
+        if ((o = fopen(f, "a"))) fprintf(o, "%s %lld\n", key, now), fclose(o);
+    } else if (e) {
+        e[n++] = (struct srv_none){key, now};
+        qsort(e, n, sizeof *e, srv_none_by_key);
+        size_t k = 0;
+        for (size_t i = 0; i < n; ++i)
+            if ((!i || strcmp(e[i].key, e[i - 1].key)) && srv_none_fresh(e[i].at)) e[k++] = e[i];
+        qsort(e, k, sizeof *e, srv_none_by_age);
+        snprintf(tmp, sizeof tmp, "%s.new", f);
+        if ((o = fopen(tmp, "w"))) {
+            for (size_t i = 0; i < k && i < SRV_NONE_MAX; ++i) fprintf(o, "%s %lld\n", e[i].key, e[i].at);
+            if (fclose(o) || rename(tmp, f)) say("lyrics: %s: %s", f, strerror(errno)), unlink(tmp);
+        }
+    }
+    if (!o) say("lyrics: %s: %s", f, strerror(errno));
+    free(e), free(text);
+}
+
 static void srv_run(struct srv_job *j) {
     static struct { char *who; int calls; } known[CAT_APPS]; /* each server and user's calls; this thread's own */
     char f[800], hold[32], *c = 0, *who = 0, *b = 0;
@@ -2187,8 +2282,12 @@ static void srv_run(struct srv_job *j) {
         g.server = js_member(c, "Server"), g.user = js_member(c, "User"), g.password = js_member(c, "Password"), g.key = js_member(c, "APIKey");
     free(c);
     if (g.key && !*g.key) free(g.key), g.key = 0;
+    char none[300] = "";
+    if (g.server && g.user && !srv_none_key(none, sizeof none, g.server, g.user, j->sid)) *none = 0;
     if (!g.server || !g.user || !*g.user || !srv_base(g.server)) {
         if (g.server) say("lyrics: %s: no sign-in to ask its server with", j->app);
+    } else if (*none && srv_none_has(j->app, none)) {
+        /* none, asked within SRV_NONE_DAYS */
     } else if (!lrc_link()) {
         j->state = SRV_OFFLINE;
     } else if (asprintf(&who, "%s\t%s\t%s", j->app, g.server, g.user) >= 0) {
@@ -2214,6 +2313,7 @@ static void srv_run(struct srv_job *j) {
             if (t) srv_lines(t, v, 0), fclose(t);
         }
         if (j->text) j->state = SRV_LYRICS;
+        else if (r && *none) srv_none_add(j->app, none); /* the server answered, with none */
         free(v), free(b);
     }
     free(who), free(g.server), free(g.user), free(g.password), free(g.key);
@@ -2590,6 +2690,8 @@ static void lib_start(void) {
     snprintf(lib_group, sizeof lib_group, "%s", path("/etc/group"));
     snprintf(lib_sock, sizeof lib_sock, "%s", path("/run/vamp/lib.sock"));
     snprintf(lib_ca, sizeof lib_ca, "%s", path("/etc/scrobble-ca.pem")); /* q2scrobd's and onlinematch.c's: GTS Root R4 signs LRCLIB */
+    /* a server app's own server may have any public CA: Mozilla's bundle, as the stock firmware's (tools/build.py STOCK_CA) */
+    snprintf(lib_webca, sizeof lib_webca, "%s", path("/etc/ssl/certs/ca-certificates.crt"));
     snprintf(lib_net, sizeof lib_net, "%s", path("/run/vamp/net.sock"));
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
