@@ -1409,6 +1409,32 @@ def test_a_speaker_takes_the_volume_and_the_earphones_get_theirs_back(run):
     assert now(root, 0)['volume'] == '37' and dac(root)[-1] == (37, 37) and tap.get('volume') == -1
 
 
+def test_now_names_the_speaker_playing_as_now_playing_more_s_airplay_row(run):
+    """patch/airplay.c airplay_more: the row's value is "AirPlay: <speaker>" once a speaker plays (the volume swapped
+    to it, CAST_ON) and the app names it, else "AirPlay"; now's speaker= is that name, empty otherwise"""
+    root, pl = run
+    a = api(root)
+    tap = Tap(root, state=1)
+    tap.m[36:36 + 16] = b'Kitchen HomePod\0'
+    time.sleep(1.5)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'connecting: no speaker yet'
+    tap.set('state', 2)
+    time.sleep(1.0)
+    a.say('now')
+    line = a.line()
+    assert fields(line)['speaker'] == 'Kitchen HomePod' and line.endswith(' speaker=Kitchen%20HomePod'), line
+    tap.m[36] = 0
+    time.sleep(0.6)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'playing, unnamed: the row says AirPlay'
+    tap.m[36:36 + 4] = b'Den\0'
+    tap.set('state', 0)
+    time.sleep(1.0)
+    a.say('now')
+    assert fields(a.line())['speaker'] == '', 'stopped'
+
+
 @pytest.mark.parametrize('config', [CONFIG.replace('VOLUME=37', 'VOLUME=37\nBT_VOLUME=30')])
 def test_an_output_change_under_a_speaker_gives_back_the_new_outputs_level(run, config):
     """patch/airplay.c air_volume: a headset connecting while a speaker plays leaves the speaker's level alone, and

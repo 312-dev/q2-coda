@@ -3633,6 +3633,7 @@ static void field(char *out, size_t room, const char *in, int encode) {
     out[j] = 0;
 }
 
+static const char *air_speaker_name(void);
 /* What plays: Q2PLAY/1's now fields (encode 1: free text percent-encoded, pos in seconds), or the now file's (pos in
  * ms, as demo's shim writes it). */
 static void now_text(char *out, size_t room, const char *sep, int encode) {
@@ -3644,7 +3645,8 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
     /* Q2PLAY/1's: the play mode as the now file has it after these (now_write), then Now Playing's Retry and Skip
      * (patch/np_stream.c): wait, the queue waits for an app's song (docs/playd.md#the-answer-as-it-grows); down, that
      * app's state says server=down; then A-B Repeat's two points (docs/playd.md#a-b-repeat); then the loading row's
-     * bytes, have of total, and why the app's server fails (docs/playd.md#a-song-played-while-it-arrives) */
+     * bytes, have of total, and why the app's server fails (docs/playd.md#a-song-played-while-it-arrives); then the AirPlay
+     * speaker playing, by name (docs/playd.md#airplay) */
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
         /* source: what holds the player instead of the queue (docs/playd.md#sources-and-audio-focus): url, pcm (the PCM FIFO,
@@ -3659,8 +3661,11 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
             if (*wp && !strcmp(wp, q.file)) stream_bytes(q.file, &have, &total);
         }
         if (mq.on && *mq.app) app_reason(mq.app, why, sizeof why);
-        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s have=%lld total=%lld reason=%s",
-                 q.shuffle != 0 || pm_shuffle(), pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind, have, total, why);
+        char spk[200];
+        field(spk, sizeof spk, air_speaker_name(), 1);
+        snprintf(out + k, room - (size_t)k, " shuffle=%d repeat=%d wait=%d down=%d ab_a=%d ab_b=%d source=%s have=%lld total=%lld reason=%s"
+                 " speaker=%s", q.shuffle != 0 || pm_shuffle(), pm_repeat(), wait, mq.on && *mq.app && server_down(mq.app), ab.a, ab.b, kind,
+                 have, total, why, spk);
     }
 }
 
@@ -4056,6 +4061,14 @@ typedef struct {
 _Static_assert(__builtin_offsetof(cast_tap, stamp) == 128 && __builtin_offsetof(cast_tap, ring) == 160, "peq.h's cast_tap layout");
 
 static struct { cast_tap *t; unsigned long long look, beat_at; unsigned spk_seq; char song[1300]; int len; } air;
+/* Now Playing More's AirPlay row (patch/airplay.c airplay_more): the speaker's name once one plays (the volume swapped
+ * to it) and the app names it, else "" and the row says AirPlay */
+static const char *air_speaker_name(void) {
+    static char name[sizeof air.t->speaker + 1];
+    if (!air_vol.on || !air.t) return "";
+    memcpy(name, air.t->speaker, sizeof air.t->speaker), name[sizeof air.t->speaker] = 0;
+    return name;
+}
 
 static unsigned long long mono_ns(void) {
     struct timespec ts;
