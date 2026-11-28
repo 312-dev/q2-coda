@@ -3548,32 +3548,27 @@ static int enqueue_ids(int next, const int *ids, int n) {
     return 0;
 }
 
-/* Delete Song's queue half (docs/playd.md#delete-song, stock's delete_playqueue_file): each place of song id taken out of
- * the queue, once q2libd has taken it out of the library; the one playing is cut to the song after it as an end plays
- * it (Repeat One's the next all the same), or with none after, stopped. A source's URL and an app's answer, whose songs
- * are paths, refuse it, as they refuse Play Next. */
+/* Delete Song's queue half (docs/playd.md#delete-song), as stock's delete_playqueue_file (demo 0x5010d8) does it once the
+ * song is out of the library: the place playing, which must be song id's, taken out of the queue (toolsClearDeqItem at
+ * mclGetPlayPos; the song's other places stay), then the song now at that place started, playing whether or not the
+ * deleted one was paused (player_start_queue), or with the last place deleted the new last; with no song left, stopped.
+ * A source's URL and an app's answer, whose songs are paths, refuse it, as they refuse Play Next. */
 static int queue_drop(int id) {
-    if (src.on || q.paths || id <= 0) return -1;
-    int playing = q.n && q.ids[q.order[q.at]] == id, k = 0, at = q.at, before = 0;
-    for (int i = 0; i < q.n; ++i)
-        if (q.ids[q.order[i]] != id) q.order[k++] = q.order[i];
-        else if (i < q.at) ++before;
-    if (k == q.n) return -1;
+    if (src.on || q.paths || id <= 0 || !q.n || q.ids[q.order[q.at]] != id) return -1;
     gapless_forget();
-    /* the ids stay where they are; the order names the ones kept, renumbered past the gaps */
-    static int kept[QUEUE_MAX], map[QUEUE_MAX];
-    int m = 0;
-    for (int i = 0; i < q.n; ++i) map[i] = q.ids[i] == id ? -1 : m, kept[m] = q.ids[i], m += q.ids[i] != id;
-    for (int i = 0; i < k; ++i) q.order[i] = map[q.order[i]];
-    memcpy(q.ids, kept, (size_t)m * sizeof *q.ids);
-    q.n = k, q.at = at - before, ++q.seq, ++q.list;
-    if (!playing) return 0;
-    if (q.at < q.n) return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
-    stop();
-    q.at = q.n ? q.n - 1 : 0;
-    if (q.n) song_lookup(q.ids[q.order[q.at]]); /* Now Playing on the last song kept, stopped */
-    else q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
-    return 0;
+    int gone = q.order[q.at];
+    /* the order names the places kept, renumbered past the gap */
+    memmove(q.order + q.at, q.order + q.at + 1, (size_t)(q.n - q.at - 1) * sizeof *q.order);
+    memmove(q.ids + gone, q.ids + gone + 1, (size_t)(q.n - gone - 1) * sizeof *q.ids);
+    --q.n, ++q.seq, ++q.list;
+    for (int i = 0; i < q.n; ++i) q.order[i] -= q.order[i] > gone;
+    if (!q.n) {
+        stop();
+        q.at = 0, q.title[0] = q.artist[0] = q.album[0] = 0, set_cover(-1, "");
+        return 0;
+    }
+    if (q.at >= q.n) q.at = q.n - 1;
+    return q.errors = 0, start_at(q.at) ? (stop(), 0) : 0;
 }
 
 /* the FIFO's: the list file's first n ids */
