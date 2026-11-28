@@ -17,6 +17,9 @@
  * q2sysd lights a dark screen at its release and powers off at a 3 s hold, and leaves a lit press to q2ui; any other
  * key pressed dark is sent on as `screen on`, and Now Playing's screen off as `screen off` (api_screen).
  *
+ * Q2GUEST/1 (q2-guest, guest.sock) is watched for Guest Play (ui/guest.c): its status lines, its events and the
+ * Trusted Guests (`trusted`, asked again at `trusted changed`); a guest playing is the status row's Bluetooth slot.
+ *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
 #include <errno.h>
@@ -47,16 +50,31 @@ typedef struct {
     void (*line)(char *line);
 } service;
 
-static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line);
+static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
-               net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line };
-static service *const services[] = { &play, &sys, &bt, &net };
+               net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line },
+               guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line };
+static service *const services[] = { &play, &sys, &bt, &net, &guest };
 #define SERVICES (int)(sizeof services / sizeof *services)
 
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`) */
 static char sys_battery[240], sys_jack[64], bt_status[600], net_status[400];
+static char guest_status[1600]; /* Q2GUEST/1's last status line: its 36 fields, a name or a QR text percent-encoded */
+/* Q2GUEST/1's commands whose answers have not come, oldest first: 't' trusted (its guest lines, then ok), 's' status
+ * (a status line), anything else one line (ok, err, caps); so an ok is known for trusted's end, and a status line
+ * for an answer or a watch's */
+static char guest_owed[32];
+static int guest_owing;
+static void guest_owe(char kind) {
+    if (guest_owing < (int)sizeof guest_owed) guest_owed[guest_owing++] = kind;
+}
+static char guest_paid(void) {
+    char head = guest_owing ? guest_owed[0] : 0;
+    if (guest_owing) memmove(guest_owed, guest_owed + 1, (size_t)--guest_owing);
+    return head;
+}
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
 
 /* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection */
@@ -98,6 +116,7 @@ static void drop(service *s) {
     if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1;
     if (s == &bt) *bt_status = 0;
     if (s == &net) *net_status = 0;
+    if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s != &play) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
@@ -116,6 +135,7 @@ static int command(service *s, const char *cmd) {
     if (s->fd < 0 || n <= 0 || n > 512 || send_raw(s, line, (size_t)n)) return -1;
     ++s->outstanding;
     if (!strcmp(cmd, "now")) ++s->now_wait;
+    if (s == &guest) guest_owe(!strcmp(cmd, "trusted") ? 't' : !strcmp(cmd, "status") ? 's' : 'o');
     return 0;
 }
 /* the lines that have come, each handed to the service's reader; 0 while the connection holds */
@@ -134,8 +154,10 @@ static int take(service *s) {
             s->len -= (size_t)(nl + 1 - s->buf);
             memmove(s->buf, nl + 1, s->len);
             int is_now = !strncmp(line, "now ", 4);
-            /* an answer, not an event: a now line counts only for a `now` asked */
-            if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10))
+            /* an answer, not an event: a now line counts only for a `now` asked; a Trusted Guest's line is one of
+             * `trusted`'s, whose answer is its closing ok */
+            if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
+                strncmp(line, "event ", 6) && strcmp(line, "trusted changed"))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -146,6 +168,7 @@ static void play_ready(void) { take(&play); }
 static void sys_ready(void) { take(&sys); }
 static void bt_ready(void) { take(&bt); }
 static void net_ready(void) { take(&net); }
+static void guest_ready(void) { take(&guest); }
 
 /* connected, the hello, caps and the first state answered (within 500 ms), then `watch` asked; 0 done */
 static int connect_to(service *s) {
@@ -165,6 +188,7 @@ static int connect_to(service *s) {
     char hello[64];
     snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto, s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : "status\n");
     if (send_raw(s, hello, strlen(hello))) return -1;
+    if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
@@ -174,8 +198,9 @@ static int connect_to(service *s) {
         fprintf(stderr, "q2ui: %s/%s did not answer %s\n", api_dir, s->sock, s->proto);
         return drop(s), -1;
     }
-    ui_watch(s->fd, s == &play ? play_ready : s == &sys ? sys_ready : s == &bt ? bt_ready : net_ready);
+    ui_watch(s->fd, s == &play ? play_ready : s == &sys ? sys_ready : s == &bt ? bt_ready : s == &net ? net_ready : guest_ready);
     command(s, "watch");
+    if (s == &guest) command(s, "trusted");
     if (s != &play) status_told_changed();
     return 0;
 }
@@ -200,7 +225,7 @@ static void play_line(char *line) {
         api_field(line, "artist", pl.artist, sizeof pl.artist) || (*pl.artist = 0);
         api_field(line, "album", pl.album, sizeof pl.album) || (*pl.album = 0);
         pl.state = num(line, "state", 0), pl.pos = num(line, "pos", 0), pl.len = num(line, "len", 0);
-        pl.volume = num(line, "volume", 0), pl.id = num(line, "id", 0);
+        pl.volume = num(line, "volume", -1), pl.id = num(line, "id", 0);
         pl.shuffle = num(line, "shuffle", -2), pl.repeat = num(line, "repeat", -2); /* -2: not in the line */
         pl.at_us = mono_us(), pl.live = 1;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
@@ -237,6 +262,27 @@ static void net_line(char *line) {
     if (!strncmp(line, "status ", 7)) snprintf(net_status, sizeof net_status, "%s", line), status_told_changed();
 }
 
+/* Q2GUEST/1 (docs/platform/guest.md): its status line kept for ui/guest.c, which acts on each one; an event and the
+ * Trusted Guests' lines handed on as they come, `trusted changed` asking for them again */
+static void guest_line(char *line) {
+    int owed = guest_owing ? guest_owed[0] : 0;
+    if (!strncmp(line, "status ", 7)) {
+        if (owed == 's') guest_paid();
+        snprintf(guest_status, sizeof guest_status, "%s", line);
+        guest_changed(guest_status);
+        status_told_changed(); /* the status row's guest */
+    } else if (!strncmp(line, "event ", 6))
+        guest_event(line);
+    else if (!strcmp(line, "trusted changed"))
+        command(&guest, "trusted");
+    else if (!strncmp(line, "guest ", 6) && owed == 't')
+        guest_trusted_line(line);
+    else if (!strcmp(line, "ok") || !strncmp(line, "err", 3) || !strncmp(line, "caps ", 5) || !strncmp(line, "Q2GUEST/1 ", 10)) {
+        if (guest_paid() == 't') guest_trusted_line(line); /* trusted's end: the list it gave is the list */
+        common(&guest, line);
+    }
+}
+
 /* The status row's and Control Center's states (ui/status.c read_told), in the file's form demo and q2gate write
  * (docs/gate.md, The files): from the services' last lines and config.ini, by q2gate's rules (gate/q2gate.c tick,
  * on feat/vamp-os-base). A slot no service knows yet says what q2gate says: none or 0. 1 when composed. */
@@ -252,7 +298,14 @@ int api_told(char *out, size_t room) {
     api_field(bt_status, "state", state, sizeof state), api_field(bt_status, "kind", kind, sizeof kind);
     /* the Bluetooth word by demo's rule (patch/status_row.c bt_slot) and q2gate's: nothing while off, on and idle, or
      * the wire takes the sound; a connected car its glyph, any other connected device the rune */
-    const char *slot = !bton || wired                  ? "none"
+    char gstate[12] = "", gout[64] = "";
+    api_field(guest_status, "state", gstate, sizeof gstate), api_field(guest_status, "out", gout, sizeof gout);
+    /* a guest playing or paused is the slot whatever else is linked (patch/status_row.c bt_slot), relayed to the
+     * device Bluetooth has when its sound does not go to the jack */
+    int guesting = !strcmp(gstate, "playing") || !strcmp(gstate, "paused");
+    const char *relay = !guesting || !*gout || !strcmp(gout, "jack") ? "none" : !strcmp(kind, "car") ? "car" : "headphones";
+    const char *slot = guesting                        ? "guest"
+                       : !bton || wired                ? "none"
                        : !strcmp(state, "connecting")  ? "connecting"
                        : strcmp(state, "connected")    ? "none"
                        : !strcmp(kind, "car")          ? "car"
@@ -260,13 +313,13 @@ int api_told(char *out, size_t room) {
     api_field(net_status, "state", netstate, sizeof netstate);
     int pick = config_int("Q2POD", "USBPICK", 0);
     snprintf(out, room,
-             "out=%s\nbt=%s\nbtbatt=%d\nrelay=none\nlock=0\nsync=0\nsyncpm=0\noffline=0\nnet=1\nclock24=%d\n"
+             "out=%s\nbt=%s\nbtbatt=%d\nrelay=%s\nlock=0\nsync=0\nsyncpm=0\noffline=0\nnet=1\nclock24=%d\n"
              "wifi=%d\nbton=%d\nbtbusy=0\nairplay=0\ncar=%d\nsmart=%d\neq=0\nusb=%s\ncable=%d\nbright=%d\nvol=%d\nvolmax=%d\n",
-             wired ? "wire" : "other", slot, -1,
+             wired ? "wire" : "other", slot, -1, relay,
              config_int("SYSSET", "TIME24H", 1) != 0, *netstate && strcmp(netstate, "off"), bton,
              config_int("Q2POD", "CARREMOTE", 0) == 1, config_int("Q2POD", "SMARTWIFI", 0) == 1,
              picks[pick >= 0 && pick < 6 ? pick : 0], num(sys_battery, "cable", 0) == 1, config_int("SYSSET", "LIGHTNESS", 50),
-             pl.live ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100));
+             pl.live && pl.volume >= 0 ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100));
     return 1;
 }
 
@@ -276,6 +329,16 @@ int api_screen_dark(void) { return api_vamp && sys.fd >= 0 && sys_lit >= 0 ? !sy
 /* the screen lit (on 1) or dark (on 0) by Q2SYS/1: a question's wake (ui/notice.c), Now Playing's screen off; 0 sent,
  * -1 off Vamp OS (demo's pipe is the caller's then) */
 int api_screen(int on) { return api_sys_send(on ? "screen on" : "screen off"); }
+
+/* Q2GUEST/1's last status line ("" with none), and a command to it (connected first if it is not; 0 sent) */
+const char *api_guest_status(void) {
+    if (api_vamp && guest.fd < 0) connect_to(&guest);
+    return guest_status;
+}
+int api_guest_send(const char *verb) {
+    if (!api_vamp || (guest.fd < 0 && connect_to(&guest))) return -1;
+    return command(&guest, verb);
+}
 
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */
 int api_sys_send(const char *verb) {

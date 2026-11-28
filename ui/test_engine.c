@@ -1,6 +1,9 @@
 /* The toolkit's own checks, on this machine with no panel: built from ui/ less main.c by
  * `python3 tools/ui.py test` and run by test/ui.py. Each prints ok or FAIL and what it saw; the
  * exit code is the number that failed. */
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -8,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -167,6 +171,136 @@ static void draw_marks(void *st, rect_t r) {
 }
 static void draw_none(void *st, rect_t r) {
     (void)st, (void)r;
+}
+/* Now Playing drawn into a snapshot before its first step (a page pushed over it in the frame it opened, as demo's
+ * told file changed) draws and marks nothing: its draw once read the told file through now_cover, whose read marks
+ * the screen when the file changed, and a mark in a draw aborts (paint_guard) */
+/* main.c's, which this build leaves out: Now Playing's More asks for demo's page (no page here to ask for) */
+void ui_demo_page(const char *name) { (void)name; }
+static void now_snapshot(void) {
+    char told[64];
+    snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
+    FILE *f = fopen(told, "w");
+    if (!f) return check("Now Playing snapshotted before its first step", 0, "no %s", told);
+    fputs("bt=1\ncover=\n", f), fclose(f);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        static const ui_page over = { .name = "over", .draw = draw_none };
+        setrlimit(RLIMIT_CORE, &(struct rlimit){ 0, 0 });
+        fclose(stderr);
+        status_told = told;
+        list_motion = 1;
+        ui_clock_fake(1000000);
+        ui_push(&page_now, 0);
+        status_told_changed(); /* demo's word changed before Now Playing stepped */
+        ui_push(&over, 0);     /* a slide: the page under drawn into its snapshot */
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(told);
+    check("Now Playing snapshotted before its first step, the told file changed, draws without marking", WIFEXITED(status) &&
+          !WEXITSTATUS(status), "status %x", status);
+}
+/* A file opened or a socket connected while a frame is drawn: this program's fopen, open, opendir and connect stand
+ * in front of libc's and note the first one a draw makes (draw_io), while draw_io_watch is set. A draw that waits on
+ * the flash (config.ini on /mnt/data, UBIFS mounted sync) or on a service is a frame late; a draw reads its page's
+ * state alone. */
+static int draw_io_watch;
+static char draw_io[160];
+static void io_note(const char *what, const char *path) {
+    if (draw_io_watch && ui_painting && !*draw_io) snprintf(draw_io, sizeof draw_io, "%s %s", what, path ? path : "");
+}
+FILE *fopen(const char *path, const char *mode) {
+    static FILE *(*real)(const char *, const char *);
+    if (!real) real = (FILE * (*)(const char *, const char *)) dlsym(RTLD_NEXT, "fopen");
+    io_note("fopen", path);
+    return real(path, mode);
+}
+int open(const char *path, int flags, ...) {
+    static int (*real)(const char *, int, ...);
+    if (!real) real = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open");
+    va_list ap;
+    va_start(ap, flags);
+    int mode = flags & O_CREAT ? va_arg(ap, int) : 0;
+    va_end(ap);
+    io_note("open", path);
+    return real(path, flags, mode);
+}
+DIR *opendir(const char *path) {
+    static DIR *(*real)(const char *);
+    if (!real) real = (DIR * (*)(const char *)) dlsym(RTLD_NEXT, "opendir");
+    io_note("opendir", path);
+    return real(path);
+}
+int connect(int fd, const struct sockaddr *a, socklen_t n) {
+    static int (*real)(int, const struct sockaddr *, socklen_t);
+    if (!real) real = (int (*)(int, const struct sockaddr *, socklen_t))dlsym(RTLD_NEXT, "connect");
+    io_note("connect", "");
+    return real(fd, a, n);
+}
+
+/* pages.c's page of that name opened: 1 */
+static int open_named(const char *name) {
+    for (unsigned i = 0; i < ui_pages_n; ++i)
+        if (!strcmp(ui_pages[i].name, name)) return ui_pages[i].open(name);
+    return 0;
+}
+/* Every page in pages.c's list (and so every page q2ui has: test/ui.py holds the list to the names in ui/*.c), drawn
+ * into a snapshot (a page pushed over it) in the pass its states changed (demo's told file, or the services' lines,
+ * newer than the page's last step), draws without marking: a draw shows the states as last read and leaves the
+ * reading, and the marks it makes, to the next step. Nor does any of its draws, the first included, open a file or a
+ * connection (draw_io). A page a route reopens is named in the route as the list names it. */
+static void pure_snapshots(void) {
+    char told[64], bt[64];
+    snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
+    snprintf(bt, sizeof bt, "/tmp/q2ui-test-bt-%d", (int)getpid());
+    FILE *f = fopen(bt, "w");
+    if (!f) return check("pages snapshotted as their states change", 0, "no %s", bt);
+    fputs("1 1 00:11:22:33:44:55 Headphones\n0 0 66:77:88:99:AA:BB Speaker\n", f), fclose(f);
+    for (unsigned k = 0; k < ui_pages_n; ++k) {
+        const ui_named *pg = &ui_pages[k];
+        f = fopen(told, "w");
+        if (!f) return check("pages snapshotted as their states change", 0, "no %s", told);
+        fputs("wifi=0\nbton=0\ncable=1\nusb=Automatic\nbright=20\nvolmax=100\n", f), fclose(f);
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            static const ui_page over = { .name = "over", .draw = draw_none };
+            char route[400];
+            setrlimit(RLIMIT_CORE, &(struct rlimit){ 0, 0 });
+            fclose(stderr);
+            status_told = told;
+            bt_devices_file = bt;
+            list_motion = 1;
+            ui_clock_fake(1000000);
+            draw_io_watch = 1;
+            if (pg->under && !open_named(pg->under)) printf("  %s: %s did not open\n", pg->name, pg->under), _exit(4);
+            if (!pg->open(pg->name)) printf("  %s did not open\n", pg->name), fflush(stdout), _exit(4);
+            ui_route(route, sizeof route);
+            const char *last = strrchr(route, '/') ? strrchr(route, '/') + 1 : route;
+            size_t n = strcspn(pg->name, ".");
+            if (pg->route && (strncmp(last, pg->name, n) || (last[n] != ':' && last[n] != '.')))
+                printf("  %s: the route reads %s\n", pg->name, route), fflush(stdout), _exit(5);
+            ui_clock_fake(1016667);
+            ui_frame(0, 0); /* opened, stepped and drawn: the states read */
+            f = fopen(told, "w");
+            if (f) fputs("wifi=1\nbton=1\ncable=0\nusb=USB Audio\nbright=80\nvolmax=60\n", f), fclose(f);
+            status_told_changed(); /* told in the same pass as the push below */
+            bt_devices_changed();
+            list_rows_changed();
+            ui_push(&over, 0); /* a slide: the page drawn into its snapshot */
+            if (*draw_io) printf("  %s: its draw did %s\n", pg->name, draw_io), fflush(stdout);
+            _exit(*draw_io ? 3 : 0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        check("a page snapshotted in the pass its states changed draws without marking, opening nothing", WIFEXITED(status) && !WEXITSTATUS(status),
+              "%s: status %x", pg->name, status);
+    }
+    unlink(told);
+    unlink(bt);
 }
 /* a page whose draw marks is stopped, not shown */
 static void paint_guard(void) {
@@ -384,7 +518,12 @@ static void flats(const char *fb) {
 
 int main(int argc, char **argv) {
     char regular[300], medium[300];
-    if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR\n"), 2;
+    if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
+        for (unsigned i = 0; i < ui_pages_n; ++i) puts(ui_pages[i].name);
+        return 0;
+    }
+    if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
+    if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
     if (fb_open(argv[1], 6)) return fprintf(stderr, "cannot use %s\n", argv[1]), 2;
     snprintf(regular, sizeof regular, "%s/inter.ttf", argv[2]);
     snprintf(medium, sizeof medium, "%s/inter-medium.ttf", argv[2]);
@@ -397,6 +536,8 @@ int main(int argc, char **argv) {
     narrow(argv[1]);
     turned_exactly(argv[1]);
     flats(argv[1]);
+    now_snapshot();
+    pure_snapshots();
     paint_guard();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;

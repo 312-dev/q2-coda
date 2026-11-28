@@ -2,7 +2,8 @@
  * at the right the playing song's cover over the whole pane, a card whose picture moves inside
  * its frame as the selection moves (docs/ui-rewrite.md#cards); Full ([IPOD] HOME 1, demo's
  * setting): the list across the screen from under the status row, as every list. The Playing (or
- * Paused) row, there while something is, opens Now Playing. A row with a page of demo's named asks
+ * Paused) row, there while something is, opens Now Playing; while a guest plays it reads Guest Play and
+ * opens the guest's Now Playing (ui/guest.c). A row with a page of demo's named asks
  * demo for it (ui_demo_page): demo takes the screen for that page and gives it back when the page is
  * left. The rows stand in the user's order with the user's choice of them, demo's Edit Home file
  * (docs/internals.md#library-order: /mnt/data/ringnav-home-order against lr_home), which Centre held
@@ -57,7 +58,9 @@ struct home_st {
 };
 static struct home_st *home; /* the open Home's, for Edit Home's end */
 
-static int state_now(void) { return now_get()->playing ? 1 : now_get()->paused ? 2 : 0; }
+/* the first row's: 1 Playing, 2 Paused, 3 Guest Play (a guest playing or paused, ui/guest.c, whatever the owner's
+ * music does), 0 not there */
+static int state_now(void) { return guest_active() ? 3 : now_get()->playing ? 1 : now_get()->paused ? 2 : 0; }
 static int full_now(void) { return config_int("IPOD", "HOME", 0) == 1; } /* any other value is Split (docs/ipod.md#home) */
 /* The rows as the file has them, those the user hides left out and Playing only while something is loaded */
 static void h_order(struct home_st *s) {
@@ -87,12 +90,12 @@ static void h_row(void *ctx, int i, ui_row *out) {
     struct home_st *s = ctx;
     int k = s->shown[i];
     out->flags = ROW_CHEVRON;
-    out->title = k == PLAYING && s->state == 2 ? "Paused" : rows[k].title;
+    out->title = k != PLAYING ? rows[k].title : s->state == 3 ? "Guest Play" : s->state == 2 ? "Paused" : rows[k].title;
 }
 static void h_chosen(void *ctx, int i) {
     struct home_st *s = ctx;
     if (s->shown[i] == PLAYING) {
-        ui_push(&page_now, 0);
+        s->state == 3 ? guest_np_push() : ui_push(&page_now, 0);
         return;
     }
     const struct home_row *r = &rows[s->shown[i]];
@@ -120,6 +123,9 @@ static void h_edited(void) {
 /* Centre held: Edit Home, on Home's rows but Old Menus, which is in no order */
 static void h_held(void *ctx, int i) {
     (void)ctx, (void)i;
+    home_edit_push();
+}
+void home_edit_push(void) {
     static edit_row edit[ROWS - 1];
     for (int k = 0; k < ROWS - 1; ++k) edit[k] = (edit_row){ rows[k].letter, rows[k].title, rows[k].letter == 'S' ? EDIT_LOCKED : EDIT_SHOWN };
     edit_push(lr_home, home_order_file, edit, ROWS - 1, h_edited);
@@ -151,7 +157,10 @@ static void h_event(void *st, const input_t *e) {
     if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN) {
         /* Return on Home is Now Playing while something plays, and does nothing with nothing
          * queued, as demo's (docs/ipod.md#home); the way out of q2ui is the Old Menus row */
-        if (s->state) ui_push(&page_now, 0);
+        if (s->state == 3)
+            guest_np_push();
+        else if (s->state)
+            ui_push(&page_now, 0);
         return;
     }
     list_event(s->list, e);
@@ -175,7 +184,7 @@ static void h_step(void *st) {
         h_list(s);
         ui_mark_all();
     }
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(rect_of(PANE, 0));
 }
 static void h_draw(void *st, rect_t r) {
@@ -220,5 +229,9 @@ static void h_select(void *st, int sel) {
     struct home_st *s = st;
     for (int i = 0; i < s->n; ++i)
         if (s->shown[i] == sel + 1) list_select(s->list, i, 0);
+}
+/* A guest came or went (ui/guest.c): the first row read again, the selection kept on its row */
+void home_guest_changed(void) {
+    if (home && state_now() != home->state) home->state = state_now(), h_reorder(home);
 }
 const ui_page page_home = { "home", h_open, h_event, h_step, h_draw, h_close, h_shown, h_where, h_select };

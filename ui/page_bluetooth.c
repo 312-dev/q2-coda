@@ -134,6 +134,14 @@ static void dev_chosen(void *ctx, int i) {
     notice_ask_local(title, "You'll need to pair again to use it.", rows, 2, 0, 1, forget_answered);
 }
 
+/* a paired device's page: Connect or Disconnect, and Forget */
+static void device_push(int k) {
+    snprintf(picked, sizeof picked, "%s", devs[k].mac);
+    ui_source src = { .count = dev_count, .row = dev_row, .chosen = dev_chosen };
+    ui_push(&list_page, &src);
+}
+int bluetooth_device_push(void) { return n_paired ? device_push(0), 1 : 0; }
+
 static void chosen(void *ctx, int i) {
     (void)ctx;
     int other = i - other_head() - 1;
@@ -143,11 +151,9 @@ static void chosen(void *ctx, int i) {
         want = next;
         list_rows_changed();
         ui_mark_all();
-    } else if (i > R_MINE && i < other_head()) {
-        snprintf(picked, sizeof picked, "%s", devs[i - R_MINE - 1].mac);
-        ui_source src = { .count = dev_count, .row = dev_row, .chosen = dev_chosen };
-        ui_push(&list_page, &src);
-    } else if (other >= 0 && other < others() && n_devs > n_paired)
+    } else if (i > R_MINE && i < other_head())
+        device_push(i - R_MINE - 1);
+    else if (other >= 0 && other < others() && n_devs > n_paired)
         player_line("btlink", devs[n_paired + other].mac);
     else if (i >= tail())
         ui_demo_page(tail_pages[i - tail()]);

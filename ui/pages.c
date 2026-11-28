@@ -1,0 +1,65 @@
+/* Every page q2ui has, by name: the one list a route's segment is opened from (main.c state_restore) and the one the
+ * engine check walks (test_engine.c pure_snapshots), so a page added here is both restored and checked. test/ui.py's
+ * engine group fails on a page name in ui/*.c that this list lacks. */
+#include <string.h>
+
+#include "q2ui.h"
+
+static int open_home(const char *n) { return (void)n, ui_push(&page_home, 0), 1; }
+static int open_now(const char *n) { return (void)n, ui_push(&page_now, 0), 1; }
+static int open_lyrics(const char *n) { return (void)n, ui_push_still(&page_lyrics, 0), 1; }
+static int open_control(const char *n) { return (void)n, control_push(), 1; }
+static int open_guest_np(const char *n) { return (void)n, guest_np_push(), 1; }
+static int open_guest_fail(const char *n) { return (void)n, ui_push(&page_guest_fail, 0), 1; }
+static int open_depth(const char *n) { return (void)n, ui_push(&page_depth, 0), 1; }
+static int open_gallery(const char *n) { return (void)n, gallery_push(), 1; }
+static int open_card(const char *n) { return (void)n, ui_push(&page_card, 0), 1; }
+static int open_home_edit(const char *n) { return (void)n, home_edit_push(), 1; }
+static int open_library_edit(const char *n) { return (void)n, library_edit_push(), 1; }
+static int open_song_menu(const char *n) { return (void)n, lib_songs() > 0 ? song_menu(0), 1 : 0; }
+static int open_bt_device(const char *n) { return (void)n, bluetooth_device_push(); }
+
+/* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
+const ui_named ui_pages[] = {
+    { "home", open_home, 0, 0 },
+    { "now", open_now, 1, 0 },
+    { "lyrics", open_lyrics, 1, "now" },
+    { "settings", settings_route, 1, 0 },
+    { "wifi", settings_route, 1, 0 },
+    { "bluetooth", settings_route, 1, 0 },
+    { "btdevice", open_bt_device, 0, "bluetooth" },
+    { "general", settings_route, 1, 0 },
+    { "about", settings_route, 1, 0 },
+    { "playback", settings_route, 1, 0 },
+    { "display", settings_route, 1, 0 },
+    { "library", library_route, 1, 0 },
+    { "songs", library_route, 1, 0 },
+    { "artists", library_route, 1, 0 },
+    { "albums", library_route, 1, 0 },
+    { "genres", library_route, 1, 0 },
+    { "recent", library_route, 1, 0 },
+    { "playlists", library_route, 1, 0 },
+    { "playlist.0", library_route, 1, 0 },
+    { "group.0.0", library_route, 1, 0 },
+    { "edit.home", open_home_edit, 0, "home" },
+    { "edit.library", open_library_edit, 0, "library" },
+    { "menu.song", open_song_menu, 0, "songs" },
+    { "control", open_control, 0, 0 },
+    { "guestnp", open_guest_np, 0, 0 },
+    { "guestfail", open_guest_fail, 0, 0 },
+    { "depth", open_depth, 0, 0 },
+    { "gallery", open_gallery, 0, 0 },
+    { "card", open_card, 0, 0 },
+};
+const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
+
+/* the part of a name before its first '.': a page's kind */
+static size_t kind_len(const char *name) { return strcspn(name, "."); }
+
+int ui_open_route(const char *seg) {
+    size_t n = kind_len(seg);
+    for (unsigned i = 0; i < ui_pages_n; ++i)
+        if (ui_pages[i].route && kind_len(ui_pages[i].name) == n && !strncmp(ui_pages[i].name, seg, n))
+            return ui_pages[i].open(seg);
+    return 0;
+}

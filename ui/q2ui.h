@@ -176,6 +176,8 @@ rect_t card_bounds(rectf_t r); /* everything a card in r can touch at any push a
 /* ---- text.c ---- */
 enum { FACE_REGULAR, FACE_MEDIUM, FACE_FALLBACK, FACES };
 int text_open(const char *regular, const char *medium, const char *fallback);
+void text_readahead(void);        /* the fallback face read into the page cache on a thread of its own */
+int text_fallback_resident(void); /* its pages in memory, percent; -1 with none */
 extern int text_whole; /* 1: advances rounded to whole pixels, as AWTK lays text out (a comparison) */
 typedef struct {
     uint16_t n;    /* glyphs */
@@ -300,6 +302,7 @@ int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, 
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
     unsigned frames, ticks, px, dropped, late;
+    unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
     uint64_t work_us, work_max_us;          /* wall time from a frame's start to its pan */
     unsigned over_budget;                   /* frames whose work, its pan left out, took longer than a refresh, */
@@ -352,6 +355,17 @@ extern int list_drawn;
 #define UI_SINCE_SLIDE 8  /* the frame before was a slide's */
 #define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
+/* the last inputs the loop dispatched, oldest first from ui_input_log_at, for a device read of a gesture (the stats'
+ * input_log): the kind (IN_*), the place, what took it ('n' the notice card, 'p' a pull, 'g' the top page) and the
+ * top page's trace line after it */
+#define UI_INPUT_LOG 24
+struct ui_input_rec {
+    unsigned char kind, by;
+    short x, y;
+    char page[64];
+};
+extern struct ui_input_rec ui_input_log[UI_INPUT_LOG];
+extern unsigned ui_input_log_at;
 void ui_stats_reset(void);
 
 /* ---- theme.c ---- */
@@ -382,7 +396,13 @@ void notice_step(void);
 void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
-                     void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none; -1 full */
+                     void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* one that counts its timeout down (Guest Play's): from as the card names who asks ("" no one), a code shown large
+ * (0 none), secs counted on the row of answer timed (from 0), the asker's for done's 0; opens on the first answer.
+ * Its serial, -1 full */
+int notice_ask_timed(const char *from, const char *title, const char *body, const char *code, int secs, int timed,
+                     const char *const *choices, int n, void (*done)(int n));
+void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
 void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting" */
@@ -562,7 +582,7 @@ int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs
 /* ---- now.c: what plays ---- */
 typedef struct {
     char title[160], artist[160], album[160];
-    int playing, paused, pos_ms, len_s, volume, id;
+    int playing, paused, pos_ms, len_s, volume, id; /* volume 0 to 100, -1 unknown */
     int shuffle, repeat, hearts; /* the modes (repeat: 0 off, 1 one, 2 all) and the song's stars, -1 unknown */
     int liked;                   /* its like, the heart: 1, 0, -1 none here (a stream) or unknown */
     int radio;                   /* a radio plays (the song's, or the Q2's own): shuffle and repeat are its */
@@ -572,8 +592,10 @@ void now_open(void);              /* watch for changes; a change wakes the loop 
 void now_read(void);
 const ui_now *now_get(void);
 unsigned now_seq(void);           /* moves when anything of it changed */
+int now_pos_ms(void);              /* the playing position, ms, gone on by the clock since it was read */
 int now_watched(void);            /* whether changes are being watched for (the stats file says) */
-const image_t *now_cover(void);   /* the playing song's cover, 0 with none */
+const image_t *now_cover(void);   /* the playing song's cover as last looked for, 0 with none: a draw's */
+const image_t *now_cover_update(void); /* the same, looked for again (an open's or a step's: it may mark) */
 /* ---- art.c: album covers for rows, Cover Flow's thumbnails on the card ---- */
 #define ART_TRIES 4 /* the artists a row's album is looked for under */
 unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c tags_key */
@@ -599,7 +621,34 @@ void api_wait(unsigned ms);                           /* a script's wait for eve
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
+const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
+int api_guest_send(const char *verb); /* a command to Q2GUEST/1; 0 sent */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
+
+/* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID` ---- */
+enum { LYR_NONE, LYR_ASKING, LYR_PLAIN, LYR_LINE, LYR_WORD };
+#define LYRICS_ANSWER_MAX (512u * 1024u) /* q2libd reads 64 KB of text at most; percent-encoded, three times that */
+typedef struct {
+    int ms;      /* the word's start */
+    unsigned at; /* its first byte in the line's text */
+} lyr_mark;
+typedef struct {
+    int at;              /* the line's start, ms; -1 untimed */
+    unsigned text, len;  /* its text in lyrics_t.text, well-formed UTF-8 */
+    unsigned mark, marks; /* its word marks in lyrics_t.mark */
+} lyr_line;
+typedef struct {
+    int kind, id, n, marks;
+    lyr_line *line;
+    lyr_mark *mark;
+    char *text;
+    size_t text_len;
+} lyrics_t;
+const lyrics_t *lyrics_for(int id); /* song id's lyrics, asked when another song's are held; LYR_ASKING until they come */
+unsigned lyrics_seq(void);          /* moves when what lyrics_for holds changes */
+const lyrics_t *lyrics_held(void);  /* what lyrics_for holds, asking for nothing */
+void lyrics_wait(unsigned ms);      /* a script's wait for the answer asked for, up to ms */
+int lyrics_line_at(const lyrics_t *l, int ms);
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
 int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
@@ -646,7 +695,15 @@ typedef struct {
 void menu_push(const menu_t *m); /* the strings and rows must outlive the sheet */
 void library_push(void);
 int library_route(const char *name); /* open the Library's page of that route name; 1 when it was one */
-extern const ui_page page_home, page_now;
+extern const ui_page page_home, page_now, page_lyrics;
+void home_guest_changed(void); /* a guest came or went: Home's first row reads Guest Play while one plays */
+/* ---- guest.c: Guest Play over Q2GUEST/1 (docs/platform/guest.md) ---- */
+extern const ui_page page_guest_np, page_guest_fail;
+void guest_changed(const char *line);    /* the service's status line, "" when it went (ui/api.c) */
+void guest_event(const char *line);      /* an "event what=W name=NAME" line */
+void guest_trusted_line(const char *line); /* a line of `trusted`'s answer, its ok the end */
+int guest_active(void);                  /* a guest plays or is paused */
+void guest_np_push(void);                /* the guest's Now Playing in front */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
@@ -654,5 +711,19 @@ void settings_push(void);         /* Settings, its list (page_settings.c) */
 extern const ui_page page_depth; /* the panel's colour depth test card */
 void gallery_push(void);         /* every kind of row, as a list to try them on */
 extern const ui_page page_card;  /* a card of layers the wheel pushes */
+void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
+void library_edit_push(void);    /* Edit Library, as Centre held on Library opens it (page_library.c) */
+int bluetooth_device_push(void); /* the first paired device's page (page_bluetooth.c); 0 when none is paired */
+
+/* ---- pages.c: every page by name ---- */
+typedef struct {
+    const char *name;              /* its name in a route (ui_route), or a sample of one ("playlist.0"), or a label */
+    int (*open)(const char *name); /* pushes it: 1, or 0 when it cannot be opened now */
+    int route;                     /* a route's segment of this name reopens it (main.c state_restore) */
+    const char *under;             /* the page it is opened over, when not on its own: lyrics over Now Playing */
+} ui_named;
+extern const ui_named ui_pages[];
+extern const unsigned ui_pages_n;
+int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

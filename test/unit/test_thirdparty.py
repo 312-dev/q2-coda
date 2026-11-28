@@ -375,6 +375,36 @@ def test_mbedtls_into_a_stage_that_has_its_directories(env, calls, tmp_path):
     assert (stage/'usr/lib/libmbedtls.a').exists()
 
 
+def test_lzo_and_libfuse_are_static_libraries_for_squashfuse_alone(env, calls):
+    src, stage, log = pathlib.Path('/src'), pathlib.Path('/stage'), pathlib.Path('/log')
+    thirdparty.build_lzo(src, stage, env, log)
+    thirdparty.build_libfuse(src, stage, env, log)
+    static = ['./configure', f'--host={env.host}', '--prefix=/usr', '--enable-static', '--disable-shared']
+    make, install = (['make', '-j7'], src, env.vars, log), (['make', 'install', 'DESTDIR=/stage'], src, env.vars, log)
+    assert calls == [(static, src, env.vars, log), make, install,
+                     # no fusermount (squashfuse_ll mounts as root with mount(2)) and no mtab (no mount -f for it)
+                     (static + ['--enable-lib', '--disable-util', '--disable-example', '--disable-mtab'], src, env.vars, log),
+                     make, install]
+
+
+def test_squashfuse_ll_alone_static_on_lzo_and_libfuse_2(env, calls, tmp_path):
+    env = thirdparty.Env({'lzo': pathlib.Path('/dep/lzo'), 'libfuse': pathlib.Path('/dep/libfuse')}, 1234)
+    src, stage, log = tmp_path/'src', tmp_path/'stage', tmp_path/'log'
+    src.mkdir()
+    (src/'squashfuse_ll').write_bytes(b'\x7fELF fuse')
+    (src/'LICENSE').write_text('BSD\n')
+    thirdparty.build_squashfuse(src, stage, env, log)
+    (conf, cwd, conf_env, _), (make, *_) = calls
+    assert conf[:5] == ['./configure', f'--host={env.host}', '--prefix=/usr', '--enable-static', '--disable-shared']
+    assert {'--disable-high-level', '--disable-multithreading', '--without-zlib', '--without-xz', '--without-lz4',
+            '--without-zstd', '--with-lzo=/dep/lzo/usr', '--with-fuse=/dep/libfuse/usr'} <= set(conf) and cwd == src
+    # libfuse 2's headers give the 2.1 API unless told 2.6, and libfuse.a comes before what it needs
+    assert conf_env['CPPFLAGS'].endswith(' -DFUSE_USE_VERSION=26') and conf_env['LIBS'] == '-lfuse -lpthread -ldl -lrt'
+    assert make == ['make', '-j7', 'squashfuse_ll', f"LDFLAGS={env.vars['LDFLAGS']} -all-static"]
+    assert (stage/'usr/bin/squashfuse_ll').read_bytes() == b'\x7fELF fuse'
+    assert (stage/'squashfuse.LICENSE').read_text() == 'BSD\n'
+
+
 def test_libnl(env, calls, tmp_path):
     src, stage, log = tmp_path/'src', tmp_path/'stage', tmp_path/'log'
     (src/'include/netlink').mkdir(parents=True)

@@ -113,6 +113,18 @@ def test_all_plans_every_declared_suite_and_names_each_it_leaves_out():
             assert n not in d['other'] and f'not run: {n}: {v}' in d['why'], n
 
 
+def test_everything_holds_every_tools_module_to_the_coverage_floor():
+    """integ/vamp-dev sat with tools/build.py at 97.30 %, under the floor, unseen on 2026-11-28: a cov:tools/X.py
+    check was planned only for a branch that changed X or its test, so --all, an integration branch and a release
+    ran none. An everything plan holds each tools/ module cov_target names (tools/ci/ aside) to the floor."""
+    plan = affected.Plan()
+    plan.everything('--all')
+    modules = {affected.cov_target(p) for p in subprocess.run(['git', '-C', str(REPO), 'ls-files', 'tools/*.py'],
+                                                             capture_output=True, text=True, check=True).stdout.split()}
+    want = {gate.COV + m for m in modules - {None}}
+    assert 'cov:tools/build.py' in want and not want - plan.other, sorted(want - plan.other)
+
+
 def test_tool_maps_to_its_unit_test_and_a_build_input_to_the_payload(tmp_path):
     root = tree(tmp_path, {'test/unit/test_shelf.py': '', 'test/unit/test_theme.py': ''})
     p = affected.plan_for({'tools/shelf.py': {1}}, root).as_dict()
@@ -633,7 +645,8 @@ def test_gate_skips_what_needs_a_failed_build(tmp_path, monkeypatch):
 def test_gate_plan_that_runs_everything_is_the_merge_tier(tmp_path):
     every = {'unit': 'all', 'fw': 'all', 'patch': 'all', 'other': ['test/build.py'], 'why': []}
     assert set(gate.suites_for(every, [], 'py', tmp_path)) == set(gate.MERGE)
-    assert set(gate.suites_for(None, [], 'py', tmp_path)) == set(gate.FULL) | gate.declared()  # no plan: a release's gate
+    release = set(gate.FULL) | gate.declared() | {gate.COV + m for m in gate.cov_modules()}  # no plan: a release's gate
+    assert 'cov:tools/build.py' in release and set(gate.suites_for(None, [], 'py', tmp_path)) == release
     assert set(gate.suites_for(None, [], 'py', tmp_path, 'post')) == {'fw-asan', 'unit-cov', 'smoke', 'leak-hunt'}
     assert gate.suites_for(every, [], 'py', tmp_path)['patch'].argv == ['py', 'test/patch.py', '{build}']
     docs = {'unit': ['test_docs.py'], 'fw': [], 'patch': [], 'other': [], 'why': []}
@@ -1306,7 +1319,7 @@ def test_affected_run_hands_the_whole_plan_to_the_parallel_runner(monkeypatch, t
     assert len(calls) == 1
     suites, build, kw = calls[0]
     assert build == '/b' and kw['retry'] and kw['flakes'] == gate.FLAKES
-    assert set(suites) == {*gate.MERGE, *gate.PLANNED, *gate.declared()}  # smoke only with --smoke
+    assert set(suites) == {*gate.MERGE, *gate.PLANNED, *gate.declared(), *(gate.COV + m for m in gate.cov_modules())}  # smoke only with --smoke
     assert set(suites) == set(gate.suites_for(json.loads(every.to_json()), [], 'py', tmp_path))
     assert suites['patch'].argv == ['py', 'test/patch.py', '{build}'] and suites['patch'].heavy
     assert not any('patch_shards' in a for s in suites.values() for a in s.argv)

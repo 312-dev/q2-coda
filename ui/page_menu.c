@@ -12,6 +12,7 @@
  * ponytail: the header stays while the rows scroll (demo's scrolls away with them) and a menu has no destructive
  * rows, gaps or settings yet; the material is made once, so a page that changes under the sheet shows as it was. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -210,6 +211,11 @@ static void *m_open(void *arg) {
     S.m = *(const menu_t *)arg;
     S.snap = ui_snapshot_screen();
     S.name.n = S.line.n = 0;
+    for (int i = 0; i < S.m.n; ++i) { /* the rows' symbols loaded now, as the list draws them: a draw reads no file */
+        char name[48];
+        snprintf(name, sizeof name, "%s_d.", S.m.rows[i].icon);
+        icon(name);
+    }
     ui_source src = { .count = count, .row = row, .chosen = chosen, .bare = 1,
                       .box = { 0, SH_ROWS_Y, SCREEN_W, SH_ROWS_END - SH_ROWS_Y } };
     S.list = list_new(&src);

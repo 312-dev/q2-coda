@@ -4,7 +4,8 @@
     python3 test/ui.py
 
 1. The toolkit's own checks (ui/test_engine.c): springs, smoothed edges, sub-pixel glyphs, dithered ramps, the turn
-   to a 6-bit panel, and the rule that a draw changes no state.
+   to a 6-bit panel, and the rule that a draw changes no state and opens no file, held over every page ui/pages.c
+   lists, a list that must hold every page named in ui/*.c.
 2. Scripts (q2ui --script): input on the program's own clock, a frame every 1/60 s whatever this machine's speed, with
    the list's motion traced a line a frame and the canvas saved where the script says. They hold the motion the owner
    asked for: a tick is one row and the list glides there, a tick mid-glide carries on from where the list is, the
@@ -171,7 +172,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
 class Run:
     """One live q2ui over a library of n songs, with its panel file, inputs and stats in a folder of its own."""
 
-    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True):
+    def __init__(self, binary, work, n, *options, at=None, fds=(), stats=True, env=None):
         self.dir = at or folder(work, n)
         if not at:
             (self.dir/'input').mkdir()
@@ -184,7 +185,7 @@ class Run:
         if not stats:  # q2ui's own stats file, where it puts it with no --stats
             k = args.index('--stats')
             del args[k:k + 2]
-        self.proc = subprocess.Popen(args + ['--input', self.dir/'input', *options], pass_fds=fds)
+        self.proc = subprocess.Popen(args + ['--input', self.dir/'input', *options], pass_fds=fds, env=env)
         self.wheel = open(self.dir/'input/event3', 'wb', buffering=0)
         self.keys = open(self.dir/'input/event1', 'wb', buffering=0)
         self.touch = open(self.dir/'input/event2', 'wb', buffering=0)
@@ -219,13 +220,21 @@ class Run:
     def quiet_second(self):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
         wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58."""
+        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
+        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
+        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
+        count apart; None when it did not sleep."""
         at = time.time() % 60
+        minute = None
         if at > 57 or at < 1.5:
+            before, was = self.stats(), self.picture()
             time.sleep((61.5 - at) % 60)
+            after, now = self.stats(), self.picture()
+            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
-        return self.wakes() - woke, self.stats()['frames'] - frames
+        return self.wakes() - woke, self.stats()['frames'] - frames, minute
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -1887,6 +1896,179 @@ def wheel_volume(binary, work):
     return good
 
 
+VOL_X0, VOL_Y, VOL_W = 48, 231, W - 96  # Now Playing's volume track (ui/page_now.c BAR_X + VOL_INSET, BAR_Y + 2)
+VOL_UNIT = (VOL_W - 4) / 100  # the fill's pixels a volume step (its length BAR_H + (w - BAR_H) * level)
+
+
+def vol_fill(p):
+    """The volume bar's drawn length on Now Playing, in pixels to a tenth: each pixel of the track's middle row counted
+    by how far it is from the track's grey to white, so an eased fill's soft end reads between pixels."""
+    track = p.at(VOL_X0 + VOL_W - 1, VOL_Y)[0]
+    return sum(max(0, min(1, (p.at(x, VOL_Y)[0] - track) / max(1, 255 - track))) for x in range(VOL_X0, VOL_X0 + VOL_W))
+
+
+def recorded(binary, work, walk, now=NOW):
+    """Now Playing over walk with every shown frame saved from its 'record @rec' on: the pictures in order, the volumes
+    sent and the folder."""
+    box = []
+
+    def before(d):
+        (d/'rec').mkdir()
+        box.append(d)
+    _, _, _, (sent, _, _) = script(binary, work, 5, walk, '--page', 'now', now=now, queue=True, before=before)
+    return [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))], [int(s.split()[-1]) for s in sent if ' volume ' in f' {s} '], box[0]
+
+
+def vol_shown(p):
+    """Now Playing's volume is up: its track starts VOL_INSET in, so the song bar's first 24 px (filled from the left,
+    the song under way) are bare, and its track is drawn."""
+    return all(max(p.at(x, VOL_Y)) < 30 for x in range(26, 44)) and max(p.at(VOL_X0 + VOL_W - 10, VOL_Y)) > 30
+
+
+def vol_level_at(x):
+    """The level a finger at x sets on Now Playing's volume track (ui/page_now.c vol_at), rounded."""
+    return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
+
+
+def volume_bar_cap(binary, work):
+    """Now Playing's volume stops at the owner's Max Volume, as Control Center's does (demo's told volmax, its vol_cap:
+    Max Volume and a Bluetooth device's Volume Limit): the wheel, a drag and a tap all stop there, and the fill is never
+    drawn past it. demo (patch/coda_rc_shim.c) and q2playd cap what they are sent anyway, so before this the sound held
+    at the cap while the bar ran on past it, and a turn back down sent levels still over it."""
+    good = True
+    told = cc_told(work)
+    now = NOW.replace('volume=40', 'volume=30')
+    top = 4 + 33 * VOL_UNIT  # vol_fill reads about 3 px more, the round end's soft pixels; 34 would read 2.75 px further
+
+    def walk(lines):
+        box = []
+
+        def before(d):
+            (d/'rec').mkdir()
+            box.append(d)
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', '--told', told, now=now, queue=True,
+                                       before=before)
+        pics = [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))]
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], max([vol_fill(p) for p in pics] or [0])
+
+    sent, most = walk(['record @rec', 'tick 6', 'run 400', 'tick -1', 'run 100'])
+    good &= check('six ticks up from 30 stop at Max Volume (33), and one back down goes under it', sent == [31, 32, 33, 33, 33, 33, 32] and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px (33 is {top:.1f} and its end)')
+    sent, most = walk(['tick 1', 'run 200', 'record @rec', 'swipe 150 231 372 231 300', 'run 100'])
+    good &= check('a drag past the end of the bar stops at Max Volume, the fill with it', sent[-1:] == [33] and max(sent) == 33 and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px')
+    sent, _ = walk(['tick 1', 'run 200', 'touch 280 231', 'lift', 'run 100'])
+    good &= check('a tap past Max Volume on the bar sets Max Volume', sent == [31, 33], str(sent))
+    return good
+
+
+def cc_slider_motion(binary, work):
+    """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
+    fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
+    0.01 fell under spring_step's rest test (0.01) on the first frame and landed. Measured from the trace's fill1."""
+    told = cc_told(work)
+    lines = ['rest', 'hold return', 'rest', 'tick 1', 'run 50', 'tick 7', 'run 50', 'key centre', 'run 200'] + \
+        ['tick 1', 'run 150'] * 4
+    trace, _, _, (sent, _, _) = script(binary, work, 60, lines, '--page', 'home', '--told', told, queue=True)
+    fills = [t['fill1'] for t in trace if 'fill1' in t]
+    steps = [b - a for a, b in zip(fills, fills[1:]) if b != a]
+    return check("Control Center's Volume, grabbed, eases each wheel tick over several frames, none more than three quarters "
+                 'of the step', len(sent) >= 3 and len(steps) > 2 * len(sent) and max(steps or [99]) < 7.5,
+                 f'{len(sent)} sent, {len(steps)} frames move: {steps[:16]} (thousandths of the track)')
+
+
+def volume_unknown(binary, work):
+    """A tick on Now Playing before the level is known is dropped, never applied to a default. The level is unknown
+    while demo's now file is missing (patch/coda_rc_shim.c unlinks it when Car Remote stops) or says no volume: a
+    tick then once took 0 as the level and sent "volume 1" (a Q2 went from 39 to 10 on a fast first turn). Once the
+    file says the level, the next tick is one step from it."""
+    def sent_of(now, lines):
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=now, queue=True,
+                                       before=lambda d: (d/'known').write_text(NOW))
+        return [x.split(' ', 1)[1] for x in sent if ' volume ' in f' {x} ']
+    quiet = NOW.replace('volume=40\n', '')
+    missing, silent = sent_of(None, ['tick 1', 'run 200']), sent_of(quiet, ['tick 1', 'run 200'])
+    good = check('a tick with no now file, or one that says no volume, sends no level', missing == [] and silent == [],
+                 f'no file {missing}, no volume line {silent}')
+    later = sent_of(quiet, ['tick 1', 'run 200', 'plays @known', 'run 50', 'tick 1', 'run 200'])
+    return good & check('once the file says the level a tick is a step from it', later == ['volume 41'], str(later))
+
+
+def volume_bar_touch(binary, work):
+    """The owner's report (2026-11-28): the volume bar Now Playing shows after a wheel turn "is not possible to
+    control with touch". While it shows, a finger on it sets the level as Control Center's slider takes one: dragged
+    sideways it follows the finger (to 0 and 100 past either end), a tap sets the level where it lands, the bar stays
+    while the finger is down and goes VOLUME_SHOW_US after the lift. Its touch target is 36 px tall round the 4 px
+    track. Not shown, the same drag is not the volume's, and a drag up or down on it is never the volume's."""
+    good = True
+
+    def walk(lines):
+        trace, pics, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', now=NOW, queue=True)
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], pics
+
+    up = ['tick 1', 'run 200']  # the bar up at 41
+    sent, pics = walk(up + ['swipe 150 231 300 231 300', 'run 100', 'shot @after.ppm'])
+    good &= check('a finger dragged along the shown volume bar sets the level under it, sent as it goes, and the bar stays',
+                  sent[:1] == [41] and len(sent) > 3 and sent == sorted(sent) and sent[-1] == vol_level_at(300) and vol_shown(pics['after']),
+                  f'{sent}, wanted ...{vol_level_at(300)}, shown {vol_shown(pics["after"])}')
+    ends = {}
+    for name, x in (('right', 372), ('left', 2)):
+        sent, pics = walk(up + [f'swipe 150 231 {x} 231 200', 'run 100', 'shot @after.ppm'])
+        ends[name] = (sent[-1:], vol_shown(pics['after']))
+    good &= check('dragged past either end the volume is 100 and 0, and a drag to the left on it does not open the lyrics',
+                  ends == {'right': ([100], True), 'left': ([0], True)}, str(ends))
+    sent, pics = walk(up + ['touch 150 231', 'run 2500', 'shot @held.ppm', 'lift', 'run 1000', 'shot @after.ppm', 'run 700',
+                            'shot @gone.ppm'])
+    good &= check('a finger held on the bar keeps it up past its 1.5 s; it goes 1.5 s after the lift',
+                  vol_shown(pics['held']) and vol_shown(pics['after']) and not vol_shown(pics['gone']),
+                  f"held {vol_shown(pics['held'])}, 1 s after the lift {vol_shown(pics['after'])}, 1.7 s {vol_shown(pics['gone'])}")
+    sent, _ = walk(up + ['touch 200 231', 'lift', 'run 100'])
+    good &= check('a tap on the bar sets the level where it lands', sent == [41, vol_level_at(200)], f'{sent}, wanted 41, {vol_level_at(200)}')
+    sent, _ = walk(up + ['touch 200 216', 'lift', 'run 100'])
+    good &= check('the touch target is taller than the drawn bar: a tap 15 px above the track sets the level', sent == [41, vol_level_at(200)], str(sent))
+    sent, _ = walk(up + ['touch 200 250', 'lift', 'run 100'])
+    good &= check('a tap 19 px below the track is not the volume', sent == [41], str(sent))
+    sent, _ = walk(['swipe 150 231 300 231 300', 'run 100'])
+    good &= check('with the bar not shown, the same drag over the song bar sends no volume', sent == [], str(sent))
+    sent, _ = walk(up + ['swipe 150 231 156 300 200', 'run 100'])
+    good &= check('a drag down from the shown bar is not the volume', sent == [41], str(sent))
+    return good
+
+
+def volume_bar_motion(binary, work):
+    """The owner's report (2026-11-28): Now Playing's volume bar was "very jumpy, not smooth like" Control Center's
+    sliders. Measured frame by frame over a paced turn it held still between ticks and jumped the whole step at each
+    (2.7 px a volume step, 8 px at three), and it came up snapped to the new level. It eases now as Control Center's
+    fills do (page_control.c LEVEL_EASE): it comes up short of the tick's level and goes on to it over the next frames,
+    each tick of a steady turn moves it over several frames, no frame takes more than three quarters of a tick's change,
+    and at rest it is the exact picture of its level (as the same level set from elsewhere and settled draws it)."""
+    good = True
+    walk = ['rest', 'record @rec', 'wheel 60 4', 'wheel lift', 'run 500', 'record off']
+    pics, sent, _ = recorded(binary, work, walk)
+    fills = [vol_fill(p) for p in pics]
+    song = fills[0]  # the song's bar before the first tick
+    shown = [f for f in fills if f > song + 20]
+    steps = [b - a for a, b in zip(shown, shown[1:])]
+    biggest = max([b - a for a, b in zip([40] + sent, sent)] or [0]) * VOL_UNIT
+    rim = fills[-1] - (4 + sent[-1] * VOL_UNIT) if sent else 0  # what vol_fill reads past the length: the round end's soft pixels
+    good &= check('the volume bar comes up short of the level the tick set and goes on to it on the next frames',
+                  len(shown) > 2 and shown[0] < shown[1] < shown[2] and shown[0] < 4 + sent[0] * VOL_UNIT + rim,
+                  f'first {[round(f, 1) for f in shown[:3]]} px, sent {sent[:1]}, that level {4 + sent[0] * VOL_UNIT + rim:.1f} px')
+    moving = sum(1 for d in steps if abs(d) > 0.05)
+    good &= check(f'a steady turn ({len(sent)} ticks) moves the volume bar over several frames a tick, each frame within '
+                  "three quarters of a tick's change", len(sent) >= 6 and moving > 2 * len(sent) and max(steps or [0]) < 0.75 * biggest,
+                  f'{moving} of {len(steps)} frames move, the largest {max(steps or [0]):.1f} px, a tick up to {biggest:.1f} px; '
+                  f'{[round(d, 1) for d in steps[:28]]}')
+    # at rest: the same pixels as the level set from elsewhere (the side buttons) and left to settle
+    loud = pathlib.Path(work)/'loud-now'
+    loud.write_text(NOW.replace('seq=3', 'seq=4').replace('volume=40', f'volume={sent[-1]}'))
+    _, pics_b, _ = script(binary, work, 5, ['rest', f'plays {loud}', 'run 1000', 'shot @still.ppm'], '--page', 'now', now=NOW)
+    row = lambda p: [p.at(x, y) for y in range(229, 233) for x in range(VOL_X0, VOL_X0 + VOL_W)]  # noqa: E731
+    good &= check('at rest after the turn the bar is the exact picture of its level', row(pics[-1]) == row(pics_b['still']),
+                  f'{fills[-1]:.1f} px against {vol_fill(pics_b["still"]):.1f} px at volume {sent[-1]}')
+    return good
+
+
 def playing_row(binary, work):
     """The playing song's row (docs/oled-design.md): in a song list the song playing or paused, known by its id (demo's
     now file's id=, never its title), has its title in the accent and four level bars on the right column; Centre on it
@@ -2272,7 +2454,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew = r.quiet_second()
+    woke, drew, _ = r.quiet_second()
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2550,6 +2732,146 @@ def swap(binary, work):
     return good
 
 
+CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSET, CLOCK_Y, CLOCK_W and its 18 px line)
+
+
+def at_rest(r, moved):
+    """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
+    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
+    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
+    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second()
+    good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
+                 f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
+    if minute:
+        x0, y0, w, h = CLOCK_BOX
+        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
+                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      f'{len(outside)} outside the box {outside[:6]}')
+    return good, woke
+
+
+def live_minute(binary, work):
+    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
+    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
+    failed every time ("52 then 53"), as live() did once in a while."""
+    r = Run(binary, work, 300)
+    try:
+        r.rest()
+        time.sleep((56.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        return at_rest(r, moved)[0]
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+
+
+def fallback_readahead(binary, work):
+    """The fallback face (default.ttf) read into the page cache on a thread of its own after the first frame
+    (ui/text.c text_readahead): the first glyph a list takes from it no longer waits on the flash (the cold drag after a
+    boot, docs/ui-rewrite.md). Its faces are on a disk here, not tmpfs, where every page is in memory always, and
+    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment.
+    The device's root is squashfs, where MADV_WILLNEED reads nothing, so the second run has a preloaded madvise that
+    ignores MADV_WILLNEED: the face must still be read in. The stand-in face is padded to default.ttf's size (about
+    9.7 MB) and a drag runs while it is read, beside the same drag with the face already in memory: the frames' work
+    and spacing are printed for both."""
+    disk = pathlib.Path.home()/'.cache/q2-pytest'
+    disk.mkdir(parents=True, exist_ok=True)
+    fonts = pathlib.Path(tempfile.mkdtemp(dir=disk))
+    shim = pathlib.Path(work)/'nowillneed.so'
+    src = pathlib.Path(work)/'nowillneed.c'
+    src.write_text('#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stddef.h>\n#include <sys/mman.h>\n'
+                   'int madvise(void *a, size_t n, int advice) {\n'
+                   '    static int (*real)(void *, size_t, int);\n'
+                   '    if (advice == MADV_WILLNEED) return 0; /* squashfs: the hint is taken and nothing is read */\n'
+                   '    if (!real) real = (int (*)(void *, size_t, int))dlsym(RTLD_NEXT, "madvise");\n'
+                   '    return real(a, n, advice);\n}\n')
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', shim, src, '-ldl'], check=True)
+
+    def drop():
+        fd = os.open(fonts/'default.ttf', os.O_RDONLY)
+        os.fsync(fd)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+
+    def run(n, env=None):
+        r = Run(binary, work, n, '--fonts', fonts, '--frame-log', '256', env=env)
+        try:
+            r.ticks(12, 0.05)  # a drag while the face is read
+            first = r.rest()
+            time.sleep(1.0)
+            r.ticks(1)  # a move so the stats are written again, at the next rest
+            return first, r.rest()
+        finally:
+            r.proc.kill()
+            r.proc.wait(timeout=5)
+            os.close(r.queue)
+
+    def frames(s):
+        work_us = sorted(w for w in s.get('frame_log_work_us', []) if w is not None)
+        dt = [d for d in s.get('frame_log_dt_us', []) if d is not None]
+        return (f"work median {work_us[len(work_us) // 2] if work_us else '-'} us, max {max(work_us, default='-')} us; "
+                f"{sum(d > 25000 for d in dt)} of {len(dt)} frames more than 25 ms after the one before")
+    try:
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
+        face = (ROOT/'assets/fonts/Inter-Regular.ttf').read_bytes()  # a stand-in: its size is what counts
+        (fonts/'default.ttf').write_bytes(face + bytes(9_700_000 - len(face)))
+        good = True
+        for name, env in (('MADV_WILLNEED honoured', None),
+                          ('MADV_WILLNEED ignored, as on squashfs', {**os.environ, 'LD_PRELOAD': str(shim)})):
+            drop()
+            first, s = run(31 if env is None else 32, env)
+            print(f"     {name}: first frame {first['first_frame_ms']} ms; fallback face resident "
+                  f"{first.get('fallback_resident')} % at the first rest, {s.get('fallback_resident')} % a few seconds in")
+            print(f"     the drag during the read: {frames(first)}")
+            good &= check(f'the fallback face is read into memory after the first frame, all of it, off the UI thread ({name})',
+                          s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+        first, _ = run(33)  # the face in memory already: the same drag with nothing to read
+        print(f"     the drag with the face in memory: {frames(first)}")
+        return good
+    finally:
+        shutil.rmtree(fonts)
+
+
+def input_log(binary, work):
+    """The stats' input_log (ui/ui.c input_logged): the last inputs the loop dispatched, each with what took it and the
+    top page's trace after it, for reading a gesture on a Q2. A drag along Now Playing's shown volume bar, written as
+    a Q2's hyn_ts writes it (tools of the device read, 16 ms a step), sets the volume under the finger, and the log
+    shows the finger's down, moves and lift taken by the page with the bar dragging."""
+    def finger(x, y):
+        return event(EV_ABS, ABS_X, 319 - y) + event(EV_ABS, ABS_Y, x)
+    r = Run(binary, work, 5, '--page', 'now')
+    try:
+        (r.dir/'now').write_text(NOW)
+        time.sleep(1.0)
+        r.ticks(1)  # the bar shows
+        time.sleep(0.3)
+        r.touch.write(finger(156, 231) + event(EV_ABS, ABS_PRESSURE, 1) + event(EV_SYN, 0, 0))
+        for i in range(1, 9):
+            time.sleep(0.016)
+            r.touch.write(finger(156 + (300 - 156) * i // 8, 231) + event(EV_SYN, 0, 0))
+        time.sleep(0.016)
+        r.touch.write(event(EV_ABS, ABS_PRESSURE, 0) + event(EV_SYN, 0, 0))
+        time.sleep(0.4)
+        r.ticks(1)  # a move so the stats are written, at the next rest
+        log = r.rest().get('input_log', [])
+        sent = os.read(r.queue, 65536).decode().split()
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+    touch = [x for x in log if x[0] in 'dmu']
+    kinds = ''.join(x[0] for x in touch)
+    return check('the input log shows a drag on the volume bar as the page took it: down, moves, lift, the bar dragging',
+                 kinds[:1] == 'd' and 'm' in kinds and kinds.endswith('u') and all(' g ' in x for x in touch)
+                 and any('vol_touch=2' in x for x in touch) and 'volume' in sent, f'{log[-12:]} {sent[-6:]}')
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -2562,9 +2884,8 @@ def live(binary, work):
     good &= check('three ticks are three rows', moved['ticks'] == 3 and bar_rows(r.picture()) == [4],
                   f"{moved['ticks']} ticks, platter on {bar_rows(r.picture())}")
     # asleep in poll until input or the clock's next minute, which this second is clear of
-    woke, drew = r.quiet_second()
-    good &= check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'],
-                  f"{moved['frames']} then {r.stats()['frames']}")
+    rested, woke = at_rest(r, moved)
+    good &= rested
     good &= check('a list at rest does not wake', woke == 0, f'{woke} wakes in 1 s')
     r.ticks(-2)
     back = r.rest()
@@ -2732,7 +3053,8 @@ def replay(path, block):
 
 def vamp_page(name):
     """A Vamp API 1 protocol page (docs/platform/NAME.md) as feat/vamp-os-base has it; None without that branch."""
-    got = subprocess.run(['git', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
+    # safe.directory: the Mac's container (tools/mac/q2env) runs git as a user that does not own the mounted tree
+    got = subprocess.run(['git', '-c', 'safe.directory=*', 'show', f'feat/vamp-os-base:docs/platform/{name}.md'], cwd=ROOT, capture_output=True,
                          text=True)
     return got.stdout if got.returncode == 0 else None
 
@@ -2770,7 +3092,7 @@ class Service:
                 out = self.answers.get(line, self.answers.get(word, ['ok']))
                 if out and isinstance(out[0], list):  # answers in turn, the last kept
                     out = out.pop(0) if len(out) > 1 else out[0]
-                c.sendall(''.join(x + '\n' for x in out).encode())
+                c.sendall(''.join(x + '\n' for x in out).encode('utf-8', 'surrogateescape'))  # raw bytes as \udcXX
 
     def close(self):
         self.s.close()
@@ -2825,6 +3147,202 @@ def api_play(binary, work):
         if svc:
             svc.close()
     return good & api_checks(runs, sent, ' mode ' in play_caps + ' ') & api_window(binary, work, play_caps)
+
+
+GUEST_CAPS = 'caps status trusted watch on off open close answer stop key name allow leave hotspot forget ask rename'
+# guest.md's conformance status, every field in its order; guest_line() changes some
+GUEST_IDLE = ('status state=idle enabled=1 name=Test%20Q2 allow=ask leave=resume window=0 guest= mac= trusted=0 code= '
+              'countdown=0 new= newmac= in= out=jack outmac= outcodec= title= artist= album= genre= track=0 tracks=0 duration=0 '
+              'position=0 status= hotspot=0 hotspot_up=0 hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_ip= '
+              'hotspot_clients=0 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;; source= newsource=')
+ALEX = "Alex's%20Pixel"
+
+
+def guest_line(**fields):
+    """GUEST_IDLE with fields changed (their values as they go on the wire)."""
+    parts = GUEST_IDLE.split(' ')
+    for i, part in enumerate(parts[1:], 1):
+        k = part.split('=')[0]
+        if k in fields:
+            parts[i] = f'{k}={fields.pop(k)}'
+    assert not fields, fields
+    return ' '.join(parts)
+
+
+GUEST_ASK = guest_line(state='asking', guest=ALEX, mac='AA:BB:CC:DD:EE:01', code='482913', countdown='30')
+GUEST_PLAYS = guest_line(state='playing', guest=ALEX, mac='AA:BB:CC:DD:EE:01', title='Made-Up%20Tune', artist='Some%20Band',
+                         status='playing', duration='200000', position='12', **{'in': 'AAC%2044100%20256'})
+
+
+def guest_play(binary, work):
+    """Guest Play over Q2GUEST/1 (ui/guest.c, docs/platform/guest.md): the guest's question on the confirmation card with
+    its code and the service's countdown, answered by Centre (Allow Once), Return (Decline) or its own 30 s (Decline);
+    a question the service settled taken off the card; the Replace question's Keep and Replace; the guest's Now Playing
+    opening as a phone's guest starts, the owner's music paused through Q2PLAY/1 and resumed when the guest goes, Home's
+    first row reading Guest Play meanwhile, Centre stopping the guest and its keys going to the guest's phone; a toast
+    for each event, Couldn't Connect for a failed pairing; and the status row's guest slot."""
+    good = True
+    page = vamp_page('guest')
+    if page:
+        said = [text for b in transcripts(page) for kind, text in b if kind == '<']
+        doc_keys = [part.split('=')[0] for part in next(t for t in said if t.startswith('status ')).split(' ')[1:]]
+        good &= check("The stand-in's caps and status fields are guest.md's, in their order",
+                      GUEST_CAPS in said and doc_keys == [p.split('=')[0] for p in GUEST_IDLE.split(' ')[1:]], doc_keys)
+    else:
+        print('  (no feat/vamp-os-base here: the stand-in is not checked against guest.md)')
+    keep = os.environ.get('Q2UI_PAGES')  # the pictures for the owner, under this folder
+    told = []
+
+    def run(name, status, lines, answers=None, watch=('ok',), now=PLAY_FILE):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            got = {'caps': [GUEST_CAPS], 'status': [status], 'watch': list(watch),
+                   'trusted': ["guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone", 'ok']}
+            got.update(answers or {})
+            held['guest'] = Service(d/'vamp/guest.sock', 'Q2GUEST/1', got)
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
+            held['d'] = d
+        trace, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=now, before=start)[:3]
+        rows = (held['d']/'rows').read_text() if (held['d']/'rows').exists() else ''
+        held['told'] = (held['d']/'told').read_text() if (held['d']/'told').exists() else ''
+        for k in ('guest', 'play'):
+            held[k].close()
+        if keep:
+            for pic in pics:
+                save_png(pics[pic], pathlib.Path(keep)/f'guest-{name}-{pic}.png')
+        text = (held['d']/'trace').read_text()
+        told.append(held['told'])
+        return text, pics, held['guest'].lines, held['play'].lines, rows
+
+    # Allow Once by Centre; the guest plays; Return to Home, whose first row is Guest Play; Return opens the guest's
+    # Now Playing again; its keys; Centre stops the guest
+    stopped = guest_line(state='idle')
+    text, pics, glines, plines, rows = run('allow', GUEST_ASK, [
+        'api', 'run 600', 'shot @ask.ppm', 'key centre', 'api', 'rest', 'shot @np.ppm', 'told @told', 'key return', 'rest', 'rows @rows',
+        'key return', 'rest', 'key play', 'key next', 'key prev', 'api', 'key centre', 'api', 'rest', 'shot @toast.ppm'],
+        {'answer once': ['ok', GUEST_PLAYS], 'stop': ['ok', 'event what=stopped name=' + ALEX, stopped]})
+    frames = text.splitlines()
+    asked = [i for i, f in enumerate(frames) if ' notice card=q2ui-' in f]
+    good &= check('A guest asking puts the question on the card at once, the code and the countdown drawn on it',
+                  bool(asked) and asked[0] < 5 and pics['ask'].at(W // 2, 160) != pics['np'].at(W // 2, 160), asked[:3])
+    sent = [g for g in glines if g.split(' ')[0] in ('answer', 'stop', 'key')]
+    good &= check('Centre answers Allow Once; Play/Pause, Next and Previous go to the phone; Centre stops the guest',
+                  sent == ['answer once', 'key toggle', 'key next', 'key prev', 'stop'], sent)
+    np = [f for f in frames if 'guestnp=' in f]
+    good &= check("The guest's Now Playing opens as the guest starts, and closes as it goes", bool(np) and 'guestnp=' not in frames[-1]
+                  and 'guestnp=' not in [f for f in frames if 'sel=' in f][-1], frames[-1])
+    good &= check("While a guest plays to the jack the status row's Bluetooth slot is the guest's phone, no relay",
+                  'bt=guest\n' in told[-1] and 'relay=none\n' in told[-1], told[-1][:80])
+    good &= check("Home's first row reads Guest Play while a guest plays", rows.splitlines()[:1] and 'Guest Play' in rows.splitlines()[0],
+                  rows.splitlines()[:2])
+    owner = [p for p in plines if p in ('pause', 'resume', 'toggle')]
+    good &= check("The owner's music is paused as the guest starts and resumed as it stops (leave=resume)", owner == ['pause', 'resume'],
+                  owner)
+    good &= check('The stop is told as a toast', any('toast=on' in f for f in frames[-60:]), frames[-1])
+    # Return declines
+    text, _, glines, plines, _ = run('return', GUEST_ASK, ['api', 'run 600', 'key return', 'api', 'rest'])
+    sent = [g for g in glines if g.startswith('answer')]
+    good &= check('Return on the question declines it', sent == ['answer decline'], sent)
+    # the card's own 30 s (the service's countdown said 12: the card counts from it) declines
+    twelve = GUEST_ASK.replace('countdown=30', 'countdown=12')
+    _, pics, early, _, _ = run('timeout', twelve, ['api', 'run 11500', 'shot @late.ppm', 'api'])
+    _, _, glines, _, _ = run('timeout2', twelve, ['api', 'run 12500', 'api'])
+    sent = [[g for g in lines if g.startswith('answer')] for lines in (early, glines)]
+    good &= check("Unanswered, the card answers Decline when the service's countdown (12 s) runs out, not before",
+                  sent == [[], ['answer decline']], sent)
+    # settled by the service (its watch says idle and timeout at once): off the card, no answer sent, the toast
+    text, _, glines, _, _ = run('settled', GUEST_IDLE, ['api', 'run 1000', 'api'],
+                                watch=('ok', GUEST_ASK, guest_line(state='idle'), 'event what=timeout name=' + ALEX))
+    up = [f for f in text.splitlines() if 'card=q2ui' in f]
+    good &= check('A question the service settled is taken off the card at once, unanswered, and told as a toast',
+                  not [g for g in glines if g.startswith('answer')] and len(up) < 20
+                  and any('toast=on' in f for f in text.splitlines()), f'{len(up)} frames with the card')
+    # the Replace question: Keep lit, then Replace by the wheel
+    replace = guest_line(state='replace', guest=ALEX, mac='AA:BB:CC:DD:EE:01', new="Sam's%20iPhone", newmac='AA:BB:CC:DD:EE:03',
+                         countdown='30')
+    _, pics, glines, _, _ = run('replace', replace, ['api', 'run 600', 'shot @replace.ppm', 'tick 1', 'key centre', 'api', 'rest'])
+    sent = [g for g in glines if g.startswith('answer')]
+    good &= check('The Replace question opens on Keep; the wheel and Centre answer Replace', sent == ['answer replace'], sent)
+    # a failed pairing: Couldn't Connect, Try Again opening the window
+    text, pics, glines, _, _ = run('failed', GUEST_IDLE, ['api', 'rest', 'shot @failed.ppm', 'key centre', 'api', 'rest'],
+                                   watch=('ok', 'event what=failed name=' + ALEX))
+    good &= check("A failed pairing opens Couldn't Connect, and its Try Again sends open", 'guestfail=' in text and 'open' in glines,
+                  [g for g in glines if not g.startswith(('Q2', 'caps', 'status', 'watch', 'trusted'))])
+    return good
+
+
+def save_png(picture, path):
+    """A script's picture as a PNG (no Pillow here)."""
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\0' + picture.rgb[y * W * 3:(y + 1) * W * 3] for y in range(H))
+    pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) +
+                                   chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+GB18030 = b'\xc4\xe3\xba\xc3'  # two Han characters in GB18030: ill-formed as UTF-8, as q2libd sends a file it could not convert
+LYRICS = {
+    'word': ['lyrics id=2 kind=word source=file lines=3', 'line at=500 text=Hello%20world words=500:0,1500:6',
+             'line at=2000 text=' + GB18030.decode('utf-8', 'surrogateescape') + ' words=', 'line at=4000 text=Again words=', 'ok'],
+    'line': ['lyrics id=2 kind=line source=file lines=3', 'line at=0 text=First%20line words=',
+             'line at=1000 text=Second%20line%2C%20long%20enough%20to%20wrap%20onto%20another%20row words=',
+             'line at=3000 text=Third%20line words=', 'ok'],
+    'plain': ['lyrics id=2 kind=plain source=tag lines=2', 'line at=-1 text=Line%20one words=', 'line at=-1 text=Line%20two words=', 'ok'],
+    'none': ['err none'],
+}
+
+
+def lyrics_page(binary, work):
+    """The lyrics page (ui/page_lyrics.c) over Q2LIB/1's `lyrics ID` (ui/lyrics.c), the song paused one second in: the
+    playing line is the last started, a word-timed one lit part way between its word marks, line-timed whole; untimed
+    lyrics have no playing line; a song with none says so; text that is not UTF-8 is drawn as one U+FFFD each ill-formed
+    sequence. A swipe to the left on Now Playing opens it. Q2UI_PAGES=DIR saves the pictures there as lyrics-KIND.png."""
+    good = True
+    now = 'now title=Song artist=Ann album=First state=2 pos=1 len=200 volume=40 id=2'
+    want_fffd = GB18030.decode('utf-8', 'replace').count('\ufffd')
+    rows = {}
+    for kind, answer in LYRICS.items():
+        held = {}
+
+        def start(d, held=held, answer=answer):
+            (d/'vamp').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': answer})
+        trace, pictures, _, _ = script(binary, work, 20, ['api', 'rest', 'run 300', 'api', 'run 300', 'rest', 'shot @lyrics.ppm'], '--api-dir', '@vamp',
+                                       '--api', 'auto', '--page', 'lyrics', queue=True, before=start)
+        rows[kind] = trace[-1] if trace else {}
+        asked = [x for x in held['lib'].lines if x.startswith('lyrics')]
+        good &= check(f'the lyrics page asks Q2LIB/1 for the playing song\'s lyrics once ({kind})', asked == ['lyrics 2'], asked)
+        for svc in held.values():
+            svc.close()
+        if os.environ.get('Q2UI_PAGES') and 'lyrics' in pictures:
+            save_png(pictures['lyrics'], pathlib.Path(os.environ['Q2UI_PAGES'])/f'lyrics-{kind}.png')
+    w, ln, pl, no = (rows[k] for k in ('word', 'line', 'plain', 'none'))
+    good &= check('word-timed lyrics: three lines, the first playing one second in, lit part way between its word marks',
+                  w.get('kind') == 4 and w.get('lines') == 3 and w.get('sel') == 0 and 0 < w.get('lit', 0), str(w))
+    good &= check(f'a line that is not UTF-8 is drawn with one U+FFFD each ill-formed sequence ({want_fffd})',
+                  w.get('fffd') == want_fffd, str(w.get('fffd')))
+    good &= check('line-timed lyrics: the second line playing one second in, lit whole',
+                  ln.get('kind') == 3 and ln.get('sel') == 1 and ln.get('lit', 0) > 100, str(ln))
+    good &= check('untimed lyrics have no playing line and stand from the top', pl.get('kind') == 2 and pl.get('sel') == -1
+                  and pl.get('scroll') == 0 and pl.get('lines') == 2, str(pl))
+    good &= check("a song with no lyrics: none held, the page says so", no.get('kind') == 0 and no.get('lines') == 0, str(no))
+    held = {}
+
+    def start(d, held=held):
+        (d/'vamp').mkdir()
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [now], 'rating 0': ['err none']})
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'lyrics 2': LYRICS['line']})
+    trace, _, _, _ = script(binary, work, 20, ['api', 'rest', 'swipe 300 160 100 160 200', 'rest', 'run 300', 'api', 'run 300', 'rest'],
+                            '--api-dir', '@vamp', '--api', 'auto', '--page', 'now', queue=True, before=start)
+    for svc in held.values():
+        svc.close()
+    good &= check('a swipe to the left on Now Playing opens the lyrics', bool(trace) and trace[-1].get('lines') == 3, str(trace[-1:]))
+    return good
 
 
 def api_checks(runs, sent, mode):
@@ -3613,6 +4131,23 @@ def living(binary, work):
     return good
 
 
+def pages_listed(engine):
+    """Every page name in ui/*.c (a ui_page's, a list's source's) is in ui/pages.c's list, which the engine check
+    walks (ui/test_engine.c pure_snapshots): a page left off it would be neither checked nor reopened by a route."""
+    listed = {n.split('.')[0] for n in subprocess.run([str(engine), '--pages'], capture_output=True, text=True,
+                                                     timeout=10).stdout.split()}
+    named = set()
+    for c in sorted((ROOT/'ui').glob('*.c')):
+        text = c.read_text()
+        named |= set(re.findall(r'\.name = "([a-z]+)"', text))  # a source's .name, or a copied page's
+        named |= set(re.findall(r'const ui_page \w+ = \{ "([a-z]+)"', text))  # a ui_page's name, positionally
+    unlisted = sorted(named - listed - {'list', 'over', 'bad', 'good'})  # the generic list page; test_engine's own
+    ok = bool(listed) and not unlisted
+    print(f'{"ok  " if ok else "FAIL"} every page named in ui/*.c is in ui/pages.c\'s list' +
+          ('' if ok else f': {unlisted or "the list came back empty"}'))
+    return ok
+
+
 def main():
     try:  # the build's inputs; a compile that fails with them all there is a failure, not a skip
         ui.stb(), ui.stb_image(), ui.sqlite_include()
@@ -3630,17 +4165,22 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         if not only or 'engine' in only:
             d = folder(work, 1)
-            good &= subprocess.run([str(engine), d/'fb', d/'fonts'], timeout=60).returncode == 0
+            good &= subprocess.run([str(engine), d/'fb', d/'fonts', d/'library.db'], timeout=60).returncode == 0
+            good &= pages_listed(engine)
         if not only or 'scripts' in only:
             good &= scripts(binary, work)
         if not only or 'pages' in only:
             good &= pages(binary, work)
+        if not only or 'lyrics' in only:
+            good &= lyrics_page(binary, work)
         if not only or 'live' in only:
             good &= live(binary, work)
             good &= live_stats(binary, work)
             good &= stats_default(binary, work)
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
+            good &= fallback_readahead(binary, work)
+            good &= input_log(binary, work)
             good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
@@ -3677,18 +4217,33 @@ def main():
             good &= home_glyphs(binary, work)
         if not only or 'songrows' in only:
             good &= song_rows(binary, work, ('--page', 'home'))
+        if 'volunknown' in only:  # a tick before the level is known ('volume' runs it too)
+            good &= volume_unknown(binary, work)
         if not only or 'volume' in only:
             good &= wheel_volume(binary, work)
+            good &= volume_bar_motion(binary, work)
+            good &= volume_unknown(binary, work)
+            good &= volume_bar_touch(binary, work)
+            good &= cc_slider_motion(binary, work)
+            good &= volume_bar_cap(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
+        if not only or 'guest' in only:
+            good &= guest_play(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
             good &= wheel_scroll(binary, work)
+        if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
+            good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
+        if 'inputlog' in only:  # the stats' input log alone ('live' runs it too)
+            good &= input_log(binary, work)
+        if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
+            good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
         if 'danger' in only:  # the danger card alone ('pages' runs it too)

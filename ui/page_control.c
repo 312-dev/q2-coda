@@ -131,7 +131,8 @@ struct cc_st {
     int dy;           /* the blocks' offset, as last drawn */
     int want[STOPS];  /* a switch flipped or a level set here: shown until demo says so too; -1 none */
     uint64_t set_at[STOPS];
-    spring_t fill[2]; /* Brightness's and Volume's fills, 0 to 1 */
+    spring_t fill[2]; /* Brightness's and Volume's fills, 0 to 100: in levels, not shares, as spring_step's rest test is
+                       * in whole units and a wheel tick is 0.01 of a share */
     int wifi, cable, loaded; /* as last drawn: the Wi-Fi glyph, a cable in, something loaded */
     unsigned now_seen, cover_seen;
     uint64_t t;
@@ -192,12 +193,26 @@ static int level(struct cc_st *s, int i) {
     return s->want[i] >= 0 ? s->want[i] : told;
 }
 
+/* Every glyph the sheet may draw loaded now, in both halves, so no draw reads a file (icon() loads a glyph once, at
+ * its first use) */
+static void glyphs_warm(void) {
+    static const char *const more[] = { "usb", "chev", "back", "forward", "pause", "play", "wifi_slash", "wifi_x",
+                                        "wifi_0", "wifi_1", "wifi_2", "wifi_3", "wifi_4" };
+    char name[24];
+    for (int light = 0; light < 2; ++light) {
+        for (int i = 0; i < STOPS; ++i)
+            if (stops[i].glyph) snprintf(name, sizeof name, "cc_%s%s.", stops[i].glyph, light ? "_l" : ""), icon(name);
+        for (unsigned i = 0; i < sizeof more / sizeof *more; ++i)
+            snprintf(name, sizeof name, "cc_%s%s.", more[i], light ? "_l" : ""), icon(name);
+    }
+}
 static void *cc_open(void *arg) {
+    glyphs_warm();
     (void)arg;
     struct cc_st *s = calloc(1, sizeof *s);
     for (int i = 0; i < STOPS; ++i) s->want[i] = -1;
     s->grab = -1, s->t = ui_time(), s->wifi = wifi_glyph(), s->cable = cable(), s->loaded = loaded();
-    spring_set(&s->fill[0], level(s, BRIGHT) / 100.0), spring_set(&s->fill[1], level(s, VOLUME) / 100.0);
+    spring_set(&s->fill[0], level(s, BRIGHT)), spring_set(&s->fill[1], level(s, VOLUME));
     s->now_seen = now_seq(), s->cover_seen = now_cover_seq();
     s->reveal = SCREEN_H;
     live = s;
@@ -339,7 +354,7 @@ static int touch(struct cc_st *s, const input_t *e) {
         rect_t r = box(s->touch.stop);
         float top = (s->touch.stop == VOLUME ? told_int("volmax", 100) : 100) / 100.0f;
         s->touch.finger = clampf((float)(e->x - r.x) / (float)r.w, 0, 1);
-        spring_set(&s->fill[s->touch.stop - BRIGHT], s->touch.finger < top ? s->touch.finger : top);
+        spring_set(&s->fill[s->touch.stop - BRIGHT], (s->touch.finger < top ? s->touch.finger : top) * 100);
         ui_mark((rect_t){ r.x - RING, r.y - RING + s->dy, r.w + 2 * RING, r.h + 2 * RING });
         s->touch.want = level_at(s->touch.stop, e->x);
         drag_send(s, e->type == IN_TOUCH_UP);
@@ -470,10 +485,12 @@ static void cc_step(void *st) {
     }
     for (int k = 0; k < 2; ++k) {
         if (s->touch.on && s->touch.dragging && s->touch.stop == BRIGHT + k) continue; /* under the finger (touch) */
-        s->fill[k].to = level(s, BRIGHT + k) / 100.0;
+        int was = spring_moving(&s->fill[k]);
+        s->fill[k].to = level(s, BRIGHT + k);
         if (spring_moving(&s->fill[k])) {
             rect_t r = box(BRIGHT + k);
-            spring_step(&s->fill[k], dt, LEVEL_EASE, 1);
+            /* a level set from rest eases from this frame on: dt at rest is up to the second the sheet sleeps */
+            spring_step(&s->fill[k], was ? dt : (float)fb_refresh_us() / 1e6f, LEVEL_EASE, 1);
             ui_mark((rect_t){ r.x - RING, r.y - RING + s->dy, r.w + 2 * RING, r.h + 2 * RING }), ui_again();
         }
         if (s->want[BRIGHT + k] >= 0) /* let go then, if demo never says the same */
@@ -491,7 +508,7 @@ static void cc_step(void *st) {
         if (!l && s->focus == NOW) s->focus = BRIGHT;
     }
     if (now_seq() != s->now_seen) s->now_seen = now_seq(), s->title.n = s->artist.n = 0, ui_mark(box(NOW));
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(box(NOW));
     if (ring_on(s) != s->ring_drawn) s->ring_drawn = ring_on(s), ui_mark_all(); /* the ring's time is up: drawn without it */
 }
@@ -554,7 +571,7 @@ static void paint(struct cc_st *s, rect_t r) {
         }
         if (i == BRIGHT || i == VOLUME) {
             shape(q, (float)q.h / 2, off, ring, canvas_rgb);
-            float fw = (float)q.w * clampf((float)s->fill[i - BRIGHT].x, 0, 1);
+            float fw = (float)q.w * clampf((float)s->fill[i - BRIGHT].x / 100, 0, 1);
             fill_round((rectf_t){ (float)q.x, (float)q.y, fw > q.h ? fw : (float)q.h, (float)q.h }, (float)q.h / 2, 0,
                        light ? FILL_RGB_L : FILL_RGB, 1, 0);
             glyph(stops[i].glyph, light, q.x + q.h / 2 + 2, q.y + q.h / 2, 18);
@@ -641,8 +658,8 @@ static int cc_trace(void *st, char *out, size_t room) {
     struct cc_st *s = st;
     int finger = s->touch.on && s->touch.dragging ? (int)(s->touch.finger * 1000 + 0.5f) : -1;
     return snprintf(out, room, "sel=%d ring=%d grab=%d land=%d reveal=%d finger=%d fill0=%d fill1=%d", s->focus, ring_on(s),
-                    s->grab >= 0, s->dy, (int)(s->reveal + 0.5f), finger, (int)(s->fill[0].x * 1000 + 0.5),
-                    (int)(s->fill[1].x * 1000 + 0.5));
+                    s->grab >= 0, s->dy, (int)(s->reveal + 0.5f), finger, (int)(s->fill[0].x * 10 + 0.5),
+                    (int)(s->fill[1].x * 10 + 0.5));
 }
 const ui_page page_control = { "control", cc_open, cc_event, cc_step, cc_draw, cc_close, cc_shown, cc_where, cc_select, cc_trace };
 
