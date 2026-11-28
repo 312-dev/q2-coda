@@ -92,15 +92,16 @@ tools/btrelay/btrelay.sh unpair AA:BB:CC:DD:EE:FF
 - **The recording** is WASAPI loopback (Windows' tap on what an output device is playing) of the default
   output, in the output's own mix format, written from start to stop with silence where nothing played
   (measured with nothing playing: a 3 s run gives a 2.7 s file of silence). It holds everything Windows plays
-  in that time, so keep other sound off during a run. **The Q2's stream was not in it** (measured, the cause not
-  pinned): with the stream configured, started and 5,996 packets sent in 68 s, every recording was digital zero,
-  on the speakers muted, on a virtual endpoint muted and unmuted; an app's sound on that same endpoint recorded
-  and passed (SINAD 95 dB). During the stream no audio session was active on the default endpoint and no
-  endpoint appeared or changed state. So the audio the laptop decodes is not measured: what settles it is an
-  ETW trace of the Bluetooth audio stack (`Microsoft-Windows-Bluetooth-BthA2dp`, needs admin) during a stream,
-  or the same run with a phone as the source, which shows whether this sink renders anything at all. It is taken before the
-  endpoint's mute and volume (measured: the test signal played on a muted output at volume 24 recorded at
-  -6.0 dBFS and passed `wavcheck.py`), so a run can keep the laptop silent: mute the output first.
+  in that time, so keep other sound off during a run. An app's sound is taken before the endpoint's mute and
+  volume (measured: the test signal played on a muted output at volume 24 recorded at -6.0 dBFS and passed).
+  **The Q2's stream is not: Windows does not play an `AudioPlaybackConnection` stream to a muted default
+  output** (measured 2026-11-28, on and off on one endpoint in one session): on Steam's virtual speakers (an
+  output with no physical sound) unmuted, Windows' audio service (`svchost`) had an active session at peak 0.50
+  and the recording passed, twice; muted, the session never became active and the recording was digital zero, as
+  it was on the laptop's speakers muted. So a run keeps the laptop silent by making a virtual output the default
+  and leaving it unmuted, not by muting the speakers. One earlier run on the unmuted virtual output, on a link
+  first streamed under mute, was silent too; not explained. The received level was 9.9 dB under the sent one,
+  what a session volume of 0.32 gives, the speakers' volume then (not confirmed).
 - **`--send`** goes only to a media session that appeared after the sink opened. If Windows makes none for a
   Bluetooth source, nothing is sent: a media key would reach whatever the owner is playing instead.
 - **`unpair`** removes only an address in `paired.txt`; any other is refused (measured).
@@ -235,16 +236,15 @@ to their paired devices.
 | 3   | Q2         | `vamp bt snoop install "$B"`, `vamp bt snoop start`                                                                                                                                    | `capturing to /tmp/btrelay.snoop`                                                                                                                         |
 | 4   | laptop     | `btrelay.sh sink Q2 --seconds 40 --wav run.wav --send pause@30` (in the background)                                                                                                    | `sink open: Success`                                                                                                                                      |
 | 5   | Q2         | `vamp bt status`; if no PCM, `vamp bt connect PC`                                                                                                                                      | a `pcm A2DP-source sink` line                                                                                                                             |
-| 6   | Q2         | `vamp bt codec SBC`, then `vamp bt play`                                                                                                                                               | the signal plays; it is heard on the laptop                                                                                                               |
+| 6   | Q2         | `vamp bt codec SBC`, then `vamp bt play`                                                                                                                                               | the signal plays, into the laptop's output                                                                                                                |
 | 7   | Q2         | once step 4 has ended: `vamp bt snoop stop run.snoop`                                                                                                                                  | a file                                                                                                                                                    |
 | 8   | anywhere   | `python3 tools/btrelay/btsnoop.py run.snoop --expect-codec SBC --extract run.sbc`                                                                                                      | `configured: SBC ...`, 0 lost, `peer offers:` (write Windows' list into [Design](#design)), and the `peer key pause` line if step 4 found a media session |
-| 9   | laptop     | `python3 tools/btrelay/wavcheck.py /mnt/c/Users/Public/vamp-btrelay/run.wav`                                                                                                           | `PASS`                                                                                                                                                    |
+| 9   | laptop     | `python3 tools/btrelay/wavcheck.py /mnt/c/Users/Public/vamp-btrelay/run.wav` (the default output a virtual one, unmuted, from before step 4: [On the laptop](#on-the-laptop))          | `PASS`                                                                                                                                                    |
 | 10  | anywhere   | `ffmpeg -f sbc -i run.sbc sent.wav && python3 tools/btrelay/wavcheck.py sent.wav`                                                                                                      | `PASS`: what the Q2 encoded, apart from the air and Windows                                                                                               |
 | 11  |            | steps 3 to 10 again for each codec `peer offers:` lists, each Quality setting, and `BLUEZ=1`, `BLUEALSA=1` ([bt-own-plan](bt-own-plan.md))                                             | the codec and rate asked for, each time                                                                                                                   |
 | 12  | both       | when the rig is no longer wanted: `btrelay.sh unpair Q2`, `vamp bt forget PC`                                                                                                          | `unpairing: Unpaired`                                                                                                                                     |
 
-Still to settle over the air: the audio Windows decodes (step 9 recorded silence, [On the laptop](#on-the-laptop));
-AAC and aptX to Windows (it configures SBC itself and refused a Q2-led link); and AVRCP from the sink (Windows
+Still to settle over the air: AAC and aptX to Windows (it configures SBC itself and refused a Q2-led link); and AVRCP from the sink (Windows
 makes no media session for the Q2, so step 4's `--send` sends nothing).
 
 ### The first run
@@ -296,7 +296,9 @@ driven over the laptop's `adb.exe` (measured):
   SBC 44.1 kHz joint stereo, 16 blocks, 8 subbands, loudness, bitpool 2-53, the Q2's medium quality giving
   228 kbit/s; 5,996 packets in 68.2 s, 0 lost. The stream decoded from the Q2's capture passed every copy: tones
   at 1000.0 and 1500.0 Hz, -6.0 dBFS, SINAD 67.3 to 67.7 dB left and 66.6 to 66.7 dB right, noise at
-  -16.6 dBFS with no quiet 10 ms block, no dropout. The laptop's recording held nothing ([On the laptop](#on-the-laptop)).
+  -16.6 dBFS with no quiet 10 ms block, no dropout. The laptop's recording held nothing: the output was muted
+  ([On the laptop](#on-the-laptop); a third session, 12:45 to 12:53 on V28Pi, then recorded 5 of 5 copies passing
+  on an unmuted virtual output, SINAD 67.0 to 67.5 dB, bandwidth 21.8 kHz, 0 lost).
 - **Windows' SEPs**, read from bluetoothd's remote endpoints while linked: SBC, AAC and aptX ([Design](#design)).
 - **Disconnect and reconnect** (with the sink open, the Q2's `Disconnect`): answered in 3.4 s, link and PCM gone,
   Windows' sink Closed 2.7 s later and not reopened. With no sink open, the Q2's `Connect` failed
@@ -337,8 +339,8 @@ What the owner needs, and what is built (2026-11-28; host-tested, not yet on a Q
    hand for the rig.
 3. **The owner's headphones at the same time**: not measured. bluealsa can hold two A2DP source links, but stock's
    link thread and demo's output choose one device.
-4. **The laptop's side**: whatever stops Windows' stream reaching the recording ([On the laptop](#on-the-laptop)),
-   found before this is a way to hear the Q2 on a computer.
+4. **The laptop's side**: none for listening; Windows plays the Q2 like any source, at the output's volume.
+   It plays nothing to a muted output ([On the laptop](#on-the-laptop)).
 
 ## Tests
 
