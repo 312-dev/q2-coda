@@ -35,9 +35,16 @@ def test_stb_image_is_fetched_by_its_pin(monkeypatch, tmp_path):
     monkeypatch.setattr(thirdparty, 'fetch', fetch)
     assert ui.stb_image() == tmp_path/'stb_image-2.30'
     version, url, digest = ui.STB_IMAGE
-    assert asked == [(url, digest, f'stb_image-{version}/stb_image.h')]
-    # the same commit as stb_truetype's: one upstream state, two headers
-    assert url.split('/')[5] == ui.STB[1].split('/')[5] and len(digest) == 64 and url.endswith('/stb_image.h')
+    _, write_url, write_digest = ui.STB_IMAGE_WRITE
+    # both headers, each by its own digest, into the one folder; no other fetch
+    assert sorted(asked) == sorted([(url, digest, f'stb_image-{version}/stb_image.h'),
+                                    (write_url, write_digest, f'stb_image-{version}/stb_image_write.h')])
+    assert len(asked) == 2 and digest != write_digest
+    # the same commit as stb_truetype's: one upstream state, three headers
+    commit = ui.STB[1].split('/')[5]
+    for u, d, leaf in ((url, digest, '/stb_image.h'), (write_url, write_digest, '/stb_image_write.h')):
+        assert u.startswith('https://raw.githubusercontent.com/nothings/stb/') and u.split('/')[5] == commit
+        assert u.endswith(leaf) and len(d) == 64 and all(c in '0123456789abcdef' for c in d)
 
 
 def test_sqlite_include_is_the_newest_built(monkeypatch, tmp_path):
