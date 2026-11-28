@@ -4,7 +4,8 @@
  * (1 on), and the song rows' SONGARTIST (0 Inline, 1 Selected Row, 2 Right, 3 Off) and SONGLENGTH (0 Albums, 1 All
  * Lists, 2 Off), a value outside its range read as its default, 0, as demo reads them (theme_engine.c settings_read),
  * [Q2POD] WHEELSENSITIVITY (10 to 200 in tens, else 50: the wheel's ticks, input.c), [IPOD] NPTIME (Track Time: 1
- * Total, Now Playing's right-hand time the song's length, else Remaining, patch/np_bar.c), and the accent,
+ * Total, Now Playing's right-hand time the song's length, else Remaining, patch/np_bar.c), [IPOD] BATTERY (1 the
+ * status row's battery as its percentage, else the slim battery, status.c), and the accent,
  * UI_ACCENT_KEY (absent, or a value the theme does not offer, reads as UI_ACCENT_DEFAULT: Arterial). Read at the start and whenever demo writes the file (a watch of its folder), and Auto
  * again when the minute turns (status.c). --light and --reduce-motion on the command line hold
  * their setting on whatever the file says. */
@@ -34,8 +35,9 @@ int config_song_artist(void) { return song_artist_setting; }
 int config_song_length(void) { return song_length_setting; }
 static int wheel_pct = WHEEL_PCT_DEFAULT;
 int config_wheel_pct(void) { return wheel_pct; }
-static int np_total;
+static int np_total, battery_pct;
 int config_np_total(void) { return np_total; }
+int config_battery_pct(void) { return battery_pct; }
 
 /* The file's text as last read (CONFIG_MAX at most), and whether it was there */
 #define CONFIG_MAX 65536 /* room for the file; a longer one is read to here */
@@ -113,6 +115,8 @@ void config_read(void) {
     wheel_pct = w >= WHEEL_PCT_MIN && w <= WHEEL_PCT_MAX && !(w % WHEEL_PCT_STEP) ? w : WHEEL_PCT_DEFAULT;
     int total = config_int("IPOD", "NPTIME", 0) == 1; /* Track Time, theme.xml's Remaining (0) or Total (1) */
     if (total != np_total) np_total = total, ui_mark_all();
+    int pct = config_int("IPOD", "BATTERY", 0) == 1; /* the battery's look, theme.xml's Icon (0) or Percent (1) */
+    if (pct != battery_pct) battery_pct = pct, ui_mark_all();
     if (accent_set_value(config_int("IPOD", UI_ACCENT_KEY, UI_ACCENT_DEFAULT))) ui_mark_all();
     list_rows_changed(); /* a page may show a setting (page_display.c), and song rows are drawn by two */
     int reduce = config_motion_forced || motion_setting;

@@ -1446,6 +1446,28 @@ def display_keys(binary, work):
         finally:
             for s in held:
                 s.close()
+    # the battery's look (theme.xml's battery option, patch/nav/lyrics_status_bar.c paint_battery): BATTERY 1 is the
+    # percentage alone, "73%", where the slim battery stands (its grey outline gone), in the ink unless a cable charges
+    # it (green); 0, absent or another value the battery
+    power = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (power/'battery').mkdir()
+    (power/'battery/capacity').write_text('73\n')
+    for stored, cable in ((None, False), ('0', False), ('1', False), ('1', True), ('3', False)):
+        (power/'battery/status').write_text('Charging\n' if cable else 'Discharging\n')
+        try:
+            pic = vamp(['shot @row.ppm'], '[IPOD]\n' + (f'BATTERY={stored}\n' if stored else ''), '--power', power)[0]['row']
+            box = [pic.at(x, y) for y in range(12, 32) for x in range(270, 316)]
+            grey = sum(p == (0x6e, 0x6e, 0x6e) for p in box)
+            white = sum(min(p) > 200 for p in box)
+            green = sum(p[1] > 150 and p[0] < 120 and p[2] < 150 for p in box)
+            if stored == '1':
+                ok = grey == 0 and (green > 15 if cable else white > 15)
+            else:
+                ok = grey > 20
+            good &= check(f"On Vamp OS BATTERY {stored}{' on a cable' if cable else ''} shows the "
+                          f"{'percentage' if stored == '1' else 'slim battery'} at the status row's right", ok, f'{grey} {white} {green}')
+        except (RuntimeError, KeyError) as e:
+            good &= check(f'On Vamp OS BATTERY {stored} sets the battery\'s look', False, str(e))
     return good
 
 
