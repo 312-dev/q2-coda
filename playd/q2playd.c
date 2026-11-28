@@ -4222,6 +4222,19 @@ static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
  * most plays first and among equal counts the most recently counted first, which is the table's order: a slot's score
  * plays * PLAYS_SLOTS + PLAYS_SLOTS - slot. Podcasts, Audiobooks and M4B files are not music (MUSIC_WHERE). */
 #define PLAYS_TOP 100
+/* the catalogue online, as q2libd's song lines judge a server song away (docs/libd.md#songs-that-cannot-play, today's
+ * catalogue.c path_unavailable): an app of servermeta's whose server is not down, and a link (link_state 1 or 2) */
+static int plays_online(void) {
+    sqlite3 *db;
+    sqlite3_stmt *st = 0;
+    int up = 0;
+    if (sqlite3_open_v2(cat_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "select distinct app from servermeta", -1, &st, 0) == SQLITE_OK)
+        while (!up && sqlite3_step(st) == SQLITE_ROW) up = sqlite3_column_text(st, 0) && !server_down((const char *)sqlite3_column_text(st, 0));
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return up && link_state() != 0;
+}
 static void plays_say(struct client *c, int want) {
     static unsigned short ix[2 * PLAYS_SLOTS]; /* the table's keys by hash, each its slot + 1 (library_lists.c plays_index) */
     int idv[PLAYS_TOP], top = 0;
@@ -4257,7 +4270,13 @@ static void plays_say(struct client *c, int want) {
         sqlite3_finalize(st);
         sqlite3_close(db);
     }
-    for (int i = 0; i < top && c->fd >= 0; ++i) client_say(c, "played id=%d plays=%u", idv[i], (score[i] - 1) / PLAYS_SLOTS);
+    int online = -1; /* the catalogue's, asked at the first server song with no copy */
+    for (int i = 0; i < top && c->fd >= 0; ++i) {
+        char copy[300] = "";
+        int away = idv[i] >= CAT_ID_BASE && !(copy_of(idv[i], copy, sizeof copy) && *copy) &&
+                   !(online < 0 ? (online = plays_online()) : online);
+        client_say(c, "played id=%d plays=%u%s", idv[i], (score[i] - 1) / PLAYS_SLOTS, away ? " away=1" : "");
+    }
     if (c->fd >= 0) client_say(c, "ok");
 }
 

@@ -32,7 +32,7 @@
 | `rate N ID` | `ok`: N stars for song ID (0 the song playing), 0 taking them out; `err rate` for N past 5, no such song, the table full or not written |
 | `like L ID` | `ok`: song ID (0 the song playing) liked (L 1) or not (L 0); asking for what it is already is `ok`; `err like` otherwise |
 | `album N ID` | `ok`: song ID's album made a favourite (N 5), which likes its songs, or not (N 0), which takes them out; `err album` for another N or no such song |
-| `plays [count=N]` | today's Most Played ([q2playd: Most Played](../playd.md#most-played)), from the [play counts](../playd.md#play-counts) today's Vamp keeps: `played id=ID plays=N` for each of the library's songs counted (card and server songs; a song of the card's Podcasts or Audiobooks, or an `.m4b`, is not music and never listed), most plays first and among equal counts the most recently counted first, the 100 most played or the first `count` (1 to 100), then `ok`; `err plays count=N` for another N |
+| `plays [count=N]` | today's Most Played ([q2playd: Most Played](../playd.md#most-played)), from the [play counts](../playd.md#play-counts) today's Vamp keeps: `played id=ID plays=N` for each of the library's songs counted, ending `away=1` for a server song that cannot play now, as a [song line](library.md) does (card and server songs; a song of the card's Podcasts or Audiobooks, or an `.m4b`, is not music and never listed), most plays first and among equal counts the most recently counted first, the 100 most played or the first `count` (1 to 100), then `ok`; `err plays count=N` for another N |
 | `rated stars=LO-HI`, `rated liked=1` | today's Ratings lists ([q2playd: The Ratings lists](../playd.md#the-ratings-lists)): `rated id=ID stars=S liked=L` for each card and server song with LO to HI stars (Top Rated `4-5`, All Rated `1-5`, Disliked `1-1`), or for each liked song whatever its stars (Loved), most stars first, then the Library's title order, then `ok`. `err rated ...` for an LO below 1, above HI, or an HI past 5 |
 | `rated albums` | the Ratings menu's Albums: `album first=ID hearts=N` for each album of music with 1 to 5 hearts, `first` its lowest disc's lowest track, most hearts first, then by name in the title order, then `ok` |
 | `click wheel`, `click button`, `click beep` | `ok`: the Clicker's click mixed into what the player plays ([q2playd: Key Tone](../playd.md#key-tone)); whoever holds the player (the queue or a source); `err click` with no player |
@@ -77,6 +77,14 @@ Most Played, before anything was counted:
 < ok
 > plays count=101
 < err plays count=101
+```
+
+Counted, a server song with no offline copy and its server down reads (the shape `test/playd.py` pins; a fresh stand-in Q2 has no counts to replay):
+
+```text
+played id=1073741826 plays=3 away=1
+played id=1 plays=2
+ok
 ```
 
 ## Ratings

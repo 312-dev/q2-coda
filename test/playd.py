@@ -2313,6 +2313,35 @@ def test_q2play1_plays_is_today_s_most_played_from_the_same_counts(run):
                    'played id=1 plays=5', 'played id=2 plays=2', 'ok', 'err plays count=0', 'err plays count=101', 'err plays x'], got
 
 
+@pytest.mark.parametrize('state, copy, link, away', [
+    ('server=down\n', False, None, True),                                 # its app's server down, no copy
+    ('server=down\n', True, None, False),                                 # an offline copy plays
+    ('', False, 'state=off ssid= ip= smart=0 held=0', True),              # no link
+    ('', False, 'state=off ssid= ip= smart=1 held=0', False),             # Smart Wi-Fi's radio off: a press brings it back
+    ('', False, 'state=connected ssid=x ip=10.0.0.2 smart=0 held=0', False)])
+def test_q2play1_plays_marks_a_server_song_that_cannot_play_away(run, state, copy, link, away):
+    """a played line ends away=1 as a song line does (docs/libd.md#songs-that-cannot-play, today's
+    catalogue.c path_unavailable): a server song with no offline copy while no app's server is up or there is no link;
+    a card song never"""
+    root, pl = run
+    card_in(root)
+    catalogue(root, listening=False, copies={SERVER + 2: '/mnt/mmc/.navi/off/s2.flac'} if copy else None)
+    (root/'tmp').mkdir(exist_ok=True)
+    (root/'tmp/q2-navi.state').write_text(state)
+    net = FakeNet(root, link) if link else None
+    table = [(listen_key('/mnt/mmc/.navi/cat/al1/s2.flac'), 3), (listen_key('/mnt/mmc/Music/a.flac'), 2)]
+    (root/'mnt/mmc/.q2pod').mkdir()
+    (root/'mnt/mmc/.q2pod/ringnav-plays').write_bytes(
+        b''.join(struct.pack('<II', k, n) for k, n in table + [(0, 0)] * (512 - len(table))))
+    a = Api(root)
+    assert a.line() == 'Q2PLAY/1 ok'
+    a.say('plays')
+    got = [a.line() for _ in range(3)]
+    assert got == [f'played id={SERVER + 2} plays=3' + (' away=1' if away else ''), 'played id=1 plays=2', 'ok'], got
+    if net:
+        net.s.close()
+
+
 def test_q2play1_rated_is_today_s_ratings_lists_in_their_order(run):
     """patch/ratings.c rated_open: every card and server song (a podcast too) of the list's stars, Loved's the liked,
     most stars first, then the library's title order (stock's 0x5cc870 with ringnav_sort_key: the article skipped, a
