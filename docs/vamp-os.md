@@ -390,6 +390,18 @@ Today every program on the Q2 is root. VampOS's floor, which needs nothing the k
 
 What depends on the kernel's configuration, and so on the read-only session listed under [Toolchain and libc](#toolchain-and-libc): memory limits per app (cgroups), a private view of the card (mount namespaces; without them the card is FAT or exFAT with no owners, so `music-files` is all or nothing), system-call filters (seccomp), and denying the network to an app (network namespaces or netfilter's owner match; without either, network access cannot be withheld, and the store says so plainly). The design uses what is there and documents what is not, rather than promising a sandbox the kernel cannot hold.
 
+### TLS trust
+
+Each TLS client in the image, the roots it verifies against, and what it does when that file is missing. None falls back to an unverified connection; `test/player/run.py` `test_https_without_a_bundle` pins the player's case (a copy with `tls_verify 0` and no `ca_file` plays the stream and fails it), and `test/os_image.py` checks the bundle is in the image.
+
+- `q2player` (`player/stream.c`, FFmpeg 7.1.5's mbedTLS `tls`): `/etc/ssl/certs/ca-certificates.crt`, Mozilla's bundle (`assets/mozilla-ca.pem`), chain required; missing, FFmpeg's CA parse fails and the stream is an error. Images before 3e86ca83 had no such file, so every https:// stream failed there.
+- `q2libd` (`libd/q2libd.c` `lrc_get`): LRCLIB against `/etc/scrobble-ca.pem`, a server app's server against the Mozilla bundle, `MBEDTLS_SSL_VERIFY_REQUIRED`; missing, no connection is made (`err offline`).
+- `q2scrobd` (`scrobd/q2scrobd.c`): `/etc/scrobble-ca.pem`, verify required; missing, nothing is sent.
+- `q2pkgd` (`pkgd/q2pkgd.c`, the updater's download): `/etc/scrobble-ca.pem`, verify required, and the release's signature checked as well; missing, the download is refused.
+- `q2radiofetch` (`patch/radiofetch.c`, libcurl on OpenSSL): `/etc/scrobble-ca.pem` as `CURLOPT_CAINFO`, `SSL_VERIFYPEER` 1 and `SSL_VERIFYHOST` 2; missing, curl refuses the CA file (`CURLE_SSL_CACERT_BADFILE`).
+- `q2-iroh` (`remote/iroh-sidecar`, rustls): the relay's certificate against roots compiled into the binary (webpki-roots), no image file; peers are authenticated by their endpoint keys, not by any CA.
+- A server app's songs are streamed by `q2player` (`q2playd` hands it the catalogue's `fileurl`) and its lyrics asked by `q2libd`, both above. A card app `q2pkgd` starts brings its own TLS client; what the image offers it is the Mozilla bundle at the usual path.
+
 ### SDK and simulator
 
 - **The SDK** is Buildroot's `make sdk` output, published with each release: the cross toolchain, the sysroot with `libvamp` and `libvampui`, and the protocol documents. Go (`GOARCH=mipsle GOMIPS=hardfloat`) and Rust apps need only the documents, as today's do.

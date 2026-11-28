@@ -48,13 +48,13 @@ def put(path, text):
     os.replace(tmp, path)
 
 
-def play(player, songs, scenario, out, speed=1, env=None, exits=0, ends=0):
+def play(player, songs, scenario, out, speed=1, env=None, exits=0, ends=0, bundle=True):
     """exits: the run's end waits for that many {player-status\\exit} (fakedemo Session.wait_exits), for a test that
     compares the whole of what played; ends, for that many events that end a song of any kind (wait_ends)."""
     s = fakedemo.Session(out)
     s.music = songs
     s.wait_exits, s.wait_ends = exits, ends
-    s.run(fakedemo.scenarios(str(songs))[scenario], fakedemo.launch_host(player, str(songs), speed, env), speed)
+    s.run(fakedemo.scenarios(str(songs))[scenario], fakedemo.launch_host(player, str(songs), speed, env, bundle), speed)
     return s, [p.read_bytes() for p in sorted((pathlib.Path(out)/'pcm').glob('*.raw'))], sorted(p.name for p in (pathlib.Path(out)/'pcm').glob('*.raw'))
 
 
@@ -2901,6 +2901,14 @@ def test_https_checks(player, songs, tmp):
         assert events(s) == ['{player-status\\error}'] and not pcm, (bad, events(s), names)
         assert not [p for p, r in s.web[('https-wrong', 'https-self').index(bad) + 2].log], f'{bad}: a request was sent'
     return f'good: {len(got) // 4} frames; wrong name and self-signed: error, no request sent'
+
+
+def test_https_without_a_bundle(player, songs, tmp):
+    """with no CA bundle at /etc/ssl/certs/ca-certificates.crt (VampOS images before 3e86ca83), the certificate the
+    test CA signed for localhost is refused, never played unchecked: FFmpeg's mbedTLS fails the CA file's parse"""
+    s, pcm, names = play(player, songs, 'https-good', tmp/'https-nobundle', bundle=False)
+    assert events(s) == ['{player-status\\error}'] and not pcm, (events(s), names)
+    return 'error, nothing played'
 
 
 def cache_answers(s):

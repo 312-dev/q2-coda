@@ -671,15 +671,19 @@ class Session:
         (self.out / 'transcript.txt').write_text('\n'.join(self.lines) + f'\n# positions (every fifth poll, time:seconds) {pos}\n# cpu {cpu:.2f} s\n')
 
 
-def launch_host(player, music, speed=1, env=None):
-    """env: more of the player's environment, such as the file sink's Q2PLAYER_BT_RATE and Q2PLAYER_FORMATS."""
+def launch_host(player, music, speed=1, env=None, bundle=True):
+    """env: more of the player's environment, such as the file sink's Q2PLAYER_BT_RATE and Q2PLAYER_FORMATS; bundle
+    False: no CA bundle at all, as VampOS images before 3e86ca83 had none."""
     def go(s):
         (s.out / 'pcm').mkdir(exist_ok=True)
         for f in (s.out / 'pcm').glob('*'): f.unlink()
         shutil.rmtree(s.out / 'mnt/data', ignore_errors=True); (s.out / 'mnt/data').mkdir(parents=True)
         # the CA bundle q2player checks HTTPS against (Vamp's player's, docs/internals.md#stock-https): the test CA's
         (s.out / 'etc/ssl/certs').mkdir(parents=True, exist_ok=True)
-        shutil.copy(s.ca, s.out / 'etc/ssl/certs/ca-certificates.crt')
+        if bundle:
+            shutil.copy(s.ca, s.out / 'etc/ssl/certs/ca-certificates.crt')
+        else:
+            (s.out / 'etc/ssl/certs/ca-certificates.crt').unlink(missing_ok=True)
         e = dict(os.environ, Q2PLAYER_SOCK=str(s.tmp / 'sock_play'), Q2PLAYER_PUSH=str(s.tmp / 'q2player.push'), Q2PLAYER_PCM=str(s.out / 'pcm'), Q2PLAYER_SPEED=str(speed), **(env or {}))
         # the host build reads patch/peq.h's files (/mnt/data/peq-active, /tmp/q2xfade, ...) under its directory
         return subprocess.Popen([player], stdout=open(s.out / 'player.log', 'w'), stderr=subprocess.STDOUT, env=e, cwd=s.out)
