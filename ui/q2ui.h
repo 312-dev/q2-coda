@@ -909,6 +909,7 @@ void coverflow_push(void); /* the selected row's top on the screen where the bar
 /* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
 enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
 void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+void folders_home_push(void); /* Home's Folders: at Folder Root (Q2LIB/1's media kind=root) over the card's root, else the card's root */
 /* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
 void years_push(void);
 

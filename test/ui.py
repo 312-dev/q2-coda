@@ -6994,8 +6994,10 @@ def folders_vamp(binary, work):
     as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
     playlists after the folder glyph with a chevron, songs by title with their track number's column and length
     (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
-    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. A long folder is read 200 rows at a
-    time; an empty folder is No Folders, a card with no root No SD Card, a refused path a toast."""
+    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
+    kind=root, docs/internals.md#folder-root) it opens in that folder, Return climbing to the card's root; without one,
+    or with media failing or the folder gone, at the card's root. A long folder is read 200 rows at a time; an empty
+    folder is No Folders, a card with no root No SD Card, a refused path a toast."""
     good = True
     page = vamp_page('library')
     if page:
@@ -7052,6 +7054,29 @@ def folders_vamp(binary, work):
     out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest', 'key return', 'rest'])
     good &= check('Return climbs to the folder above, and from the root leaves for Home', back == root
                   and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    root_at = dict(lib, media=['media kind=podcasts path=/mnt/mmc/Beta', 'media kind=root path=/mnt/mmc/Alpha%20Band', 'ok'])
+    if page:
+        good &= check("The media stand-in's Folder Root line is library.md's shape (media kind=root path=P)",
+                      'media kind=root path=P' in page and 'media' in LIB_CAPS.split(), 'media kind=root path=P')
+    out = lib_walk(binary, work, ['Folders'], root_at)
+    asked = [x for x in out['lib'] if x.split(' ')[0] in ('media', 'folder')]
+    good &= check("With Folder Root set (media's kind=root) Home's Folders opens in that folder: media asked, then the "
+                  "card's root and the folder, its rows on top", titles(out) == ['Opening', 'Second Song']
+                  and asked == ['media', 'folder /mnt/mmc from=0 count=200', 'folder /mnt/mmc/Alpha%20Band from=0 count=200'],
+                  f"{titles(out)} {asked}")
+    out = lib_walk(binary, work, ['Folders'], root_at, then=['key return', 'rest'])
+    back = titles(out)
+    out = lib_walk(binary, work, ['Folders'], root_at, then=['key return', 'rest', 'key return', 'rest'])
+    good &= check("... Return climbs from it to the card's root, as today's, and from there leaves for Home", back == root
+                  and out['stats'].get('top') == 'home', f"{back} {out['stats'].get('top')}")
+    for name, media in (('no kind=root line', ['ok']), ('a failed media', ['err permission']),
+                        ('a Folder Root gone since (err none)', ['media kind=root path=/mnt/mmc/Gone', 'ok'])):
+        out = lib_walk(binary, work, ['Folders'], dict(lib, media=media))
+        good &= check(f"With {name} Folders opens at the card's root, no toast", titles(out) == root
+                      and not out['stats'].get('toast_text'), f"{titles(out)} {out['stats'].get('toast_text')}")
+    out = lib_walk(binary, work, ['Library'], dict(media_lib(), media=['media kind=root path=/mnt/mmc/Alpha%20Band'] + media_lib()['media']))
+    good &= check("The Library's Podcasts and Audiobooks rows still follow media with a kind=root line in it",
+                  'Podcasts' in titles(out) and 'Audiobooks' in titles(out), titles(out))
     out = lib_walk(binary, work, ['Folders', 'Beta'], lib)
     good &= check('An empty folder is one greyed row, No Folders', titles(out) == ['No Folders'], titles(out))
     out = lib_walk(binary, work, ['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer({})})

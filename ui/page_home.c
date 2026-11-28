@@ -114,7 +114,7 @@ static void h_chosen(void *ctx, int i) {
     else if (r->letter == 't' && api_vamp)
         radio_push(); /* Vamp OS has no demo: Radio is q2ui's own over Q2RADIO/1 (page_radio.c) */
     else if (r->letter == 'f' && api_vamp)
-        folder_push("/mnt/mmc", FOLDER_CARD); /* ... Folders q2ui's own over Q2LIB/1's folder, at the card's root (page_folder.c) */
+        folders_home_push(); /* ... Folders q2ui's own over Q2LIB/1's folder, at Folder Root or the card's root (page_folder.c) */
     else if (r->letter == 'q' && api_vamp)
         search_push(); /* ... and Search q2ui's own over Q2LIB/1's search (page_search.c) */
     else if (r->letter == 'c' && api_vamp)
