@@ -325,6 +325,10 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "standby") && v >= 0 && v <= 1) return ini_set("SYSSET", "STANDBYMODE", v);
     if (!strcmp(name, "autooff") && v >= 0 && v <= 4) return ini_set("SYSSET", "SAVEPOWERMODE", v);
     if (!strcmp(name, "carmode") && v >= 0 && v <= 1) return ini_set("SYSSET", "CARMODE", v);
+    if (!strcmp(name, "standbylimit") && v >= 0 && v <= 3) return ini_set("Q2POD", "STANDBYLIMIT", v); /* 1, 8, 24 h */
+    /* USB DAC Charging, as usb_charge.c dac_click writes it, with dac_default's mark that the choice is the owner's
+     * (written first, so q2sysd never reads the choice without it) */
+    if (!strcmp(name, "dacharge") && v >= 0 && v <= 1) return ini_set("Q2POD", "DACCHARGEOWN", 1) | ini_set("PLAYSET", "USBDAC_CHARGE", v);
     /* Settings > Controls: Wake (q2sysd's Centre, q2ui's other keys); Buttons Lock as rows_settings.c lock_set saves
      * it, stock's LOCKMODE 2 (the buttons) and then LOCKFLAG, so no reader sees the flag on with another mode (q2ui's
      * sidekeys.c honours it at each dark press); the Clicker as clicker.c clicker_step saves its row's four values,

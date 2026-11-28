@@ -193,16 +193,17 @@ def test_the_battery_page_s_settings_are_written_where_q2sysd_and_q2playd_read_t
     CHARGELIMIT 0 or 1), stock's Auto Standby ([SYSSET] STANDBYMODE 0 or 1) and Auto Power Off (SAVEPOWERMODE 0 to 4),
     which q2sysd reads again at a change of config.ini, and In-Vehicle Mode ([SYSSET] CARMODE), q2playd's kept queue's"""
     root, s, ctl = gate
-    send(ctl, 'set chargelimit 1', 'set standby 1', 'set autooff 4', 'set carmode 1',
-         'set chargelimit 2', 'set standby 2', 'set autooff 5', 'set autooff -1', 'set carmode 2')
+    send(ctl, 'set chargelimit 1', 'set standby 1', 'set autooff 4', 'set carmode 1', 'set standbylimit 3', 'set dacharge 0',
+         'set standbylimit 4', 'set dacharge 2', 'set chargelimit 2', 'set standby 2', 'set autooff 5', 'set autooff -1', 'set carmode 2')
     assert until(lambda: '\nCARMODE=1\n' in config(root)), config(root)
     time.sleep(0.3)
     c = config(root)
-    for line in ('CHARGELIMIT=1', 'STANDBYMODE=1', 'SAVEPOWERMODE=4', 'CARMODE=1'):
+    for line in ('CHARGELIMIT=1', 'STANDBYMODE=1', 'SAVEPOWERMODE=4', 'CARMODE=1', 'STANDBYLIMIT=3', 'USBDAC_CHARGE=0', 'DACCHARGEOWN=1'):
         assert f'\n{line}\n' in c, (line, c)
     assert c.index('[Q2POD]') < c.index('CHARGELIMIT=1'), 'in its own section'
     assert c.index('[SYSSET]') < c.index('STANDBYMODE=1') < c.index('[PLAYSET]'), 'stock\'s keys in stock\'s section'
-    for bad in ('CHARGELIMIT=2', 'STANDBYMODE=2', 'SAVEPOWERMODE=5', 'SAVEPOWERMODE=-1', 'CARMODE=2'):
+    assert c.index('[PLAYSET]') < c.index('USBDAC_CHARGE=0') < c.index('[Q2POD]')
+    for bad in ('USBDAC_CHARGE=2', 'STANDBYLIMIT=4', 'CHARGELIMIT=2', 'STANDBYMODE=2', 'SAVEPOWERMODE=5', 'SAVEPOWERMODE=-1', 'CARMODE=2'):
         assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
 
 
