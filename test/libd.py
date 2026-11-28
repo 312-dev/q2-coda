@@ -372,6 +372,20 @@ STOCK_PLAYLIST = ('create table if not exists playlist(id integer primary key, f
                   ' time_create integer, Initial integer, bitdepth integer, samprate integer)')
 
 
+@pytest.mark.parametrize('stock', ['none', 'no playlist table'])
+def test_q2lib_answers_without_stock_s_playlists(binary, card, stock):
+    """a card with no stock database.db, or one without its playlist table (VampOS's own image at first boot): Q2LIB/1
+    still answers, the Q2's playlists none (the stand-in tables are in memory, beside the read-only library)"""
+    if stock != 'none':
+        (card/'mnt/data').mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(card/'mnt/data/database.db').execute('create table other(x)').connection.commit()
+    s = Served(binary, card, no_stock=True)
+    try:
+        assert lines(s.sock, 'Q2LIB/1', 'song 1', want=2)[1].startswith('song id=1 title=Alpha ')
+    finally:
+        s.stop()
+
+
 def stock_playlist(root, n, name, urls):
     """playlist n of today's firmware in stock's database.db, as patch/playlists.c ringnav_playlist_create makes its
     header (id and cd_num n) and stock's batch add its songs (ids above 100, cd_num n; only fileurl matters here)"""
@@ -388,14 +402,15 @@ class Served:
     """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written;
     with certs, the app signed in to a stand-in Subsonic server (self.server) over HTTPS with the run's CA as the
     image's CA file"""
-    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None):
+    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None, no_stock=False):
         m = root/'mnt/mmc'
         picture(m/'Music/Ann/First/cover.jpg', 'blue')
         d = m/'_explaylist_data'
         d.mkdir(parents=True)
         (d/'Road.m3u').write_text('/mnt/mmc/Music/Bob/b.mp3\n../Music/Ann/First/01 Alpha.flac\n')
         catalogue(root, 'subsonic', [S1, S2, 'p\tpl1\tMix', 'i\tpl1\tsid1\t'])
-        stock_playlist(root, 0, 'Gym', ['/mnt/mmc/Music/Ann/First/01 Alpha.flac'])
+        if not no_stock:
+            stock_playlist(root, 0, 'Gym', ['/mnt/mmc/Music/Ann/First/01 Alpha.flac'])
         self.server = None
         if certs:
             (root/'etc').mkdir(parents=True, exist_ok=True)

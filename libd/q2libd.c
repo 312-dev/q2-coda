@@ -971,7 +971,9 @@ static sqlite3 *lib_open(void) {
     char uri[1400];
     sqlite3 *d = 0;
     ro_uri(uri, sizeof uri, lib_db);
-    if (sqlite3_open_v2(uri, &d, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, 0) != SQLITE_OK) return sqlite3_close(d), (sqlite3 *)0;
+    /* read-only by the URI's mode=ro (the library and each file attached), not by the connection's flag, which would
+     * refuse the in-memory stand-ins below too ("attempt to write a readonly database") */
+    if (sqlite3_open_v2(uri, &d, SQLITE_OPEN_READWRITE | SQLITE_OPEN_URI, 0) != SQLITE_OK) return sqlite3_close(d), (sqlite3 *)0;
     sqlite3_busy_timeout(d, 2000);
     struct stat st;
     sqlite3_stmt *at = 0;
