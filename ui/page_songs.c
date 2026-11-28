@@ -40,6 +40,7 @@ static void held(void *ctx, int i) {
 }
 
 void songs_push(void) {
+    icon("shuffle"); /* the Shuffle row's glyph loaded now: a draw reads no file */
     ui_source src = { .count = count, .row = row, .chosen = chosen, .held = held, .song = song, .name = "songs", .pinned = 1, .letters = 1 };
     ui_push(&list_page, &src);
 }
