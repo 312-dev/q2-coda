@@ -269,8 +269,11 @@ static void np_event(void *st, const input_t *e) {
             api_guest_send("stop");
     }
 }
+/* the glyphs its draw uses, loaded now: a draw reads no file */
+static void np_glyphs(void) { icon("empty_music-notes_l."), icon("empty_music-notes_d."), icon("guestphone_a."); }
 static void *np_open(void *arg) {
     (void)arg;
+    np_glyphs();
     gu.np_open = 1;
     return 0;
 }
@@ -333,6 +336,7 @@ static void fail_event(void *st, const input_t *e) {
 }
 static void *fail_open(void *arg) {
     (void)arg;
+    icon("modepage_bad."); /* loaded now: a draw reads no file */
     gu.fail_open = 1;
     return 0;
 }
