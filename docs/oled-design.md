@@ -767,7 +767,8 @@ has no place for keeps a place of its own:
   to each new level on Control Center's spring (no step a tick), and while it shows a finger on it
   sets the level as Control Center's Volume slider does: dragged sideways it follows the finger, a
   tap sets the level where it lands, and the bar stays while the finger is down; its touch target
-  is 36 px tall round the 4 px track. The scrub is
+  is 36 px tall round the 4 px track. The wheel, a drag and a tap all stop at Max Volume (demo's
+  volmax, its `vol_cap`), as Control Center's Volume does. The scrub is
   a 14 px white knob on the fill's end. The A-B markers sit on the bar,
   centered on it (`ringnav_ab_move`, which stock's placement (`0x53baa4`) calls for its y in place
   of widget_move), at the same share of its width as the point is of the song (`ringnav_ab_x`).

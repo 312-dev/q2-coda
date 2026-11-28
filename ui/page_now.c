@@ -130,6 +130,9 @@ static void *n_open(void *arg) {
     struct now_st *s = calloc(1, sizeof *s);
     s->seen = ~0u, s->t = ui_time() - fb_refresh_us(), s->volume = s->vol_want = -1, s->radio = now_get()->radio;
     s->lift.to = now_get()->paused ? 0 : 1;
+    /* its cover found before its first step, as a page pushed over it at once draws it into a snapshot, and a draw
+     * only reads it (now_cover) */
+    now_cover_update();
     ui_again();
     return s;
 }
@@ -215,12 +218,20 @@ static void centre(struct now_st *s) {
         stage_set(s, s->stage);
     }
 }
+/* how high the volume may go: demo's vol_cap (Max Volume and a Bluetooth device's Volume Limit), told as volmax, as
+ * Control Center's Volume stops at it (page_control.c set_level). Read in input and steps, never in a draw. */
+static int vol_top(void) {
+    char v[16];
+    int top = status_told_value("volmax", v, sizeof v) && *v ? atoi(v) : 100;
+    return top < 0 ? 0 : top > 100 ? 100 : top;
+}
 static int vol_hit(const struct now_st *s, int x, int y) {
     return s->volume_at && x >= BAR_X && x < BAR_X + BAR_W && abs(y - (BAR_Y + BAR_H / 2)) < VOL_TOUCH_H / 2;
 }
-/* the level under a finger at x on the track, 0 to 100, as Control Center's level_at reads its slider */
+/* the level under a finger at x on the track, 0 to 100 and no higher than vol_top, as Control Center's level_at reads
+ * its slider */
 static float vol_at(int x) {
-    return clampf((float)(x - (BAR_X + VOL_INSET)) / (float)(BAR_W - 2 * VOL_INSET), 0, 1) * 100;
+    return clampf((float)(x - (BAR_X + VOL_INSET)) / (float)(BAR_W - 2 * VOL_INSET), 0, (float)vol_top() / 100) * 100;
 }
 static void vol_send(struct now_st *s, int force) {
     if (s->vol_want < 0 || (!force && ui_time() - s->vol_sent_at < VOL_WRITE_MS * 1000u)) return;
@@ -328,7 +339,8 @@ static void n_event(void *st, const input_t *e) {
          * (patch/volume.c vol_next) */
         if (s->volume < 0) s->volume = now_get()->volume, spring_set(&s->vol, s->volume);
         int to = s->volume + e->value * wheel_steps(e->speed);
-        to = to < 0 ? 0 : to > 100 ? 100 : to;
+        int top = vol_top();
+        to = to < 0 ? 0 : to > top ? top : to;
         snprintf(verb, sizeof verb, "volume %d", to);
         player_send(verb);
         ui_click(0); /* each tick, as stock's volume clicks on every key */
@@ -418,7 +430,7 @@ static void n_step(void *st) {
             s->mq_at = ui_time(), ui_wake_ms(MQ_REST_US / 1000u);
         if (x != s->mq_x) s->mq_x = x, ui_mark((rect_t){ TEXT_X, TITLE_Y, SCREEN_W - TEXT_X, 30 });
     }
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen)
         s->cover_seen = now_cover_seq(), ui_mark(card_bounds(ART));
     int pos = now_pos_ms() / 1000;

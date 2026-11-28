@@ -168,6 +168,37 @@ static void draw_marks(void *st, rect_t r) {
 static void draw_none(void *st, rect_t r) {
     (void)st, (void)r;
 }
+/* Now Playing drawn into a snapshot before its first step (a page pushed over it in the frame it opened, as demo's
+ * told file changed) draws and marks nothing: its draw once read the told file through now_cover, whose read marks
+ * the screen when the file changed, and a mark in a draw aborts (paint_guard) */
+/* main.c's, which this build leaves out: Now Playing's More asks for demo's page (no page here to ask for) */
+void ui_demo_page(const char *name) { (void)name; }
+static void now_snapshot(void) {
+    char told[64];
+    snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
+    FILE *f = fopen(told, "w");
+    if (!f) return check("Now Playing snapshotted before its first step", 0, "no %s", told);
+    fputs("bt=1\ncover=\n", f), fclose(f);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        static const ui_page over = { .name = "over", .draw = draw_none };
+        setrlimit(RLIMIT_CORE, &(struct rlimit){ 0, 0 });
+        fclose(stderr);
+        status_told = told;
+        list_motion = 1;
+        ui_clock_fake(1000000);
+        ui_push(&page_now, 0);
+        status_told_changed(); /* demo's word changed before Now Playing stepped */
+        ui_push(&over, 0);     /* a slide: the page under drawn into its snapshot */
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(told);
+    check("Now Playing snapshotted before its first step, the told file changed, draws without marking", WIFEXITED(status) &&
+          !WEXITSTATUS(status), "status %x", status);
+}
 /* a page whose draw marks is stopped, not shown */
 static void paint_guard(void) {
     fflush(stdout);
@@ -397,6 +428,7 @@ int main(int argc, char **argv) {
     narrow(argv[1]);
     turned_exactly(argv[1]);
     flats(argv[1]);
+    now_snapshot();
     paint_guard();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;

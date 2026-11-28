@@ -219,13 +219,21 @@ class Run:
     def quiet_second(self):
         """Wakes and frames over one second clear of the minute's turn, when q2ui at rest wakes to draw the clock: a
         wake from its wait and another as the frame waits for the panel (its wait is in whole seconds, so it can come
-        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58."""
+        up to a second after :00). The second starts at :01.5 at the earliest and ends before :58. Called later than
+        :57 it first sleeps over the turn, and the third value is what q2ui drew meanwhile, (frames, the upright
+        pixels the screen changed in, the pixels its frames drew): the clock's own frame, which a check of frames since before the call must
+        count apart; None when it did not sleep."""
         at = time.time() % 60
+        minute = None
         if at > 57 or at < 1.5:
+            before, was = self.stats(), self.picture()
             time.sleep((61.5 - at) % 60)
+            after, now = self.stats(), self.picture()
+            changed = [(x, y) for x in range(W) for y in range(H) if shot.pixel(was, x, y) != shot.pixel(now, x, y)]
+            minute = (after['frames'] - before['frames'], changed, after['px_drawn_total'] - before['px_drawn_total'])
         frames, woke = self.stats()['frames'], self.wakes()
         time.sleep(1.0)
-        return self.wakes() - woke, self.stats()['frames'] - frames
+        return self.wakes() - woke, self.stats()['frames'] - frames, minute
 
     def picture(self):
         return shot.page(self.dir/'fb', self.stats()['page'])
@@ -1921,6 +1929,38 @@ def vol_level_at(x):
     return int(min(1, max(0, (x - VOL_X0) / VOL_W)) * 100 + 0.5)
 
 
+def volume_bar_cap(binary, work):
+    """Now Playing's volume stops at the owner's Max Volume, as Control Center's does (demo's told volmax, its vol_cap:
+    Max Volume and a Bluetooth device's Volume Limit): the wheel, a drag and a tap all stop there, and the fill is never
+    drawn past it. demo (patch/coda_rc_shim.c) and q2playd cap what they are sent anyway, so before this the sound held
+    at the cap while the bar ran on past it, and a turn back down sent levels still over it."""
+    good = True
+    told = cc_told(work)
+    now = NOW.replace('volume=40', 'volume=30')
+    top = 4 + 33 * VOL_UNIT  # vol_fill reads about 3 px more, the round end's soft pixels; 34 would read 2.75 px further
+
+    def walk(lines):
+        box = []
+
+        def before(d):
+            (d/'rec').mkdir()
+            box.append(d)
+        _, _, _, (sent, _, _) = script(binary, work, 5, ['rest'] + lines, '--page', 'now', '--told', told, now=now, queue=True,
+                                       before=before)
+        pics = [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))]
+        return [int(x.split()[-1]) for x in sent if ' volume ' in f' {x} '], max([vol_fill(p) for p in pics] or [0])
+
+    sent, most = walk(['record @rec', 'tick 6', 'run 400', 'tick -1', 'run 100'])
+    good &= check('six ticks up from 30 stop at Max Volume (33), and one back down goes under it', sent == [31, 32, 33, 33, 33, 33, 32] and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px (33 is {top:.1f} and its end)')
+    sent, most = walk(['tick 1', 'run 200', 'record @rec', 'swipe 150 231 372 231 300', 'run 100'])
+    good &= check('a drag past the end of the bar stops at Max Volume, the fill with it', sent[-1:] == [33] and max(sent) == 33 and most < top + 4,
+                  f'{sent}, the fill at most {most:.1f} px')
+    sent, _ = walk(['tick 1', 'run 200', 'touch 280 231', 'lift', 'run 100'])
+    good &= check('a tap past Max Volume on the bar sets Max Volume', sent == [31, 33], str(sent))
+    return good
+
+
 def cc_slider_motion(binary, work):
     """Control Center's Volume slider, grabbed and turned by the wheel, eases to each level over several frames as its
     fill does under a finger's tap, not a step at once: its fill's spring was in shares of the track, where a tick's
@@ -2396,7 +2436,7 @@ def routes(binary, work):
     row = [shot.pixel(r.picture(), x, 40 + 16) for x in range(20, 120)]
     good &= check('a song starting while Home is shown puts Playing on its first row, with no key pressed',
                   playing['frames'] > idle['frames'] and row != first, f"{idle['frames']} frames, then {playing['frames']}")
-    woke, drew = r.quiet_second()
+    woke, drew, _ = r.quiet_second()
     good &= check('and Home is then at rest again', woke == 0 and drew == 0, f'{woke} wakes, {drew} frames in 1 s')
     r.proc.terminate()
     r.proc.wait(timeout=5)
@@ -2674,6 +2714,79 @@ def swap(binary, work):
     return good
 
 
+CLOCK_BOX = (62, 14, 64, 18)  # the clock's mark at the minute (ui/status.c INSET, CLOCK_Y, CLOCK_W and its 18 px line)
+
+
+def at_rest(r, moved):
+    """A list at rest draws no frame: none in a quiet second, and none since moved (the stats at the motion's end) but
+    the clock's at the minute when quiet_second slept over its turn, which is one frame that draws the clock's box and
+    no more (px_drawn_total: a frame's own damage, the page flip's catch-up left out), and changes the screen inside it
+    alone. Its wakes in the quiet second come back with the result, for live()'s own check."""
+    woke, drew, minute = r.quiet_second()
+    good = check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'] + (minute[0] if minute else 0),
+                 f"{moved['frames']} then {r.stats()['frames']}, {drew} in the quiet second, the minute's {minute}")
+    if minute:
+        x0, y0, w, h = CLOCK_BOX
+        outside = [(x, y) for x, y in minute[1] if not (x0 <= x < x0 + w and y0 <= y < y0 + h)]
+        good &= check("the minute's turn at rest is one frame, drawing and changing the clock's box alone",
+                      minute[0] == 1 and bool(minute[1]) and not outside and minute[2] <= w * h,
+                      f'{minute[0]} frames, {minute[2]} px drawn (the box is {w * h}), {len(minute[1])} px changed, '
+                      f'{len(outside)} outside the box {outside[:6]}')
+    return good, woke
+
+
+def live_minute(binary, work):
+    """live()'s rest check across the minute's turn, made to happen: the list stops at :56, so quiet_second sleeps over
+    the turn (up to a minute's wait; not in the default run). Before the check counted the clock's frame apart, this
+    failed every time ("52 then 53"), as live() did once in a while."""
+    r = Run(binary, work, 300)
+    try:
+        r.rest()
+        time.sleep((56.0 - time.time() % 60) % 60)
+        r.ticks(3)
+        moved = r.rest()
+        return at_rest(r, moved)[0]
+    finally:
+        r.proc.kill()
+        r.proc.wait(timeout=5)
+        os.close(r.queue)
+
+
+def fallback_readahead(binary, work):
+    """The fallback face (default.ttf) read into the page cache on a thread of its own after the first frame
+    (ui/text.c text_readahead): the first glyph a list takes from it no longer waits on the flash (the cold drag after a
+    boot, docs/ui-rewrite.md). Its faces are on a disk here, not tmpfs, where every page is in memory always, and
+    dropped from the cache first; the stats' fallback_resident (mincore, percent) reads all of it in after a moment,
+    none of it with no read-ahead. The first frame's time is printed for the before and after."""
+    disk = pathlib.Path.home()/'.cache/q2-pytest'
+    disk.mkdir(parents=True, exist_ok=True)
+    fonts = pathlib.Path(tempfile.mkdtemp(dir=disk))
+    try:
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'inter.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Medium.ttf', fonts/'inter-medium.ttf')
+        shutil.copy(ROOT/'assets/fonts/Inter-Regular.ttf', fonts/'default.ttf')  # a stand-in: its size is what counts
+        fd = os.open(fonts/'default.ttf', os.O_RDONLY)
+        os.fsync(fd)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+        r = Run(binary, work, 30, '--fonts', fonts)
+        try:
+            first = r.rest()
+            time.sleep(1.0)
+            r.ticks(1)  # a move so the stats are written again, at the next rest
+            s = r.rest()
+        finally:
+            r.proc.kill()
+            r.proc.wait(timeout=5)
+            os.close(r.queue)
+        print(f"     first frame {first['first_frame_ms']} ms; fallback face resident {first.get('fallback_resident')} % at the "
+              f"first rest, {s.get('fallback_resident')} % a few seconds in")
+        return check('the fallback face is read into memory after the first frame, all of it, off the UI thread',
+                     s.get('fallback_resident') == 100, f"{s.get('fallback_resident')} % resident")
+    finally:
+        shutil.rmtree(fonts)
+
+
 def live(binary, work):
     good = True
     # the first frame, three ticks, a rest
@@ -2686,9 +2799,8 @@ def live(binary, work):
     good &= check('three ticks are three rows', moved['ticks'] == 3 and bar_rows(r.picture()) == [4],
                   f"{moved['ticks']} ticks, platter on {bar_rows(r.picture())}")
     # asleep in poll until input or the clock's next minute, which this second is clear of
-    woke, drew = r.quiet_second()
-    good &= check('a list at rest draws no frame', drew == 0 and r.stats()['frames'] == moved['frames'],
-                  f"{moved['frames']} then {r.stats()['frames']}")
+    rested, woke = at_rest(r, moved)
+    good &= rested
     good &= check('a list at rest does not wake', woke == 0, f'{woke} wakes in 1 s')
     r.ticks(-2)
     back = r.rest()
@@ -3839,6 +3951,7 @@ def main():
             good &= stats_default(binary, work)
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
+            good &= fallback_readahead(binary, work)
             good &= lcd_site(binary, work)
             good &= routes(binary, work)
             good &= reload(binary, work)
@@ -3880,6 +3993,7 @@ def main():
             good &= volume_bar_motion(binary, work)
             good &= volume_bar_touch(binary, work)
             good &= cc_slider_motion(binary, work)
+            good &= volume_bar_cap(binary, work)
         if not only or 'light' in only:
             good &= light_default(binary, work, ('--page', 'home'))
         if not only or 'api' in only:
@@ -3888,8 +4002,12 @@ def main():
             good &= stats_rests(binary, work)
         if not only or 'wheelscroll' in only:
             good &= wheel_scroll(binary, work)
+        if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
+            good &= live_minute(binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
             good &= lcd_site(binary, work)
+        if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
+            good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
         if 'danger' in only:  # the danger card alone ('pages' runs it too)

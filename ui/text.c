@@ -20,6 +20,7 @@
  * it drops those no frame has drawn since the last time it filled, and every run is laid out
  * again (run_stale). */
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -57,6 +58,9 @@ static struct glyph cache[GLYPHS];
 static uint32_t frame = 1, generation = 1, filled_at;
 struct text_stats text_stats;
 
+static void *fallback_at; /* the fallback face's mapping and its length, for its read-ahead (text_readahead) */
+static size_t fallback_len;
+
 static int face_open(int face, const char *path) {
     struct stat st;
     int fd = path ? open(path, O_RDONLY) : -1;
@@ -65,6 +69,7 @@ static int face_open(int face, const char *path) {
     void *data = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (data == MAP_FAILED) return -1;
+    if (face == FACE_FALLBACK) fallback_at = data, fallback_len = (size_t)st.st_size;
     faces[face].ok = stbtt_InitFont(&faces[face].info, data, stbtt_GetFontOffsetForIndex(data, 0));
     if (faces[face].ok) {
         int ascent, descent, gap;
@@ -78,6 +83,38 @@ int text_open(const char *regular, const char *medium, const char *fallback) {
     if (face_open(FACE_MEDIUM, medium)) faces[FACE_MEDIUM] = faces[FACE_REGULAR];
     face_open(FACE_FALLBACK, fallback);
     return 0;
+}
+/* The fallback face read into the page cache ahead of need, on a thread of its own after the first frame: mapped
+ * and not read (face_open), its first glyph in a list otherwise waits on the flash for the pages it touches (major
+ * page faults, about 33 ms on the first drag after a boot, docs/ui-rewrite.md). MADV_WILLNEED asks the kernel to read
+ * the file in; newer kernels read at most a readahead window a call, so it goes a READAHEAD_CHUNK at a time. The UI
+ * thread never waits on it. ponytail: it costs the face's size in page cache (default.ttf, about 9.7 MB), which the
+ * kernel takes back under memory pressure like any file's pages. */
+#define READAHEAD_CHUNK (128u << 10)
+static void *fallback_read(void *arg) {
+    (void)arg;
+    for (size_t at = 0; at < fallback_len; at += READAHEAD_CHUNK)
+        madvise((char *)fallback_at + at, fallback_len - at < READAHEAD_CHUNK ? fallback_len - at : READAHEAD_CHUNK,
+                MADV_WILLNEED);
+    return 0;
+}
+void text_readahead(void) {
+    pthread_t t;
+    pthread_attr_t a;
+    if (!fallback_at || pthread_attr_init(&a)) return;
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_create(&t, &a, fallback_read, 0);
+    pthread_attr_destroy(&a);
+}
+/* the fallback face's pages in memory, percent of them (mincore); -1 with no fallback face */
+int text_fallback_resident(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    size_t pages = page > 0 && fallback_at ? (fallback_len + (size_t)page - 1) / (size_t)page : 0, in = 0;
+    unsigned char *vec = pages ? malloc(pages) : 0;
+    if (!vec || mincore(fallback_at, fallback_len, vec)) return free(vec), -1;
+    for (size_t i = 0; i < pages; ++i) in += vec[i] & 1;
+    free(vec);
+    return (int)(in * 100 / pages);
 }
 unsigned text_made_frame, text_glyph_max_us;
 void text_frame(void) { ++frame, spent_us = 0, text_deferred = 0, text_made_frame = text_glyph_max_us = 0; }

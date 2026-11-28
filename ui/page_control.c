@@ -494,7 +494,7 @@ static void cc_step(void *st) {
         if (!l && s->focus == NOW) s->focus = BRIGHT;
     }
     if (now_seq() != s->now_seen) s->now_seen = now_seq(), s->title.n = s->artist.n = 0, ui_mark(box(NOW));
-    now_cover();
+    now_cover_update();
     if (now_cover_seq() != s->cover_seen) s->cover_seen = now_cover_seq(), ui_mark(box(NOW));
     if (ring_on(s) != s->ring_drawn) s->ring_drawn = ring_on(s), ui_mark_all(); /* the ring's time is up: drawn without it */
 }

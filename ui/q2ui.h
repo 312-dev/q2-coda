@@ -176,6 +176,8 @@ rect_t card_bounds(rectf_t r); /* everything a card in r can touch at any push a
 /* ---- text.c ---- */
 enum { FACE_REGULAR, FACE_MEDIUM, FACE_FALLBACK, FACES };
 int text_open(const char *regular, const char *medium, const char *fallback);
+void text_readahead(void);        /* the fallback face read into the page cache on a thread of its own */
+int text_fallback_resident(void); /* its pages in memory, percent; -1 with none */
 extern int text_whole; /* 1: advances rounded to whole pixels, as AWTK lays text out (a comparison) */
 typedef struct {
     uint16_t n;    /* glyphs */
@@ -300,6 +302,7 @@ int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, 
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
     unsigned frames, ticks, px, dropped, late;
+    unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
     uint64_t work_us, work_max_us;          /* wall time from a frame's start to its pan */
     unsigned over_budget;                   /* frames whose work, its pan left out, took longer than a refresh, */
@@ -574,7 +577,8 @@ const ui_now *now_get(void);
 unsigned now_seq(void);           /* moves when anything of it changed */
 int now_pos_ms(void);              /* the playing position, ms, gone on by the clock since it was read */
 int now_watched(void);            /* whether changes are being watched for (the stats file says) */
-const image_t *now_cover(void);   /* the playing song's cover, 0 with none */
+const image_t *now_cover(void);   /* the playing song's cover as last looked for, 0 with none: a draw's */
+const image_t *now_cover_update(void); /* the same, looked for again (an open's or a step's: it may mark) */
 /* ---- art.c: album covers for rows, Cover Flow's thumbnails on the card ---- */
 #define ART_TRIES 4 /* the artists a row's album is looked for under */
 unsigned art_key(const char *artist, const char *album); /* patch/coverflow.c tags_key */
