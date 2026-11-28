@@ -8,6 +8,8 @@ usage: vamp bt status                        the adapter, the daemons, the links
        vamp bt codec [NAME]                  the stream's codec and those the sink offers; NAME selects one
                                              (SBC, AAC, aptX, aptX-HD, LDAC)
        vamp bt play [FILE.wav]               play the test signal (or FILE) through bluealsa, at the stream's rate
+       vamp bt linkmac save | check          stock's saved device (BTLINKMAC) kept in the Q2's /tmp; check writes it
+                                             back to config.ini and demo's memory if anything changed it
        vamp bt snoop install BUILD | start | stop [OUT]
                                              stock's hcidump from BUILD/stock.squashfs to the Q2; the HCI capture
                                              begun, and ended and pulled to OUT (btrelay.snoop unless given)
@@ -34,6 +36,34 @@ echo "== daemons"; for d in bluetoothd bluealsa; do for p in $(pidof $d); do ech
 echo "== links"; hcitool con 2>&1
 echo "== capture"; pidof hcidump >/dev/null && echo running || echo off; ls -l %s 2>/dev/null
 echo "== pcms"; %s 2>&1''' % (SNOOP, PCMS)
+
+
+# Stock's saved device, [SYSSET] BTLINKMAC, which boot and Bluetooth on page (docs/internals.md#bluetooth-boot-reconnect):
+# a line in config.ini and demo's copy, 32 bytes at 0xa4c0d8 (patch/bt_detail.c BD_LINK_MAC). Stock rewrites both to
+# whatever the Q2 last connected, the laptop included (docs/bt-relay.md#the-saved-device), so `linkmac save` keeps
+# them in the Q2's /tmp before a run and `linkmac check` writes back whichever changed.
+LINK_MAC = 0xa4c0d8
+LINK_SAVED = '/tmp/btrelay-linkmac'
+LINKMAC_SAVE = f'''d=$(pidof demo) && [ -n "$d" ] || {{ echo "demo is not running"; echo rc=1; exit; }}
+grep -E '^BTLINKMAC' /mnt/data/config.ini > {LINK_SAVED}.ini
+dd if=/proc/$d/mem bs=1 skip={LINK_MAC} count=32 of={LINK_SAVED}.mem 2>/dev/null
+[ "$(wc -c < {LINK_SAVED}.mem)" = 32 ] && echo saved && echo rc=0 || {{ echo "demo's copy could not be read"; echo rc=1; }}'''
+LINKMAC_CHECK = f'''[ -s {LINK_SAVED}.mem ] || {{ echo "nothing saved"; echo rc=1; exit; }}
+d=$(pidof demo); ini=same; mem=same; rc=0
+grep -E '^BTLINKMAC' /mnt/data/config.ini | cmp -s - {LINK_SAVED}.ini || ini=changed
+dd if=/proc/$d/mem bs=1 skip={LINK_MAC} count=32 2>/dev/null | cmp -s - {LINK_SAVED}.mem || mem=changed
+echo "ini=$ini mem=$mem"
+if [ $mem = changed ]; then
+    dd if={LINK_SAVED}.mem of=/proc/$d/mem bs=1 seek={LINK_MAC} conv=notrunc 2>/dev/null
+    dd if=/proc/$d/mem bs=1 skip={LINK_MAC} count=32 2>/dev/null | cmp -s - {LINK_SAVED}.mem && echo mem-restored || {{ echo mem-RESTORE-FAILED; rc=1; }}
+fi
+if [ $ini = changed ]; then
+    awk 'NR == FNR {{ line = $0; next }} /^BTLINKMAC/ && !done {{ print line; done = 1; next }} {{ print }}' \\
+        {LINK_SAVED}.ini /mnt/data/config.ini > /mnt/data/.btrelay-config.ini &&
+        mv /mnt/data/.btrelay-config.ini /mnt/data/config.ini && sync
+    grep -E '^BTLINKMAC' /mnt/data/config.ini | cmp -s - {LINK_SAVED}.ini && echo ini-restored || {{ echo ini-RESTORE-FAILED; rc=1; }}
+fi
+echo rc=$rc'''
 
 
 def device_path(addr):
@@ -140,6 +170,23 @@ def main(dev, argv, out=print, pull=None):
             out('aplay failed. bluealsa gives its PCM to one client: pause the Q2 first when it says busy')
             return 1
         return 0
+    if cmd == 'linkmac' and a == ['save']:
+        text, status = _rc(dev.shell(LINKMAC_SAVE).decode('utf-8', 'replace'))
+        out(text.strip())
+        return status
+    if cmd == 'linkmac' and a == ['check']:
+        text, status = _rc(dev.shell(LINKMAC_CHECK).decode('utf-8', 'replace'))
+        if 'nothing saved' in text:
+            out('nothing saved on the Q2 since it started: vamp bt linkmac save first')
+            return 1
+        changed = [w for w, k in (('config.ini', 'ini=changed'), ("demo's memory", 'mem=changed')) if k in text]
+        if not changed:
+            out('BTLINKMAC unchanged')
+        elif status:
+            out(f'BTLINKMAC changed in {" and ".join(changed)} and could not be written back: {text.strip()}')
+        else:
+            out(f'BTLINKMAC changed in {" and ".join(changed)}: written back')
+        return status
     if cmd == 'snoop' and len(a) == 2 and a[0] == 'install':
         image = pathlib.Path(a[1]) / 'stock.squashfs'
         if not image.is_file():
@@ -161,7 +208,8 @@ def main(dev, argv, out=print, pull=None):
         out(f'capturing to {SNOOP} on the Q2 (RAM: stop it within a few minutes of audio)')
         return 0
     if cmd == 'snoop' and a[:1] == ['stop'] and len(a) <= 2:
-        dev.shell('p=$(pidof hcidump) && kill -INT $p; sleep 1')
+        # TERM, not INT: started in the background by sh, hcidump ignores SIGINT (docs/bt-relay.md#on-the-q2)
+        dev.shell('p=$(pidof hcidump) && kill $p; sleep 1')
         local = a[1] if len(a) == 2 else 'btrelay.snoop'
         if pull is None:
             raise ValueError('snoop stop needs a way to pull the capture: run it as `vamp bt snoop stop`')

@@ -124,8 +124,21 @@ def test_the_capture_needs_hcidump_and_is_one_at_a_time():
     start = q2.ran[-1]
     assert f'hcidump -w {q2side.SNOOP}' in start and 'setsid' in start and 'pidof hcidump' in start
     status, said = run(q2, 'snoop', 'stop', 'walk.snoop')
-    assert 'kill -INT' in q2.ran[-1] and q2.pulled == [(q2side.SNOOP, 'walk.snoop')]
+    assert 'pidof hcidump' in q2.ran[-1] and q2.pulled == [(q2side.SNOOP, 'walk.snoop')]
     assert 'btsnoop.py walk.snoop' in said
+
+
+def test_snoop_stop_ends_the_capture_with_a_signal_hcidump_does_not_ignore():
+    """`snoop start` runs hcidump as an asynchronous list of a non-interactive sh, which starts it with SIGINT and
+    SIGQUIT ignored, and hcidump installs no handler of its own: on a Q2 (V28Mi, 2026-11-28) its SigIgn was
+    0x1006 (SIGINT, SIGQUIT and SIGPIPE) and `kill -INT` left it running. SIGTERM ends it; hcidump
+    -w writes each packet as it comes, so nothing is lost."""
+    q2 = Q2()
+    run(q2, 'snoop', 'stop', 'walk.snoop')
+    stop = q2.ran[-1]
+    kill = re.search(r'\bkill( -[A-Z0-9]+)? \$p', stop)
+    assert kill, stop
+    assert kill.group(1) in (None, ' -TERM', ' -15'), f'snoop stop sends{kill.group(1)}, which a background hcidump ignores'
 
 
 def test_snoop_install_pushes_stocks_hcidump_from_a_build(tmp_path, monkeypatch):
@@ -167,3 +180,35 @@ def test_refusals_carry_the_q2s_words():
     assert status == 1 and 'already running' in said and 'snoop install' not in said
     with pytest.raises(ValueError, match='vamp bt snoop stop'):
         q2side.main(Q2(), ['snoop', 'stop'], out=lambda _line: None)
+
+
+def test_linkmac_save_keeps_both_copies_of_the_saved_device_on_the_q2():
+    """Stock rewrites [SYSSET] BTLINKMAC (config.ini, and demo's copy at 0xa4c0d8) to the laptop whenever the Q2
+    connects to it (measured: at pairing while the Q2 offered a sink, and at each stream as a source alone), so
+    the run saves both first and checks them after each step (docs/bt-relay.md#the-saved-device)."""
+    q2 = Q2([('btrelay-linkmac', 'saved\nrc=0\n')])
+    status, said = run(q2, 'linkmac', 'save')
+    assert status == 0 and 'saved' in said
+    text = q2.ran[-1]
+    assert "grep -E '^BTLINKMAC' /mnt/data/config.ini" in text
+    assert f'skip={0xa4c0d8} count=32' in text and '/proc/$d/mem' in text and 'pidof demo' in text
+
+
+def test_linkmac_check_writes_back_what_changed_and_says_which():
+    q2 = Q2([('btrelay-linkmac', 'ini=same mem=same\nrc=0\n')])
+    status, said = run(q2, 'linkmac', 'check')
+    assert status == 0 and said == 'BTLINKMAC unchanged'
+    text = q2.ran[-1]
+    assert f'of=/proc/$d/mem bs=1 seek={0xa4c0d8} conv=notrunc' in text and 'mv ' in text and 'config.ini' in text
+    q2 = Q2([('btrelay-linkmac', 'ini=changed mem=changed\nmem-restored\nini-restored\nrc=0\n')])
+    status, said = run(q2, 'linkmac', 'check')
+    assert status == 0 and 'changed in config.ini and demo' in said and 'written back' in said
+    q2 = Q2([('btrelay-linkmac', 'ini=changed mem=same\nini-RESTORE-FAILED\nrc=1\n')])
+    status, said = run(q2, 'linkmac', 'check')
+    assert status == 1 and 'could not be written back' in said
+
+
+def test_linkmac_check_needs_a_saved_copy():
+    q2 = Q2([('btrelay-linkmac', 'nothing saved\nrc=1\n')])
+    status, said = run(q2, 'linkmac', 'check')
+    assert status == 1 and 'vamp bt linkmac save' in said
