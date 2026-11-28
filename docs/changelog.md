@@ -1,6 +1,8 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: now carries the usual list of trusted certificate authorities (200 KB), which the player checks https:// streams against and which lets a music server with a certificate from any public authority give its lyrics; such a server read as offline.
+  - VampOS: a song your music server has no lyrics for is not asked about again for 30 days, sharing today's Vamp's record of them.
   - VampOS: AirPods pause the music when you take one out and resume it when you put it back, as on today's Vamp.
   - VampOS: pausing or resuming no longer tells the car or headset a new song has started, so its display keeps the song's elapsed time instead of going back to 0:00.
   - VampOS: a Bluetooth headset you set to the Gentle Volume Curve in today's Vamp gets its volume on that curve, both from the wheel and from its own buttons; it was always Even.

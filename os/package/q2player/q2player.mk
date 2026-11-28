@@ -19,8 +19,11 @@ define Q2PLAYER_BUILD_CMDS
 		TLS="-lmbedtls -lmbedx509 -lmbedcrypto" EXTRA_CFLAGS=-DQ2_CAR_USB $(@D)/out/q2player
 endef
 
+# An https:// stream is verified against Mozilla's bundle (player/stream.c CA_FILE), the file tools/build.py
+# pins as STOCK_CA; q2libd installs the same file for a server app's lyrics
 define Q2PLAYER_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/out/q2player $(TARGET_DIR)/usr/bin/q2player
+	$(INSTALL) -D -m 0644 $(@D)/assets/mozilla-ca.pem $(TARGET_DIR)/etc/ssl/certs/ca-certificates.crt
 endef
 
 $(eval $(generic-package))
