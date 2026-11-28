@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Search on Home is the new UI's own: type on the letter strip and the songs, artists and albums that match show as you go.
   - New UI (preview): on VampOS, a row whose page isn't in the new UI yet (Battery, Games and others) says "Not on VampOS yet" instead of flashing the screen back.
   - New UI (preview): on VampOS, holding Play/Pause on a song opens its menu, as on today's Vamp.
   - New UI (preview): the Library has Podcasts and Audiobooks while the card has those folders, each opening its folder, as the old menus do.
