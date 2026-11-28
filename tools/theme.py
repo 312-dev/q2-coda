@@ -533,10 +533,11 @@ def ui_accents():
             f'#define UI_ACCENT_DEFAULT {accent_default(t)}', '#define UI_ACCENTS {' + ', '.join(rows) + '}']
 
 
-# The shelf's numbers q2ui's Cover Flow (ui/page_coverflow.c) draws with: the built-in theme's coverflow.shelf as
-# patch/coverflow.c reads them (theme.h cf_style_t), the defaults and offsets.inc's CF_* filled in
+# The shelf's and the caption's numbers q2ui's Cover Flow (ui/page_coverflow.c) draws with: the built-in theme's
+# coverflow.shelf and coverflow.caption as patch/coverflow.c reads them (theme.h cf_style_t), the defaults and
+# offsets.inc's CF_* filled in
 UI_SHELF = ('top', 'x1', 'xs', 'z1', 'zs', 'eye', 'bright1', 'bright2', 'reflect', 'reflect_top', 'radius', 'tilt', 'horizon',
-            'third', 'swing', 'lift', 'view_h', 'eye_turn', 'art_persp', 'thumb')
+            'third', 'swing', 'lift', 'view_h', 'eye_turn', 'art_persp', 'thumb', 'name_px', 'artist_px', 'text_y', 'artist_y')
 
 
 def ui_shelf():

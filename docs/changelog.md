@@ -2,6 +2,7 @@
 
 - **Unreleased (q2-coda)**:
   - New UI (preview): on VampOS, Cover Flow on Home is the new UI's own: turn the wheel to glide through your albums and press Center to open one. Covers it has to make are saved where today's Vamp keeps them, so both share them.
+  - New UI (preview): on VampOS, Cover Flow names the album in the middle and its artist under the covers, a long name scrolling after a moment, as on today's Vamp.
   - New UI (preview): on VampOS, Search on Home is the new UI's own: type on the letter strip and the songs, artists and albums that match show as you go.
   - New UI (preview): on VampOS, Settings > Bluetooth's Name and a device's Rename open the letter strip and rename the Q2 or the device, as on today's Vamp; a name it can't take says why.
   - New UI (preview): on VampOS, Relay to Computer switches, and its caption again says a headset you pair while it is on won't reconnect at startup until you turn it off.

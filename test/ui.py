@@ -6546,6 +6546,9 @@ def search_page(binary, work):
 
 CF_TOP_Y = 71  # the centre cover's top on the screen: the frame under the status row (58) and the shelf's top (13)
 CF_FOLLOW_TAU = 0.081  # docs/internals.md#coverflow-step's follow, seconds
+# the caption's lines' ink rows: the album's 27 px line centred in its 32 px box at the frame's 58 + text_y 173, the
+# artist's 22 px line in its 28 px box artist_y 27 under (assets/themes/oled/theme.xml coverflow.caption, offsets.inc CF_*)
+CF_NAME_ROWS, CF_ARTIST_ROWS = (233, 258), (262, 284)
 TO_COVERFLOW = ['api', 'rest', 'tick 4', 'rest', 'key centre', 'api', 'rest']  # Home's fifth row with nothing playing
 
 
@@ -6597,11 +6600,14 @@ def cover_flow(binary, work):
     key = [art_key(first[i], albums[i]) for i in range(len(albums))]
     colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200)]
 
-    def run(name, lines, art, vamp=True, cover=None, page='home'):
+    def run(name, lines, art, vamp=True, cover=None, page='home', longer=''):
         held = {}
 
         def start(d):
             held['d'] = d
+            if longer:  # every album's name made longer, its order kept
+                with sqlite3.connect(d/'library.db') as db:
+                    db.execute('update songtable set album = album || ?', (longer,))
             if not vamp:
                 return
             (d/'vamp').mkdir()
@@ -6649,6 +6655,32 @@ def cover_flow(binary, work):
     good &= check('Mid-turn the next cover is coming in: the picture differs from rest and from the next rest',
                   t and pics.get('next') and t.rgb != p.rgb and t.rgb != pics['next'].rgb and pics['next'].at(187, 151) == colours[1],
                   pics['next'].at(187, 151) if pics.get('next') else None)
+
+    # the caption (patch/coverflow.c titles): the centre album's name over its artist under the covers, centred, named
+    # again as the covers pass an album
+    def inked(pic, y0, y1, least=90):
+        return [(x, y) for y in range(y0, y1) for x in range(W) if pic and max(pic.at(x, y)) >= least]
+    name0, artist0, name2 = inked(p, *CF_NAME_ROWS), inked(p, *CF_ARTIST_ROWS), inked(pics.get('next'), *CF_NAME_ROWS)
+    whitest = max((max(p.at(x, y)) for x, y in name0), default=0), max((max(p.at(x, y)) for x, y in artist0), default=0)
+    good &= check("At rest the caption names the centre album over its artist, centred under the covers: the album in "
+                  "Text Primary, the artist quieter",
+                  bool(name0) and bool(artist0) and abs((min(x for x, _ in name0) + max(x for x, _ in name0)) / 2 - 187.5) <= 3
+                  and abs((min(x for x, _ in artist0) + max(x for x, _ in artist0)) / 2 - 187.5) <= 3
+                  and whitest[0] >= 240 and 90 <= whitest[1] < 220 and fr[0].get('named') == 0,
+                  (len(name0), len(artist0), whitest, fr[0].get('named') if fr else None))
+    good &= check("... named again as the covers move: each frame names the album nearest the middle, the next album's "
+                  "name another", bool(fr) and all(f.get('named') == round(f['pos']) % len(albums) for f in fr)
+                  and set(name2) != set(name0) and bool(name2),
+                  [(f['pos'], f.get('named')) for f in fr if f.get('named') != round(f['pos']) % len(albums)][:3])
+    _, pics, _, _, _, _, _ = run('marquee', TO_COVERFLOW + ['tick 1', 'run 300', 'shot @held.ppm', 'run 500', 'shot @still.ppm',
+                                                            'run 1500', 'shot @ran.ppm'], art,
+                                 longer=' and a name that goes on well past the width of the box')
+    held, still, ran = (inked(pics.get(k), *CF_NAME_ROWS) for k in ('held', 'still', 'ran'))
+    good &= check("A name wider than its box is the house marquee: held at the box's left edge for 1.5 s from being named, "
+                  "then running, never drawn outside the box",
+                  bool(held) and held == still and set(ran) != set(held) and 36 <= min(x for x, _ in held) <= 40
+                  and all(36 <= x < 339 for x, _ in held + ran),
+                  (min((x for x, _ in held), default=None), max((x for x, _ in ran), default=None), held == still))
 
     # the follow: one tick from rest, the position frame by frame on 1 - (1 + t / tau) e^(-t / tau), never past the goal
     fr, _, _, _, _, _, _ = run('follow', TO_COVERFLOW + ['tick 1', 'run 900'], art)

@@ -14,9 +14,12 @@
  *
  * A frame renders the shelf into the page's own frame only when the position, a texture or Light Mode changed, and
  * marks only the rows its covers drew in then and the frame before (the changed band; a reflection at reflect_top 0 is
- * the ground and is left out), so the status row and the rest of the page are not turned. The textures are ui/art.c's (art_texture), read off the loop by its worker; a cover not
- * read yet is the placeholder until art_seq moves. The caption, the thumb, letters at speed, the fold and touch are
- * later steps of the plan. */
+ * the ground and is left out), so the status row and the rest of the page are not turned. The textures are
+ * ui/art.c's (art_texture), read off the loop by its worker; a cover not read yet is the placeholder until art_seq
+ * moves.
+ *
+ * Under the covers the caption names the album nearest the middle over its artist (patch/coverflow.c titles), each
+ * line centred, or the house marquee when wider than its box; a new name marks only as wide as the old and new ink. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +42,7 @@
 /* coverflow.shelf (patch/theme.h cf_style_t's fields of the shelf) */
 static const struct shelf_style {
     short top, x1, xs, z1, zs, eye, bright1, bright2, reflect, reflect_top, radius, tilt, horizon, third, swing, lift,
-        view_h, eye_turn, art_persp, thumb;
+        view_h, eye_turn, art_persp, thumb, name_px, artist_px, text_y, artist_y;
 } cfs = UI_SHELF;
 #define CF_EYE16 (16 * cfs.eye)
 #define CF_HALF16 (16 * ART_SIZE / 2)
@@ -403,6 +406,77 @@ static void shelf_render(shelf_t *f, int frac, const uint32_t *const *ring) {
     }
 }
 
+/* ---- the caption (patch/coverflow.c titles, caption_text) ---- */
+#define CAP_EDGE 36     /* the lines' margin each side (patch/offsets.inc CF_EDGE) */
+#define CAP_NAME_H 32   /* the album's box, and the artist's (CF_NAME_H, CF_ARTIST_H): each line centred in its own */
+#define CAP_ARTIST_H 28
+#define CAP_W (SCREEN_W - 2 * CAP_EDGE)
+#define MARQ_HOLD_US 1500000u /* the house marquee (ui/page_radio.c's): still this long, then MARQ_PX a second */
+#define MARQ_PX 30
+#define MARQ_GAP 40  /* px between the line and its copy behind it */
+#define MARQ_FADE 16 /* px faded at the box's ends while it runs */
+static struct caption {
+    int g;       /* the album named; -1 none yet */
+    uint64_t at; /* when it was named: a long line's marquee runs from then */
+    run_t name, artist;
+} cap;
+static int cap_top(int line) { return FRAME_Y + cfs.text_y + (line ? cfs.artist_y : 0); }
+static rect_t cap_box(int line) { return (rect_t){ CAP_EDGE, cap_top(line), CAP_W, line ? CAP_ARTIST_H : CAP_NAME_H }; }
+static void cap_make(void) {
+    run_make(&cap.name, FACE_MEDIUM, cfs.name_px, lib_group_name(LIB_ALBUM, cap.g), -1);
+    run_make(&cap.artist, FACE_REGULAR, cfs.artist_px, lib_group_artist(cap.g), -1);
+}
+/* album g named: the lines made again, their marquees from the start. Each line's box is marked only as wide as the
+ * wider of its old and new ink, centred, so a spin turns little more than the names. */
+static void cap_name(int g) {
+    if (g == cap.g) return;
+    float was[2] = { cap.g < 0 ? CAP_W : cap.name.w, cap.g < 0 ? CAP_W : cap.artist.w };
+    cap.g = g, cap.at = ui_time();
+    cap_make();
+    for (int k = 0; k < 2; ++k) {
+        float w = k ? cap.artist.w : cap.name.w;
+        int half = (int)((w > was[k] ? w : was[k]) / 2) + 2;
+        rect_t box = cap_box(k);
+        if (half > CAP_W / 2) half = CAP_W / 2;
+        box.y -= 2, box.h += 4; /* an accent's and a descender's room */
+        ui_mark((rect_t){ SCREEN_W / 2 - half, box.y, 2 * half + 1, box.h });
+    }
+}
+/* a line still for MARQ_HOLD_US, then running: its box marked each frame it moves, a wake for the hold's end */
+static void cap_run(void) {
+    for (int k = 0; k < 2; ++k) {
+        const run_t *r = k ? &cap.artist : &cap.name;
+        if (cap.g < 0 || r->w <= CAP_W) continue;
+        uint64_t t = ui_time();
+        if (t < cap.at + MARQ_HOLD_US)
+            ui_wake_ms((unsigned)((cap.at + MARQ_HOLD_US - t) / 1000) + 1);
+        else
+            ui_mark(cap_box(k)), ui_again();
+    }
+}
+static void cap_line(int k) {
+    run_t *r = k ? &cap.artist : &cap.name;
+    int px = k ? cfs.artist_px : cfs.name_px;
+    rect_t box = cap_box(k), was = clip_get(), in;
+    float y = (float)box.y + (float)(box.h - px) / 2;
+    uint32_t ink = tok(k ? TOK_SECONDARY : TOK_PRIMARY);
+    if (r->w <= CAP_W) return run_draw(r, SCREEN_W / 2.0f - r->w / 2, y, ink, 256);
+    uint64_t start = cap.at + MARQ_HOLD_US, t = ui_time();
+    float lap = r->w + MARQ_GAP, off = t > start ? fmodf((float)(t - start) / 1e6f * MARQ_PX, lap) : 0;
+    if (!rect_meet(was, (rect_t){ box.x, box.y - 4, box.w, box.h + 8 }, &in)) return; /* a descender's room */
+    clip_set(in);
+    fade_set(box.x, box.x + box.w, off > 0 ? MARQ_FADE : 0, MARQ_FADE);
+    run_draw(r, (float)box.x - off, y, ink, 256);
+    run_draw(r, (float)box.x - off + lap, y, ink, 256);
+    fade_clear();
+    clip_set(was);
+}
+static void cap_draw(void) {
+    if (cap.g < 0) return;
+    if (run_stale(&cap.name) || run_stale(&cap.artist)) cap_make();
+    cap_line(0), cap_line(1);
+}
+
 /* ---- the page ---- */
 static struct cf {
     int open, n;    /* albums */
@@ -467,7 +541,8 @@ static void *open(void *arg) {
     cf.frame = calloc((size_t)CF_VIEW_W * (size_t)cfs.view_h, 4);
     cf.f.d = cf.frame, cf.f.pitch = CF_VIEW_W;
     cf.at = ui_time(), cf.open = 1, cf.drawn_valid = 0;
-    if (cf.n) ring_ask(0);
+    cap.g = -1;
+    if (cf.n) ring_ask(0), cap_name(0);
     return &cf;
 }
 static void close(void *st) {
@@ -510,6 +585,8 @@ static void step(void *st) {
     }
     if (!cf.frame || !cf.n) return;
     long c = centre();
+    cap_name(wrap(c)); /* the album nearest the middle, as the frame drawn has it (patch/coverflow.c retitle) */
+    cap_run();
     if (c != cf.ring_c || art_seq() != cf.ring_seq) ring_ask(c), cf.stale = 1;
     int frac = (int)floor((cf.pos - (double)c) * CF_ONE);
     if (frac >= CF_ONE / 2) frac = CF_ONE / 2 - 1;
@@ -530,11 +607,12 @@ static void draw(void *st, rect_t r) {
     (void)st;
     uint32_t ground = tok(TOK_CANVAS);
     fill(r, ground);
-    if (!cf.frame || !cf.drawn_valid) return;
+    if (!cf.frame || !cf.drawn_valid) return cap_draw();
     rect_t band = { 0, FRAME_Y + cf.band0, CF_VIEW_W, cf.band1 - cf.band0 }, c;
-    if (!rect_meet(band, r, &c) || !rect_meet(c, clip_get(), &c)) return;
+    if (!rect_meet(band, r, &c) || !rect_meet(c, clip_get(), &c)) return cap_draw();
     for (int y = c.y; y < c.y + c.h; ++y)
         memcpy(canvas + y * SCREEN_W + c.x, cf.frame + (y - FRAME_Y) * CF_VIEW_W + c.x, (size_t)c.w * 4);
+    cap_draw(); /* over the band: the caption's rows meet the covers' reflections */
 }
 
 static int where(void *st, char *name, size_t room) {
@@ -549,8 +627,8 @@ static void select_album(void *st, int sel) {
 }
 static int trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=%d pos=%.4f goal=%ld albums=%d covers=%d band0=%d band1=%d", cf.n ? wrap(centre()) : -1,
-                    cf.pos, cf.goal, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1);
+    return snprintf(out, room, "sel=%d pos=%.4f goal=%ld albums=%d covers=%d band0=%d band1=%d named=%d",
+                    cf.n ? wrap(centre()) : -1, cf.pos, cf.goal, cf.n, cf.covers, FRAME_Y + cf.band0, FRAME_Y + cf.band1, cap.g);
 }
 
 const ui_page page_coverflow = { .name = "coverflow", .open = open, .event = event, .step = step, .draw = draw,
