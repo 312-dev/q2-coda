@@ -85,7 +85,7 @@ const char *const ui_demo_missing[] = {
     "mostplayed_page", "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/powermanager_page", "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+    "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
@@ -95,6 +95,8 @@ const char *const ui_demo_today[] = {
     "podcasts_page",   /* the Library's Podcasts and Audiobooks: page_folder.c at media's folder */
     "audiobooks_page",
     "era_page", /* the Library's Years: page_years.c */
+    "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
+                                   * settings demo's pipe does not take) */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

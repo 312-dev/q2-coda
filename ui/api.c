@@ -9,6 +9,8 @@
  * down q2playd's FIFO (ui/player.c player_send), which q2playd serves on Vamp OS as demo's shim does today; so does
  * the now file's shuffle and repeat while `now` has no such fields. A word the service gains later is used at once.
  *
+ * Q2SYS/1's Battery History (`battery history`'s rows and the watch's `history` lines) and In-Vehicle Mode's countdown
+ * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c.
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
@@ -145,6 +147,27 @@ static int bt_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return bt_owing && bt_owed[0] == 's';
     return strncmp(line, "device ", 7) && strncmp(line, "found ", 6) && strncmp(line, "pair-request ", 13);
 }
+/* Q2SYS/1's commands answered `ok` or `err` whose answers have not come, oldest first: 'h' `battery history` (its row
+ * lines, then ok), 'k' any other; a command answered by a line of its own (`battery`, `jack`, `screen` and the rest,
+ * whose words a watch's events share) is not kept, so an ok is known for the history's end */
+static char sys_owed[32];
+static int sys_owing;
+static void sys_owe(const char *cmd) {
+    static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps" };
+    for (unsigned i = 0; i < sizeof valued / sizeof *valued; ++i)
+        if (!strcmp(cmd, valued[i])) return;
+    if (sys_owing < (int)sizeof sys_owed) sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : 'k';
+}
+static char sys_paid(void) {
+    char head = sys_owing ? sys_owed[0] : 0;
+    if (sys_owing) memmove(sys_owed, sys_owed + 1, (size_t)--sys_owing);
+    return head;
+}
+/* whether a Q2SYS/1 line answers a command: not a row of `battery history` (its ok does), nor a watch's history,
+ * charge or In-Vehicle Mode events */
+static int sys_answers(const char *line) {
+    return strncmp(line, "row ", 4) && strncmp(line, "history ", 8) && strncmp(line, "charge ", 7) && strncmp(line, "carmode ", 8);
+}
 /* Q2RADIO/1's last status line, and its commands whose answers have not come, oldest first, as guest_owed: 's' status,
  * 'v' stations (its station lines, then ok or err none), 'k' seek (tuned, or err none), 'z' place, anything else 'o' */
 static char radio_status[sizeof radio.buf];
@@ -204,7 +227,7 @@ static void drop(service *s) {
     s->fd = -1, s->len = 0, s->outstanding = s->now_wait = 0, *s->caps = 0;
     s->tried_us = mono_us(); /* not again within the second: now_read below asks for it */
     if (s == &play) pl.live = pl.rated = 0, now_read();
-    if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1;
+    if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1, sys_owing = 0, battery_history_done(0);
     if (s == &bt) *bt_status = 0, bt_owing = 0, bt_api_line('s', "");
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
@@ -230,6 +253,7 @@ static int command(service *s, const char *cmd) {
     if (s == &guest) guest_owe(!strcmp(cmd, "trusted") ? 't' : !strcmp(cmd, "status") ? 's' : 'o');
     if (s == &net) net_owe(!strcmp(cmd, "status") ? 's' : !strcmp(cmd, "scan") ? 'a' : !strcmp(cmd, "networks") ? 'n' : 'o');
     if (s == &bt) bt_owe(bt_kind(cmd));
+    if (s == &sys) sys_owe(cmd);
     if (s == &radio)
         radio_owe(!strcmp(cmd, "status")        ? 's'
                   : !strcmp(cmd, "stations")    ? 'v'
@@ -258,7 +282,7 @@ static int take(service *s) {
              * `trusted`'s, whose answer is its closing ok */
             if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
                 strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)) &&
-                (s != &bt || bt_answers(line)) && (s != &radio || radio_answers(line)))
+                (s != &bt || bt_answers(line)) && (s != &radio || radio_answers(line)) && (s != &sys || sys_answers(line)))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -294,6 +318,7 @@ static int connect_to(service *s) {
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
     if (s == &radio) radio_owing = 0, radio_owe('o'), radio_owe('o'), radio_owe('s');
+    if (s == &sys) sys_owing = 0; /* the hello's and caps' answers are common()'s, the rest lines of their own */
     s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
@@ -366,6 +391,21 @@ static void play_line(char *line) {
 /* Q2SYS/1: the battery's line (an answer or a watch event alike), the jacks' (asked again at a plug or an unplug) and
  * the screen's (`screen`'s answer and the watch's events have the same words) */
 static void sys_line(char *line) {
+    if (!strcmp(line, "ok") || !strncmp(line, "err", 3)) { /* a command's end: `battery history`'s, page_battery.c's */
+        if (sys_paid() == 'h') battery_history_done(line[0] == 'o');
+    } else if (!strncmp(line, "row ", 4)) {
+        if (sys_owing && sys_owed[0] == 'h') battery_history_row(line);
+        return;
+    } else if (!strncmp(line, "history ", 8)) {
+        battery_history_event(line);
+        return;
+    } else if (!strncmp(line, "carmode off ", 12)) {
+        battery_carmode(num(line, "left", 10));
+        return;
+    } else if (!strcmp(line, "carmode cancelled")) {
+        battery_carmode(-1);
+        return;
+    }
     if (common(&sys, line)) return;
     if (!strcmp(line, "screen on") || !strcmp(line, "screen off")) {
         sys_lit = line[8] == 'n';
@@ -606,6 +646,8 @@ int api_radio_send(const char *verb) {
     return command(&radio, verb);
 }
 
+/* Battery History's rows asked of Q2SYS/1, as its page opens (page_battery.c); 0 asked */
+int api_sys_history(void) { return api_sys_has("battery-history") ? api_sys_send("battery history") : -1; }
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */
 int api_sys_send(const char *verb) {
     if (!api_vamp || (sys.fd < 0 && connect_to(&sys))) return -1;

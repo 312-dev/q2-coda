@@ -735,7 +735,9 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    good &= check('Each page in ui_demo_today has its Vamp OS run here', today == set(opens), str(sorted(today ^ set(opens))))
+    elsewhere = {'systemset/powermanager_page'}  # Battery's Vamp OS run is test/ui.py battery's
+    good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
+                  str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
         if name not in today:
             continue
@@ -747,9 +749,9 @@ def vamp_missing(binary, work):
     def svc(d):
         (d/'vamp').mkdir()
         held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' ninth, Battery
+    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' fifth, Streaming
     settings = ['tick 7', 'rest', 'key centre', 'rest']
-    for lead, ticks, row in ((settings, 8, 'Battery'), ([], 3, 'Games')):
+    for lead, ticks, row in ((settings, 4, 'Streaming'), ([], 3, 'Games')):
         held = []
         try:
             trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
@@ -795,6 +797,213 @@ def vamp_set(binary, work):
     finally:
         for s in held:
             s.close()
+    return good
+
+
+# Settings > Battery on Vamp OS (ui/page_battery.c), today's Power page's rows in its order (patch/nav/rows_settings.c
+# ringnav_powermanager after stock's Sleep Timer and Standby), as a config.ini with none of their keys shows them
+BATTERY_ROWS = ['Sleep Timer', 'Standby', 'Standby Limit\tOff', 'Charge Limit\tOff', 'USB DAC Charging', 'Smart Wi-Fi',
+                'In-Vehicle Mode', 'Battery History']
+# stock's Standby page (demo 0x4d1a7c's table): Auto-standby, its note, then Auto-shutdown's four times
+STANDBY_ROWS = ['Auto-standby', 'After 5 minute of idle,device will go into standby mode.', 'Auto-shutdown', '1 minute',
+                '3 minutes', '5 minutes', '10 minutes']
+# Q2SYS/1 `battery history`'s rows (docs/platform/system.md: `row at=SECONDS level=PERCENT`, the oldest first), an hour
+# apart on a set clock, and the same on a clock never set (under 1600000000)
+BH_SET = ['row at=1794826800 level=100', 'row at=1794830400 level=97', 'row at=1794834000 level=51']
+BH_UNSET = ['row at=600 level=100', 'row at=4500 level=97']
+NOT_YET = 'Not on VampOS yet'
+
+
+def bh_readout(at, level, h24=True):
+    """Battery History's readout of a row, as patch/battery.c bh_readout words it: "Nov 16, 15:10 · 51%" (the status
+    row's 24-hour form, or "3:10 PM" in 12), "+1:15 · 97%" since the first row on a clock never set"""
+    t = time.localtime(at)
+    mon = time.strftime('%b', t)
+    if h24:
+        return f'{mon} {t.tm_mday}, {t.tm_hour:02d}:{t.tm_min:02d} · {level}%'
+    return f'{mon} {t.tm_mday}, {(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d} {"AM" if t.tm_hour < 12 else "PM"} · {level}%'
+
+
+def battery_vamp(binary, work):
+    """Settings > Battery on Vamp OS, q2ui's own (ui/page_battery.c), matching today's Power page: its rows and values
+    from config.ini, the landed settings down q2ui's pipe to q2gate as VampOS's docs/gate.md (The pipe) words them
+    (`set standbylimit`, `set chargelimit`, `set dacharge`, `set smart`, `set carmode`, `set standby`, `set autooff`),
+    Sleep Timer (stock's page, no word for it) toasting and sending nothing; the Standby page's Auto-standby and
+    Auto-shutdown, either-or as stock's; Battery History from Q2SYS/1 `battery history` and the watch's `history`
+    lines: its readout, the wheel along the readings, a clock never set, an empty history and a new one begun; and
+    In-Vehicle Mode's countdown from the watch's `carmode off left=N`, its Cancel and `carmode cancelled`."""
+    good = True
+    held = []
+
+    def services(history, config='', watch=('ok',)):
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'battery history': history,
+                                                                'watch': list(watch)}))
+        return svc
+
+    def run(lines, history=('ok',), config='', code=0, watch=('ok',), opts=(), nav=True):
+        """q2ui on Vamp OS at Settings > Battery (reached by its labels), then lines: (trace, stats, folder, said, Q2SYS/1's lines)"""
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, (lead if nav else []) + lines, '--page',
+                                                      'home', '--api-dir', '@vamp', *opts, code=code, queue=True, ctl=True, before=services(list(history), config, watch))
+            return trace, stats, d, said, list(held[1].lines)
+        finally:
+            for s in held:
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows=BATTERY_ROWS):
+        """the wheel's ticks from the page's first row to the row of that title"""
+        return f'tick {[r.split(chr(9))[0] for r in rows].index(label)}'
+
+    # Home with a song playing, then Settings, then Battery, each found by its title in a dump of the rows
+    lead = ['api', 'rest']
+    try:
+        _, _, _, (_, _, d) = script(binary, work, 60, lead + ['rows @home.txt'], '--page', 'home', '--api-dir', '@vamp',
+                                    queue=True, before=services(['ok']))
+        home = [r.split('\t')[0] for r in dumped(d, 'home.txt')]
+        for s in held:
+            s.close()
+        lead += [f'tick {home.index("Settings")}', 'rest', 'key centre', 'rest']
+        _, _, _, (_, _, d) = script(binary, work, 60, lead + ['rows @set.txt'], '--page', 'home', '--api-dir', '@vamp',
+                                    queue=True, before=services(['ok']))
+        sets = [r.split('\t')[0] for r in dumped(d, 'set.txt')]
+        for s in held:
+            s.close()
+        lead += [f'tick {sets.index("Battery")}', 'rest', 'key centre', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Battery is reached by its rows' titles", False, str(e))
+
+    # the page, its rows and values, and the captions under the selected row
+    trace, stats, d, said, _ = run(['rows @rows.txt', 'captions @caps.txt'])
+    good &= check("On Vamp OS Settings > Battery is q2ui's own page: today's Power rows in its order, nothing asked of demo, "
+                  'no toast', dumped(d, 'rows.txt') == BATTERY_ROWS and not (d/'ask').exists() and not stats.get('toast_text')
+                  and said == [], f'{dumped(d, "rows.txt")} {stats.get("toast_text")!r} {said}')
+    caps = dict(zip([r.split('\t')[0] for r in BATTERY_ROWS], dumped(d, 'caps.txt')))
+    good &= check("Its captions are today's where Vamp OS does the same (sysd.md: Standby Limit, Charge Limit's 80% and 75%, "
+                  "In-Vehicle Mode's power tie), and Smart Wi-Fi's 5 minutes without today's AirPlay and Car Remote holds, "
+                  "which q2netd has not", caps.get('Charge Limit') == 'Stops charging at 80%, starts again at 75%'
+                  and caps.get('Smart Wi-Fi') == 'Turns Wi-Fi off after 5 minutes when nothing needs it'
+                  and caps.get('In-Vehicle Mode') == 'Plays at power-on, shuts down when unplugged'
+                  and caps.get('Standby Limit') == 'Shuts down a Q2 left in Standby this long', str(caps))
+    _, _, d, _, _ = run(['rows @rows.txt'], config='[Q2POD]\nCHARGELIMIT=1\nSTANDBYLIMIT=2\n')
+    shown = dumped(d, 'rows.txt')
+    good &= check("Charge Limit and Standby Limit show config.ini's values, 80% and 8h",
+                  shown[2:4] == ['Standby Limit\t8h', 'Charge Limit\t80%'], str(shown))
+
+    # the landed settings, each its exact line down the pipe, twice to come back
+    for label, word, a, b in (('Charge Limit', 'chargelimit', 1, 0), ('Smart Wi-Fi', 'smart', 1, 0), ('In-Vehicle Mode', 'carmode', 1, 0),
+                              ('Standby Limit', 'standbylimit', 1, 2), ('USB DAC Charging', 'dacharge', 0, 1)):
+        _, stats, _, said, _ = run([to(label), 'rest', 'key centre', 'run 50', 'key centre', 'run 50'])
+        good &= check(f"{label}'s Centre sends `set {word} {a}`, then `set {word} {b}`, to q2gate's pipe, no toast",
+                      said == [f'set {word} {a}', f'set {word} {b}'] and not stats.get('toast_text'), str(said))
+    _, _, _, on, _ = run([to('USB DAC Charging'), 'rest', 'key centre', 'run 50'], config='[PLAYSET]\nUSBDAC_CHARGE=0\n')
+    _, _, _, said, _ = run([to('USB DAC Charging'), 'rest', 'key centre', 'run 50'], config='[PLAYSET]\nUSBDAC_CHARGE=0\n[Q2POD]\nDACCHARGEOWN=1\n')
+    good &= check("USB DAC Charging is On while stock's USBDAC_CHARGE=0 is not the owner's (no DACCHARGEOWN), so its Centre "
+                  "sends `set dacharge 0`; the owner's 0 is Off, its Centre `set dacharge 1`",
+                  on == ['set dacharge 0'] and said == ['set dacharge 1'], f'{on} {said}')
+    # Sleep Timer: stock's page, which Vamp OS has no word for: a toast, nothing sent
+    for label in ('Sleep Timer',):
+        trace, stats, d, said, sys_lines = run([to(label), 'rest', 'key centre', 'run 50', 'rows @rows.txt'])
+        good &= check(f'{label} on Vamp OS toasts "{NOT_YET}" and sends nothing (no setting, nothing to Q2SYS/1, '
+                      'nothing asked of demo), its value unchanged', stats.get('toast_text') == NOT_YET and said == []
+                      and not (d/'ask').exists() and dumped(d, 'rows.txt') == BATTERY_ROWS
+                      and not any(x.startswith('set ') for x in sys_lines), f'{stats.get("toast_text")!r} {said}')
+
+    # Standby: Auto-standby and Auto-shutdown's times, either-or (docs/manual/guide.html), each as gate.md words it
+    into = [to('Standby'), 'rest', 'key centre', 'rest']
+    _, _, d, said, _ = run(into + ['rows @rows.txt'])
+    good &= check("Standby opens stock's choices: Auto-standby, its note, Auto-shutdown and its four times",
+                  dumped(d, 'rows.txt') == STANDBY_ROWS and said == [], str(dumped(d, 'rows.txt')))
+    picks = [r for r in STANDBY_ROWS if r[0].isdigit() or r == 'Auto-standby']  # the note and the heading are passed over
+    lines = into + ['key centre', 'run 50', f'tick {picks.index("5 minutes")}', 'rest', 'key centre', 'run 50',
+                    'key centre', 'run 50']
+    _, _, _, said, _ = run(lines, config='[SYSSET]\nSAVEPOWERMODE=2\n')
+    good &= check('With Auto-shutdown on 3 minutes, Auto-standby turns it off (`set standby 1`, `set autooff 0`); 5 minutes '
+                  'then turns Auto-standby off (`set autooff 3`, `set standby 0`); 5 minutes again turns it off',
+                  said == ['set standby 1', 'set autooff 0', 'set autooff 3', 'set standby 0', 'set autooff 0'], str(said))
+    _, _, _, said, _ = run(into + ['key centre', 'run 50', 'key centre', 'run 50'])
+    good &= check('Auto-standby alone goes on and off, nothing else sent', said == ['set standby 1', 'set standby 0'], str(said))
+
+    # Battery History from Q2SYS/1
+    hist = [to('Battery History'), 'rest', 'key centre', 'api', 'rest']
+
+    now = ('--clock-at', '1794837600')  # an hour after the last row: the axis's three rows at 0, 1/3 and 2/3 of the plot
+
+    def last(trace):
+        return next((t for t in reversed(trace) if 'bh' in t), {})
+
+    trace, _, d, _, sys_lines = run(hist + ['shot @graph.ppm', 'tick -1', 'rest'], history=BH_SET + ['ok'], opts=now)
+    pages = [t for t in trace if 'bh' in t]
+    first = pages[-2] if len(pages) > 1 else {}
+    good &= check("Battery History asks Q2SYS/1 `battery history` and reads its three rows, the newest the reading, "
+                  "\"Mon D, HH:MM · 51%\" in the status row's 24-hour form",
+                  'battery history' in sys_lines and first.get('bh') == 3 and
+                  first.get('read') == bh_readout(1794834000, 51).replace(' ', '_'), f'{first}')
+    good &= check('The wheel back a tick reads the row before', last(trace).get('read') == bh_readout(1794830400, 97).replace(' ', '_'),
+                  str(last(trace)))
+    pic = Picture(d/'graph.ppm') if (d/'graph.ppm').exists() else None
+    tone = sum(1 for y in range(84, 228) for x in range(80, 352) if pic and pic.at(x, y) == (0xc8, 0x4c, 0x50))
+    good &= check("The level is drawn as steps in the accent's light tone in the plot (x 80 to 351, y 84 to 226), the reading's "
+                  'white dot on the last step, two thirds along', tone > 200 and pic.at(260, 154) == (255, 255, 255)
+                  and pic.at(80 + 271 - 1, 154) != (255, 255, 255), f'{tone} {pic.at(260, 154) if pic else None}')
+    trace, _, _, _, _ = run(hist, history=BH_SET + ['ok'], config='[SYSSET]\nTIME24H=0\n', opts=now)
+    good &= check("With 24-hour time off the readout is the 12-hour form, AM or PM", last(trace).get('read') ==
+                  bh_readout(1794834000, 51, h24=False).replace(' ', '_'), str(last(trace)))
+    trace, _, _, _, _ = run(hist, history=BH_UNSET + ['ok'])
+    good &= check('Rows a clock never set stamped (at under 1600000000) read as the time since the first: "+1:05 · 97%"',
+                  last(trace).get('read') == '+1:05_·_97%' and last(trace).get('bh') == 2, str(last(trace)))
+    trace, _, d, _, _ = run(hist + ['shot @empty.ppm'], history=['ok'])
+    pic = Picture(d/'empty.ppm') if (d/'empty.ppm').exists() else None
+    note = sum(1 for y in range(158, 184) for x in range(100, 276) if pic and pic.at(x, y)[0] >= 0x80
+               and pic.at(x, y)[0] == pic.at(x, y)[1] == pic.at(x, y)[2] and pic.at(x, y)[0] <= 0xab)
+    tone = sum(1 for y in range(84, 228) for x in range(80, 352) if pic and pic.at(x, y) == (0xc8, 0x4c, 0x50))
+    good &= check('An empty history (`ok` alone) shows "Unplug to start" in Text Secondary mid-page and no graph',
+                  last(trace).get('bh') == 0 and note > 20 and tone == 0, f'{last(trace)} {note} {tone}')
+    trace, _, _, _, _ = run(hist, history=BH_SET + ['ok', 'history at=1794837600 level=100 rows=1'])
+    good &= check('A watch line `history ... rows=1` begins a new history: one row, its level the reading',
+                  last(trace).get('bh') == 1 and last(trace).get('read') == bh_readout(1794837600, 100).replace(' ', '_'),
+                  str(last(trace)))
+    trace, _, _, _, _ = run(hist, history=BH_SET + ['ok', 'history at=1794837600 level=40 rows=4'])
+    good &= check("A watch line with the next count adds its row, and the newest stays the reading",
+                  last(trace).get('bh') == 4 and last(trace).get('read') == bh_readout(1794837600, 40).replace(' ', '_'),
+                  str(last(trace)))
+    trace, stats, _, said, sys_lines = run(hist + ['key centre', 'run 50'], history=BH_SET + ['ok'], opts=now)
+    good &= check(f'Share Log has no LocalSend on Vamp OS: Centre toasts "{NOT_YET}" and sends nothing',
+                  stats.get('toast_text') == NOT_YET and said == [] and sys_lines.count('battery history') == 1, str(said))
+
+    # In-Vehicle Mode's power tie: q2sysd's watch counts the shutdown down with no cable (sysd.md In-Vehicle Mode), and
+    # the card shows it as today's autoshutdown_dialog does, its Cancel the mode turned off; on whatever page is up (Home
+    # here: the card counts its ten seconds down meanwhile, so no `rest`, which waits for it)
+    trace, stats, _, said, _ = run(['api', 'run 200'], watch=['ok', 'carmode off left=10'], nav=False)
+    good &= check("`carmode off left=10` puts today's shutdown countdown on the card: In-Vehicle Mode, Shutdown, Cancel",
+                  stats.get('card', '').startswith('q2ui-') and said == [], f'{stats.get("card")!r} {said}')
+    trace, stats, _, said, _ = run(['api', 'run 200', 'key centre', 'run 600'], watch=['ok', 'carmode off left=10'], nav=False)
+    good &= check("Its Cancel turns In-Vehicle Mode off (`set carmode 0`), which ends q2sysd's count, and the card goes",
+                  said == ['set carmode 0'] and not stats.get('card'), f'{stats.get("card")!r} {said}')
+    trace, stats, _, said, _ = run(['api', 'run 200'], watch=['ok', 'carmode off left=10', 'carmode cancelled'], nav=False)
+    good &= check('`carmode cancelled` (the cable back, or the mode off) takes the card away, nothing sent',
+                  not stats.get('card') and said == [], f'{stats.get("card")!r} {said}')
+
+    # the stand-ins and the words against VampOS's docs at the pin (test/vamp_docs.pin)
+    page = vamp_page('system')
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout if page else ''
+    if page:
+        good &= check("The stand-in's rows and events have system.md's shapes, and gate.md has each set word the page sends",
+                      all(re.fullmatch(r'row at=[0-9]+ level=[0-9]+', r) for r in BH_SET + BH_UNSET)
+                      and '`row at=SECONDS level=PERCENT`' in page and '`history at=SECONDS level=PERCENT rows=N`' in page
+                      and 'battery-history' in SYS_CAPS
+                      and '`carmode off left=10` and `carmode cancelled`' in page
+                      and all(w in gate for w in ('`set chargelimit 0\\|1`', '`standby 0\\|1`', '`autooff` (0 to 4)',
+                                                  '`carmode 0\\|1`', '`standbylimit` (0 to 3)', '`dacharge 0\\|1`',
+                                                  '`set smart 0\\|1`')), '')
     return good
 
 
@@ -7816,6 +8025,8 @@ def main():
             good &= vamp_missing(binary, work)
         if not only or 'vampset' in only:
             good &= vamp_set(binary, work)
+        if not only or 'battery' in only:  # Settings > Battery on Vamp OS
+            good &= battery_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
