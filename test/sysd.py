@@ -1356,6 +1356,24 @@ def test_a_remembered_mode_at_the_cable_and_adb_at_its_end(run, pick, want, log)
     assert 'q2adb-gadget unpark' in tools_log(root)
 
 
+def test_a_pick_changed_between_cables_is_the_next_cable_s(run):
+    """USBPICK read at each cable in, not once: Charge Only's cable leaves adb, the setting changed to Transfer Files
+    (q2gate's set usbpick) while it is out, and the next cable is the computer's card (a q2sysd reading it once at its
+    start keeps Charge Only)"""
+    root, _ = run
+    usb_tree(root)
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nUSBPICK=1\n')
+    time.sleep(1.5)
+    cable(root, 1)
+    time.sleep(1.5)
+    assert mode(root) == 'usb adb'
+    cable(root, 0)
+    put(root, '/mnt/data/config.ini', '[Q2POD]\nUSBPICK=2\n')
+    time.sleep(1.5)
+    cable(root, 1)
+    assert until(lambda: mode(root) == 'usb storage'), 'the new pick at the next cable'
+
+
 @pytest.mark.parametrize('pick', [1, 4, 5])
 def test_charge_only_debugging_and_ask_leave_the_usb_mode(run, pick):
     root, _ = run
@@ -1407,6 +1425,39 @@ def test_in_vehicle_mode_powers_off_10_s_after_the_cable_goes(run):
     time.sleep(7)
     assert not (root/'powered-off').exists(), 'not before its 10 s'
     assert until_powered_off(root, 5)
+
+
+def test_a_toast_said_before_q2ui_serves_reaches_it_once_it_does(run):
+    """a boot in the car with no power: the countdown starts at q2sysd's first ticks, while q2ui still waits for the boot
+    animation (rcS's q2splash, up to 10 s) and has no socket yet. "Shutdown" is kept and reaches q2ui once it serves
+    Q2UI/1, within the countdown (UI_KEEP_MS); a q2sysd that drops it leaves the Q2 to power off with nothing said"""
+    root, _ = run
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=1\n[Q2POD]\nUSBPICK=1\n')
+    w = Watch(root)
+    assert until(lambda: 'carmode off left=10' in w.lines, 3), w.lines
+    time.sleep(2)  # q2ui comes up two ticks after the toast was due
+    ui = FakeUi(root)
+    assert until(lambda: 'toast Shutdown' in ui.lines, 3), f'the toast kept for q2ui: {ui.lines}'
+    assert ui.lines.count('toast Shutdown') == 1, ui.lines
+
+
+def test_a_kept_toast_goes_stale_and_is_dropped(run):
+    """a line kept for a q2ui that is not up is dropped after UI_KEEP_MS (15 s): a "Shutdown" from a countdown long over
+    is never shown"""
+    root, _ = run
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=1\n[Q2POD]\nUSBPICK=1\n')
+    w = Watch(root)
+    assert until(lambda: 'carmode off left=10' in w.lines, 3), w.lines
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=0\n[Q2POD]\nUSBPICK=1\n')
+    assert until(lambda: 'carmode cancelled' in w.lines, 3), w.lines
+    time.sleep(16)
+    ui = FakeUi(root)
+    time.sleep(1.5)  # a tick or more with q2ui there: a kept line would be sent by now
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nCARMODE=1\n[Q2POD]\nUSBPICK=1\n')  # a toast said now: it alone
+    assert until(lambda: w.lines.count('carmode off left=10') == 2, 3), w.lines
+    assert until(lambda: 'toast Shutdown' in ui.lines, 3), ui.lines
+    time.sleep(1)
+    assert [l for l in ui.lines if l.startswith('toast')] == ['toast Shutdown'], ui.lines
 
 
 @pytest.mark.parametrize('run', [['--time-scale', '20']], indirect=True)

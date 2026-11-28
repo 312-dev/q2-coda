@@ -1655,7 +1655,7 @@ static int busy_now(void) {
     return first || !da ? -1 : (int)(100 - di * 100 / da);
 }
 
-static void ui_say(const char *line); /* Q2UI/1 to q2ui (ui/notice.c), dropped when q2ui is not up */
+static void ui_say(const char *line); /* Q2UI/1 to q2ui (ui/notice.c), kept a while when q2ui is not up */
 
 static void heat_poll(unsigned long long t) {
     if (!heat_on || t < heat_at + GUARD_TICK_MS / (unsigned)time_scale) return;
@@ -1702,26 +1702,49 @@ static void heat_poll(unsigned long long t) {
 }
 
 /* Q2UI/1 (docs/platform/notices.md), held open while q2ui serves it: a line sent, an ask's answer read later in the
- * loop. Without the socket a line goes nowhere: the watchers' heat lines are told anyway. */
+ * loop. A line q2ui cannot take yet (no socket: at boot q2ui waits for the boot animation, and a countdown or a sensor
+ * missing is said at q2sysd's first ticks; or q2ui restarting) is kept, UI_KEEP of them in order, and sent at the next
+ * line or tick that reaches q2ui, unless UI_KEEP_MS old by then. The watchers' lines are told anyway. */
+#define UI_KEEP 4
+#define UI_KEEP_MS 15000
 static int ui_fd = -1;
 static char ui_in[256];
 static size_t ui_n;
+static struct { char line[300]; unsigned long long at; } ui_kept[UI_KEEP];
+static int ui_n_kept;
 
-static void ui_say(const char *line) {
+static int ui_send(const char *line) { /* 0 sent */
     if (ui_fd < 0) {
         struct sockaddr_un a = {.sun_family = AF_UNIX};
         snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/ui.sock"));
         ui_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (ui_fd < 0 || connect(ui_fd, (struct sockaddr *)&a, sizeof a)) {
             if (ui_fd >= 0) close(ui_fd), ui_fd = -1;
-            return;
+            return -1;
         }
         ui_n = 0;
-        if (send(ui_fd, "Q2UI/1\n", 7, MSG_NOSIGNAL) != 7) { close(ui_fd), ui_fd = -1; return; }
+        if (send(ui_fd, "Q2UI/1\n", 7, MSG_NOSIGNAL) != 7) return close(ui_fd), ui_fd = -1, -1;
     }
     char b[300];
     int n = snprintf(b, sizeof b, "%s\n", line);
-    if (n < 0 || n >= (int)sizeof b || send(ui_fd, b, (size_t)n, MSG_NOSIGNAL) != n) close(ui_fd), ui_fd = -1;
+    if (n < 0 || n >= (int)sizeof b) return 0; /* too long to send at all: not kept either */
+    if (send(ui_fd, b, (size_t)n, MSG_NOSIGNAL) != n) return close(ui_fd), ui_fd = -1, -1;
+    return 0;
+}
+
+/* the kept lines, oldest first, once q2ui takes them; each tick and before a new line */
+static void ui_flush(void) {
+    unsigned long long t = now_ms();
+    while (ui_n_kept && (t >= ui_kept[0].at + UI_KEEP_MS || !ui_send(ui_kept[0].line)))
+        memmove(ui_kept, ui_kept + 1, (size_t)--ui_n_kept * sizeof *ui_kept);
+}
+
+static void ui_say(const char *line) {
+    ui_flush();
+    if (!ui_n_kept && !ui_send(line)) return;
+    if (ui_n_kept == UI_KEEP) memmove(ui_kept, ui_kept + 1, (size_t)--ui_n_kept * sizeof *ui_kept); /* the oldest goes */
+    snprintf(ui_kept[ui_n_kept].line, sizeof ui_kept[ui_n_kept].line, "%s", line);
+    ui_kept[ui_n_kept++].at = now_ms();
 }
 
 /* the UI's lines: its oks, and an ask's answer (heat-load 1 Cancel, 2 Shut Down) */
@@ -1845,6 +1868,7 @@ int main(int argc, char **argv) {
             if (bat.level >= 0 && bat.level < LOW_FLOOR) read_battery(), battery_at = t;
             low_poll();
             car_power_poll();
+            ui_flush();
             dac_charge_poll();
             light_poll();
             if (screen_on && light_s && t >= used_at + (unsigned long long)light_s * 1000) {
