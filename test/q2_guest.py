@@ -2,12 +2,13 @@
 """q2-guest (patch/q2_guest.c, docs/internals.md#guest-play) on this machine, against stand-ins for bluetoothd,
 the main bluealsa daemon and the guest's (test/guest/fake_bluez.py) on a private D-Bus bus, with stand-in
 bluealsa and bluealsa-aplay programs that log how they were started. It runs the contract a UI relies on: the
-state file's keys, each command, Let a Guest Connect and its pairing agent, the prompts and their 30 s answers
-(shortened here), Replace, Trusted Guests, the relay's processes, the guest's song to the car through
-shanling.bluez (byte for byte as libbtctl builds it) and the car's keys to the guest's phone.
+state file's keys, a first start that saves nothing until the owner turns Guest Play on, each command, Let a Guest
+Connect and its pairing agent, the prompts and their 30 s answers (shortened here), Replace, Trusted Guests, the
+relay's processes, the guest's song to the car through shanling.bluez (byte for byte as libbtctl builds it) and the
+car's keys to the guest's phone.
 
 Needs cc, dbus-daemon, the host's libdbus-1.so.3, and dbus-python with PyGObject for /usr/bin/python3; no build,
-no stock ZIP."""
+no stock ZIP. Q2_GUEST_SOURCE names another copy of q2_guest.c, to show a broken one fails here."""
 import os
 import re
 import pathlib
@@ -21,6 +22,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import q2dbus_bus  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+SOURCE = pathlib.Path(os.environ.get('Q2_GUEST_SOURCE') or ROOT / 'patch/q2_guest.c')
 CC = ['cc', '-Wall', '-Wextra', '-Werror']
 PHONE, SAM, CAR = 'AA:BB:CC:DD:EE:01', 'AA:BB:CC:DD:EE:02', '11:22:33:44:55:66'
 SBC_48K = '11150235'  # 48 kHz joint stereo, 16 blocks, 8 subbands, bit pool 2 to 53
@@ -82,7 +84,7 @@ class Rig:
                 'QG_MAIN_SOURCE': f'"echo MAIN source >> {self.log}"', 'QG_MAIN_STOCK': f'"echo MAIN stock >> {self.log}"',
                 'QG_HOTSPOT': f'"{d}/bin/q2-hotspot"', 'QG_HOTSPOT_CHECK_MS': '1000', 'QG_SPOT': f'"{d}/spot"'}
         S.run(CC + ['-DCODA_HOST', *(f'-D{k}={v}' for k, v in defs.items()), '-o', str(self.helper),
-                    str(ROOT / 'patch/q2_guest.c'), '-l:libdbus-1.so.3'], check=True)
+                    str(SOURCE), '-l:libdbus-1.so.3'], check=True)
         self.main = S.Popen(['/usr/bin/python3', str(fake), 'main', str(d / 'main.ctl'), str(self.log)], env=self.env)
         self.procs.append(self.main)
         self.expect('UP main')
@@ -264,7 +266,27 @@ def main():
                 rig.close()
 
 
+def first_start(rig, d):
+    """A fresh tree: started, the helper writes nothing to its data folder (the hotspot's password, a credential,
+    is made but kept in memory); the owner's first turn-on saves the settings with that password."""
+    rig.start_helper()
+    s = rig.until('a fresh start: off', state='off', enabled='0')
+    time.sleep(1)  # four ticks
+    check('... nothing saved by starting: no config, no trusted', sorted(os.listdir(d / 'data')) == [])
+    made = s['hotspot_pass']
+    check('... a password made all the same (word-word-NN)', re.fullmatch(r'[a-z]+-[a-z]+-\d\d', made) is not None)
+    rig.cmd('on')
+    rig.until('on', state='idle', enabled='1')
+    check('... the first turn-on saves the settings, with the password made at start',
+          (d / 'data/config').read_text() ==
+          f"enabled=1\nname=\nallow=ask\nleave=resume\nhotspot=0\nhotspot_pass={made}\n")
+    rig.q2.terminate()
+    rig.q2.wait(5)
+    rig.mark()
+
+
 def run(rig, d):
+    first_start(rig, d)
     (d / 'data/config').write_text("enabled=1\nname=Gray's Q2\nallow=ask\nleave=resume\n")
     for mac, name in ((PHONE, "Alex's Pixel"), (SAM, "Sam's iPhone"), (CAR, 'BMW 6R81')):
         rig.send('main', f'device {mac} {name}')
