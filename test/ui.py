@@ -9097,7 +9097,7 @@ def up_next(binary, work):
     sending queue next|last 1 and the id, Add to On-The-Go toasting "Not on VampOS yet", Add to Playlist's picker,
     Favorite or Unfavorite by rating ID with like L ID, Go to Album, Go to Folder by about ID, Move, Remove from Queue as
     the danger card's row); Remove sends queue remove POS, its err "Queue unchanged"; Play/Pause held bumps a Playing Next song past the first (queue move K 0); Move lifts the row and
-    Centre puts it down with queue move FROM TO; a watch's now lists again; the places asked 100 at a time."""
+    Centre puts it down with queue move FROM TO, a finger meanwhile only scrolling (no tap, the card kept); a watch's now lists again; the places asked 100 at a time."""
     good = up_next_doc(work)
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
     names, shots, libsaid, album_of, album_songs = {}, {}, [], {}, {}
@@ -9301,6 +9301,26 @@ def up_next(binary, work):
     back = move[:10] + ['key return', 'rest', 'api', 'rest', 'rows @un.txt']
     _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick + back)
     good &= check('... Return while it is carried puts it back: no queue move', not [a for a in asked if a.startswith('queue move')]
+                  and rows('un.txt') == want and stats.get('top') == 'upnext', f"{asked} {rows('un.txt')}")
+    # a finger while a row is carried, as today's (patch/upnext.c: no finger drags a lifted row; on the pooled emulator
+    # a tap on another row does nothing and a drag scrolls the sheet, the card staying on its row): it is the wheel's
+    lifted = pick + move[:9]  # Move picked: t[1] on its card
+    trace, _, _, _, _ = run(PlayQueue(nxt=2), into + lifted + ['run 600', 'rest'])
+    below = int(trace[-1]['bar']) + 52 + 26 if trace else 0  # the middle of the row under the card (row_h 52): t[2]'s
+    tap = [f'touch 180 {below}', 'run 50', 'lift', 'rest']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + lifted + tap + ['tick 1', 'rest', 'key centre', 'rest', 'api',
+                                                                              'rest', 'api', 'rest', 'rows @un.txt'])
+    good &= check(f'A tap on {t[2]} (y {below}) while {t[1]} is carried does nothing: a tick then carries it below {t[2]} and Centre '
+                  'puts it down, queue move 0 1 the one word', [a for a in asked if not a.startswith('queue list')] == ['queue move 0 1']
+                  and rows('un.txt')[2:4] == [t[2], t[1]], f"{asked} {rows('un.txt')}")
+    drag = ['touch 180 260', 'move 180 230', 'move 180 190', 'move 180 150', 'move 180 110', 'run 30', 'lift', 'run 600', 'rest']
+    trace, _, _, _, _ = run(PlayQueue(nxt=2), into + lifted + drag)
+    on = trace[-1] if trace else {}
+    good &= check('A finger dragged up while it is carried scrolls the rows and the card stays on its row (the selection kept)',
+                  on.get('sel') == 2 and on.get('scroll', 0) > 30, str(on))
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + lifted + drag + ['key centre', 'rest', 'api', 'rest', 'api', 'rest',
+                                                                               'rows @un.txt'])
+    good &= check('... and Centre then puts it down where it was: no queue word', not [a for a in asked if not a.startswith('queue list')]
                   and rows('un.txt') == want and stats.get('top') == 'upnext', f"{asked} {rows('un.txt')}")
     _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True), into + ['api', 'rest', 'rows @un.txt'])
     lists = [a for a in asked if a.startswith('queue list')]

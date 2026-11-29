@@ -30,9 +30,9 @@
  *   `about ID`, then Folder view of the folder its path is in); Move on a Playing Next song's; Remove from Queue last,
  *   the danger card's row. Add to On-The-Go and Sync Offline have no VampOS word and toast "Not on VampOS yet"; so does
  *   any row whose word the service's caps do not name. Remove sends `queue remove POS`, its err toasting today's
- *   "Queue unchanged". Move lifts the row onto the raised card (list_lift, as Edit Library's): the wheel carries it among
- *   Playing Next's rows, Centre puts it down and sends `queue move FROM TO` (none when it did not move), Return puts it
- *   back.
+ *   "Queue unchanged". Move lifts the row onto the raised card (list_lift, as Edit Library's): the wheel carries it
+ *   among Playing Next's rows, Centre puts it down and sends `queue move FROM TO` (none when it did not move), Return
+ *   puts it back. A finger meanwhile only scrolls the rows (list.c), as no finger drags today's lifted row.
  * Every other err is silent, as today's are; the rows listed again show what the queue holds.
  *
  * The places are asked UN_ASK at a time (playback.md caps N at 500): from P (under Shuffle up to UN_PAST places
@@ -322,7 +322,8 @@ static void menu_picked(void *ctx, int i) {
     char cmd[48];
     int id = un.menu_id, song = id > 0 ? lib_song_of(id) : -1, kind = un.menu_kind[i];
     if (kind == HM_NEXT || kind == HM_LAST) {
-        snprintf(cmd, sizeof cmd, "queue %s 1\n%d", kind == HM_NEXT ? "next" : "last", id); /* playback.md: N, then the ids */
+        /* playback.md: queue next|last N, then the N ids a line each */
+        snprintf(cmd, sizeof cmd, "queue %s 1\n%d", kind == HM_NEXT ? "next" : "last", id);
         if (!api_play_has("queue")) notice_toast(NOT_YET);
         else if (play_ask(cmd, enqueued, (void *)(long)(kind == HM_NEXT))) notice_toast("Queue unchanged");
     } else if (kind == HM_PLAYLIST) {
@@ -380,7 +381,8 @@ static void menu_open(void) {
                         0, menu_rowed, 0 };
     menu_push(&un.menu);
 }
-static int rated(void *ctx, const char *l) { /* rating ID's one line: liked= for Favorite or Unfavorite, then the menu */
+/* rating ID's one line: its liked= says Favorite or Unfavorite; then the menu */
+static int rated(void *ctx, const char *l) {
     char v[8];
     (void)ctx;
     un.menu_asking = 0;
