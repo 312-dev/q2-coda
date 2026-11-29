@@ -1792,8 +1792,10 @@ class EqStandIn:
         return ['err ' + line]
 
 
-# Settings > Playback > EQ on Vamp OS (ui/page_eq.c) as the stand-in's default state shows it: Simple, then Advanced
-EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0', 'Mid\t0', 'High\t0', 'Advanced']
+# Settings > Playback > EQ on Vamp OS (ui/page_eq.c) as the stand-in's default state shows it: Simple's rows, then Advanced's
+# (the other tab)
+EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0', 'Mid\t0', 'High\t0']
+EQ_STOPS = ['Enabled', 'Presets', 'Reset', 'Low', 'Mid', 'High']  # Simple's wheel stops under the tabs; it opens on Low
 EQ_ADVANCED = (['Reset to defaults', 'Enabled', 'EQ per Output\tOff', 'Balance\tCenter', 'Preamp\tAuto', 'Presets']
                + [f'{i + 1}  Peaking {f} Hz\tOff' for i, f in enumerate([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 1000])])
 EQ_PRESETS = ['Stock presets', 'Save editor preset', 'Rename a preset', 'Delete a preset']
@@ -1834,11 +1836,11 @@ def eq_vamp(binary, work):
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_NOW], 'eq': stand}, threads=True))
         held.clear()
         try:
-            trace, _, stats, (_, _, d), said = script(binary, work, 60, ['api', 'rest'] + lines + ['api', 'rest'], '--page', 'home',
+            trace, pics, stats, (_, _, d), said = script(binary, work, 60, ['api', 'rest'] + lines + ['api', 'rest'], '--page', 'home',
                                                       '--api-dir', '@vamp', queue=True, ctl=True, before=svc)
             words = [x for x in held[0].lines if x.startswith('eq')]
             rows = {p.stem: p.read_text().splitlines() for p in d.glob('r*.txt')}
-            return dict(trace=trace, stats=stats, d=d, said=said, words=words, rows=rows, eq=stand)
+            return dict(trace=trace, pics=pics, stats=stats, d=d, said=said, words=words, rows=rows, eq=stand)
         finally:
             for s in held:
                 s.close()
@@ -1847,6 +1849,15 @@ def eq_vamp(binary, work):
         """Ticks from the first selectable row to label's (a header first is passed over)"""
         first = 1 if rows and rows[0].startswith('Band ') and '\t' not in rows[0] else 0
         return [f"tick {[r.split(chr(9))[0] for r in rows].index(label) - first}", 'rest']
+
+    def on_simple(label, at='Low'):
+        """Ticks on Simple from its stop at to label's (it opens on Low, as today's page)"""
+        n = EQ_STOPS.index(label) - EQ_STOPS.index(at)
+        return [f'tick {n}', 'rest'] if n else []
+
+    def advanced(at='Low'):
+        """From Simple's stop at: up to the tabs, the wheel opening Advanced, then its first row"""
+        return [f'tick {-1 - EQ_STOPS.index(at)}', 'rest', 'tick 1', 'rest', 'tick 1', 'rest']
 
     # Home > Settings > Playback > EQ, by the rows' titles
     lead = []
@@ -1865,36 +1876,65 @@ def eq_vamp(binary, work):
     good &= check(f'With no eq-state in caps EQ toasts "{NOT_YET}" and sends no eq word', out['stats'].get('toast_text') == NOT_YET
                   and not out['words'] and out['rows'].get('rs') != EQ_SIMPLE, f"{out['stats'].get('toast_text')!r} {out['words']}")
 
-    adv = lead + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest']
+    # today's tabs (patch/slider_page.c eq_tabs_paint): a segmented control from x 20, 34 px high, centred in the 48 px
+    # under the status row (y 65), Simple's rows under it from y 106 (peq.h EQ_ROWS_Y); the wheel reaches it past the
+    # first row, opens each tab as it gets there, and goes into Advanced's rows past it
+    def near(px, rgb):
+        return all(abs(a - b) <= 6 for a, b in zip(px, ((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)))
+
+    out = run(lead + ['shot @s.ppm', 'tick -4', 'rest', 'shot @b.ppm', 'tick 1', 'rest', 'rows @ra.txt', 'shot @a.ppm',
+                      'tick 1', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'rows @rs.txt'])
+    s, b, a = (out['pics'].get(k) for k in 'sba')
+    good &= check("Simple opens on Low under today's tabs: Simple's segment raised (Off) at x 100, the track (Raised) at x 270, "
+                  'black above y 65 and left of x 20, the selection on Low at y 202 to 234',
+                  s is not None and near(s.at(100, 69), 0x3a3a3c) and near(s.at(270, 69), 0x1c1c1e) and near(s.at(100, 62), 0)
+                  and near(s.at(12, 82), 0) and s.platter(40, 218) and not s.platter(40, 186),
+                  s and f'{s.at(100, 69)} {s.at(270, 69)} {s.at(100, 62)} {s.at(12, 82)} {s.platter(40, 218)} {s.platter(40, 186)}')
+    good &= check("Up past Enabled the wheel is on the tabs: Simple's segment in the accent, no row lit; on to Advanced its "
+                  "segment is, Advanced's rows under it; then into its first row, and up twice back on Simple's tabs and rows",
+                  b is not None and a is not None and b.platter(100, 69) and not b.platter(40, 218) and not b.platter(40, 122)
+                  and a.platter(270, 69) and near(a.at(100, 69), 0x1c1c1e) and out['rows'].get('ra') == EQ_ADVANCED
+                  and out['rows'].get('rs') == EQ_SIMPLE and out['trace'] and out['trace'][-1].get('eqtab') == 0
+                  and out['trace'][-1].get('eqbar') == 1, f"{out['rows'].get('ra')} {out['rows'].get('rs')} "
+                  f"{out['trace'][-1] if out['trace'] else None}")
+    out = run(lead + ['tick -4', 'rest', 'key next', 'rest', 'rows @ra.txt', 'key prev', 'rest', 'rows @rs.txt', 'touch 270 82',
+                      'rest', 'lift', 'rest', 'rows @rt.txt', 'tick 1', 'rest', 'key return', 'rest', 'rows @rp.txt'])
+    good &= check('On the tabs Next opens Advanced and Previous Simple; a tap on the right half opens Advanced; Return there '
+                  'leaves the page, back on Playback, and no word but eq state is sent',
+                  out['rows'].get('ra') == EQ_ADVANCED and out['rows'].get('rs') == EQ_SIMPLE and out['rows'].get('rt') == EQ_ADVANCED
+                  and 'EQ' in [r.split('\t')[0] for r in out['rows'].get('rp', [])] and out['words'] == ['eq state'],
+                  f"{out['rows'].get('ra')} {out['rows'].get('rs')} {out['rows'].get('rt')} {out['rows'].get('rp')} {out['words']}")
+
+    adv = lead + advanced()
     played = EqStandIn(mode='peq', name='Rock', preamp=-3.5, auto=0, balance=1, count=12, eq3=[1, 0, -1.5])
     played.bands[0].update(on=1, gain=3)
     played.bands[1].update(on=2, type=3)
     played.bands[11].update(on=1, type=6, freq=50, q=30)
-    out = run(lead + ['rows @rs.txt'] + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest', 'rows @ra.txt'], eq=played,
+    out = run(lead + ['rows @rs.txt'] + advanced() + ['rows @ra.txt'], eq=played,
               config='[IPOD]\nLIGHT=0\n[Q2POD]\nEQOUTPUT=1\n')
     want_a = (['Reset to defaults', 'Enabled', 'EQ per Output\tOn', 'Balance\tR 1', 'Preamp\t-3.5', 'Presets\tRock',
                '1  Peaking 31 Hz\t+3.0 dB', '2  Low pass 63 Hz L\tOn'] + EQ_ADVANCED[8:15] + ['10  Peaking 16000 Hz\tOff',
                '11  Peaking 1000 Hz\tOff', '12  Notch 50 Hz\tOn', '13  Peaking 1000 Hz\tOff'])
     good &= check("`eq state`'s values shown: Simple's Presets the PEQ playing (Rock) and its gains, Advanced's Balance R 1, "
                   'Preamp -3.5, EQ per Output On, the bands to one past the 12 in use',
-                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1', 'Mid\t0', 'High\t-1.5', 'Advanced']
+                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1', 'Mid\t0', 'High\t-1.5']
                   and out['rows'].get('ra') == want_a, f"{out['rows'].get('rs')} {out['rows'].get('ra')}")
 
     # the switches: Simple's on (the 3EQ), Advanced's on (the PEQ) and off
-    out = run(lead + ['key centre', 'run 100'] + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest'] + to('Enabled', EQ_ADVANCED)
+    out = run(lead + on_simple('Enabled') + ['key centre', 'run 100'] + advanced('Enabled') + to('Enabled', EQ_ADVANCED)
               + ['key centre', 'run 100', 'key centre', 'run 100'])
     good &= check("Simple's Enabled says eq mode 3eq; Advanced's Enabled then eq mode peq and eq mode off",
                   out['words'][1:] == ['eq mode 3eq', 'eq mode peq', 'eq mode off'] and out['eq'].mode == 'off', str(out['words']))
 
     # Simple's sliders: a word a step, clamped; R sends only with a gain set
     high = EqStandIn(eq3=[0, 0, 5.5])
-    out = run(lead + to('Low', EQ_SIMPLE) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50', 'key centre', 'run 50']
+    out = run(lead + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50', 'key centre', 'run 50']
               + ['tick 2', 'rest', 'key centre', 'run 50', 'tick 3', 'run 50', 'key centre', 'run 50', 'rows @rs.txt'], eq=high)
     good &= check('Low grabbed and turned 2 then -1 says eq 3eq 0.5 0 5.5, eq 3eq 1 0 5.5, eq 3eq 0.5 0 5.5; High at 5.5 turned 3 '
                   'says eq 3eq 0.5 0 6 alone, showing +6',
                   out['words'][1:] == ['eq 3eq 0.5 0 5.5', 'eq 3eq 1 0 5.5', 'eq 3eq 0.5 0 5.5', 'eq 3eq 0.5 0 6']
                   and 'High\t+6' in out['rows'].get('rs', []), f"{out['words']} {out['rows'].get('rs')}")
-    out = run(lead + to('Reset', EQ_SIMPLE) + ['key centre', 'run 100', 'key centre', 'run 100'], eq=EqStandIn(eq3=[2, 0, 0]))
+    out = run(lead + on_simple('Reset') + ['key centre', 'run 100', 'key centre', 'run 100'], eq=EqStandIn(eq3=[2, 0, 0]))
     good &= check("Simple's Reset with Low at 2 says eq 3eq 0 0 0 once, and again with all at 0 nothing",
                   out['words'][1:] == ['eq 3eq 0 0 0'], str(out['words']))
 
@@ -1963,7 +2003,7 @@ def eq_vamp(binary, work):
                       (dict(bad={'Mine': (4, 'unknown filter type')}), 'Line 4: unknown filter type')):
         out = run(presets + to('Mine', EQ_PRESETS + ['Mine']) + ['key centre', 'api', 'rest'], eq=card(**kw))
         good &= check(f'A load\'s answer is today\'s toast: "{toast}"', out['stats'].get('toast_text') == toast, repr(out['stats'].get('toast_text')))
-    simple_stock = lead + to('Presets', EQ_SIMPLE) + ['key centre', 'api', 'rest', 'rows @rk.txt'] + to('Rock', EQ_STOCK)
+    simple_stock = lead + on_simple('Presets') + ['key centre', 'api', 'rest', 'rows @rk.txt'] + to('Rock', EQ_STOCK)
     out = run(simple_stock + ['key centre', 'api', 'rest', 'rows @rs.txt'])
     good &= check("Simple's Presets lists stock's eight; Rock says eq preset load stock=Rock and eq mode peq, back on Simple, "
                   'Presets reading Rock', out['rows'].get('rk') == EQ_STOCK and out['words'][1:3] == ['eq preset list', 'eq preset load stock=Rock']

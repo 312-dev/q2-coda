@@ -374,21 +374,24 @@ static void b_step(int open) {
     place(open);
     list_step(se.list);
 }
-/* the tabs: the track in the raised grey, the picked tab on its own segment, the accent's while the wheel is on them */
-static void tabs_draw(void) {
-    int inner = TABS_W - 2 * SEG_IN, lit = se.focus == ON_TABS;
-    fill_round((rectf_t){ TABS_X, TABS_Y, TABS_W, TABS_H }, SEG_TRACK_R, 0, ui_light ? 0xe5e5ea : tok(TOK_RAISED), 1, 0);
-    for (int i = 0; i < TABS; ++i) {
-        int sx = TABS_X + SEG_IN + i * inner / TABS, sw = (i + 1) * inner / TABS - i * inner / TABS, on = i == se.tab;
+/* A segmented control (slider_page.c segments_paint): the track in the raised grey, the open segment on its own
+ * raised one, the accent's while lit (the wheel is on them); Search's tabs and the EQ's (page_eq.c) */
+void segments_draw(int x, int y, int w, int h, const char *const *names, int n, int open, int lit) {
+    int inner = w - 2 * SEG_IN;
+    fill_round((rectf_t){ (float)x, (float)y, (float)w, (float)h }, SEG_TRACK_R, 0, ui_light ? 0xe5e5ea : tok(TOK_RAISED), 1, 0);
+    for (int i = 0; i < n; ++i) {
+        int sx = x + SEG_IN + i * inner / n, sw = (i + 1) * inner / n - i * inner / n, on = i == open;
         if (on)
-            fill_round((rectf_t){ (float)sx, TABS_Y + SEG_IN, (float)sw, TABS_H - 2 * SEG_IN }, SEG_R, 0,
+            fill_round((rectf_t){ (float)sx, (float)(y + SEG_IN), (float)sw, (float)(h - 2 * SEG_IN) }, SEG_R, 0,
                        lit ? RGB_ACCENT : ui_light ? 0xffffff : tok(TOK_OFF), 1, 0);
         run_t t;
-        run_make(&t, FACE_MEDIUM, TYPE(17), tab_names[i], sw);
-        run_draw(&t, sx + (sw - t.w) / 2, TABS_Y + TABS_H / 2.0f - TYPE(17) / 2.0f,
+        run_make(&t, FACE_MEDIUM, TYPE(17), names[i], sw);
+        run_draw(&t, sx + (sw - t.w) / 2, y + h / 2.0f - TYPE(17) / 2.0f,
                  on && lit ? 0xffffff : on ? tok(TOK_PRIMARY) : tok(TOK_SECONDARY), 256);
     }
 }
+/* the tabs, lit while the wheel is on them */
+static void tabs_draw(void) { segments_draw(TABS_X, TABS_Y, TABS_W, TABS_H, tab_names, TABS, se.tab, se.focus == ON_TABS); }
 static void line_mid(const char *s, int face, int px, float y, uint32_t rgb) {
     run_t t;
     run_make(&t, face, px, s, SCREEN_W - 48);

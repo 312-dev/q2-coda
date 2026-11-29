@@ -7,14 +7,18 @@
  * Played opens with `plays`', and only while Q2PLAY/1's caps name eq-state; a row whose word caps
  * lacks shows its value and toasts NOT_YET.
  *
- * Simple (the 3EQ), the page's first: Enabled (on while any EQ plays; on `eq mode 3eq`, off `eq
+ * The page is today's two tabs, Simple and Advanced, as a segmented control under the status row
+ * (patch/slider_page.c eq_tabs_paint, docs/oled-design.md#tabs), the open tab's rows under it. It opens on the tab
+ * last open, Simple at boot; the wheel reaches the tabs up from a tab's first row, opens each tab as it gets
+ * there, and goes into Advanced's rows past it; Previous, Next and a tap on a half open the other (eq_key).
+ *
+ * Simple (the 3EQ), on Low as it opens, as today's: Enabled (on while any EQ plays; on `eq mode 3eq`, off `eq
  * mode off`), Presets (stock's eight, `eq preset list`'s stock= lines; a pick is `eq preset load
  * stock=NAME` then `eq mode peq`, played at once as today's Simple plays it, back on Simple; its
  * value the PEQ's name while the PEQ plays, "Advanced" unnamed), Reset (the three gains to 0: `eq
  * 3eq 0 0 0`, sent only when one is not 0), Low, Mid and High (inline sliders,
  * docs/oled-design.md#inline-sliders, -6 to 6 dB in 0.5 steps, `eq 3eq L M H` a step; dimmed while
- * the PEQ plays, and a step then turns the 3EQ on, as q2playd's 3EQ takes over), and Advanced, the
- * PEQ's page:
+ * the PEQ plays, and a step then turns the 3EQ on, as q2playd's 3EQ takes over). Advanced, the PEQ's:
  *
  *  - Reset to defaults, on the danger card first (it opens on Cancel), `eq reset`: today's Reset
  * fills the draft, which Apply plays, and here there is no Apply to stop it.
@@ -44,9 +48,8 @@
  *
  * Words go down api.c's one connection (api_play_send), so q2playd takes them in the order turned;
  * an answer whose page acts on it (state, the presets, a load, save, rename, delete, reset) is
- * play_ask's, on a connection of its own. ponytail: today's tabs and Simple's vertical sliders
- * (docs/oled-design.md#tabs) are list rows here, Advanced a row of Simple's; the band graph is not
- * drawn; Frequency and Q are not typed (today's keyboard), only stepped. */
+ * play_ask's, on a connection of its own. ponytail: Simple's vertical sliders are list rows here; the band
+ * graph is not drawn; Frequency and Q are not typed (today's keyboard), only stepped. */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -677,23 +680,16 @@ static void a_adjust(void *ctx, int i, int steps) {
         }
     }
 }
-static void advanced_push(void) {
-    ui_source src = {
-        .count = a_count, .row = a_row, .chosen = a_chosen, .adjust = a_adjust, .name = "eqadvanced"
-    };
-    ui_push(&list_page, &src);
-}
 
 /* ---- Simple: the 3EQ ---- */
-enum { S_ENABLED, S_PRESETS, S_RESET, S_LOW, S_MID, S_HIGH, S_ADVANCED, S_ROWS };
+enum { S_ENABLED, S_PRESETS, S_RESET, S_LOW, S_MID, S_HIGH, S_ROWS };
 static int s_count(void *ctx) {
     (void)ctx;
     return S_ROWS;
 }
 static void s_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    static const char *const titles[S_ROWS] = { "Enabled", "Presets", "Reset",   "Low",
-                                                "Mid",     "High",    "Advanced" };
+    static const char *const titles[S_ROWS] = { "Enabled", "Presets", "Reset", "Low", "Mid", "High" };
     static char gains[3][16];
     out->title = titles[i];
     if (i == S_ENABLED)
@@ -706,8 +702,7 @@ static void s_row(void *ctx, int i, ui_row *out) {
         out->value = db(gains[i - S_LOW], sizeof gains[0], h), out->level = span(h, -12, 12);
         out->flags = (has(C_3EQ) ? ROW_SLIDER : 0) |
                      (eq.mode == M_PEQ ? ROW_DIM : 0); /* dimmed under a playing PEQ */
-    } else if (i == S_ADVANCED)
-        out->flags = ROW_CHEVRON;
+    }
 }
 static int send_3eq(int low, int mid, int high) {
     if (say("eq 3eq %g %g %g", low / 2.0, mid / 2.0, high / 2.0)) return -1;
@@ -718,9 +713,7 @@ static int send_3eq(int low, int mid, int high) {
 }
 static void s_chosen(void *ctx, int i) {
     (void)ctx;
-    if (i == S_ADVANCED)
-        advanced_push();
-    else if (i == S_ENABLED) {
+    if (i == S_ENABLED) {
         int to = eq.mode != M_OFF ? M_OFF : M_3EQ;
         if (!has(C_MODE))
             notice_toast(NOT_YET);
@@ -748,12 +741,125 @@ static void s_adjust(void *ctx, int i, int steps) {
     g[k] = to;
     send_3eq(g[0], g[1], g[2]);
 }
-static void simple_push(void) {
-    ui_source src = {
-        .count = s_count, .row = s_row, .chosen = s_chosen, .adjust = s_adjust, .name = "eq"
-    };
-    ui_push(&list_page, &src);
+
+/* ---- the page: today's tabs over the open tab's rows ---- */
+/* Under the status row (V_BAR, 58) the tab bar's 48 px (peq.h EQ_TABS_H), the segmented control in it from x 20,
+ * 34 px high (slider_page.c eq_tabs_paint, SEG_X and SEG_H), then the tab's rows from y 106 (EQ_ROWS_Y): whole
+ * rows to the list's end (282), fading past it into the screen's foot as a list's do */
+#define BAR_Y 58
+#define TABS_H 48
+#define SEG_X 20
+#define SEG_H 34
+#define ROWS_Y (BAR_Y + TABS_H)
+#define ROWS_END 282
+enum { T_SIMPLE, T_ADVANCED };
+typedef struct {
+    int tab, bar; /* the open tab; 1 while the wheel is on the tab bar */
+    ui_list *list;
+} eqpage_t;
+static int last_tab; /* the tab last open, for the next opening, as today's (kept in RAM: Simple again at boot) */
+static void eqp_make(eqpage_t *p, int sel) {
+    ui_source simple = { .count = s_count, .row = s_row, .chosen = s_chosen, .adjust = s_adjust },
+              adv = { .count = a_count, .row = a_row, .chosen = a_chosen, .adjust = a_adjust }, *src = p->tab ? &adv : &simple;
+    src->box = (rect_t){ 0, ROWS_Y, SCREEN_W, ROWS_END - ROWS_Y }, src->fade_to = 311; /* list.c FOOT_END */
+    if (p->list) list_free(p->list);
+    p->list = list_new(src);
+    list_select(p->list, sel, 0);
+    list_unlit(p->list, p->bar);
+    ui_mark_all();
 }
+/* the tab's rows, the wheel kept on the bar (patch/peq_ui.c tab_to); neither changes what plays */
+static void eqp_tab(eqpage_t *p, int tab) {
+    if (tab == p->tab || tab < 0 || tab > 1) return;
+    list_set_down(p->list);
+    p->tab = last_tab = tab, p->bar = 1;
+    eqp_make(p, 0);
+    ui_click(0);
+}
+static void eqp_bar(eqpage_t *p, int on) {
+    p->bar = on;
+    if (!on) list_select(p->list, 0, 0); /* into the tab's first row */
+    list_unlit(p->list, on);
+    ui_mark_all();
+    ui_click(0);
+}
+static void *eqp_open(void *arg) {
+    eqpage_t *p = calloc(1, sizeof *p);
+    p->tab = last_tab = (int)(long)arg;
+    eqp_make(p, p->tab ? 0 : S_LOW); /* Simple opens on Low, as today's (peq_page_init) */
+    return p;
+}
+/* the wheel on the bar moves between the tabs, each opening as it gets there, Simple then Advanced; past
+ * Advanced, or Centre, into the open tab's rows; up from a tab's first row, onto the bar. Previous and Next open
+ * the other tab while the wheel is on the bar (patch/peq_ui.c eq_key) */
+static void eqp_event(void *st, const input_t *e) {
+    eqpage_t *p = st;
+    static int finger_bar; /* the finger came down on the tab bar */
+    int up = e->type == IN_KEY_UP;
+    if (up && e->value == KEY_UI_RETURN) {
+        if (!list_set_down(p->list)) ui_pop(); /* a grabbed slider is set down first */
+        return;
+    }
+    if (e->type >= IN_TOUCH_DOWN) {
+        if (e->type == IN_TOUCH_DOWN) finger_bar = e->y < ROWS_Y;
+        if (!finger_bar)
+            list_event(p->list, e);
+        else if (e->type == IN_TOUCH_UP && e->x >= SEG_X && e->x < SCREEN_W - SEG_X)
+            eqp_tab(p, e->x < SCREEN_W / 2 ? T_SIMPLE : T_ADVANCED); /* tab_touch's halves */
+        return;
+    }
+    if (p->bar) {
+        if (e->type == IN_TICK && e->value > 0)
+            p->tab ? eqp_bar(p, 0) : eqp_tab(p, T_ADVANCED);
+        else if (e->type == IN_TICK && e->value < 0)
+            eqp_tab(p, T_SIMPLE);
+        else if (up && e->value == KEY_UI_CENTRE)
+            eqp_bar(p, 0);
+        else if (up && (e->value == KEY_UI_NEXT || e->value == KEY_UI_PREV))
+            eqp_tab(p, !p->tab);
+        return;
+    }
+    if (e->type == IN_TICK && e->value < 0 && list_grabbed(p->list) < 0 && list_selected(p->list) <= 0) {
+        eqp_bar(p, 1);
+        return;
+    }
+    list_event(p->list, e);
+}
+static void eqp_step(void *st) { list_step(((eqpage_t *)st)->list); }
+static void eqp_draw(void *st, rect_t r) {
+    eqpage_t *p = st;
+    static const char *const names[] = { "Simple", "Advanced" };
+    clip_set(r);
+    fill((rect_t){ 0, 0, SCREEN_W, ROWS_Y }, tok(TOK_CANVAS));
+    segments_draw(SEG_X, BAR_Y + (TABS_H - SEG_H) / 2, SCREEN_W - 2 * SEG_X, SEG_H, names, 2, p->tab, p->bar);
+    list_draw(p->list, r);
+}
+static void eqp_close(void *st) {
+    eqpage_t *p = st;
+    list_free(p->list);
+    free(p);
+}
+static void eqp_shown(void *st) {
+    (void)st;
+    ui_mark_all();
+}
+static int eqp_where(void *st, char *name, size_t room) {
+    eqpage_t *p = st;
+    snprintf(name, room, "%s", p->tab ? "eqadvanced" : "eq");
+    return list_selected(p->list);
+}
+static void eqp_select(void *st, int sel) { list_select(((eqpage_t *)st)->list, sel, 0); }
+/* the list's trace, and eqtab= the open tab, eqbar= 1 while the wheel is on the tabs */
+static int eqp_trace(void *st, char *out, size_t room) {
+    eqpage_t *p = st;
+    int n = list_trace(out, room);
+    if (n < 0 || (size_t)n >= room) return n;
+    return n + snprintf(out + n, room - (size_t)n, " eqtab=%d eqbar=%d", p->tab, p->bar);
+}
+static const ui_page eq_page = { "eq",      eqp_open,   eqp_event,  eqp_step,  eqp_draw,  eqp_close,
+                                 eqp_shown, eqp_where, eqp_select, eqp_trace };
+static void simple_push(void) { ui_push(&eq_page, (void *)(long)last_tab); }
+int eq_on_tabs(void) { return !strcmp(ui_top_name(), "eq") && ((eqpage_t *)ui_top())->bar; }
 
 /* Playback's EQ row and Control Center's EQ held, on Vamp OS: the page, once `eq state` answers */
 void eq_push(void) {
@@ -769,9 +875,9 @@ int eq_open(const char *name) {
     if (!stating && !eq.count && !eq.b[0].freq) defaults(&eq);
     read_caps();
     if (!strcmp(name, "eq"))
-        simple_push();
+        ui_push(&eq_page, (void *)(long)T_SIMPLE);
     else if (!strcmp(name, "eqadvanced"))
-        advanced_push();
+        ui_push(&eq_page, (void *)(long)T_ADVANCED);
     else if (!strcmp(name, "eqband"))
         band_push(0);
     else if (!strcmp(name, "eqtypes"))
