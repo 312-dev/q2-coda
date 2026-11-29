@@ -194,12 +194,13 @@ struct ui_list {
         uint64_t at;
     } slides[SLIDES];
     /* a finger on the list (list_touch): the row it landed on (-1 none), where, when; dragging once it has gone
-     * TOUCH_SLOP px up or down, the scroll then following it from ref_scroll at ref_y; held once a still finger's
-     * hold went out; its last two samples, for a fling's speed */
+     * list_touch_slop px up or down, the scroll then following it from ref_scroll at ref_y; held once a still finger's
+     * hold went out; its last two samples, for a fling's speed. With --touch-catchup, gap is the slop's px still
+     * between the finger and the rows, closed over CATCHUP_MS from catch_at; y the finger's last place */
     struct {
-        int down, dragging, held, row, y0, ref_y, n;
-        double ref_scroll;
-        uint64_t at;
+        int down, dragging, held, row, y0, ref_y, n, y;
+        double ref_scroll, gap;
+        uint64_t at, catch_at;
         int ys[2];
         unsigned ms[2];
     } touch;
@@ -1048,17 +1049,21 @@ static void choose(ui_list *l) {
 
 /* ---- touch (docs/ui-rewrite.md#the-toolkit) ----
  * A finger on the list, as the wheel's list behaves wherever it can: a tap on a row selects it and chooses it as
- * Centre would; a still finger held KEY_HOLD_MS holds the row as Centre held does; a finger that goes TOUCH_SLOP px up
- * or down drags the rows with it (no tap, no hold), the selection kept on a row in sight, and let go it flings: the
+ * Centre would; a still finger held KEY_HOLD_MS holds the row as Centre held does; a finger that goes list_touch_slop px
+ * up or down drags the rows with it (no tap, no hold), the selection kept on a row in sight, and let go it flings: the
  * rows go on at its speed and settle on whole rows (FLING_S), as a tick's glide does. Past either end the rows follow
- * at EDGE_GIVE of the finger and spring back. The same TOUCH_SLOP is Control Center's (page_control.c): a finger that
- * pulls Control Center down from the status row is taken from the list with an IN_TOUCH_UP of value 1 (ui.c pulled),
- * which ends the touch with no tap. */
-#define TOUCH_SLOP 10     /* px up or down before a finger drags */
+ * at list_edge_give of the finger and spring back. The rows take up from where the finger is when it passes the slop,
+ * so they trail it by the slop for the whole drag; --touch-catchup on closes that gap over CATCHUP_MS, eased, with no
+ * overshoot (at once under Reduce Motion), so they sit under it. The default slop, 10 px, is AWTK's drag threshold
+ * (patch/navigation.h TAP_PX) and Control Center's (page_control.c): a finger that pulls Control Center down from the
+ * status row is taken from the list with an IN_TOUCH_UP of value 1 (ui.c pulled), which ends the touch with no tap. */
+int list_touch_slop = 10;    /* --touch-slop: px up or down before a finger drags */
+int list_touch_catchup;      /* --touch-catchup on|off */
+float list_edge_give = 0.35f; /* --edge-give: the share of the finger the rows follow past either end */
+#define CATCHUP_MS 80        /* --touch-catchup: the slop's gap closed over this long, cubic out */
 #define FLING_S 0.45f     /* a fling's spring: the rows coast this long */
 #define FLING_LEAD 0.30f  /* and go on as far as its speed takes them in this many seconds */
 #define FLING_MIN 150.0f  /* px/s: a slower let-go only settles */
-#define EDGE_GIVE 0.35f
 static double scroll_max(const ui_list *l) {
     int over = l->n - l->src.pinned - l->rows;
     return over > 0 ? (double)over * l->row_h : 0;
@@ -1133,9 +1138,26 @@ static void fling(ui_list *l, double v) {
     }
     kick(l);
 }
+/* Where a drag has the rows with the finger at touch.y: from ref_scroll at ref_y, less the share of the slop's gap
+ * --touch-catchup has not yet closed (none past CATCHUP_MS), past either end at list_edge_give. */
+static double drag_scroll(ui_list *l) {
+    double left = 0;
+    if (l->touch.gap) {
+        float t = (float)(ui_time() - l->touch.catch_at) / (CATCHUP_MS * 1000.0f);
+        if (t >= 1)
+            l->touch.ref_y = l->touch.y0, l->touch.gap = 0; /* closed: the rows under the finger from here on */
+        else
+            left = l->touch.gap * (1 - ease_cubic_out(t));
+    }
+    double s = l->touch.ref_scroll - (double)(l->touch.y - l->touch.ref_y) - (l->touch.gap ? l->touch.gap - left : 0),
+           max = scroll_max(l);
+    if (s < 0) s *= list_edge_give;
+    if (s > max) s = max + (s - max) * list_edge_give;
+    return s;
+}
 static void list_touch(ui_list *l, const input_t *e) {
     if (e->type == IN_TOUCH_DOWN) {
-        l->touch.down = 1, l->touch.dragging = l->touch.held = 0, l->touch.n = 0;
+        l->touch.down = 1, l->touch.dragging = l->touch.held = 0, l->touch.n = 0, l->touch.gap = 0, l->touch.y = e->y;
         l->touch.row = l->grab >= 0 ? -1 : row_at(l, e->x, e->y); /* a grabbed slider keeps the wheel's */
         l->touch.y0 = e->y, l->touch.at = ui_time();
         if (l->touch.row >= 0 && l->src.held) ui_wake_ms(KEY_HOLD_MS);
@@ -1156,16 +1178,21 @@ static void list_touch(ui_list *l, const input_t *e) {
         if (l->touch.n == 2) l->touch.ys[0] = l->touch.ys[1], l->touch.ms[0] = l->touch.ms[1], l->touch.n = 1;
         l->touch.ys[l->touch.n] = e->y, l->touch.ms[l->touch.n++] = e->ms;
     }
-    if (!l->touch.dragging && !l->touch.held && abs(e->y - l->touch.y0) >= TOUCH_SLOP && l->grab < 0) {
-        /* from here the rows follow the finger, taking up where it is now (no jump of the slop) */
+    if (!l->touch.dragging && !l->touch.held && abs(e->y - l->touch.y0) >= list_touch_slop && l->grab < 0) {
+        /* from here the rows follow the finger, taking up where it is now (no jump of the slop); with
+         * --touch-catchup the slop's px are then closed (touch_catchup), at once under Reduce Motion */
         l->touch.dragging = 1, l->touch.ref_y = e->y, l->touch.ref_scroll = l->scroll.x;
+        l->touch.gap = 0;
+        if (list_touch_catchup) {
+            int gap = e->y - l->touch.y0;
+            if (!list_motion || ui_reduce_motion)
+                l->touch.ref_y = l->touch.y0;
+            else
+                l->touch.gap = gap, l->touch.catch_at = ui_time();
+        }
     }
-    if (l->touch.dragging) {
-        double s = l->touch.ref_scroll - (double)(e->y - l->touch.ref_y), max = scroll_max(l);
-        if (s < 0) s *= EDGE_GIVE;
-        if (s > max) s = max + (s - max) * EDGE_GIVE;
-        if (e->type == IN_TOUCH_MOVE) drag_to(l, s);
-    }
+    if (e->type != IN_TOUCH_UP) l->touch.y = e->y;
+    if (l->touch.dragging && e->type == IN_TOUCH_MOVE) drag_to(l, drag_scroll(l));
     if (e->type != IN_TOUCH_UP) return;
     l->touch.down = 0;
     if (l->touch.dragging) {
@@ -1298,6 +1325,16 @@ int list_captions_dump(const char *path) {
     }
     return fclose(f);
 }
+int list_subs_dump(const char *path) {
+    FILE *f = traced ? fopen(path, "w") : 0;
+    if (!f) return -1;
+    for (int i = 0; i < traced->n; ++i) {
+        ui_row r = { 0 };
+        get_row(traced, i, &r);
+        fprintf(f, "%s\n", r.sub ? r.sub : "");
+    }
+    return fclose(f);
+}
 int list_layout_dump(const char *path) {
     FILE *f = traced ? fopen(path, "w") : 0;
     if (!f) return -1;
@@ -1324,6 +1361,10 @@ void list_step(ui_list *l) {
     uint64_t now = ui_time();
     traced = l;
     touch_hold(l);
+    if (l->touch.down && l->touch.dragging && l->touch.gap) { /* --touch-catchup: the gap closes under a still finger too */
+        drag_to(l, drag_scroll(l));
+        ui_again();
+    }
     if (l->src.song && playing_id() != l->playing_seen) /* another song plays: its row marked, the last's not */
         l->playing_seen = playing_id(), list_rows_changed();
     /* rows changed from outside (list_rows_changed): read again, the selected switch sliding over,

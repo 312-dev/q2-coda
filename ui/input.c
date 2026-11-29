@@ -1,7 +1,8 @@
 /* The wheel, the buttons and the touchscreen, read from their evdev devices by name:
  * "hyn_sliderbar", a finger's place round the ring as ABS_X 1 to 200 a turn, "md-gpio-keys" and
  * "hyn_ts" (docs/hardware.md). A tick is
- * WHEEL_TICK_UNITS of travel, the payload's default (patch/playback.c wheel_sample); x falls as
+ * WHEEL_TICK_UNITS of travel at Wheel Sensitivity's 50%, and that scaled by its percent, as the payload's
+ * (patch/playback.c wheel_sample, wheel_apply); x falls as
  * the finger goes clockwise, which is down a list. The fds are for poll: nothing here waits.
  *
  * Between ticks the wheel says how far toward the next one the finger has turned (IN_TUG, the
@@ -55,6 +56,13 @@ static struct {
 #define SPEED_CLICK 15
 #define SPEED_IDLE_MS 250
 #define SPEED_TOP 4000
+/* a tick's travel in 1/FINE units at Wheel Sensitivity's percent (config.c): WHEEL_TICK_UNITS at 50%, as patch/playback.c
+ * wheel_apply makes it */
+static int tick_fine(void) {
+    int p = config_wheel_pct();
+    return (WHEEL_TICK_UNITS * FINE * WHEEL_PCT_DEFAULT + p / 2) / p;
+}
+float input_tick_units(void) { return (float)tick_fine() / FINE; }
 static struct {
     int speed, dir, moved;
     unsigned at;
@@ -167,13 +175,16 @@ static int wheel_event(const struct input_event *e, input_t *out, int max) {
     last_x = x;
     speed_sample(d * FINE, at);
     if (d && (d ^ acc) < 0) acc = 0; /* reversed: the carry the other way is dropped */
-    acc += d;
-    while ((acc >= WHEEL_TICK_UNITS || acc <= -WHEEL_TICK_UNITS) && n < max) {
+    int units = tick_fine();
+    static int acc_units; /* the tick acc is counted against: a change mid-turn keeps the carry's share of a tick */
+    if (units != acc_units) acc = acc_units ? acc * units / acc_units : 0, acc_units = units;
+    acc += d * FINE;
+    while ((acc >= units || acc <= -units) && n < max) {
         int dir = acc > 0 ? 1 : -1;
-        acc -= dir * WHEEL_TICK_UNITS;
+        acc -= dir * units;
         out[n++] = (input_t){ IN_TICK, -dir, 0, now_ms(), 0, 0, sp.speed >> 8 };
     }
-    if (d && n < max) out[n++] = (input_t){ IN_TUG, 0, (float)-acc / WHEEL_TICK_UNITS, now_ms() };
+    if (d && n < max) out[n++] = (input_t){ IN_TUG, 0, (float)-acc / units, now_ms() };
     return n;
 }
 

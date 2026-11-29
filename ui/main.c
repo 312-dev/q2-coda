@@ -1,7 +1,8 @@
 /* q2ui's start: options, the library, the panel, the first page, then the loop (ui.c).
  *
  *     q2ui [--db FILE] [--catalogue FILE] [--fb FILE] [--input DIR] [--fonts DIR] [--icons DIR]
- *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
+ *          [--limit N] [--motion 0|1] [--wheel-scroll follow|tick] [--touch-slop N] [--touch-catchup on|off]
+ *          [--edge-give F] [--living 0|1] [--living-fps N] [--reduce-motion] [--light]
  *          [--panel-bits 8|6|5|565]
  *          [--panel-mode 24|keep] [--panel-mem FILE]
  *          [--text awtk] [--page home|songs|now|lyrics|depth|gallery|card|coverflow] [--stats FILE] [--bench] [--pan-blocks]
@@ -174,6 +175,12 @@ static void parse(int argc, char **argv) {
             list_motion = atoi(v) != 0, ++i;
         else if (!strcmp(a, "--wheel-scroll"))
             list_wheel_follow = strcmp(v, "tick") != 0, ++i;
+        else if (!strcmp(a, "--touch-slop"))
+            list_touch_slop = atoi(v) > 0 ? atoi(v) : 1, ++i;
+        else if (!strcmp(a, "--touch-catchup"))
+            list_touch_catchup = !strcmp(v, "on"), ++i;
+        else if (!strcmp(a, "--edge-give"))
+            list_edge_give = (float)atof(v), ++i;
         else if (!strcmp(a, "--living"))
             list_living = atoi(v) != 0, ++i;
         else if (!strcmp(a, "--living-fps"))
@@ -517,7 +524,7 @@ static int key_code(const char *name) {
 }
 /* Lines: tick N | tug SHARE | key NAME | down NAME | up NAME | hold NAME | let NAME (a held key's release) | run MS | rest |
  * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) |
- * captions FILE (each row's caption, a line a row, empty for none) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
+ * captions FILE (each row's caption, a line a row, empty for none) | subs FILE (each row's second line, the same way) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
  * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
@@ -629,6 +636,8 @@ static int script(const char *path) {
             list_layout_dump(arg);
         } else if (sscanf(line, "captions %319s", arg) == 1) {
             list_captions_dump(arg);
+        } else if (sscanf(line, "subs %319s", arg) == 1) {
+            list_subs_dump(arg);
         } else if (sscanf(line, "record %255s", arg) == 1) {
             if (!strcmp(arg, "off"))
                 *record_dir = 0;
