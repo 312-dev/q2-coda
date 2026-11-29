@@ -2710,20 +2710,16 @@ def car_vamp(binary, engine, work):
     good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
                   'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
     # a phone paired while Pair a Phone is up (a new id, or a phone's paired time changed: paired again): the page
-    # closes and a toast names it, the Positive check-circle before its words (patch/carremote_page.c carremote_paired)
-    green = (0, 250, 0)
+    # closes; the toast naming it is q2carrd's (`toast icon=positive NAME%20paired` on Q2UI/1), not q2ui's
     waiting = car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE)
     again = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED + 60, 0, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
     left = car_text(phones=((CAR_ONE, 0, 0, CAR_PAIRED, now, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
-    for what, later, toast in (('A phone added', two, 'Back\\slash paired'), ('A phone paired again', again, 'Test Phone paired')):
-        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800', 'shot @toast.ppm'], waiting,
-                                          files={'paired': later}, glyphs={'usbtoast_ejected': green})
-        near = lambda c: all(abs(a - b) <= 3 for a, b in zip(c, green))  # noqa: E731 (the picture's dither)
-        glyph = pics.get('toast') and sum(near(pics['toast'].at(x, y)) for y in range(236, 268) for x in range(20, 355)) == 15 * 15
-        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend and '
-                      f'toasts "{toast}", the check-circle in its pill', said == ['carpair', 'carpairend']
-                      and trace[-1].get('cpage') == 1 and stats.get('toast_text') == toast and glyph and secret_free(d),
-                      f"{said} {trace[-1:]} {stats.get('toast_text')!r} {glyph}")
+    for what, later in (('A phone added', two), ('A phone paired again', again)):
+        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800'], waiting, files={'paired': later})
+        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend, and q2ui '
+                      "toasts nothing of its own (the pairing's toast is q2carrd's)", said == ['carpair', 'carpairend']
+                      and trace[-1].get('cpage') == 1 and not stats.get('toast_text') and secret_free(d),
+                      f"{said} {trace[-1:]} {stats.get('toast_text')!r}")
     trace, stats, d, said, _ = run(pair + ['carfile @left', 'run 800'], waiting, files={'left': left})
     good &= check('A phone leaving (connected 1 to 0) while Pair a Phone is up has not paired: the page stays, no toast',
                   said == ['carpair'] and trace[-1].get('cpage') == 3 and not stats.get('toast_text'),
@@ -7729,6 +7725,7 @@ def notices(binary, work):
     card and the toast as the owner sees and answers them."""
     good = True
     d = lit_folder(work, 20)
+    png(d/'oled_usbtoast_ejected.png', 15, 15, (0, 250, 0))  # the Positive check-circle `toast icon=positive` shows
     pipe = os.pipe()
     os.set_blocking(pipe[0], False)
     r = Run(binary, work, 20, '--ctl', str(pipe[1]), at=d, fds=pipe[1:])
@@ -7749,6 +7746,18 @@ def notices(binary, work):
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
                   f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
     r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)  # the last of the transcripts' toasts leaving
+    # a toast with an icon (`toast icon=NAME TEXT`): a name the set has, its glyph before the words for the glyph
+    # toast's time; one it has not, the words alone and no error; a plain text starting "icon" with no "=", the text
+    c = Client(sock)
+    for line, text, glyph in (('toast icon=positive Pixel%20paired', 'Pixel paired', 1), ('toast icon=sparkle Saved', 'Saved', 0),
+                              ('toast iconic', 'iconic', 0)):
+        said = c.ask(line)
+        st = r.settle(lambda st, text=text: st['toast'] and st['toast_text'] == text, 10)
+        good &= check(f'`{line}` is answered ok and shows "{text}" ' + ('with the Positive check-circle' if glyph else 'with no glyph'),
+                      said == 'ok' and st['toast_text'] == text and st.get('toast_glyph') == glyph,
+                      f"{said!r} {st['toast_text']!r} glyph {st.get('toast_glyph')}")
+        r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)
+    c.close()
     # a loaded machine, made to happen: q2ui held stopped from the last toast's leaving for longer than rest() looks
     # (the complete run's "page back False" on the card check below, which compared the page under the card with a
     # picture that still had the toast's pill); so the picture is taken once q2ui says it rests (nothing due, the

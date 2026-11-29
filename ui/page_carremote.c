@@ -26,8 +26,9 @@
  * Q2MUSE:1:CODE:IROH:ADDR:RELAY in capitals) with the code under it while q2-iroh's id is known, a
  * code was made and the Q2 can be reached (a relay or a Wi-Fi address); else the code alone while a
  * phone can find it (Bluetooth or the Wi-Fi); else the steps to make it reachable. A phone added to
- * the file while it is up, or one whose paired time changed, has paired: the page closes and toasts
- * "NAME paired" with the Positive check-circle, as the payload's carremote_paired.
+ * the file while it is up, or one whose paired time changed, has paired: the page closes. The toast
+ * naming it, the payload's carremote_paired "NAME paired" or "Pairing failed", is q2carrd's, sent on
+ * Q2UI/1 from the one place every pairing ends (`toast icon=positive NAME%20paired`), so q2ui adds none.
  *
  * The code and the iroh id are the owner's secrets: neither goes into a trace, the stats or a log.
  * The QR code is made in the poll, so a draw reads and makes nothing. */
@@ -179,12 +180,8 @@ static int car_poll(void) {
     ui_mark_all();
     if (notice_up())
         return 0; /* the card's answer acts first; the change is seen at the next look */
-    const struct phone *paired = !strcmp(top(), "carpair") ? new_pairing(&was) : 0;
-    if (paired) {
-        char text[sizeof paired->name + 8];
-        snprintf(text, sizeof text, "%s paired", *paired->name ? paired->name : "Phone");
+    if (!strcmp(top(), "carpair") && new_pairing(&was)) { /* its toast is q2carrd's (above) */
         ui_pop();
-        notice_toast_glyph("usbtoast_ejected.", text); /* the Positive check-circle (tools/art.py USB_TOASTS) */
         return 1;
     }
     int found = 0;

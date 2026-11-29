@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, the toast after pairing a phone with Car Remote comes from Car Remote itself, so it also shows when pairing fails.
   - New UI (preview): a choice whose words are too long to pass on (a very long name) now says "Too long to send" instead of sending part of it.
   - New UI (preview): on VampOS, Settings > General's Restart and Shut Down work, each asking first as on today's Vamp.
   - New UI (preview): on VampOS, the Sleep Timer works, from Settings > Playback and from Settings > Battery: turn it on, set the hours and minutes, and press OK; the Q2 shuts down when it runs out. Opened again, it shows the time left. As on today's Vamp, a restart forgets it.
