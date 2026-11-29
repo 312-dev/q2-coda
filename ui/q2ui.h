@@ -492,6 +492,9 @@ enum {
     /* with ROW_SLIDER: a range about a middle (Balance), its track a 12 px mark at the centre and no fill, as
      * patch/inline_slider.c track draws it; level still places the knob */
     ROW_CENTRE = 1 << 18,
+    /* with a value: the chevron too, the value VALUE_CHEVRON_GAP before it (a setting that opens a page of its own:
+     * Storage's Downloads and Stream Cache, patch/storage.c st_value) */
+    ROW_OPENS = 1 << 19,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -511,6 +514,13 @@ typedef struct {
     /* 20 px glyphs at the right column, from it leftwards (a network's signal, then its lock), by the
      * theme's dark-half names ("wifi_3", "lock": oled_<name>_d.png), inked as a value is */
     const char *marks[3];
+    /* a legend dot leading the row, 10 px at the text column, in this colour (0xffRRGGBB; 0 none) off the platter and
+     * on it alike, the title after it at DOT_TEXT_X (Storage's rows, patch/storage.c st_dot) */
+    uint32_t dot;
+    /* a glyph leading the row at its own size from the text column, tinted mark_rgb (0xRRGGBB), white on the platter;
+     * the title at the glyph's column (Storage's downloads, patch/storage.c storage_paint) */
+    const image_t *mark;
+    uint32_t mark_rgb;
 } ui_row;
 typedef struct ui_source {
     int (*count)(void *ctx);
@@ -798,6 +808,7 @@ void api_pct(const char *s, char *out, size_t room); /* free text percent-encode
 const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
+int api_pkg_wake(const char *id);     /* Q2PKG/1 `start ID` for Storage, its answer unheard (today's addon_wake); 0 sent */
 int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
 void api_pkg_poll(void);              /* Q2PKG/1's lines taken, or it connected if it is not (once a second) */
@@ -1102,11 +1113,22 @@ int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `
 /* A card app's page opened as Streaming's row opens it on Vamp OS (docs/ui-rewrite.md#card-app-pages, the open): the
  * link waited for, the app put in front, then its page; 0 when an open is under way already */
 int app_open(const char *id, const char *name);
+/* ... at the level first with arg its argument ("" none), titled title (0 or "": the app's name), as today's
+ * addon_open_at; 0 when an open is under way already or arg does not fit a level's arguments */
+int app_open_at(const char *id, const char *name, const char *first, const char *arg, const char *title);
 void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
 const char *app_uicaps(void);                        /* the words of the card-app rows drawn, for Q2PKG/1 `uicaps` */
 void app_status(const char *id, int running);        /* Q2PKG/1's watch: the app ID is running or has stopped */
 void app_local_play(const char *app, const char *path, int by_name); /* a `local` song row: Q2PLAY/1 `play folder PATH [order=name] app=ID` */
 void app_local_open(const char *app, const char *dir, int by_name);  /* a `local` folder row (dir ends in "/"): a page of its songs */
+int app_id_ok(const char *id); /* id may be a card app's: 1 to 15 of a-z 0-9 -, none of the firmware's own folders (page_app_local.c) */
+/* ---- page_storage.c: Settings > General > Storage and its Downloads on Vamp OS ---- */
+extern const ui_page page_storage, page_downloads;
+void storage_push(void);
+void downloads_push(void);
+void storage_about(const char *line);     /* Q2SYS/1's `about` answer: the card's size and room */
+void storage_scan_line(const char *line); /* Q2LIB/1's watch: a card scan started or ended (`scan state=...`) */
+int storage_hold(int go); /* Play/Pause held on Downloads: 1 when the selection is an item (with go, its remove asked) */
 void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
 void app_net_changed(void);                          /* Q2NET/1 said a new status */
 void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */

@@ -455,11 +455,14 @@ int app_open_named(const char *name) {
  * first level asked, a missing socket looked for again every START_POLL_MS for START_MS (the app starting) before
  * "NAME isn't running". The loading wait is over the page pressed throughout, and Return there gives the open up (an
  * app put in front then leaves it again, `front -`). An err from `front` is today's start toast. While the page is
- * open the link is held a minute more each minute (`hold 60`); as its last level closes, `front -`. */
+ * open the link is held a minute more each minute (`hold 60`); as its last level closes, `front -`. app_open_at is the
+ * same open at another first level than `menu` (today's addon_open_at: Storage's Stream Cache row, the app's
+ * `settings`, and a download's own page). */
 enum { O_NONE, O_NET, O_FRONT, O_GONE };
 static struct {
     int stage;
     char id[28], name[48];
+    char first[APP_OP], title[APP_TITLE], tail[TAIL_MAX]; /* the first level: its op, title and arguments */
     uint64_t until;
 } op;
 
@@ -483,11 +486,16 @@ static void open_front(void) {
 static void open_cancel(void) { /* Return on the wait: a front still out is taken back once it answers */
     op.stage = op.stage == O_FRONT ? O_GONE : O_NONE;
 }
-int app_open(const char *id, const char *name) {
-    if (op.stage == O_NET || op.stage == O_FRONT || live) return 0;
+int app_open(const char *id, const char *name) { return app_open_at(id, name, "menu", "", name); }
+int app_open_at(const char *id, const char *name, const char *first, const char *arg, const char *title) {
+    char tail[TAIL_MAX] = "";
+    if (op.stage == O_NET || op.stage == O_FRONT || live || (*arg && !q2spot_put(tail, sizeof tail, arg))) return 0;
     op.stage = O_NET;
     snprintf(op.id, sizeof op.id, "%s", id);
     snprintf(op.name, sizeof op.name, "%s", name);
+    snprintf(op.first, sizeof op.first, "%s", first);
+    snprintf(op.title, sizeof op.title, "%s", title && *title ? title : name);
+    memcpy(op.tail, tail, sizeof tail);
     wait_begin(0, open_cancel);
     if (!api_net_send("wake") && !net_connected()) {
         op.until = ui_time() + NET_WAIT_MS * 1000ull;
@@ -528,7 +536,7 @@ void app_fronted(const char *id, const char *answer) {
     a->tail = room, a->fronted = 1, live = a;
     a->start_until = ui_time() + START_MS * 1000ull;
     a->hold_at = ui_time() + HOLD_S * 1000000ull;
-    ask_level(a, 0, "menu", "", 0, op.name); /* the wait goes on, now the ask's */
+    ask_level(a, 0, op.first, op.tail, strlen(op.tail), op.title); /* the wait goes on, now the ask's */
 }
 void app_stopped(const char *id, const char *answer) {
     struct app *a = live;

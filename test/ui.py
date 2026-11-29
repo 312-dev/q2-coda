@@ -2582,8 +2582,9 @@ def display_keys(binary, work):
 # Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
 # then power_rows' Restart, Shut Down and Reset Settings) but Software Update, with no demo page behind them
 GENERAL_VAMP = ['About', 'Storage', 'USB', 'Date & Time', 'Keyboard', 'App Store', 'Network', 'Restart', 'Shut Down', 'Reset Settings']
-# no word on VampOS: toasts (Restart and Shut Down have theirs, Q2SYS/1 `reboot` and `power off`: general_vamp)
-GENERAL_NOT_YET = ['Storage', 'App Store']
+# no word on VampOS: toasts (Restart and Shut Down have theirs, Q2SYS/1 `reboot` and `power off`: general_vamp;
+# Storage is q2ui's own, ui/page_storage.c: storage_vamp)
+GENERAL_NOT_YET = ['App Store']
 # General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
 DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
 
@@ -3182,6 +3183,285 @@ def general_vamp(binary, work):
         good &= check("system.md has `power off` and `reboot` with their capability words `power-off` and `reboot`",
                       'Capability word `power-off`' in sysp and 'Capability word `reboot`' in sysp
                       and ' power-off ' in SYS_CAPS + ' ' and ' reboot ' in SYS_CAPS + ' ', '')
+    return good
+
+
+# General > Storage on Vamp OS (ui/page_storage.c, today's patch/storage.c): the stand-in app's files on the test card
+# (q2ui's --app-card is the run's folder), the card's figures from Q2SYS/1 `about`, Update Library from Q2LIB/1 `scan`
+STORE_ID = 'storetest'
+STORE_TSV = ('#Q2STORE/1\tlimit=16000\tdownloads=12300000000\tcache=2100000000\n'
+             'i\tpick\tal-1\t3221225472\talbum\tal-1\tBlue Train\n'
+             'i\tauto\tpl-2\t1073741824\t\t\tDaily Mix\n'
+             'i\tpick\tar-3\t524288000\tartist\tar-3\tMiles Davis\n')  # tools/ci/page_shot.py STORE_TSV, its reference's
+STORE_TOTAL, STORE_FREE = 64000000000, 30000000000
+STORE_ROWS = ['Your Music', 'Downloads', 'Stream Cache', 'Free', 'Update Library']
+STORE_FOOT = ['Your Music is never changed by Sync.', 'Downloads stay under the limit you set.']
+STORE_PICK, STORE_AUTO = (0, 255, 0), (0, 0, 255)  # the stand-in glyphs' own colours, which the row's tint replaces
+
+
+def store_mb(b, mib=False):
+    """MB as today's patch/storage.c reckons them: MiB (rounded for the app's bytes, cut for the card's) times 1.049"""
+    m = b >> 20 if mib else (b + (1 << 19)) >> 20
+    return (m * 1049 + 500) // 1000
+
+
+def store_size(mb):
+    t = (mb + 50) // 100
+    return f'{mb} MB' if mb < 1000 else f'{t // 10}.{t % 10} GB'
+
+
+class StorageRig:
+    """q2ui on Vamp OS on Storage (Home > Settings > General > Storage, each row picked by its title) or its Downloads, over stand-ins for Q2SYS/1 (`about`: the card's
+    total and free), Q2PKG/1 (`start` and `front` logged), Q2LIB/1 (`scan` and `scan start`) and Q2PLAY/1. files maps a
+    card path under the run's folder to its text, or to ('link', target) for a symlink. run(lines) gives the trace, stats,
+    folder and every peer's words in order as (service, line)."""
+
+    leads = {}
+
+    def __init__(self, binary, work, files=None, sys_caps=None, lib_caps=None, page='storage', config='', last=0):
+        self.binary, self.work, self.page, self.config = binary, work, page, config
+        self.sys_caps, self.lib_caps = sys_caps or SYS_CAPS, lib_caps or LIB_CAPS
+        self.last = last
+        self.files = {f'.{STORE_ID}/q2app': 'name=Store Test\nstorage=1\n', f'.{STORE_ID}/storage.tsv': STORE_TSV} \
+            if files is None else files
+        self.lead = list(StorageRig.leads.get(page, ['api', 'library 500', 'rest']))
+        if page not in StorageRig.leads:  # the walk is the same for every card: found once, by the rows' titles
+            for label in ('Settings', 'General', 'Storage') + (('Downloads',) if page == 'downloads' else ()):
+                d = self.run(['rows @walk.txt'])[2]
+                self.lead += row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'api', 'rest']
+            StorageRig.leads[page] = list(self.lead)
+
+    def run(self, lines):
+        held, log, state = {}, [], {'started': False}
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + self.config)
+            for name, glyph in (('store_pick', STORE_PICK), ('store_auto', STORE_AUTO)):
+                png(d/f'oled_{name}_w.png', 18, 18, glyph)
+            for path, text in self.files.items():
+                (d/path).parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(text, tuple):
+                    os.symlink(text[1].replace('@', str(d) + '/'), d/path)
+                else:
+                    (d/path).write_text(text)
+
+            def about(line):
+                log.append(('sys', line))
+                if state['started']:  # Update Library's scan ends: the watch line before this answer
+                    held['lib'].watch(f'scan state=idle last={self.last + 600}')
+                return [f'about product=Vamp version=1 firmware=V1.36 commit=0 card_total={STORE_TOTAL} '
+                        f'card_free={STORE_FREE} data_total=1 data_free=1 serial=none']
+
+            def scan(line):
+                log.append(('lib', line))
+                if line == 'scan start':
+                    state['started'] = True
+                    return [f'scan state=running last={self.last}']
+                return [f'scan state=idle last={self.last}']
+
+            def pkg(line):
+                log.append(('pkg', line))
+                return ['ok']
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]})
+            held['sys'] = Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [self.sys_caps], 'battery': [SYS_BATTERY],
+                                                                 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
+                                                                 'watch': ['ok'], 'about': about})
+            held['pkg'] = Service(d/'vamp/pkg.sock', 'Q2PKG/1', {'caps': [OPEN_PKG_CAPS], 'start': pkg, 'front': pkg})
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [self.lib_caps], 'watch': ['ok'], 'scan': scan})
+        try:
+            trace, pics, stats, (_, _, d) = script(self.binary, self.work, 60, self.lead + lines, '--page', 'home',
+                                                   '--api-dir', '@vamp', queue=True, before=svc, code=None)
+            return trace, stats, d, log, pics
+        finally:
+            for s in held.values():
+                s.close()
+
+
+def store_out(d, look=False):
+    """What q2ui appended to the app's storage.out, its lines (the blank ones that start each left out; with look, the
+    "look" Storage's opening appends kept)"""
+    f = d/f'.{STORE_ID}/storage.out'
+    lines = [x for x in f.read_text().split('\n') if x] if f.exists() and not f.is_symlink() else []
+    return lines if look else [x for x in lines if x != 'look']
+
+
+def store_gap(p, row, top=100):
+    """Whether the row of Storage's list (32 px rows from top) has 8 px of nothing between its value and the right
+    column's last 8 px: a value that ends before a chevron, not one that reaches the right column"""
+    y0 = top + 32 * row + 6
+    clear = [all(sum(p.at(x, y)) < 60 for y in range(y0, y0 + 20)) for x in range(316, 340)]  # the platter's shadow is not ink
+    return any(all(clear[k:k + 8]) for k in range(len(clear) - 7))
+
+
+def storage_vamp(binary, work):
+    """General > Storage on Vamp OS (ui/page_storage.c), today's patch/storage.c: the used line, the bar and its legend
+    rows from Q2SYS/1 `about` and the app's storage.tsv, Downloads and Stream Cache opening the app's pages, Update
+    Library over Q2LIB/1 `scan`; Downloads' Limit and items, a held Play/Pause asking the app to remove one; and the
+    file and the folder read as hostile input, each guard seen red with a hostile card."""
+    good = True
+    page = vamp_page('system')
+    if page:
+        good &= check('system.md (at the pin) has `about` with card_total and card_free, the words Storage reads',
+                      'card_total=BYTES card_free=BYTES' in page and ' about ' in SYS_CAPS + ' ', '')
+    lib, pkg = vamp_page('library'), vamp_page('packages')
+    if lib and pkg:
+        good &= check('library.md has `scan` and `scan start` and the `scan state=` watch line, packages.md `start ID`',
+                      '| `scan` | Update Library' in lib and '| `scan start` |' in lib and 'scan state=idle last=T' in lib
+                      and '| `start ID [popup=P]` |' in pkg and ' scan' in LIB_CAPS and ' start ' in OPEN_PKG_CAPS, '')
+    if page and 'room' in re.findall(r'^\| `(\w+)', page, re.M):
+        good &= check('system.md now has `room`: Storage should use it in place of `about` (brief)', False, '')
+
+    total, free = store_mb(STORE_TOTAL, True), store_mb(STORE_FREE, True)
+    down, cache = store_mb(12300000000), store_mb(2100000000)
+    yours = max(0, total - free - down - cache)
+    want = [f'Your Music\t{store_size(yours)}', f'Downloads\t{store_size(down)}', f'Stream Cache\t{store_size(cache)}',
+            f'Free\t{store_size(free)}', 'Update Library']
+    last = DARK_AT - 2 * 3600  # 20:00 on the clock's day
+    rig = StorageRig(binary, work, last=last)
+    try:
+        trace, stats, d, log, pics = rig.run(['rows @rows.txt', 'shot @page.ppm'])
+    except RuntimeError as e:
+        return check('Storage opens on Vamp OS', False, str(e))
+    t = trace[-1] if trace else {}
+    good &= check("Storage's rows: the legend's sizes from `about` and the app's file (Your Music the used less the app's "
+                  "two), then Update Library", dumped(d, 'rows.txt') == want, f"{dumped(d, 'rows.txt')} != {want}")
+    good &= check("Its trace: the app found, the figures known, three items, 16 GB's limit, Update Library's last scan",
+                  t.get('st_app') == STORE_ID and t.get('known') == 1 and t.get('items') == 3 and t.get('limit') == 16000
+                  and t.get('last') == last and t.get('scanning') == 0, str(t))
+    good &= check('Opening it appends "look" to storage.out and wakes nothing; it asks `about` and `scan`',
+                  store_out(d, True) == ['look'] and not any(s == 'pkg' for s, _ in log) and ('sys', 'about') in log
+                  and ('lib', 'scan') in log, f'{store_out(d)} {log}')
+    good &= check('Update Library says when the last scan ended, by the clock\'s 24 hours: "Last updated today, 20:00"',
+                  t.get('upd') == 'Last%20updated%20today%2C%2020%3A00', str(t.get('upd')))
+    p = pics.get('page')
+    if p:
+        bar_w = max(x for x in range(24, 347) if p.at(x, 80) == (255, 255, 255)) - 24 + 1 if p.at(30, 80) == (255, 255, 255) else 0
+        want_w = yours * (347 - 24) // total - 1
+        good &= check('The bar from the text column to the right column at y 76 to 85: Your Music white to its share, the '
+                      'Downloads segment in the accent after 1 px of track, the rest the track #2C2C2E',
+                      abs(bar_w - want_w) <= 1 and p.at(340, 80) == (0x2c, 0x2c, 0x2e) and p.at(100, 75) == (0, 0, 0)
+                      and p.at(100, 86) == (0, 0, 0), f'white {bar_w} px, want {want_w}; {p.at(340, 80)}')
+        seg = [p.at(x, 80) for x in range(24 + bar_w, 24 + bar_w + 4)]
+        good &= check('... Downloads in the accent after 1 px of track', ACCENT in seg and seg[0] == (0x2c, 0x2c, 0x2e), str(seg))
+        dots = [p.at(29, 100 + 32 * i + 16) for i in range(4)]
+        good &= check('The legend dots at the text column: white on the platter (Your Music), the accent, #6E6E73, the '
+                      "track's #2C2C2E", dots == [(255, 255, 255), ACCENT, (0x6e, 0x6e, 0x73), (0x2c, 0x2c, 0x2e)], str(dots))
+        chev = [store_gap(p, i) for i in (1, 2, 3)]
+        good &= check('Downloads and Stream Cache have a chevron at the right column, Free none', chev == [True, True, False],
+                      str(chev))
+        foot = [y for y in range(262, 300) if any(p.at(x, y) != (0, 0, 0) for x in range(24, 200))]
+        good &= check('The two footers in Text Tertiary under the rows, the first centred 10 px below them (y 270)',
+                      foot and 262 <= foot[0] <= 266 and foot[-1] <= 296 and any(p.at(x, y) == (0x85, 0x85, 0x85)
+                      for y in foot for x in range(24, 200)), str(foot[:1] + foot[-1:]))
+
+    # the rows, each picked by its label
+    trace, stats, d, log, _ = rig.run(row_ticks(STORE_ROWS, 'Downloads') + ['key centre', 'rest', 'rows @dl.txt'])
+    good &= check('Downloads opens its page: the Limit row, then each item with its size',
+                  dumped(d, 'dl.txt') == ['Limit\t16 GB', 'Blue Train\t3.2 GB', 'Daily Mix\t1.1 GB', 'Miles Davis\t525 MB'],
+                  str(dumped(d, 'dl.txt')))
+    _, _, _, log, _ = rig.run(row_ticks(STORE_ROWS, 'Stream Cache') + ['key centre', 'api', 'rest'])
+    good &= check("Stream Cache opens the app's page as Streaming does, `front storetest` (its `settings` level next)",
+                  ('pkg', f'front {STORE_ID}') in log, str(log))
+    _, stats, _, log, _ = rig.run(row_ticks(STORE_ROWS, 'Your Music') + ['key centre', 'rest'] +
+                                  row_ticks(STORE_ROWS, 'Free') + ['key centre', 'rest'])
+    good &= check('Your Music and Free open nothing', not any(s == 'pkg' for s, _ in log) and not stats.get('toast_text'),
+                  f'{log} {stats.get("toast_text")!r}')
+    trace, stats, d, log, _ = rig.run(row_ticks(STORE_ROWS, 'Update Library') + ['key centre', 'api', 'rest',
+                                      'rows @.storetest/storage.tsv', 'run 1100', 'api', 'library 500', 'rest'])
+    ran = [x for x in trace if x.get('scanning') == 1]
+    good &= check('Update Library sends `scan start`, reads "Updating…" while it runs, and the watch\'s idle line ends it '
+                  'with the new time', ('lib', 'scan start') in log and ran and ran[0].get('upd') == 'Updating%E2%80%A6'
+                  and trace[-1].get('scanning') == 0 and trace[-1].get('last') == last + 600, f'{log} {trace[-1:]}')
+    _, stats, _, log, _ = StorageRig(binary, work, lib_caps=LIB_CAPS.replace(' scan', '')).run(
+        row_ticks(STORE_ROWS, 'Update Library') + ['key centre', 'rest'])
+    good &= check(f'Without `scan` in Q2LIB/1\'s caps Update Library toasts "{NOT_YET}" and asks nothing',
+                  stats.get('toast_text') == NOT_YET and not any(s == 'lib' for s, _ in log), f'{log} {stats.get("toast_text")!r}')
+    for when, said in ((DARK_AT - 86400, 'yesterday%2C%2022%3A00'), (DARK_AT - 10 * 86400, 'Nov%204'), (0, None)):
+        t = StorageRig(binary, work, last=when).run([])[0][-1]
+        good &= check(f'Update Library\'s line for a scan at {when}: {said}', (t.get('upd') == f'Last%20updated%20{said}')
+                      if said else t.get('upd') == '-', str(t.get('upd')))
+    _, _, d, _, _ = StorageRig(binary, work, sys_caps=SYS_CAPS.replace(' about', '')).run(['rows @rows.txt'])
+    good &= check('Without `about` in Q2SYS/1\'s caps no figure is shown (the rows without values)',
+                  dumped(d, 'rows.txt') == STORE_ROWS, str(dumped(d, 'rows.txt')))
+    _, _, d, log, pics = StorageRig(binary, work, files={}).run(['rows @rows.txt', 'shot @none.ppm',
+                                                                 'tick 1', 'rest', 'key centre', 'run 1100', 'rows @after.txt'])
+    p = pics.get('none')
+    good &= check('With no storage app Downloads and Stream Cache read 0 MB, have no chevron and open nothing',
+                  dumped(d, 'rows.txt')[1:3] == ['Downloads\t0 MB', 'Stream Cache\t0 MB'] and dumped(d, 'after.txt') == dumped(d, 'rows.txt')
+                  and p and not store_gap(p, 1) and not store_gap(p, 2) and not any(s == 'pkg' for s, _ in log),
+                  f"{dumped(d, 'rows.txt')} {log}")
+
+    # Downloads
+    dl = StorageRig(binary, work, page='downloads')
+    dl_rows = ['Limit', 'Blue Train', 'Daily Mix', 'Miles Davis']
+    trace, stats, d, log, pics = dl.run(['shot @dl.ppm'])
+    p = pics.get('dl')
+    if p:
+        marks = [p.at(33, 58 + 32 * i + 16) for i in (1, 2, 3)]
+        good &= check("The items' marks at x 24 to 42: a picked one's in the accent, the app's own in Text Secondary",
+                      marks == [ACCENT, (0xab, 0xab, 0xab), ACCENT], str(marks))
+        good &= check('The footer under the rows: "Hold Play/Pause on an item to remove it." in Text Tertiary at y 196',
+                      any(p.at(x, y) == (0x85, 0x85, 0x85) for y in range(190, 203) for x in range(24, 200)), '')
+    trace, stats, d, log, _ = dl.run(row_ticks(dl_rows, 'Blue Train') + ['shot @sel.ppm', 'key centre', 'api', 'rest'])
+    good &= check("Centre on an item with a page opens the app's page at it: `front storetest`", ('pkg', f'front {STORE_ID}') in log, str(log))
+    trace, stats, d, log, pics = dl.run(row_ticks(dl_rows, 'Blue Train') + ['shot @sel.ppm'])
+    good &= check('Selected, the mark is white', pics['sel'].at(33, 106) == (255, 255, 255), str(pics['sel'].at(33, 106)))
+    _, stats, d, log, _ = dl.run(row_ticks(dl_rows, 'Daily Mix') + ['key centre', 'rest'])
+    good &= check('Centre on an item with no page opens nothing', not any(s == 'pkg' for s, _ in log), str(log))
+    trace, stats, d, log, _ = dl.run(['key centre', 'rest', 'tick 4', 'rest', 'key centre', 'rest', 'api', 'run 1100', 'rows @rows.txt'])
+    good &= check('Limit: its picker on 16 GB, a pick of 64 GB appends "limit\\t64000" to storage.out and wakes the app '
+                  '(`start storetest`); the row reads 64 GB at once', store_out(d) == ['limit\t64000']
+                  and ('pkg', f'start {STORE_ID}') in log and dumped(d, 'rows.txt')[0] == 'Limit\t64 GB',
+                  f'{store_out(d)} {log} {dumped(d, "rows.txt")[:1]}')
+    hold = row_ticks(dl_rows, 'Daily Mix') + ['down play', 'run 800', 'up play', 'api', 'rest', 'rows @rows.txt']
+    trace, stats, d, log, _ = dl.run(hold)
+    good &= check('Play/Pause held on Daily Mix appends "remove\\tpl-2", wakes the app, toasts "Removed from Sync", and '
+                  'the item leaves the page; nothing is deleted', store_out(d) == ['remove\tpl-2']
+                  and ('pkg', f'start {STORE_ID}') in log and stats.get('toast_text') == 'Removed from Sync'
+                  and dumped(d, 'rows.txt') == ['Limit\t16 GB', 'Blue Train\t3.2 GB', 'Miles Davis\t525 MB']
+                  and (d/f'.{STORE_ID}/storage.tsv').read_text() == STORE_TSV, f'{store_out(d)} {log} {stats.get("toast_text")!r}')
+    trace, stats, d, log, _ = dl.run(['down play', 'run 800', 'up play', 'api', 'rest'])
+    good &= check('Held on Limit it removes nothing', store_out(d) == [] and not stats.get('toast_text') == 'Removed from Sync', str(store_out(d)))
+    _, stats, d, _, _ = StorageRig(binary, work, page='downloads', files={
+        f'.{STORE_ID}/q2app': 'name=S\nstorage=1\n', f'.{STORE_ID}/storage.tsv': '#Q2STORE/1\tlimit=0\n'}).run(['rows @rows.txt', 'shot @e.ppm'])
+    good &= check('With no items: Limit reads No Limit and the footer "Nothing downloaded yet."',
+                  dumped(d, 'rows.txt') == ['Limit\tNo Limit'], str(dumped(d, 'rows.txt')))
+
+    # hostile input: each guard, with a card that would get past it
+    def card(tsv, extra=None, q2app='name=S\nstorage=1\n'):
+        return {f'.{STORE_ID}/q2app': q2app, f'.{STORE_ID}/storage.tsv': tsv, **(extra or {})}
+    big = STORE_TSV + 'x' * (32 << 10)
+    t = StorageRig(binary, work, files=card(big)).run([])[0][-1]
+    good &= check('A storage.tsv over 32 KB is read as none: no sizes, no items', t.get('items') == 0 and t.get('down') == 0
+                  and t.get('st_app') == STORE_ID, str(t))
+    many = '#Q2STORE/1\tlimit=0\n' + ''.join(f'i\tpick\tk{n}\t1\t\t\tItem {n}\n' for n in range(100))
+    t = StorageRig(binary, work, files=card(many)).run([])[0][-1]
+    good &= check('100 items: 64 kept', t.get('items') == 64, str(t))
+    for bad in ('Bad_App', 'bad.app', 'abcdefghijklmnop', 'coverflow'):
+        t = StorageRig(binary, work, files={f'.{bad}/q2app': 'name=B\nstorage=1\n', f'.{bad}/storage.tsv': STORE_TSV}).run([])[0][-1]
+        good &= check(f'A folder .{bad} (no app id, or the firmware\'s own) is no storage app', t.get('st_app') == '-', str(t))
+    work = pathlib.Path(work)
+    (work/'elsewhere').mkdir(exist_ok=True)
+    (work/'elsewhere/q2app').write_text('name=E\nstorage=1\n')
+    (work/'elsewhere/storage.tsv').write_text(STORE_TSV)
+    t = StorageRig(binary, work, files={'.evil': ('link', str(work/'elsewhere'))}).run([])[0][-1]
+    good &= check("A symlinked app folder is not followed: no storage app", t.get('st_app') == '-', str(t))
+    t = StorageRig(binary, work, files=card(('link', str(work/'elsewhere/storage.tsv')))).run([])[0][-1]
+    good &= check('A symlinked storage.tsv is not read: no sizes, no items', t.get('items') == 0 and t.get('down') == 0, str(t))
+    target = work/'victim.txt'
+    target.write_text('keep\n')
+    _, stats, d, _, _ = StorageRig(binary, work, page='downloads', files=card(STORE_TSV, {f'.{STORE_ID}/storage.out': ('link', str(target))})).run(
+        row_ticks(dl_rows, 'Daily Mix') + ['down play', 'run 800', 'up play', 'api', 'rest'])
+    good &= check('A symlinked storage.out is not written through (its target unchanged): "Couldn\'t remove it"',
+                  target.read_text() == 'keep\n' and stats.get('toast_text') == "Couldn't remove it", f'{target.read_text()!r} {stats.get("toast_text")!r}')
+    for esc, name in (('%09', 'tab'), ('%0A', 'line break'), ('%0D', 'carriage return')):
+        tsv = STORE_TSV.replace('pl-2', f'pl{esc}2')
+        _, stats, d, log, _ = StorageRig(binary, work, page='downloads', files=card(tsv)).run(
+            row_ticks(dl_rows, 'Daily Mix') + ['down play', 'run 800', 'up play', 'api', 'rest'])
+        good &= check(f'A remove key holding a {name} is refused: nothing written, nothing woken, "Couldn\'t remove it"',
+                      store_out(d) == [] and not any(s == 'pkg' for s, _ in log) and stats.get('toast_text') == "Couldn't remove it",
+                      f'{store_out(d)} {log} {stats.get("toast_text")!r}')
     return good
 
 
@@ -13044,6 +13324,8 @@ def main():
             good &= display_keys(binary, work)
         if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
             good &= datetime_vamp(binary, work)
+        if not only or 'storage' in only:  # General > Storage and its Downloads on Vamp OS
+            good &= storage_vamp(binary, work)
         if not only or 'usbvamp' in only:  # General > USB on Vamp OS
             good &= usb_vamp(binary, work)
         if not only or 'carvamp' in only:  # Settings > Car Remote on Vamp OS
