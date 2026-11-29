@@ -2592,12 +2592,16 @@ static void lyrics_server(struct lclient *c, sqlite3 *d, long long id) {
     sqlite3_finalize(st);
 }
 
-/* playlist add q2=N ID, or playlist add new ID: today's Add to Playlist (patch/playlists.c pick_done, playlist_add,
- * ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's library row copied as stock's
- * batch_add_file files it (demo 0x4ff344: the id max(100, the table's highest) + 1, cd_num N, then addPlayList's
- * toolsInsertDbTable, which writes bitdepth and samprate 0), unless the song (its path and CUE span, stock's
- * checkPlayListExist) is there already; new makes "New Playlist K" first, K the playlists' count and one or the first
- * free after it, at the first free number, its header as today's (docs/platform/library.md#the-q2s-playlists) */
+/* playlist add q2=N ID, playlist add new ID or playlist add otg ID: today's Add to Playlist (patch/playlists.c
+ * pick_done, playlist_add, ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's
+ * library row copied as stock's batch_add_file files it (demo 0x4ff344: the id max(100, the table's highest) + 1,
+ * cd_num N, then addPlayList's toolsInsertDbTable, which writes bitdepth and samprate 0), unless the song (its path and
+ * CUE span, stock's checkPlayListExist) is there already; new makes "New Playlist K" first, K the playlists' count and
+ * one or the first free after it, at the first free number, its header as today's
+ * (docs/platform/library.md#the-q2s-playlists). otg is the hold menu's Add to On-The-Go (nav/hold_menu.c QA_OTG,
+ * playlist_add(r, ON_THE_GO)): the same row under cd_num OTG, which has no header, after the songs there; nothing else
+ * in the file changes */
+#define OTG 100 /* On-The-Go's cd_num, patch/navigation.h ON_THE_GO */
 #define PL_COLS "filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, %s, time, time_end," \
                 " time_create, Initial, %s, %s"
 static void playlist_add(struct lclient *c, char *rest) {
@@ -2606,9 +2610,10 @@ static void playlist_add(struct lclient *c, char *rest) {
     if (!sp) return lsay(c, "err argument");
     *sp++ = 0;
     long long id = strtoll(sp, &end, 10);
-    int fresh = !strcmp(rest, "new");
+    int fresh = !strcmp(rest, "new"), otg = !strcmp(rest, "otg");
     if (!isdigit((unsigned char)*sp) || *end) return lsay(c, "err argument");
-    if (!fresh && (strncmp(rest, "q2=", 3) || !isdigit((unsigned char)rest[3]) || (n = strtol(rest + 3, &end, 10), *end) || n > 99))
+    if (otg) n = OTG;
+    else if (!fresh && (strncmp(rest, "q2=", 3) || !isdigit((unsigned char)rest[3]) || (n = strtol(rest + 3, &end, 10), *end) || n > 99))
         return lsay(c, "err argument");
     sqlite3 *d = 0;
     sqlite3_stmt *st = 0;
@@ -2654,7 +2659,7 @@ static void playlist_add(struct lclient *c, char *rest) {
         sqlite3_bind_int64(st, 1, n), sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
         if (sqlite3_step(st) != SQLITE_DONE) goto fail;
         sqlite3_finalize(st), st = 0;
-    } else {
+    } else if (!otg) { /* On-The-Go has no header: it is always there */
         if (sqlite3_prepare_v2(d, "select name from main.playlist where id <= 100 and cd_num = ?1", -1, &st, 0) != SQLITE_OK) goto back;
         sqlite3_bind_int64(st, 1, n);
         if (sqlite3_step(st) != SQLITE_ROW) goto back;
@@ -2682,8 +2687,8 @@ static void playlist_add(struct lclient *c, char *rest) {
     if (exec_sql(d, "commit")) goto fail;
     char enc[200];
     lenc(enc, sizeof enc, name);
-    say("added song %lld to playlist %ld (%s)", id, n, name);
-    lsay(c, "added q2=%ld name=%s", n, enc);
+    if (otg) say("added song %lld to On-The-Go", id), lsay(c, "added otg");
+    else say("added song %lld to playlist %ld (%s)", id, n, name), lsay(c, "added q2=%ld name=%s", n, enc);
     return (void)sqlite3_close(d);
 fail:
     said = "err unwritable";
@@ -3095,7 +3100,7 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan playlist-otg");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "scan")) { /* Update Library (docs/libd.md#update-library): the state, or with start a card scan */
         int start = !strcmp(rest, "start"), none = 0;
@@ -3170,6 +3175,9 @@ static void lib_command(struct lclient *c, char *line) {
             return say("refused %s delete: no %s permission", who, file ? "library-write or music-files" : "library-write"), lsay(c, "err permission");
         return song_delete(c, rest, file, q2);
     }
+    /* playlist otg: today's On-The-Go, no playlist row of its own (docs/platform/library.md#on-the-go) */
+    int otg = !strcmp(line, "playlist") && !strncmp(rest, "otg", 3) && (!rest[3] || rest[3] == ' ');
+    if (otg) rest += 3 + (rest[3] == ' ');
     struct largs a;
     char q[1500], *end;
     long long id = 0;
@@ -3359,7 +3367,14 @@ static void lib_command(struct lclient *c, char *line) {
             server = !a.v[0] && a.v[1] && a.v[2] && !a.v[3];
         const char *num = own ? a.v[3] : a.v[0];
         long n = card ? strtol(num, &end, 10) : 0;
-        if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*num)))) {
+        if (otg) { /* its songs in the order added, as stock's sort_playlist_addtime (playlist_pages.c) lists them */
+            if (a.v[0] || a.v[1] || a.v[2] || a.v[3]) lsay(c, "err argument");
+            else if (snprintf(q, sizeof q, "select " SONG_COLS " from stock.playlist i join s on s.fileurl = i.fileurl"
+                                           " where i.cd_num = %d and i.id > 100 order by i.id limit ?1 offset ?2", OTG),
+                     !songs_of(c, d, q, texts, 0, &a))
+                lsay(c, "ok");
+            else lsay(c, "err library");
+        } else if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*num)))) {
             lsay(c, "err argument");
         } else {
             if (card) snprintf(q, sizeof q, "select count(*) from %s.playlist where id <= 100 and cd_num = %ld", own ? "stock" : "main", n);

@@ -38,7 +38,7 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Four commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`; `scan start`, a scan that writes the two files again; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Four commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists and On-The-Go in stock's `/mnt/data/database.db`; `scan start`, a scan that writes the two files again; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`.
 
 **A song** is one line, the same for a card song and a server song:
 
@@ -66,7 +66,9 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `genres [from=N] [count=N]` | `genre name=G songs=N` a line (songs with no genre are in none), then `ok` |
 | `playlists` | the card's playlists, `playlist id=N name=T songs=N`, then the Q2's own (today's firmware's, [The Q2's playlists](#the-q2s-playlists)), `playlist q2=N name=T songs=N` by name, then the servers', `playlist app=APP pid=P name=T songs=N`, then `ok` |
 | `playlist id=N`, `playlist q2=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
+| `playlist otg [from=N] [count=N]` | today's On-The-Go ([The Q2's playlists](#the-q2s-playlists)), its songs in the order added, a `song` line each (one the library does not have left out), then `ok`; empty, just `ok`. It is no row of `playlists`, as today's Playlists page heads its list with it apart |
 | `playlist add q2=N ID`, `playlist add new ID` | song ID added to the Q2's playlist N, or to a new one, "New Playlist K" (K the Q2's playlists' count and one, or the first free after it), as today's Add to Playlist adds it: `added q2=N name=T`; `err had` when it is in the playlist already (today's "Already in T"), `err none` for no such song or playlist (or 100 playlists made), `err permission` without `library-write`, `err unwritable` when `database.db` cannot be written |
+| `playlist add otg ID` | song ID (a card song or a server song) added to the end of today's On-The-Go, as the hold menu's Add to On-The-Go adds it: `added otg`; `err had` when it is there already (today's "Already in On-The-Go"), and the other errors as `playlist add q2=N` |
 | `search TEXT [from=N] [count=N]` | today's Search's songs ([q2libd: Search](../libd.md#search)): the music whose title, artist or album holds TEXT (percent-encoded; ASCII case aside; not the album artist, as today), in the Library's title order (a leading "the", "a" or "an" passed over, "Track 9" before "Track 10"), then `ok` |
 | `about ID` | `about id=ID path=P format=F bits=N rate=N kbps=N size=N copy=P`, Now Playing More's About beside the song's `song` line (`patch/np_about.c` is the reference): `path` the file (a server song's row's name, **Paths** above), `format` its extension as it is (`flac`, `mp3`), `bits` and `rate` the bit depth and sample rate the scan read, `size` the file's bytes, `kbps` the average bit rate from the size and the length, and `copy` a server song's offline copy on the card, whose size it then is (empty: it streams); 0 for what is not known (a server song's depth and rate, the size of one with no copy, a CUE track's bit rate, its size being its file's). `err none` for no such song |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
@@ -101,7 +103,7 @@ lyrics id=ID state=saved|none|had|offline|busy|unwritable
 lyrics album=AL artist=AA state=done|offline|unwritable saved=N none=N had=N failed=N
 ```
 
-<a id="the-q2s-playlists"></a>**The Q2's playlists** are today's firmware's, kept where it keeps them: stock's `/mnt/data/database.db` `playlist` table (`patch/playlists.c` is the reference), so a playlist made or filled on either firmware is the same playlist on the other. A header row each, `id` and `cd_num` its number (0 to 99), `filename` and `name` its name, the other text empty and the numbers 0; then its songs, each its song's row copied from `library.db`'s `songtable` or `catalogue.db`'s `servertable` as stock's `batch_add_file` files it (`demo` `0x4ff344`, read from its code, which today's Add to Playlist calls): the id the table's highest or 100, whichever is more, and one, `cd_num` the playlist's, and `bitdepth` and `samprate` 0, as its `toolsInsertDbTable` writes them. A song is in a playlist once, by its path and its CUE span (stock's `checkPlayListExist`). `q2libd` reads the table as it is at each command (read-only, `stock` attached) and writes it only for `playlist add` and `delete ID q2=N`, each in one transaction. The card's M3U playlists (`id=N`) are read-only here, as on today's firmware, which only imports them.
+<a id="the-q2s-playlists"></a>**The Q2's playlists** are today's firmware's, kept where it keeps them: stock's `/mnt/data/database.db` `playlist` table (`patch/playlists.c` is the reference), so a playlist made or filled on either firmware is the same playlist on the other. A header row each, `id` and `cd_num` its number (0 to 99), `filename` and `name` its name, the other text empty and the numbers 0; then its songs, each its song's row copied from `library.db`'s `songtable` or `catalogue.db`'s `servertable` as stock's `batch_add_file` files it (`demo` `0x4ff344`, read from its code, which today's Add to Playlist calls): the id the table's highest or 100, whichever is more, and one, `cd_num` the playlist's, and `bitdepth` and `samprate` 0, as its `toolsInsertDbTable` writes them. A song is in a playlist once, by its path and its CUE span (stock's `checkPlayListExist`). <a id="on-the-go"></a>**On-The-Go** is in the same table, as today's firmware keeps it (`patch/playlists.c`, [internals: On-The-Go](../internals.md#on-the-go)): its songs are rows with `cd_num` 100 and no header row, filed by the same batch add (the hold menu's Add to On-The-Go is `playlist_add(r, ON_THE_GO)`), so `playlist add otg` appends a row as above under `cd_num` 100 and changes no other row: the list an owner made on today's firmware is the same list here, and the other way. `q2libd` reads the table as it is at each command (read-only, `stock` attached) and writes it only for `playlist add` and `delete ID q2=N`, each in one transaction. The card's M3U playlists (`id=N`) are read-only here, as on today's firmware, which only imports them.
 
 Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use).
 
@@ -117,7 +119,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan playlist-otg
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -341,6 +343,29 @@ Add to Playlist, to today's Gym and to a New Playlist:
 > playlist q2=1
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < ok
+```
+
+Add to On-The-Go, an empty one at first (today's firmware's list carries over whole: `test_q2lib_add_to_on_the_go_appends_to_today_s_store`):
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> playlist otg
+< ok
+> playlist add otg 2
+< added otg
+> playlist add otg 1073741824
+< added otg
+> playlist add otg 2
+< err had
+> playlist add otg 99
+< err none
+> playlist otg
+< song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< ok
+> playlist otg id=1
+< err argument
 ```
 
 ```conformance

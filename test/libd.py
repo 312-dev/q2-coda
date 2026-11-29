@@ -495,6 +495,27 @@ def lines(sock, *sent, want=1, timeout=8):
     return got
 
 
+def answer(sock, command, timeout=8):
+    """a listing's lines after the hello, up to and with its last (ok, or an err)"""
+    import socket
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(str(sock))
+    c.settimeout(timeout)
+    f = c.makefile('rw')
+    f.write(f'Q2LIB/1\n{command}\n')
+    f.flush()
+    got = []
+    try:
+        assert f.readline().rstrip('\n') == 'Q2LIB/1 ok'
+        while not got or not (got[-1] == 'ok' or got[-1].startswith('err ')):
+            line = f.readline()
+            assert line, f'the connection closed after {got}'
+            got.append(line.rstrip('\n'))
+    finally:
+        c.close()
+    return got
+
+
 def test_conformance_q2lib_every_command_is_on_the_page():
     conformance.check_coverage('library.md')
 
@@ -543,12 +564,53 @@ def test_q2lib_playlist_add_writes_today_s_playlists_in_stock_s_form(served, car
         'Alpha', 'Beta', 'Server%09Song'], 'in the order added'
 
 
+def test_q2lib_add_to_on_the_go_appends_to_today_s_store(served, card):
+    """Add to On-The-Go (nav/hold_menu.c QA_OTG: patch/playlists.c playlist_add(r, ON_THE_GO), stock's batch add):
+    a song appended to today's On-The-Go, stock's database.db playlist rows with cd_num 100 and no header, after the
+    songs already there, which stay as they were, as does every other row of the file; once, as "Already in
+    On-The-Go"; listed in the order added, and never as a playlist"""
+    stock = card/'mnt/data/database.db'
+    db = sqlite3.connect(stock)
+    lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
+    cols = ('filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time, time_end,'
+            ' time_create, Initial')
+    alpha = lib.execute(f'select {cols} from songtable where id = 1').fetchone()
+    # today's On-The-Go: Alpha, then the server song, each a whole row as stock's batch add filed it (102, 103)
+    db.execute(f'insert into playlist(id, {cols}, cd_num, bitdepth, samprate) values (102, {", ".join("?" * 14)}, 100, 0, 0)',
+               alpha)
+    db.execute("insert into playlist(id, filename, fileurl, name, cd_num, time, time_end) values (103, 'sid1.flac',"
+               " '/mnt/mmc/.subsonic/cat/alb1/sid1.flac', 'Server\tSong', 100, 0, 200)")
+    db.execute('create table myfav(fileurl, name)')
+    db.execute("insert into myfav values ('/mnt/mmc/loose.wav', 'loose')")
+    db.commit()
+    before = list(db.iterdump())
+    db.close()
+    got = lines(served.sock, 'Q2LIB/1', 'playlist add otg 2', 'playlist add otg 2', 'playlist add otg 99',
+                'playlist add otg', 'playlist add otg 2 3', want=6)
+    assert got[1:] == ['added otg', 'err had', 'err none', 'err argument', 'err argument'], got
+    listed = answer(served.sock, 'playlist otg')
+    assert [g.split(' title=')[1].split(' ')[0] for g in listed[:-1]] == ['Alpha', 'Server%09Song', 'Beta'] and \
+        listed[-1] == 'ok', f'the songs there first, then the one added: {listed}'
+    assert answer(served.sock, 'playlists') == ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=1',
+                                                'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok'], 'On-The-Go is no playlist row'
+    db = sqlite3.connect(stock)
+    after = list(db.iterdump())
+    extra = [s for s in after if s not in before]
+    assert [s for s in before if s not in after] == [] and len(extra) == 1 and len(after) == len(before) + 1, \
+        f'every row there before kept as it was, one added: {extra}'
+    beta = lib.execute(f'select {cols}, 0, 0 from songtable where id = 2').fetchone()
+    assert db.execute(f'select {cols}, bitdepth, samprate from playlist where id = 104 and cd_num = 100').fetchone() == beta, \
+        "Beta's library row copied whole under the next id and cd_num 100, bitdepth and samprate 0, as stock's batch add"
+    assert db.execute('select count(*) from playlist where id <= 100').fetchone() == (1,), 'no header made for it'
+
+
 def test_q2lib_playlist_add_needs_the_library_write_permission(binary, card):
     if os.getuid() == 0:
         pytest.skip('root may use every socket')
     s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
     try:
-        assert lines(s.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add new 2', want=3)[1:] == ['err permission'] * 2
+        assert lines(s.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add new 2', 'playlist add otg 2',
+                     want=4)[1:] == ['err permission'] * 3
         assert sqlite3.connect(card/'mnt/data/database.db').execute('select count(*) from playlist').fetchone() == (2,)
     finally:
         s.stop()
