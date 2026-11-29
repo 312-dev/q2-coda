@@ -355,6 +355,10 @@ int ui_frame(const input_t *in, int n) {
             input_logged(&in[i], 'n');
             continue;
         }
+        if (wait_event(&in[i])) { /* a page's loading wait holds Centre, Return and a finger (wait.c) */
+            input_logged(&in[i], 'w');
+            continue;
+        }
         if (pulled(&in[i])) {
             input_logged(&in[i], 'p');
             continue;
@@ -372,6 +376,7 @@ int ui_frame(const input_t *in, int n) {
     awake_step();
     notice_step();
     q2spot_step(); /* a card app's ask past its deadline (q2spot.c), whichever page is on top */
+    wait_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
         float ms = (float)(ui_time() - slide.t0) / 1000.0f + (float)fb_refresh_us() / 1000.0f;
@@ -400,6 +405,7 @@ int ui_frame(const input_t *in, int n) {
         clip_set(all);
         slide_draw();
         if (!ui_status_hidden) status_draw(all);
+        wait_draw(all);
         notice_draw(all);
         lock_draw(all);
     } else
@@ -408,6 +414,7 @@ int ui_frame(const input_t *in, int n) {
             stack[depth - 1].page->draw(stack[depth - 1].st, marks.r[i]);
             clip_set(marks.r[i]);
             if (!ui_status_hidden) status_draw(marks.r[i]);
+            wait_draw(marks.r[i]); /* a loading wait's spinner over both (wait.c) */
             notice_draw(marks.r[i]); /* a toast and the card over the page and its status row */
             lock_draw(marks.r[i]);   /* Buttons Lock's card over all of it */
         }

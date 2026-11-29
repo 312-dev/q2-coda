@@ -292,6 +292,8 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_upnext.c`     | Now Playing More's Queue on VampOS: Up Next over Q2PLAY/1's `queue list`, `move`, `remove`, `play` and `clear` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_stream.c`     | Settings > Streaming on VampOS: the card apps (Q2PKG/1 `start ID`) and Configuration's Download Ahead and Show in Streaming (`set ahead N`, `streamhide ID 0\|1`) | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `q2spot.c`         | A card app's Q2SPOT/1: one request a connection, non-blocking on the loop, the reply held to every bound (hostile input) | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
+| `page_app.c`       | A card app's page over Q2SPOT/1: a level a page, list, action, info and More… rows, the error page, Return | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
+| `wait.c`           | The loading wait over any page (today's busy spinner) and the empty note | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
 | `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |

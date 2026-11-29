@@ -358,7 +358,7 @@ extern int list_drawn;
 #define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
 /* the last inputs the loop dispatched, oldest first from ui_input_log_at, for a device read of a gesture (the stats'
- * input_log): the kind (IN_*), the place, what took it ('n' the notice card, 'p' a pull, 'g' the top page) and the
+ * input_log): the kind (IN_*), the place, what took it ('s' a side key, 'n' the notice card, 'w' a loading wait, 'p' a pull, 'g' the top page) and the
  * top page's trace line after it */
 #define UI_INPUT_LOG 24
 struct ui_input_rec {
@@ -570,6 +570,8 @@ extern const char *car_file;     /* q2gate's Car Remote file, /tmp/q2ui.car (--c
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card apps and Configuration (page_stream.c) */
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */
+/* a card app's name (its q2app's name=, else the id) for a valid id (a-z, 0-9 and -, 27 bytes at most): 1, else 0 */
+int card_app_name(const char *id, char *out, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
@@ -1002,6 +1004,21 @@ void q2spot_cancel(q2spot_ask *a); /* the ask dropped, its done never told */
 int q2spot_asking(void);
 void q2spot_step(void);          /* the loop's: asks past Q2SPOT_WAIT_MS told Q2SPOT_FAIL, the loop woken for the next */
 void q2spot_wait(unsigned ms);   /* a script's wait for every answer, up to ms */
+/* ---- page_app.c: a card app's page over Q2SPOT/1 ---- */
+extern const ui_page page_app;
+int app_push(const char *id, const char *op, const char *tail, const char *title); /* its first level asked: 1 */
+int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `menu`, titled by its name */
+/* ---- wait.c: the loading wait over the top page (docs/oled-design.md#loading) and the empty note
+ * (docs/oled-design.md#empty-and-offline, feedback_empty's) ---- */
+void wait_begin(const char *caption, void (*cancel)(void)); /* caption 0: the spinner alone */
+void wait_end(void);
+int wait_on(void);
+int wait_event(const input_t *e); /* 1: e was the wait's (Centre, Return, a finger), the page not told */
+void wait_step(void);
+void wait_draw(rect_t r);
+/* the note, line in 16 px Text Secondary and hint (0 none) in 15 px Text Tertiary 24 px lower, centred between free
+ * (a y) and the list's end */
+void empty_note_draw(rect_t r, int free, const char *line, const char *hint);
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {

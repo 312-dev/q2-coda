@@ -11,7 +11,7 @@
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
  *          [--bt-devices FILE] [--bt-limits FILE] [--car FILE] [--art DIR] [--config FILE] [--card DIR]
- *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--app-socks DIR] [--then now]
+ *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--app-socks DIR] [--then now|app.ID]
  *          [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
@@ -50,7 +50,8 @@
  * a caller's app is found to name it on the card (ui/notice.c), the card's apps being Streaming's rows too
  * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
- * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c).
+ * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c). --then app.ID opens
+ * card app ID's page over them (ui/page_app.c), a test's way in until Streaming opens it.
  *
  * --frame-log N keeps the last N frames shown in the stats (frame_log_*: each one's time since the one before, its
  * list's scroll, q2ui.h's FRAME_* flags, its work time, the glyphs it made, the slowest one's time, the major page faults since the frame before, its pan's time, the refresh wait
@@ -352,8 +353,13 @@ static void state_restore(void) {
     }
     list_motion = motion;
 }
-/* --then now: Now Playing over the pages come back to, with no motion */
+/* --then now: Now Playing over the pages come back to, with no motion; --then app.ID: that card app's page asked for
+ * over them, opening once it answers */
 static void then_open(void) {
+    if (opt.then && !strncmp(opt.then, "app.", 4)) {
+        app_open_named(opt.then);
+        return;
+    }
     if (!opt.then || strcmp(opt.then, "now") || !strcmp(ui_top_name(), "now")) return;
     int motion = list_motion;
     list_motion = 0;
