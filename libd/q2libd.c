@@ -1118,15 +1118,15 @@ static sqlite3 *lib_open(void) {
     if (exec_sql(d, "create temp view s as"
                     " select id, name, songer, albumsonger, album, style, composer, year, track, cd_num,"
                     " max(time_end - time, 0) as time, 'card' as source,"
-                    " fileurl, coalesce(nullif(albumsonger, ''), songer, '') as aa, '' as copy from main.songtable"
+                    " fileurl, coalesce(nullif(albumsonger, ''), songer, '') as aa, '' as copy, '' as sid from main.songtable"
                     " union all select t.id, t.name, t.songer, t.albumsonger, t.album, t.style, t.composer, t.year, t.track,"
                     " t.cd_num, t.time, coalesce(m.app, ''), t.fileurl, coalesce(nullif(t.albumsonger, ''), t.songer, ''),"
-                    " coalesce(m.local, '') from cat.servertable t left join cat.servermeta m on m.id = t.id"))
+                    " coalesce(m.local, ''), coalesce(m.sid, '') from cat.servertable t left join cat.servermeta m on m.id = t.id"))
         return sqlite3_close(d), (sqlite3 *)0;
     return d;
 }
 
-#define SONG_COLS "s.id, s.name, s.songer, s.albumsonger, s.album, s.style, s.composer, s.year, s.track, s.cd_num, s.time, s.source, s.copy"
+#define SONG_COLS "s.id, s.name, s.songer, s.albumsonger, s.album, s.style, s.composer, s.year, s.track, s.cd_num, s.time, s.source, s.copy, s.sid"
 #define SONG_ORDER " order by s.aa collate nocase, s.album collate nocase, s.cd_num, s.track, s.name collate nocase, s.id"
 
 static const char *col(sqlite3_stmt *st, int i) {
@@ -1166,15 +1166,18 @@ static int cat_online(sqlite3 *d) {
     return on;
 }
 
+static int sync_state(const char *app, const char *sid);
 static void song_line(struct lclient *c, sqlite3_stmt *st) {
     char t[6][1200];
     for (int i = 0; i < 6; ++i) lenc(t[i], sizeof t[i], col(st, 1 + i));
     char src[200];
     lenc(src, sizeof src, col(st, 11));
     int away = strcmp(col(st, 11), "card") && !*col(st, 12) && !cat_online(sqlite3_db_handle(st));
-    lsay(c, "song id=%lld title=%s artist=%s albumartist=%s album=%s genre=%s composer=%s year=%d track=%d disc=%d time=%d source=%s%s",
+    int sync = strcmp(col(st, 11), "card") ? sync_state(col(st, 11), col(st, 13)) : -1;
+    lsay(c, "song id=%lld title=%s artist=%s albumartist=%s album=%s genre=%s composer=%s year=%d track=%d disc=%d time=%d source=%s%s%s",
          sqlite3_column_int64(st, 0), t[0], t[1], t[2], t[3], t[4], t[5], sqlite3_column_int(st, 7), sqlite3_column_int(st, 8),
-         sqlite3_column_int(st, 9), sqlite3_column_int(st, 10), src, away ? " away=1" : "");
+         sqlite3_column_int(st, 9), sqlite3_column_int(st, 10), src, away ? " away=1" : "",
+         sync == 0 ? " sync=0" : sync == 1 ? " sync=1" : "");
 }
 
 /* " away=1" for an album's or an artist's line that cannot play now, else "": today's patch/catalogue.c
@@ -2593,12 +2596,286 @@ static void lyrics_server(struct lclient *c, sqlite3 *d, long long id) {
     sqlite3_finalize(st);
 }
 
-/* playlist add q2=N ID, or playlist add new ID: today's Add to Playlist (patch/playlists.c pick_done, playlist_add,
- * ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's library row copied as stock's
- * batch_add_file files it (demo 0x4ff344: the id max(100, the table's highest) + 1, cd_num N, then addPlayList's
- * toolsInsertDbTable, which writes bitdepth and samprate 0), unless the song (its path and CUE span, stock's
- * checkPlayListExist) is there already; new makes "New Playlist K" first, K the playlists' count and one or the first
- * free after it, at the first free number, its header as today's (docs/platform/library.md#the-q2s-playlists) */
+/* ---- Sync Offline (docs/libd.md#sync-offline) ----
+ * Today's Sync Offline for a server song (patch/offline.c, patch/addon.c addon_offline_ask, offline_send and
+ * offline_read; docs/internals.md#sync-offline). The row is offered for a song of an app whose q2app says offline=1,
+ * labelled by the app's own list, /mnt/mmc/.<id>/offline.txt (a line "<kind>\t<id>\t<name>" an item, the song's kind
+ * "song" and id its server id), and not offered while the list holds "library\tall" (Entire Library). A press writes
+ * the app "<seq> <add|remove> song <sid>" in /tmp/q2-<id>.offline, whole (beside it, renamed over it), only once the
+ * app listens (its /tmp/q2-<id>.browse.sock there: an app takes a request present at its start as answered), the app
+ * started first (q2pkgd's start, as q2playd starts one for a list); its answer is offlineack=<seq> <words> in its
+ * /tmp/q2-<id>.state, or none within SYNC_WAIT_MS. One request waits at a time, a new one replacing it. The app keeps
+ * the list and does the download; q2libd reads the list and writes the request, nothing else. */
+#define SYNC_LIST_MAX (64 << 10)   /* offline.c OFF_LIST_MAX: offline.txt read this far */
+#define SYNC_WAIT_MS 25000         /* addon.c OFF_WAIT_MS */
+#define SYNC_STATE_SCAN (16 << 10) /* addon.c STATE_SCAN: the state file read this far */
+#define SYNC_ACK_MAX 160           /* offline_read's v: the answer's bytes, its NUL included */
+#define PKG_ASK_MS 3000            /* q2playd's: Q2PKG/1's start answered within it */
+
+static long long mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+/* an app id as today's firmware takes one (addon.c valid_id): lowercase letters, digits and '-', 15 at most */
+static int app_id(const char *s) {
+    size_t k = 0;
+    for (; s[k]; ++k)
+        if (k >= 15 || !((s[k] >= 'a' && s[k] <= 'z') || (s[k] >= '0' && s[k] <= '9') || s[k] == '-')) return 0;
+    return k > 0;
+}
+
+/* a regular file's first max bytes and a NUL, never through a symlink and never waiting on a FIFO; 0 for none */
+static char *small_file(const char *file, size_t max, size_t *n) {
+    int fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat sb;
+    if (fd < 0) return 0;
+    char *b = !fstat(fd, &sb) && S_ISREG(sb.st_mode) ? malloc(max + 1) : 0;
+    size_t k = 0;
+    for (ssize_t r; b && k < max && (r = read(fd, b + k, max - k)) > 0;) k += (size_t)r;
+    close(fd);
+    if (b) b[k] = 0, *n = k;
+    return b;
+}
+
+/* key's value in text, its first "key=" line's (patch/spotify.c field: up to the line's end, at most room - 1 bytes,
+ * a UTF-8 character cut there left out), into out; "" with none */
+static void field_of(const char *text, const char *key, char *out, size_t room) {
+    size_t kn = strlen(key), len = 0;
+    const char *v = 0;
+    for (const char *l = text; l && *l && !v; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : 0)
+        if (!strncmp(l, key, kn) && l[kn] == '=') v = l + kn + 1;
+    while (v && v[len] && v[len] != '\n' && len + 1 < room) ++len;
+    while (len && ((unsigned char)v[len] & 0xc0) == 0x80) --len;
+    if (len) memcpy(out, v, len);
+    out[len] = 0;
+}
+
+/* whether app's q2app says offline=1 (addon.c addon_offline_ok, a->offline): its card folder's, else the copy the
+ * firmware carries */
+static int sync_app(const char *app) {
+    char f[800], v[24];
+    size_t n;
+    snprintf(f, sizeof f, "%s/mnt/mmc/.%s/q2app", root, app);
+    char *t = small_file(f, 4096, &n);
+    if (!t) snprintf(f, sizeof f, "%s/usr/lib/q2apps/%s/q2app", root, app), t = small_file(f, 4096, &n);
+    if (!t) return 0;
+    field_of(t, "offline", v, sizeof v);
+    free(t);
+    return atoi(v) == 1;
+}
+
+/* sid's state in a list read as offline.c offline_state reads it: 1 a "song" line of it, 2 Entire Library, 0 neither;
+ * the first line that says either decides. Lines end at '\n' (a '\r' before it dropped, one with no '\n' passed over),
+ * each kept to 511 bytes, its kind and id the text before its first and second tabs. */
+static int sync_in(const char *list, size_t n, const char *sid) {
+    char line[512];
+    size_t k = 0;
+    int state = 0;
+    for (size_t i = 0; i < n && !state; ++i) {
+        if (list[i] != '\n') {
+            if (k < sizeof line - 1) line[k++] = list[i];
+            continue;
+        }
+        if (k && line[k - 1] == '\r') --k;
+        line[k] = 0, k = 0;
+        char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : 0;
+        if (!t1 || !t2) continue;
+        *t1 = *t2 = 0;
+        if (!strcmp(line, "library") && !strcmp(t1 + 1, "all")) state = 2;
+        else state = !strcmp(line, "song") && !strcmp(t1 + 1, sid);
+    }
+    return state;
+}
+
+/* a server song's Sync Offline row as today's offline_row gives it: -1 none (no app or server id, an app without
+ * offline=1, or its Entire Library chosen), 0 Sync Offline, 1 Stop Syncing Offline. Each app's q2app is read again
+ * once a second at most, its list when the file changes. The socket's thread alone asks. */
+static int sync_state(const char *app, const char *sid) {
+    static struct {
+        char app[16], *list;
+        size_t n;
+        long long looked, size, sec, nsec;
+        ino_t ino;
+        int offline;
+    } sy[4];
+    static int next;
+    if (!*sid || !app_id(app)) return -1;
+    int e = 0;
+    while (e < 4 && strcmp(sy[e].app, app)) ++e;
+    if (e == 4) {
+        e = next, next = (next + 1) % 4;
+        free(sy[e].list), memset(&sy[e], 0, sizeof sy[e]);
+        snprintf(sy[e].app, sizeof sy[e].app, "%s", app), sy[e].looked = -1;
+    }
+    long long now = mono_ms();
+    if (sy[e].looked < 0 || now - sy[e].looked >= 1000) sy[e].offline = sync_app(app), sy[e].looked = now;
+    if (!sy[e].offline) return -1;
+    char f[800];
+    struct stat sb;
+    snprintf(f, sizeof f, "%s/mnt/mmc/.%s/offline.txt", root, app);
+    if (lstat(f, &sb) || !S_ISREG(sb.st_mode)) return free(sy[e].list), sy[e].list = 0, sy[e].n = 0, sy[e].ino = 0, 0;
+    if (!sy[e].list || sb.st_ino != sy[e].ino || (long long)sb.st_size != sy[e].size || (long long)sb.st_mtim.tv_sec != sy[e].sec ||
+        (long long)sb.st_mtim.tv_nsec != sy[e].nsec) {
+        free(sy[e].list), sy[e].n = 0;
+        sy[e].list = small_file(f, SYNC_LIST_MAX, &sy[e].n);
+        sy[e].ino = sb.st_ino, sy[e].size = (long long)sb.st_size, sy[e].sec = (long long)sb.st_mtim.tv_sec, sy[e].nsec = (long long)sb.st_mtim.tv_nsec;
+    }
+    int in = sy[e].list ? sync_in(sy[e].list, sy[e].n, sid) : 0;
+    return in == 2 ? -1 : in;
+}
+
+/* the request waiting (addon.c's off): its app and line, seq, when it was asked, whether it is written; failed set by
+ * the starter thread when q2pkgd would not start the app for request gen */
+static struct {
+    char app[16], line[300];
+    long long id, at;
+    unsigned seq, gen;
+    int on, sent, failed;
+} oq;
+static pthread_mutex_t oq_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int sync_listening(const char *app) {
+    char f[600];
+    snprintf(f, sizeof f, "%s/tmp/q2-%s.browse.sock", root, app);
+    return !access(f, F_OK);
+}
+
+struct sync_start { char sock[600], app[16]; unsigned gen; };
+/* q2pkgd asked to start the app (Q2PKG/1 start, as q2playd's pkg_start asks it); a refusal, or no answer within
+ * PKG_ASK_MS, marks the request it was for as failed */
+static void *sync_starter(void *arg) {
+    struct sync_start *s = arg;
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    struct timeval tv = {PKG_ASK_MS / 1000, (PKG_ASK_MS % 1000) * 1000};
+    char b[256], req[100];
+    size_t n = 0;
+    int fd = strlen(s->sock) < sizeof a.sun_path ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) : -1, ok = 0;
+    if (fd >= 0) {
+        memcpy(a.sun_path, s->sock, strlen(s->sock) + 1);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        int len = snprintf(req, sizeof req, "Q2PKG/1\nstart %s\n", s->app);
+        if (!connect(fd, (struct sockaddr *)&a, sizeof a) && send(fd, req, (size_t)len, MSG_NOSIGNAL) == len)
+            for (char *nl; n < sizeof b - 1;) { /* two lines: the hello's answer and the start's */
+                ssize_t k = recv(fd, b + n, sizeof b - 1 - n, 0);
+                if (k <= 0) break;
+                n += (size_t)k, b[n] = 0;
+                if ((nl = strchr(b, '\n')) && strchr(nl + 1, '\n')) break;
+            }
+        close(fd);
+        b[n] = 0;
+        ok = !strncmp(b, "Q2PKG/1 ok\n", 11) && !strncmp(b + 11, "ok", 2) && (b[13] == '\n' || !b[13]);
+    }
+    say(ok ? "%s started for Sync Offline (q2pkgd)" : "q2pkgd did not start %s for Sync Offline", s->app);
+    pthread_mutex_lock(&oq_mu);
+    if (!ok && s->gen == oq.gen) oq.failed = 1;
+    pthread_mutex_unlock(&oq_mu);
+    if (!ok && lq.wake[1] >= 0 && write(lq.wake[1], "", 1) < 0) { /* the pipe full: a wake is already waiting */
+    }
+    free(s);
+    return 0;
+}
+
+/* the request written for the app, whole: beside it, a new file (whatever was left there, a link too, taken away
+ * first, never written through), then renamed over it; 1 */
+static int sync_write(void) {
+    char dst[600], tmp[620], text[340];
+    snprintf(dst, sizeof dst, "%s/tmp/q2-%s.offline", root, oq.app);
+    snprintf(tmp, sizeof tmp, "%s.q2libd", dst);
+    int n = snprintf(text, sizeof text, "%u %s\n", oq.seq, oq.line);
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    int ok = !fchmod(fd, 0644) && write(fd, text, (size_t)n) == n && !fsync(fd);
+    if (close(fd)) ok = 0;
+    if (ok && !rename(tmp, dst)) return say("Sync Offline asked of %s: %s", oq.app, oq.line), 1;
+    unlink(tmp);
+    return 0;
+}
+
+static void sync_tell(const char *state, const char *text) {
+    char enc[SYNC_ACK_MAX * 3 + 1] = "";
+    if (text) lenc(enc, sizeof enc, text);
+    for (int i = 0; i < LIB_CLIENTS; ++i)
+        if (lc[i].fd >= 0 && lc[i].watch)
+            lsay(&lc[i], "offline id=%lld app=%s state=%s%s%s", oq.id, oq.app, state, text ? " text=" : "", enc);
+    oq.on = 0;
+}
+
+/* each turn of the socket's thread (a second at most apart): the waiting request written once the app listens, then
+ * its answer looked for, as addon.c's offline_read does at each poll */
+static void sync_poll(void) {
+    if (!oq.on) return;
+    pthread_mutex_lock(&oq_mu);
+    int failed = oq.failed;
+    pthread_mutex_unlock(&oq_mu);
+    int up = sync_listening(oq.app);
+    if (!oq.sent && up) oq.sent = sync_write();
+    if (oq.sent) {
+        char f[600], v[SYNC_ACK_MAX] = "", seq[16];
+        size_t n;
+        snprintf(f, sizeof f, "%s/tmp/q2-%s.state", root, oq.app);
+        char *t = small_file(f, SYNC_STATE_SCAN, &n);
+        if (t) field_of(t, "offlineack", v, sizeof v), free(t);
+        int k = snprintf(seq, sizeof seq, "%u ", oq.seq);
+        if (!strncmp(v, seq, (size_t)k) && v[k]) return sync_tell("answered", v + k);
+    } else if (failed && !up) {
+        return sync_tell("unreachable", 0);
+    }
+    if (mono_ms() - oq.at > SYNC_WAIT_MS) sync_tell("noanswer", 0);
+}
+
+/* offline add ID or offline remove ID: Sync Offline, or Stop Syncing Offline, for server song ID, asked of its app;
+ * ok once asked, its outcome a watch line (sync_tell) */
+static void sync_ask(struct lclient *c, char *rest) {
+    char *sp = strchr(rest, ' '), *end, app[64] = "", sid[300] = "";
+    if (!sp) return lsay(c, "err argument");
+    *sp++ = 0;
+    int add = !strcmp(rest, "add");
+    long long id = strtoll(sp, &end, 10);
+    if ((!add && strcmp(rest, "remove")) || !isdigit((unsigned char)*sp) || *end) return lsay(c, "err argument");
+    sqlite3 *d = lib_open();
+    sqlite3_stmt *st = 0;
+    if (!d) return lsay(c, "err library");
+    if (sqlite3_prepare_v2(d, "select m.app, m.sid from cat.servertable t join cat.servermeta m on m.id = t.id where t.id = ?",
+                           -1, &st, 0) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, id);
+        if (sqlite3_step(st) == SQLITE_ROW) snprintf(app, sizeof app, "%s", col(st, 0)), snprintf(sid, sizeof sid, "%s", col(st, 1));
+    }
+    sqlite3_finalize(st), sqlite3_close(d);
+    char line[sizeof oq.line];
+    if (sync_state(app, sid) < 0 || snprintf(line, sizeof line, "%s song %s", add ? "add" : "remove", sid) >= (int)sizeof line ||
+        strchr(sid, '\n'))
+        return lsay(c, "err none");
+    pthread_mutex_lock(&oq_mu);
+    snprintf(oq.app, sizeof oq.app, "%s", app), memcpy(oq.line, line, sizeof line);
+    oq.id = id, oq.at = mono_ms(), oq.seq = (unsigned)time(0) * 8u + (oq.seq + 1) % 8u, oq.on = 1, oq.sent = 0, oq.failed = 0;
+    unsigned gen = ++oq.gen;
+    pthread_mutex_unlock(&oq_mu);
+    struct sync_start *s;
+    pthread_t t;
+    if (!sync_listening(app) && (s = calloc(1, sizeof *s))) {
+        snprintf(s->sock, sizeof s->sock, "%s/run/vamp/pkg.sock", root), snprintf(s->app, sizeof s->app, "%s", app), s->gen = gen;
+        pthread_attr_t at;
+        pthread_attr_init(&at), pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&t, &at, sync_starter, s)) free(s), pthread_mutex_lock(&oq_mu), oq.failed = 1, pthread_mutex_unlock(&oq_mu);
+        pthread_attr_destroy(&at);
+    }
+    lsay(c, "ok");
+    sync_poll();
+}
+
+/* playlist add q2=N ID, playlist add new ID or playlist add otg ID: today's Add to Playlist (patch/playlists.c
+ * pick_done, playlist_add, ringnav_playlist_create) on stock's database.db playlist, in one transaction: song ID's
+ * library row copied as stock's batch_add_file files it (demo 0x4ff344: the id max(100, the table's highest) + 1,
+ * cd_num N, then addPlayList's toolsInsertDbTable, which writes bitdepth and samprate 0), unless the song (its path and
+ * CUE span, stock's checkPlayListExist) is there already; new makes "New Playlist K" first, K the playlists' count and
+ * one or the first free after it, at the first free number, its header as today's
+ * (docs/platform/library.md#the-q2s-playlists). otg is the hold menu's Add to On-The-Go (nav/hold_menu.c QA_OTG,
+ * playlist_add(r, ON_THE_GO)): the same row under cd_num OTG, which has no header, after the songs there; nothing else
+ * in the file changes */
+#define OTG 100 /* On-The-Go's cd_num, patch/navigation.h ON_THE_GO */
 #define PL_COLS "filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, %s, time, time_end," \
                 " time_create, Initial, %s, %s"
 static void playlist_add(struct lclient *c, char *rest) {
@@ -2607,9 +2884,10 @@ static void playlist_add(struct lclient *c, char *rest) {
     if (!sp) return lsay(c, "err argument");
     *sp++ = 0;
     long long id = strtoll(sp, &end, 10);
-    int fresh = !strcmp(rest, "new");
+    int fresh = !strcmp(rest, "new"), otg = !strcmp(rest, "otg");
     if (!isdigit((unsigned char)*sp) || *end) return lsay(c, "err argument");
-    if (!fresh && (strncmp(rest, "q2=", 3) || !isdigit((unsigned char)rest[3]) || (n = strtol(rest + 3, &end, 10), *end) || n > 99))
+    if (otg) n = OTG;
+    else if (!fresh && (strncmp(rest, "q2=", 3) || !isdigit((unsigned char)rest[3]) || (n = strtol(rest + 3, &end, 10), *end) || n > 99))
         return lsay(c, "err argument");
     sqlite3 *d = 0;
     sqlite3_stmt *st = 0;
@@ -2655,7 +2933,7 @@ static void playlist_add(struct lclient *c, char *rest) {
         sqlite3_bind_int64(st, 1, n), sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
         if (sqlite3_step(st) != SQLITE_DONE) goto fail;
         sqlite3_finalize(st), st = 0;
-    } else {
+    } else if (!otg) { /* On-The-Go has no header: it is always there */
         if (sqlite3_prepare_v2(d, "select name from main.playlist where id <= 100 and cd_num = ?1", -1, &st, 0) != SQLITE_OK) goto back;
         sqlite3_bind_int64(st, 1, n);
         if (sqlite3_step(st) != SQLITE_ROW) goto back;
@@ -2683,8 +2961,8 @@ static void playlist_add(struct lclient *c, char *rest) {
     if (exec_sql(d, "commit")) goto fail;
     char enc[200];
     lenc(enc, sizeof enc, name);
-    say("added song %lld to playlist %ld (%s)", id, n, name);
-    lsay(c, "added q2=%ld name=%s", n, enc);
+    if (otg) say("added song %lld to On-The-Go", id), lsay(c, "added otg");
+    else say("added song %lld to playlist %ld (%s)", id, n, name), lsay(c, "added q2=%ld name=%s", n, enc);
     return (void)sqlite3_close(d);
 fail:
     said = "err unwritable";
@@ -3168,7 +3446,7 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan search-next");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan search-next playlist-otg offline");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "scan")) { /* Update Library (docs/libd.md#update-library): the state, or with start a card scan */
         int start = !strcmp(rest, "start"), none = 0;
@@ -3209,7 +3487,8 @@ static void lib_command(struct lclient *c, char *line) {
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
-                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u") || !strcmp(line, "search-next");
+                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u") || !strcmp(line, "search-next") ||
+                !strcmp(line, "offline");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -3225,6 +3504,12 @@ static void lib_command(struct lclient *c, char *line) {
         if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who))
             return say("refused %s playlist add: no library-write permission", who), lsay(c, "err permission");
         return playlist_add(c, rest + 3 + (rest[3] == ' '));
+    }
+    if (!strcmp(line, "offline")) { /* a request to the song's app (docs/libd.md#sync-offline): library-write */
+        char who[100];
+        if (!q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who))
+            return say("refused %s offline: no library-write permission", who), lsay(c, "err permission");
+        return sync_ask(c, rest);
     }
     if (!strcmp(line, "delete")) { /* library.db, with file the card's music too, with q2=N stock's database.db: library-write,
                                     * and for file music-files */
@@ -3243,6 +3528,9 @@ static void lib_command(struct lclient *c, char *line) {
             return say("refused %s delete: no %s permission", who, file ? "library-write or music-files" : "library-write"), lsay(c, "err permission");
         return song_delete(c, rest, file, q2);
     }
+    /* playlist otg: today's On-The-Go, no playlist row of its own (docs/platform/library.md#on-the-go) */
+    int otg = !strcmp(line, "playlist") && !strncmp(rest, "otg", 3) && (!rest[3] || rest[3] == ' ');
+    if (otg) rest += 3 + (rest[3] == ' ');
     struct largs a;
     char q[1500], *end;
     long long id = 0;
@@ -3442,7 +3730,14 @@ static void lib_command(struct lclient *c, char *line) {
             server = !a.v[0] && a.v[1] && a.v[2] && !a.v[3];
         const char *num = own ? a.v[3] : a.v[0];
         long n = card ? strtol(num, &end, 10) : 0;
-        if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*num)))) {
+        if (otg) { /* its songs in the order added, as stock's sort_playlist_addtime (playlist_pages.c) lists them */
+            if (a.v[0] || a.v[1] || a.v[2] || a.v[3]) lsay(c, "err argument");
+            else if (snprintf(q, sizeof q, "select " SONG_COLS " from stock.playlist i join s on s.fileurl = i.fileurl"
+                                           " where i.cd_num = %d and i.id > 100 order by i.id limit ?1 offset ?2", OTG),
+                     !songs_of(c, d, q, texts, 0, &a))
+                lsay(c, "ok");
+            else lsay(c, "err library");
+        } else if ((!card && !server) || (card && (*end || !isdigit((unsigned char)*num)))) {
             lsay(c, "err argument");
         } else {
             if (card) snprintf(q, sizeof q, "select count(*) from %s.playlist where id <= 100 and cd_num = %ld", own ? "stock" : "main", n);
@@ -3596,6 +3891,7 @@ static void *lib_serve(void *arg) {
         for (int i = 0; i < LIB_CLIENTS; ++i)
             if (lc[i].fd >= 0 && p[1 + i].fd == lc[i].fd && p[1 + i].revents) lib_read(&lc[i]);
         if (p[1 + LIB_CLIENTS].revents) lrc_drain(), srv_drain();
+        sync_poll(); /* a Sync Offline request: written once its app listens, its answer told */
         /* A scan's start before its files' changes, its end after them: the end counted before the files are looked
          * at (a scan over has written both by then), the start after (a file written again had its scan begun). */
         pthread_mutex_lock(&scan_mu);

@@ -496,6 +496,27 @@ def lines(sock, *sent, want=1, timeout=8):
     return got
 
 
+def answer(sock, command, timeout=8):
+    """a listing's lines after the hello, up to and with its last (ok, or an err)"""
+    import socket
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(str(sock))
+    c.settimeout(timeout)
+    f = c.makefile('rw')
+    f.write(f'Q2LIB/1\n{command}\n')
+    f.flush()
+    got = []
+    try:
+        assert f.readline().rstrip('\n') == 'Q2LIB/1 ok'
+        while not got or not (got[-1] == 'ok' or got[-1].startswith('err ')):
+            line = f.readline()
+            assert line, f'the connection closed after {got}'
+            got.append(line.rstrip('\n'))
+    finally:
+        c.close()
+    return got
+
+
 def test_conformance_q2lib_every_command_is_on_the_page():
     conformance.check_coverage('library.md')
 
@@ -544,12 +565,53 @@ def test_q2lib_playlist_add_writes_today_s_playlists_in_stock_s_form(served, car
         'Alpha', 'Beta', 'Server%09Song'], 'in the order added'
 
 
+def test_q2lib_add_to_on_the_go_appends_to_today_s_store(served, card):
+    """Add to On-The-Go (nav/hold_menu.c QA_OTG: patch/playlists.c playlist_add(r, ON_THE_GO), stock's batch add):
+    a song appended to today's On-The-Go, stock's database.db playlist rows with cd_num 100 and no header, after the
+    songs already there, which stay as they were, as does every other row of the file; once, as "Already in
+    On-The-Go"; listed in the order added, and never as a playlist"""
+    stock = card/'mnt/data/database.db'
+    db = sqlite3.connect(stock)
+    lib = sqlite3.connect(card/'mnt/data/vamp/library.db')
+    cols = ('filename, fileurl, album, songer, style, name, composer, albumsonger, year, track, time, time_end,'
+            ' time_create, Initial')
+    alpha = lib.execute(f'select {cols} from songtable where id = 1').fetchone()
+    # today's On-The-Go: Alpha, then the server song, each a whole row as stock's batch add filed it (102, 103)
+    db.execute(f'insert into playlist(id, {cols}, cd_num, bitdepth, samprate) values (102, {", ".join("?" * 14)}, 100, 0, 0)',
+               alpha)
+    db.execute("insert into playlist(id, filename, fileurl, name, cd_num, time, time_end) values (103, 'sid1.flac',"
+               " '/mnt/mmc/.subsonic/cat/alb1/sid1.flac', 'Server\tSong', 100, 0, 200)")
+    db.execute('create table myfav(fileurl, name)')
+    db.execute("insert into myfav values ('/mnt/mmc/loose.wav', 'loose')")
+    db.commit()
+    before = list(db.iterdump())
+    db.close()
+    got = lines(served.sock, 'Q2LIB/1', 'playlist add otg 2', 'playlist add otg 2', 'playlist add otg 99',
+                'playlist add otg', 'playlist add otg 2 3', want=6)
+    assert got[1:] == ['added otg', 'err had', 'err none', 'err argument', 'err argument'], got
+    listed = answer(served.sock, 'playlist otg')
+    assert [g.split(' title=')[1].split(' ')[0] for g in listed[:-1]] == ['Alpha', 'Server%09Song', 'Beta'] and \
+        listed[-1] == 'ok', f'the songs there first, then the one added: {listed}'
+    assert answer(served.sock, 'playlists') == ['playlist id=1 name=Road songs=2', 'playlist q2=0 name=Gym songs=1',
+                                                'playlist app=subsonic pid=pl1 name=Mix songs=1', 'ok'], 'On-The-Go is no playlist row'
+    db = sqlite3.connect(stock)
+    after = list(db.iterdump())
+    extra = [s for s in after if s not in before]
+    assert [s for s in before if s not in after] == [] and len(extra) == 1 and len(after) == len(before) + 1, \
+        f'every row there before kept as it was, one added: {extra}'
+    beta = lib.execute(f'select {cols}, 0, 0 from songtable where id = 2').fetchone()
+    assert db.execute(f'select {cols}, bitdepth, samprate from playlist where id = 104 and cd_num = 100').fetchone() == beta, \
+        "Beta's library row copied whole under the next id and cd_num 100, bitdepth and samprate 0, as stock's batch add"
+    assert db.execute('select count(*) from playlist where id <= 100').fetchone() == (1,), 'no header made for it'
+
+
 def test_q2lib_playlist_add_needs_the_library_write_permission(binary, card):
     if os.getuid() == 0:
         pytest.skip('root may use every socket')
     s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
     try:
-        assert lines(s.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add new 2', want=3)[1:] == ['err permission'] * 2
+        assert lines(s.sock, 'Q2LIB/1', 'playlist add q2=0 2', 'playlist add new 2', 'playlist add otg 2',
+                     want=4)[1:] == ['err permission'] * 3
         assert sqlite3.connect(card/'mnt/data/database.db').execute('select count(*) from playlist').fetchone() == (2,)
     finally:
         s.stop()
@@ -1336,7 +1398,7 @@ def test_lyrics_fetch_needs_the_library_write_permission(lyric_net, card):
 import hashlib  # noqa: E402
 
 PASSWORD = 'made-up-pass'
-Q2APP = 'name=Subsonic\ncatalogue=1\nlyrics=1\n'
+Q2APP = 'name=Subsonic\ncatalogue=1\nlyrics=1\noffline=1\n'
 
 
 def sign_in(root, server, app='subsonic', q2app=Q2APP, **creds):
@@ -1859,5 +1921,182 @@ def test_q2lib_an_artist_or_album_none_of_whose_songs_can_play_now_says_away(bin
         settles([[], ['Sam'], [], [], ['Sam']], "a card album named LIVE (undated, in no decade): every Live line plays")
         rescan(('Yan/y.flac', {'title': 'Ypsilon', 'artist': 'Yan', 'album': 'Why', 'album_artist': 'SAM'}))
         settles([[], [], [], [], []], "a card song with SAM its album artist: Sam's name plays")
+    finally:
+        s.stop()
+
+
+# ---- Sync Offline (docs/libd.md#sync-offline) ----
+
+import re  # noqa: E402
+
+SAM = 1073741824  # Server<tab>Song, sid1
+SUE = 1073741825  # Other, sid2
+
+
+def told(w, prefix):
+    """the next watch line starting with prefix (the scan's and the files' lines passed over)"""
+    while not (line := w.read()).startswith(prefix):
+        assert line, f'the connection closed before {prefix!r}'
+    return line
+
+
+def sync_word(sock, song):
+    line = lines(sock, 'Q2LIB/1', f'song {song}', want=2)[1]
+    assert line.startswith(f'song id={song} '), line
+    return [w for w in line.split(' ') if w.startswith('sync=')]
+
+
+def test_q2lib_a_server_song_s_line_says_its_sync_offline_state(served, card):
+    """today's offline_row: Sync Offline (sync=0) or Stop Syncing Offline (sync=1) by the song's line in its app's
+    offline.txt (patch/offline.c offline_state), none for a card song, for an app without offline=1, while the app
+    syncs its Entire Library, or for a list that is a link off the card"""
+    app = card/'mnt/mmc/.subsonic'
+    assert sync_word(served.sock, SAM) == ['sync=0'] and sync_word(served.sock, SUE) == ['sync=0'], 'no offline.txt yet'
+    assert sync_word(served.sock, 1) == [], 'a card song'
+    (app/'offline.txt').write_bytes(b'artist\tSam\tSam\r\nalbum\talb2\tB-Sides\nsong\tsid1\tServer Song\r\nsong\tsid2\n')
+    assert sync_word(served.sock, SAM) == ['sync=1'], 'its line, CRLF ended'
+    assert sync_word(served.sock, SUE) == ['sync=0'], 'a line with one tab is no item, nor its album or artist'
+    (app/'offline.txt').write_bytes(b'x' * (64 << 10) + b'\nsong\tsid2\tOther\n')
+    assert sync_word(served.sock, SUE) == ['sync=0'], 'a line past the first 64 KB is not read'
+    (app/'offline.txt').write_bytes(b'song\tsid2\tOther\nlibrary\tall\tEntire Library\n')
+    assert sync_word(served.sock, SUE) == ['sync=1'], 'the first line that says either decides'
+    assert sync_word(served.sock, SAM) == [], 'Entire Library chosen: no row'
+    (app/'offline.txt').unlink()
+    outside = card/'elsewhere.txt'
+    outside.write_bytes(b'song\tsid1\tServer Song\n')
+    (app/'offline.txt').symlink_to(outside)
+    assert sync_word(served.sock, SAM) == ['sync=0'], 'a list read through a link off the card'
+    (app/'q2app').write_text('name=Subsonic\ncatalogue=1\nlyrics=1\n')
+    end = time.monotonic() + 5  # its q2app is read again within a second
+    while time.monotonic() < end and sync_word(served.sock, SAM):
+        time.sleep(0.2)
+    assert sync_word(served.sock, SAM) == [], 'an app without offline=1 (an older Subsonic): no row'
+
+
+class StandInApp:
+    """the app's side as q2-subsonic keeps it: started by a stand-in q2pkgd (Q2PKG/1 start) when asked, then listening
+    on its browse socket a second later; each request it finds it answers in its state file, offlineack=<seq> <words>, and adds the
+    item to offline.txt or takes it out. answer=False: it listens and never answers"""
+    def __init__(self, root, running=False, answer=True):
+        self.root, self.answer, self.seen, self.starts, self.at_start = root, answer, [], [], None
+        self.req = root/'tmp/q2-subsonic.offline'
+        (root/'tmp').mkdir(exist_ok=True)
+        self.pkg = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.pkg.bind(str(root/'run/vamp/pkg.sock'))
+        self.pkg.listen(4)
+        self.stop = threading.Event()
+        threading.Thread(target=self.pkgd, daemon=True).start()
+        if running:
+            self.listen()
+
+    def pkgd(self):
+        while not self.stop.is_set():
+            try:
+                c, _ = self.pkg.accept()
+            except OSError:
+                return
+            got = b''
+            while got.count(b'\n') < 2 and (b := c.recv(100)):
+                got += b
+            self.starts.append(got.decode())
+            c.sendall(b'Q2PKG/1 ok\nok\n')
+            c.close()
+            if not self.stop.wait(1):  # the app up a second after q2pkgd answered, as a real one takes a while
+                self.listen()
+
+    def listen(self):
+        self.at_start = self.req.exists()  # an app takes a request already there as answered
+        short = self.root/'b'  # bound at a short path (sun_path's 108 bytes), then named as the app names it
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(str(short))
+        os.replace(short, self.root/'tmp/q2-subsonic.browse.sock')
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        done = set()
+        while not self.stop.wait(0.05):
+            if not self.req.exists() or self.req.stat().st_ino in done:
+                continue
+            body = self.req.read_bytes()
+            done.add(self.req.stat().st_ino)
+            self.seen.append(body)
+            if not self.answer:
+                continue
+            seq, op, kind, sid = body.decode().split(' ')
+            lst = self.root/'mnt/mmc/.subsonic/offline.txt'
+            items = [l for l in (lst.read_text().splitlines() if lst.exists() else []) if not l.startswith(f'{kind}\t{sid.strip()}\t')]
+            lst.write_text(''.join(l + '\n' for l in items + ([f'{kind}\t{sid.strip()}\tServer Song'] if op == 'add' else [])))
+            words = 'Syncing offline · Server Song' if op == 'add' else 'Removed from offline'
+            (self.root/'tmp/q2-subsonic.state').write_text(f'reach=up\nofflineack={seq} {words}\n')
+
+    def close(self):
+        self.stop.set()
+        self.pkg.close()
+
+
+def test_q2lib_sync_offline_asks_the_song_s_app_as_today_s_firmware_does(served, card):
+    """Sync Offline pressed (patch/addon.c addon_offline_ask): the app started first (q2pkgd), the request written
+    once it listens, "<seq> add song <sid>" whole, never through a link left where it is written; the app's answer a
+    watch line, and the song's line then Stop Syncing Offline; Stop Syncing Offline to the app now running, with no
+    second start, a seq one on (time * 8 + n % 8)"""
+    victim = card/'outside.txt'
+    victim.write_text('keep')
+    (card/'tmp').mkdir(exist_ok=True)
+    (card/'tmp/q2-subsonic.offline.q2libd').symlink_to(victim)
+    app = StandInApp(card)
+    try:
+        w = Watch(served.sock)
+        assert w.ask(f'offline add {SAM}') == 'ok'
+        assert told(w, 'offline ') == f'offline id={SAM} app=subsonic state=answered text=Syncing%20offline%20·%20Server%20Song'
+        assert app.starts == ['Q2PKG/1\nstart subsonic\n'], 'the app started by q2pkgd'
+        assert app.at_start is False, 'no request there before the app listened'
+        assert victim.read_text() == 'keep', 'the request was written through no link'
+        assert len(app.seen) == 1 and re.fullmatch(rb'(\d+) add song sid1\n', app.seen[0]), app.seen
+        seq = int(app.seen[0].split(b' ')[0])
+        assert abs((int(time.time()) * 8 & 0xffffffff) - seq) < 8 * 60, 'its seq: the time times 8 and a count, in 32 bits'
+        assert sync_word(served.sock, SAM) == ['sync=1'], "the app's list says it now"
+        assert w.ask(f'offline remove {SAM}') == 'ok'
+        assert told(w, 'offline ') == f'offline id={SAM} app=subsonic state=answered text=Removed%20from%20offline'
+        assert len(app.starts) == 1, 'the app listening: not started again'
+        two = int(app.seen[1].split(b' ')[0])
+        assert app.seen[1] == f'{two} remove song sid1\n'.encode() and two % 8 == (seq + 1) % 8 and two != seq, app.seen
+        assert sync_word(served.sock, SAM) == ['sync=0']
+    finally:
+        app.close()
+
+
+def test_q2lib_sync_offline_refuses_what_today_s_row_would_not_offer(served, card):
+    got = lines(served.sock, 'Q2LIB/1', 'offline add 1', 'offline add 99', f'offline sync {SAM}', 'offline add',
+                f'offline add {SAM} x', want=6)
+    assert got[1:] == ['err none', 'err none', 'err argument', 'err argument', 'err argument'], got
+    (card/'mnt/mmc/.subsonic/offline.txt').write_text('library\tall\tEntire Library\n')
+    assert lines(served.sock, 'Q2LIB/1', f'offline add {SAM}', want=2)[1] == 'err none', 'Entire Library: no row to press'
+    assert not (card/'tmp/q2-subsonic.offline').exists()
+
+
+def test_q2lib_sync_offline_with_no_app_to_start_or_no_answer(served, card):
+    """q2pkgd not there to start the app: unreachable at once (today's "Couldn't reach the app"); an app that listens
+    and never answers: noanswer 25 s on (today's "<name> didn't answer"); a second press replaces the first"""
+    w = Watch(served.sock)
+    assert w.ask(f'offline add {SUE}') == 'ok'
+    assert told(w, 'offline ') == f'offline id={SUE} app=subsonic state=unreachable'
+    assert not (card/'tmp/q2-subsonic.offline').exists(), 'nothing written for an app not listening'
+    app = StandInApp(card, running=True, answer=False)
+    try:
+        assert w.ask(f'offline add {SUE}') == 'ok' and w.ask(f'offline add {SAM}') == 'ok'
+        start = time.monotonic()
+        assert told(w, 'offline ') == f'offline id={SAM} app=subsonic state=noanswer', 'the second, which replaced the first'
+        assert 24 < time.monotonic() - start < 28
+        assert app.seen[-1].endswith(b' add song sid1\n'), app.seen
+    finally:
+        app.close()
+
+
+def test_q2lib_sync_offline_needs_library_write(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    try:
+        assert lines(s.sock, 'Q2LIB/1', f'offline add {SAM}', f'offline remove {SAM}', want=3)[1:] == ['err permission'] * 2
     finally:
         s.stop()
