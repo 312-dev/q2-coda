@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > General > About shows the Wi-Fi Address, where it said "Unknown".
   - New UI (preview): on VampOS, a card app's local song whose file name has a space, a percent sign or an accented letter now plays, where it said "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > General > Storage works as on today's Vamp: how full the card is, a bar and its legend (Your Music, Downloads, Stream Cache, Free), Update Library with when it last ran, and Downloads with its limit and items. Holding Play/Pause on an item asks the app to remove it at its next Sync.
   - New UI (preview): on VampOS, Up Next heads the rest of the queue "From" the album, artist, playlist, folder or list you played, shows the songs Repeat All plays again after the end, and puts the bump arrow on Playing Next's songs: tap it, or hold Play/Pause, to move that song to the top, where it is marked a moment, as on today's Vamp.

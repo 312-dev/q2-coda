@@ -3088,7 +3088,7 @@ SYS_ABOUT = ('about product=Vamp version=9.8.7%20beta%202 firmware=V1.36 commit=
              'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600 serial=FIXTURE0001')
 FIXTURE_MAC = '02:00:00:00:00:99'  # a Wi-Fi MAC no device has: the locally administered range
 ABOUT_VAMP = ['Vamp\t9.8.7 beta 2', 'Firmware\tV1.36', 'Build\t0123456789ab', 'Songs\t60', 'Capacity\t64.00 GB',
-              'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', 'Wi-Fi Address\tUnknown',
+              'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', f'Wi-Fi Address\t{FIXTURE_MAC}',
               'IP Address\t10.0.0.2', 'Serial Number\tFIXTURE0001']
 
 
@@ -3096,7 +3096,8 @@ def about_vamp(binary, work):
     """General > About on Vamp OS (ui/page_general.c): Q2SYS/1 `about` asked as it opens, its answer shown (the product
     and version, the stock firmware, the commit as Build, the card's room and /mnt/data's as Internal), "Unknown" where
     the image says none and "No Card" for a card not mounted; the songs the Library's and the Wi-Fi address Q2NET/1
-    status's ip= (IP Address, after Wi-Fi Address as today's About has them; Wi-Fi Address is the MAC, Unknown until Q2NET/1 says it); Serial Number last, as today's About ends, `about`'s serial= (a fixture value, never a device's), shown
+    status's ip= (IP Address, after Wi-Fi Address as today's About has them; Wi-Fi Address is the MAC, Q2NET/1 status's mac=, Unknown
+    for mac=- or none); Serial Number last, as today's About ends, `about`'s serial= (a fixture value, never a device's), shown
     and written to no trace, stats or file of the run."""
     good = True
     try:
@@ -3106,13 +3107,13 @@ def about_vamp(binary, work):
     _, stats, d, said, sys_lines, _ = about.run(['api', 'rest', 'rows @rows.txt'])
     good &= check("About on Vamp OS asks Q2SYS/1 `about` once and shows its answer: Vamp and its version, Firmware, Build "
                   "(the commit's first 12), Songs, the card's Capacity and Available, Internal Capacity and Available "
-                  "(/mnt/data), Wi-Fi Address Unknown (no MAC is served yet), IP Address from Q2NET/1, Serial Number last; nothing else sent, no toast",
+                  "(/mnt/data), Wi-Fi Address Q2NET/1's mac= (a fixture's), IP Address from Q2NET/1, Serial Number last; nothing else sent, no toast",
                   dumped(d, 'rows.txt') == ABOUT_VAMP and sys_lines.count('about') == 1 and not said
                   and not stats.get('toast_text'), f"{dumped(d, 'rows.txt')} {sys_lines.count('about')} {said}")
     _, stats, d, _, _, _ = about.run(['api', 'rest'])
     secrets = (b'FIXTURE0001', FIXTURE_MAC.encode(), b'10.0.0.2')  # the device's own: its serial, Wi-Fi MAC and address
     seen = [(str(f), s) for f in d.rglob('*') if f.is_file() for s in secrets if s in f.read_bytes()]
-    good &= check("The serial, the Wi-Fi MAC (a fixture's, in the status line though no row shows it) and the address reach no trace, "
+    good &= check("The serial, the Wi-Fi MAC (a fixture's, shown in its row) and the address reach no trace, "
                   "stats or other file of the run (the `rows` dump, a test script's, aside)",
                   not seen and not any(s.decode() in str(stats) for s in secrets), str(seen))
     plain = SYS_ABOUT.replace('version=9.8.7%20beta%202', 'version=none') \
@@ -3122,10 +3123,20 @@ def about_vamp(binary, work):
     _, _, d, _, _, _ = VampGeneral(binary, work, sys={'about': [plain]}, lead=about.lead).run(['api', 'rest', 'rows @rows.txt'])
     rows = dumped(d, 'rows.txt')
     good &= check('Where the image says none the row reads Unknown, a card not mounted (0 and 0) No Card, '
-                  'a serial of none Unknown, with no Q2NET/1 address IP Address reads Not connected (as About words it), and Wi-Fi Address, whose MAC no service says yet, Unknown',
+                  'a serial of none Unknown, with no Q2NET/1 address IP Address reads Not connected (as About words it), and Wi-Fi Address, with no Q2NET/1 to say a MAC, Unknown',
                   rows == ['Vamp\tUnknown', 'Firmware\tV1.36', 'Build\tUnknown', 'Songs\t60', 'Capacity\tNo Card',
                            'Available\tNo Card', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB',
                            'Wi-Fi Address\tUnknown', 'IP Address\tNot connected', 'Serial Number\tUnknown'], str(rows))
+    for mac, why in (('-', 'mac=- (no interface)'), ('02:00:00:00:00:9g', 'a mac= of another shape')):
+        _, _, d, _, _, _ = VampGeneral(binary, work, sys={'about': [SYS_ABOUT]}, net=NET_ON + ' mac=' + mac,
+                                       lead=about.lead).run(['api', 'rest', 'rows @rows.txt'])
+        good &= check(f'With {why} Wi-Fi Address reads Unknown', dumped(d, 'rows.txt')[8:9] == ['Wi-Fi Address\tUnknown'],
+                      str(dumped(d, 'rows.txt')[8:9]))
+    net = vamp_page('network')
+    shape = re.search(r'^< ~ (status .*)$', net or '', re.M)
+    good &= check("The Q2NET/1 stand-in's status lines with a MAC have network.md's shape (its example's pattern, at the pin)",
+                  shape is not None and all(re.fullmatch(shape.group(1), NET_ON.replace(' smart=', f' mac={m} smart=')) for m in (FIXTURE_MAC, '-')),
+                  shape.group(1) if shape else '')
     page = vamp_page('system')
     if page:
         shape = re.search(r'^< ~ (about .*)$', page, re.M)
