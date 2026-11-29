@@ -20,10 +20,19 @@
  * - Centre on Clear's pill: `queue clear`, no confirm, as today's Clear.
  * - Play/Pause held on a Playing Next song past the first (sidekeys.c through list_song_hold, upnext_hold): the bump,
  *   `queue move K 0`; on any other row the hold is no bump and the release plays or pauses.
- * - Centre held on a song: its menu sheet, Move (a Playing Next song's) and Remove from Queue. Remove sends
- *   `queue remove POS`, its err toasting today's "Queue unchanged". Move lifts the row onto the raised card (list_lift,
- *   as Edit Library's): the wheel carries it among Playing Next's rows, Centre puts it down and sends `queue move FROM
- *   TO` (none when it did not move), Return puts it back.
+ * - Centre or a finger held on a song (not the playing one): `rating ID` asked, then its menu sheet, today's rows for a
+ *   payload page's song (patch/nav/hold_menu.c qm_open through qm_song_hold), as the pooled emulator shows them on
+ *   today's Up Next: Play Next and Play Last (`queue next 1` or `queue last 1` and the id, toasting "Playing Next" or
+ *   "Playing Last", "Queue unchanged" on an err); Add to On-The-Go while [Q2POD] OTG is on; Add to Playlist… (Now
+ *   Playing More's picker of the Q2's playlists, Q2LIB/1's `playlist add`); Favorite, or Unfavorite when rating said
+ *   liked=1 (`like 1 ID` or `like 0 ID`, toasting "Added to Favorites" or "Removed from Favorites"); Sync Offline for
+ *   a server song; Go to Album and Go to Artist (the Library's pages of them); Go to Folder for a card song (Q2LIB/1's
+ *   `about ID`, then Folder view of the folder its path is in); Move on a Playing Next song's; Remove from Queue last,
+ *   the danger card's row. Add to On-The-Go and Sync Offline have no VampOS word and toast "Not on VampOS yet"; so does
+ *   any row whose word the service's caps do not name. Remove sends `queue remove POS`, its err toasting today's
+ *   "Queue unchanged". Move lifts the row onto the raised card (list_lift, as Edit Library's): the wheel carries it
+ *   among Playing Next's rows, Centre puts it down and sends `queue move FROM TO` (none when it did not move), Return
+ *   puts it back. A finger meanwhile only scrolls the rows (list.c), as no finger drags today's lifted row.
  * Every other err is silent, as today's are; the rows listed again show what the queue holds.
  *
  * The places are asked UN_ASK at a time (playback.md caps N at 500): from P (under Shuffle up to UN_PAST places
@@ -33,9 +42,10 @@
  * The page's draw reads only what its open and step asked. Off Vamp OS (or without queue-list in Q2PLAY/1's caps) More
  * has no Queue row; the page opened anyway (a route, the engine's walk) asks nothing it cannot and lists nothing.
  * ponytail: no "From <source>" heading (the source is the UI's, which q2ui does not keep), no bump arrow for a finger
- * and no accent edge after a bump, a song's other hold-menu rows (Play Next, Go to Album, ...) not in its menu, no
- * pending rows of a card app's session (Q2PLAY/1 lists none), Repeat All's wrap not listed, and UN_PAST played songs
- * at most. */
+ * and no accent edge after a bump, no pending rows of a card app's session (Q2PLAY/1 lists none), Repeat All's wrap not
+ * listed, and UN_PAST played songs at most. The hold menu has no gap before Remove from Queue (page_menu.c draws none),
+ * Sync Offline never reads Stop Syncing Offline (q2ui cannot tell a song kept offline), and Go to Album, Go to Artist
+ * and Go to Folder show even when that page is open beneath (today's leave them out). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +57,12 @@
 #define UN_NEAR 20  /* the next places asked once the selection is this near the last row */
 #define UN_PAST 50  /* played songs listed above the playing one under Shuffle */
 
+#define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
+
 enum { K_PLAYED, K_NOW, K_CLEAR, K_NEXT, K_REST_HEAD, K_REST, K_EMPTY };
+/* the hold menu's rows, in today's order (patch/nav/hold_menu.c qm_open for a payload page's song, qm_song_hold) */
+enum { HM_NEXT, HM_LAST, HM_OTG, HM_PLAYLIST, HM_FAV, HM_OFFLINE, HM_ALBUM, HM_ARTIST, HM_FOLDER, HM_MOVE, HM_REMOVE,
+       HM_KINDS };
 
 static struct {
     ui_list *list;
@@ -58,9 +73,11 @@ static struct {
     unsigned nows;                           /* api_play_nows when last asked */
     int rows, kind[UN_ROWS + 4], place[UN_ROWS + 4];
     int lifted, lift_from, lift_ids[UN_ROWS]; /* the carried row's Playing Next place when lifted; the ids then */
-    int menu_place;                           /* the place the hold menu was opened on */
-    menu_t menu;
-    menu_row menu_rows[2];
+    int menu_place, menu_id, menu_liked;      /* the place the hold menu was opened on, its song, rating's liked= */
+    int menu_asking;                          /* its rating asked, the menu not yet up */
+    int menu_kind[HM_KINDS];
+    menu_t menu, lists;
+    menu_row menu_rows[HM_KINDS], to[1 + Q2LISTS_MAX];
     char menu_title[160], menu_line[330], now_sub[330];
 } un;
 /* the answer being read: kept apart until its ok, so a failed one leaves the rows */
@@ -265,26 +282,124 @@ static void lift(void) {
     list_select(un.list, i, 0);
     list_lift(un.list, 1);
 }
+/* ---- the hold menu's own words: each answer told, then the rows again where the queue changed ---- */
+static int enqueued(void *ctx, const char *l) { /* Play Next (ctx 1) or Play Last: today's toasts (qm_run) */
+    int next = (int)(long)ctx;
+    if (!un.open) return 1;
+    notice_toast(l && !strcmp(l, "ok") ? (next ? "Playing Next" : "Playing Last") : "Queue unchanged");
+    relist();
+    return 1;
+}
+static int liked_said(void *ctx, const char *l) { /* Favorite (ctx 1) or Unfavorite: today's toasts; an err is silent */
+    if (l && !strcmp(l, "ok")) notice_toast(ctx ? "Added to Favorites" : "Removed from Favorites");
+    return 1;
+}
+static int about_said(void *ctx, const char *l) { /* Go to Folder: Folder view of the folder about's path= is in */
+    char path[1024];
+    (void)ctx;
+    if (!un.open || !l || strncmp(l, "about ", 6) || !api_field(l, "path", path, sizeof path)) return 1;
+    char *slash = strrchr(path, '/');
+    if (slash && slash > path) *slash = 0, folder_push(path, FOLDER_CARD);
+    return 1;
+}
+static void list_picked(void *ctx, int i) {
+    (void)ctx;
+    q2lists_add(i - 1, un.menu_id); /* New Playlist first */
+}
+static void lists_ready(int ok) { /* Add to Playlist…'s picker, as Now Playing More's (page_now.c) */
+    if (!ok) {
+        notice_toast("Could not save playlist");
+        return;
+    }
+    int k = 0;
+    un.to[k++] = (menu_row){ "New Playlist", "menu_plus" };
+    for (int i = 0; i < q2lists_count(); ++i) un.to[k++] = (menu_row){ q2lists_name(i), 0 };
+    un.lists = (menu_t){ un.menu_title, un.menu_line, un.menu.cover, un.to, k, list_picked, 0, 0, 0 };
+    menu_push(&un.lists);
+}
 static void menu_picked(void *ctx, int i) {
     (void)ctx;
-    const char *what = un.menu_rows[i].title;
-    if (!strcmp(what, "Move")) lift();
-    else act(ACT_REMOVE, "queue remove", un.menu_place, 0);
+    char cmd[48];
+    int id = un.menu_id, song = id > 0 ? lib_song_of(id) : -1, kind = un.menu_kind[i];
+    if (kind == HM_NEXT || kind == HM_LAST) {
+        /* playback.md: queue next|last N, then the N ids a line each */
+        snprintf(cmd, sizeof cmd, "queue %s 1\n%d", kind == HM_NEXT ? "next" : "last", id);
+        if (!api_play_has("queue")) notice_toast(NOT_YET);
+        else if (play_ask(cmd, enqueued, (void *)(long)(kind == HM_NEXT))) notice_toast("Queue unchanged");
+    } else if (kind == HM_PLAYLIST) {
+        if (!lib_has("playlist-add")) notice_toast(NOT_YET);
+        else if (q2lists_ask(lists_ready)) notice_toast("Could not save playlist");
+    } else if (kind == HM_FAV) {
+        int on = un.menu_liked != 1;
+        snprintf(cmd, sizeof cmd, "like %d %d", on, id);
+        if (!api_play_has("like")) notice_toast(NOT_YET);
+        else play_ask(cmd, liked_said, (void *)(long)on);
+    } else if (kind == HM_ALBUM || kind == HM_ARTIST) {
+        int g = song >= 0 ? lib_group_of(kind == HM_ALBUM ? LIB_ALBUM : LIB_ARTIST, song) : -1;
+        if (g >= 0) group_songs_push(kind == HM_ALBUM ? LIB_ALBUM : LIB_ARTIST, g);
+    } else if (kind == HM_FOLDER) {
+        snprintf(cmd, sizeof cmd, "about %d", id);
+        if (!lib_has("about") || !lib_has("folder")) notice_toast(NOT_YET);
+        else lib_ask(cmd, about_said, 0);
+    } else if (kind == HM_MOVE)
+        lift();
+    else if (kind == HM_REMOVE)
+        act(ACT_REMOVE, "queue remove", un.menu_place, 0);
+    else /* Add to On-The-Go, Sync Offline: no Q2PLAY/1 or Q2LIB/1 word does either */
+        notice_toast(NOT_YET);
 }
-static void u_held(void *ctx, int i) {
+static void menu_rowed(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    int k = un.kind[i], n = 0;
-    if (un.lifted || (k != K_PLAYED && k != K_NEXT && k != K_REST)) return;
-    int id = place_id(un.place[i]), song = id > 0 ? lib_song_of(id) : -1;
-    un.menu_place = un.place[i];
-    if (k == K_NEXT && api_play_has("queue-move")) un.menu_rows[n++] = (menu_row){ "Move", "menu_grip" };
-    if (api_play_has("queue-remove")) un.menu_rows[n++] = (menu_row){ "Remove from Queue", "menu_trash" };
-    if (!n) return;
+    if (un.menu_kind[i] == HM_REMOVE) out->flags |= ROW_DANGER; /* today's red Remove, on the danger card's platter */
+}
+/* The song's menu at un.menu_place, its rows today's for that kind of song (qm_open): Add to On-The-Go while On-The-Go
+ * is on ([Q2POD] OTG, today's Library switch, on unless set off), Favorite or Unfavorite as rating said, Sync Offline
+ * for a server song, Go to Album and Go to Artist where q2ui's Library has them, Go to Folder for a card song, Move for
+ * Playing Next's, Remove from Queue last */
+static void menu_open(void) {
+    int n = 0, id = un.menu_id, song = id > 0 ? lib_song_of(id) : -1, p = un.menu_place;
+    int next = p > un.at && p <= un.at + un.next;
+#define HM(K, TITLE, ICON) (un.menu_kind[n] = (K), un.menu_rows[n++] = (menu_row){ TITLE, ICON })
+    HM(HM_NEXT, "Play Next", "menu_arrow-bend-down-right");
+    HM(HM_LAST, "Play Last", "menu_queue");
+    if (config_int("Q2POD", "OTG", 1)) HM(HM_OTG, "Add to On-The-Go", "menu_sneaker-move");
+    HM(HM_PLAYLIST, "Add to Playlist\xe2\x80\xa6", "menu_list-plus");
+    if (un.menu_liked == 1) HM(HM_FAV, "Unfavorite", "menu_heart-fill");
+    else HM(HM_FAV, "Favorite", "menu_heart");
+    if (id >= LIB_SERVER_ID) HM(HM_OFFLINE, "Sync Offline", "menu_cloud-arrow-down");
+    if (song >= 0 && lib_group_of(LIB_ALBUM, song) >= 0) HM(HM_ALBUM, "Go to Album", "menu_vinyl-record");
+    if (song >= 0 && lib_group_of(LIB_ARTIST, song) >= 0) HM(HM_ARTIST, "Go to Artist", "menu_microphone-stage");
+    if (id > 0 && id < LIB_SERVER_ID) HM(HM_FOLDER, "Go to Folder", "menu_folder");
+    if (next && api_play_has("queue-move")) HM(HM_MOVE, "Move", "menu_grip");
+    if (api_play_has("queue-remove")) HM(HM_REMOVE, "Remove from Queue", "menu_trash");
+#undef HM
     snprintf(un.menu_title, sizeof un.menu_title, "%s", song >= 0 ? lib_title(song) : "Unknown Song");
     const char *artist = song >= 0 ? lib_artist(song) : "", *album = song >= 0 ? lib_album(song) : "";
     snprintf(un.menu_line, sizeof un.menu_line, *album ? "%s \xc2\xb7 %s" : "%s", artist, album);
-    un.menu = (menu_t){ un.menu_title, un.menu_line, 0, un.menu_rows, n, menu_picked, 0, 0, 0 };
+    unsigned key = song >= 0 ? art_key(artist, album) : 0;
+    un.menu = (menu_t){ un.menu_title, un.menu_line, song >= 0 ? art_cover(&key, 1) : 0, un.menu_rows, n, menu_picked,
+                        0, menu_rowed, 0 };
     menu_push(&un.menu);
+}
+/* rating ID's one line: its liked= says Favorite or Unfavorite; then the menu */
+static int rated(void *ctx, const char *l) {
+    char v[8];
+    (void)ctx;
+    un.menu_asking = 0;
+    un.menu_liked = l && !strncmp(l, "rating ", 7) && api_field(l, "liked", v, sizeof v) ? atoi(v) : -1;
+    if (un.open && !un.lifted && !strcmp(ui_top_name(), "upnext")) menu_open();
+    return 1;
+}
+/* Centre or a finger held on a song (not the playing one): its menu, once rating has said whether it is liked */
+static void u_held(void *ctx, int i) {
+    (void)ctx;
+    char cmd[32];
+    int k = un.kind[i];
+    if (un.lifted || un.menu_asking || (k != K_PLAYED && k != K_NEXT && k != K_REST)) return;
+    un.menu_place = un.place[i], un.menu_id = place_id(un.place[i]), un.menu_liked = -1;
+    snprintf(cmd, sizeof cmd, "rating %d", un.menu_id);
+    if (un.menu_id > 0 && api_play_has("rating") && !play_ask(cmd, rated, 0)) un.menu_asking = 1;
+    else menu_open();
 }
 /* the carried row a row on, among Playing Next's alone */
 static void carry(int dir) {
@@ -309,7 +424,7 @@ int upnext_hold(int go) {
 static void *u_open(void *arg) {
     (void)arg;
     un.open = 1, un.rows = un.n = un.lo = un.total = un.at = un.next = 0;
-    un.asking = un.again = un.guessed = un.lifted = 0;
+    un.asking = un.again = un.guessed = un.lifted = un.menu_asking = 0;
     ui_source src = { .count = u_count, .row = u_row, .chosen = u_chosen, .held = u_held, .row_h = 52 };
     un.list = list_new(&src);
     if (api_vamp && api_play_has("queue-list")) ask(0, UN_ASK, 0); /* the first guess of P: the queue's start */

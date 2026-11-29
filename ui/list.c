@@ -1121,7 +1121,9 @@ static void choose(ui_list *l) {
  * so they trail it by the slop for the whole drag; --touch-catchup on closes that gap over CATCHUP_MS, eased, with no
  * overshoot (at once under Reduce Motion), so they sit under it. The default slop, 10 px, is AWTK's drag threshold
  * (patch/navigation.h TAP_PX) and Control Center's (page_control.c): a finger that pulls Control Center down from the
- * status row is taken from the list with an IN_TOUCH_UP of value 1 (ui.c pulled), which ends the touch with no tap. */
+ * status row is taken from the list with an IN_TOUCH_UP of value 1 (ui.c pulled), which ends the touch with no tap.
+ * While a row editor's row is lifted (list_lift) it is the wheel's, as today's Up Next has it (patch/upnext.c: no
+ * finger drags a lifted row): a finger only scrolls the rows, no tap and no hold, and the card stays on its row. */
 int list_touch_slop = 10;    /* --touch-slop: px up or down before a finger drags */
 int list_touch_catchup;      /* --touch-catchup on|off */
 float list_edge_give = 0.35f; /* --edge-give: the share of the finger the rows follow past either end */
@@ -1157,7 +1159,7 @@ static void drag_to(ui_list *l, double s) {
     double top = s < 0 ? 0 : s > scroll_max(l) ? scroll_max(l) : s;
     int first = p + (int)ceil(top / l->row_h - 0.25), last = first + l->rows - 1;
     last = last >= l->n ? l->n - 1 : last;
-    if (l->sel >= p && (l->sel < first || l->sel > last)) {
+    if (!l->lifted && l->sel >= p && (l->sel < first || l->sel > last)) { /* a lifted row's card stays on its row */
         int sel = l->sel < first ? first : last, dir = l->sel < first ? 1 : -1;
         while (sel >= first && sel <= last && !selectable(l, sel)) sel += dir;
         if (sel >= first && sel <= last) l->sel = sel;
@@ -1187,14 +1189,19 @@ static void fling(ui_list *l, double v) {
     int top = p + (int)floor(to / l->row_h + 0.5);
     top = top < p ? p : top > p + rows_over ? p + rows_over : top;
     l->top = top;
-    if (l->sel >= p) {
-        int sel = l->sel < top ? top : l->sel > top + l->rows - 1 ? top + l->rows - 1 : l->sel, old = l->sel;
-        sel = sel >= l->n ? l->n - 1 : sel;
-        while (sel < top + l->rows - 1 && sel < l->n - 1 && !selectable(l, sel)) ++sel;
-        if (selectable(l, sel)) l->sel = sel;
-        if (l->sel != old) moved(l, old);
+    if (l->lifted) { /* its card stays on its row wherever the rows rest; the wheel's next carry brings it back */
+        l->scroll.to = (double)((top - p) * l->row_h), l->follow_px = 0, l->bar.to = bar_to(l);
+        pill_to(l);
+    } else {
+        if (l->sel >= p) {
+            int sel = l->sel < top ? top : l->sel > top + l->rows - 1 ? top + l->rows - 1 : l->sel, old = l->sel;
+            sel = sel >= l->n ? l->n - 1 : sel;
+            while (sel < top + l->rows - 1 && sel < l->n - 1 && !selectable(l, sel)) ++sel;
+            if (selectable(l, sel)) l->sel = sel;
+            if (l->sel != old) moved(l, old);
+        }
+        retarget(l);
     }
-    retarget(l);
     l->scroll.v = fabs(v) >= FLING_MIN ? v : 0;
     l->glide_s = FLING_S;
     if (!list_motion || ui_reduce_motion) {
@@ -1224,7 +1231,8 @@ static double drag_scroll(ui_list *l) {
 static void list_touch(ui_list *l, const input_t *e) {
     if (e->type == IN_TOUCH_DOWN) {
         l->touch.down = 1, l->touch.dragging = l->touch.held = 0, l->touch.n = 0, l->touch.gap = 0, l->touch.y = e->y;
-        l->touch.row = l->grab >= 0 ? -1 : row_at(l, e->x, e->y); /* a grabbed slider keeps the wheel's */
+        /* a grabbed slider and a lifted row keep the wheel's: no row under the finger, so no tap and no hold */
+        l->touch.row = l->grab >= 0 || l->lifted ? -1 : row_at(l, e->x, e->y);
         l->touch.y0 = e->y, l->touch.at = ui_time();
         if (l->touch.row >= 0 && l->src.held) ui_wake_ms(KEY_HOLD_MS);
         if (l->moving && l->glide_s) { /* a finger on coasting rows stops them where they are */
