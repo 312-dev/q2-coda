@@ -937,6 +937,10 @@ typedef struct {
      * the strip staying open */
     const char *(*done)(const char *text);
     const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
+    /* 1: a number (an EQ band's Frequency or Q): the 123 set alone, its digits and a point, no space and no switch,
+     * and the text selected as it opens, so the first key typed replaces it (the payload's T9 "123" page, peq_ui.c
+     * numbers) */
+    int numbers;
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */

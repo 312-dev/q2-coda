@@ -1,6 +1,6 @@
-/* The EQ's response for page_eq.c's band graph, by the payload's own engine: patch/peq.c's peq_compile and
- * peq_response, compiled in as the player compiles them (PEQ_HOST), so the curve is today's (patch/peq_ui.c curve)
- * for the same bands. */
+/* The EQ's response for page_eq.c's band graph, by the payload's own engine: patch/peq.c's
+ * peq_compile and peq_response, compiled in as the player compiles them (PEQ_HOST), so the curve is
+ * today's (patch/peq_ui.c curve) for the same bands. */
 #include <math.h>
 
 #include "eq_curve.h"

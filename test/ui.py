@@ -2038,6 +2038,24 @@ def eq_vamp(binary, work):
                   out['words'][1:] == ['eq band 0 on=1', 'eq band 0 on=2', 'eq band 0 type=6']
                   and out['rows'].get('rd') == ['Band 1', 'Band', 'Channels\tLeft', 'Type\tNotch', 'Frequency\t98', 'Q\t1.41'],
                   f"{out['words']} {out['rows'].get('rd')}")
+    # typing a Frequency or Q (today's keyboard on its 123 page, peq_ui.c numbers): Centre held on the row opens the strip
+    # in its number mode, the value selected so the first key replaces it; submitted, clamped as a step is, one word
+    out = run(on_band + to('Frequency', band) + ['down centre', 'hold centre', 'let centre', 'rest', 'tick 1', 'rest', 'key centre',
+                                                  'run 300', 'tick 1', 'rest', 'key centre', 'run 300', 'tick 3', 'rest', 'key centre',
+                                                  'run 300', 'key play', 'api', 'rest', 'rows @rc.txt', 'tick 2', 'rest', 'down centre',
+                                                  'hold centre', 'let centre', 'rest', 'tick 4', 'rest', 'key centre', 'run 300',
+                                                  'tick 1', 'rest', 'key centre', 'run 300', 'key play', 'api', 'rest', 'rows @rd.txt',
+                                                  'down centre', 'hold centre', 'let centre', 'rest', 'key centre', 'run 300',
+                                                  'tick 10', 'rest', 'key centre', 'run 300', 'tick -5', 'rest', 'key centre', 'run 300',
+                                                  'key play', 'api', 'rest', 'rows @re.txt'], eq=one())
+    t = out['trace']
+    good &= check('Frequency held opens the strip on 0 to 9 and a point (123, no switch); 1, 2, 5 typed over 98 says freq=125; '
+                  'Q typed 45 says q=10 (a peak\'s most), then 0.5 says q=0.5',
+                  out['words'][1:] == ['eq band 0 freq=125', 'eq band 0 q=10', 'eq band 0 q=0.5']
+                  and 'Frequency\t125' in out['rows'].get('rc', []) and 'Q\t10.00' in out['rows'].get('rd', [])
+                  and 'Q\t0.50' in out['rows'].get('re', []) and any(f.get('strip') == 1 and f.get('set') == 2 for f in t)
+                  and max(f.get('stop', 0) for f in t if 'strip' in f) <= 12,
+                  f"{out['words']} {out['rows'].get('rc')} {out['rows'].get('rd')} {out['rows'].get('re')}")
     out = run(adv + to('10  Peaking 16000 Hz', EQ_ADVANCED) + ['key centre', 'rest', 'rows @rb.txt'])
     good &= check("A slider's value fits its room: band 10's Frequency reads 16000, no unit", 'Frequency\t16000' in out['rows'].get('rb', []),
                   str(out['rows'].get('rb')))
