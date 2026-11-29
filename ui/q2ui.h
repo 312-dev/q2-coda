@@ -211,7 +211,17 @@ extern struct text_stats text_stats;
 /* ---- input.c ---- */
 /* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen. IN_KEY_LET: a key let go after its
  * IN_KEY_HOLD, which is no IN_KEY_UP (a press), for what times a hold itself (a side key's scan, sidekeys.c) */
-enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
+enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP,
+       /* The wheel raw, sent only while the top page asks for it (ui_page.ring, ui_ring_ask), beside the ticks and
+        * tugs every page gets: one for each report of the ring that moved the thumb, one as the thumb lands and one
+        * as it leaves. value: 1 a thumb is on the ring, 0 it left. x: its place round the ring, 1 to WHEEL_TURN,
+        * falling as the thumb goes clockwise (hyn_sliderbar's own ABS_X; the last place, leaving). y: the travel
+        * since the report before in the ring's units (WHEEL_TURN a turn), CLOCKWISE POSITIVE, which is a tick's sign
+        * (down a list is more): less the place's change, taken the short way round, so within WHEEL_TURN / 2 either
+        * way; 0 landing and leaving; never scaled by Wheel Sensitivity, which is the ticks' alone. ms: when the
+        * report happened. */
+       IN_RING };
+#define WHEEL_TURN 200 /* the ring's places a turn */
 enum {
     KEY_UI_CENTRE = 116,
     KEY_UI_RETURN = 103,
@@ -225,7 +235,8 @@ typedef struct {
     int value;   /* IN_TICK: +1 down the list, -1 up; a key: its code */
     float share; /* IN_TUG: the share of the next tick turned, -1 to 1 (0: the finger left) */
     unsigned ms;
-    int x, y; /* IN_TOUCH_*: where the finger is, 0 to SCREEN_W - 1 and SCREEN_H - 1 (the last place, lifting) */
+    int x, y; /* IN_TOUCH_*: where the finger is, 0 to SCREEN_W - 1 and SCREEN_H - 1 (the last place, lifting);
+               * IN_RING: the thumb's place round the ring and its travel */
     int speed; /* IN_TICK: the wheel's speed as it came, degrees a second (demo's wheel_speed) */
 } input_t;
 int input_open(const char *dir);
@@ -258,10 +269,16 @@ typedef struct ui_page {
     /* 1: e is the page's alone, before the toolkit acts on it: a press makes no click of the toolkit's, a held key
      * is no hold of ui_on_hold's (Control Center) and a finger from the top edge pulls nothing down (a game running) */
     int (*own)(void *st, const input_t *e);
+    int ring; /* 1: the page opens asking for the wheel raw (IN_RING), sent to its event while it is on top */
 } ui_page;
 /* The stack as "name:sel/name:sel", bottom first, as far as its pages say where they are. */
 void ui_route(char *out, size_t room);
 void ui_select_top(int sel);
+int ui_ring_wanted(void); /* the top page asks for IN_RING (input.c's question as it reads the wheel) */
+/* The top page asks for IN_RING from here on (1), or no longer (0: a game held, its menu up), at once: a report read
+ * after this is made, or not, by it. A page under another is sent none whatever it asked, nor is any while the screen
+ * is dark (the loop drops a dark screen's wheel). */
+void ui_ring_ask(int on);
 void ui_push(const ui_page *p, void *arg);
 void ui_pop(void); /* the top page closes; the last page's pop ends the program */
 void ui_push_still(const ui_page *p, void *arg); /* with no slide: the page moves in itself (a sheet) */
@@ -904,6 +921,7 @@ void guest_name_edit(void);        /* Guest Play's Name on the letter strip, ove
 void ui_demo_page(const char *name);
 void settings_push(void);         /* Settings, its list (page_settings.c) */
 extern const ui_page page_depth; /* the panel's colour depth test card */
+extern const ui_page page_ring;  /* the wheel's raw reading, a test card (IN_RING) */
 void gallery_push(void);         /* every kind of row, as a list to try them on */
 extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */

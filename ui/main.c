@@ -319,7 +319,7 @@ static void write_stats(void) {
     for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
         const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
         if (!r->kind) continue;
-        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmu"[r->kind < 10 ? r->kind : 0], r->x, r->y, r->by);
+        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmur"[r->kind < 11 ? r->kind : 0], r->x, r->y, r->by);
         for (const char *c = r->page; *c; ++c) /* a page's trace is its own words and numbers: no quote can be in it */
             fputc(*c == '"' || *c == '\\' ? '_' : *c, f);
         fputc('"', f);
@@ -419,6 +419,8 @@ static void first_page(void) {
         ui_push(&page_now, 0), ui_push_still(&page_lyrics, 0); /* no slide: Now Playing has not stepped yet */
     else if (!strcmp(opt.page, "depth"))
         ui_push(&page_depth, 0);
+    else if (!strcmp(opt.page, "ring"))
+        ui_push(&page_ring, 0);
     else if (!strcmp(opt.page, "gallery"))
         gallery_push();
     else if (!strcmp(opt.page, "card"))
@@ -568,6 +570,7 @@ static void script_side(const char *what) { /* a side key taken or its verb sent
 static int script(const char *path) {
     FILE *f = fopen(path, "r");
     char line[400], arg[320];
+    static int wx = 100; /* the script's thumb on the wheel (wheel N U), kept between its lines */
     int tx = 0, ty = 0, tx1, ty1, tms; /* a finger's: lift is where it last was */
     if (!f) return 2;
     fb_vsync = 0;
@@ -596,15 +599,14 @@ static int script(const char *path) {
                 script_frame(&in, 1);
             }
         } else if (sscanf(line, "wheel %d %d", &tx, &ty) == 2) {
-            static int wx = 100;
             for (int i = 0; i <= tx; ++i) { /* down at wx, then ty units a frame for tx frames */
                 if (i) wx = ((wx - ty - 1) % 200 + 200) % 200 + 1;
-                input_t in[8];
-                script_frame(in, input_wheel_feed(wx, 1, (unsigned)(fake_us / 1000u), in, 8));
+                input_t in[12];
+                script_frame(in, input_wheel_feed(wx, 1, (unsigned)(fake_us / 1000u), in, 12));
             }
         } else if (!strncmp(line, "wheel lift", 10)) {
             input_t in[8];
-            script_frame(in, input_wheel_feed(100, 0, (unsigned)(fake_us / 1000u), in, 8));
+            script_frame(in, input_wheel_feed(wx, 0, (unsigned)(fake_us / 1000u), in, 8)); /* lifted where it was */
         } else if (sscanf(line, "tug %319s", arg) == 1) {
             input_t in = { IN_TUG, 0, (float)atof(arg), ms };
             script_frame(&in, 1);

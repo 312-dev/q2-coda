@@ -13,6 +13,7 @@ static int open_control(const char *n) { return (void)n, control_push(), 1; }
 static int open_guest_np(const char *n) { return (void)n, guest_np_push(), 1; }
 static int open_guest_fail(const char *n) { return (void)n, ui_push(&page_guest_fail, 0), 1; }
 static int open_depth(const char *n) { return (void)n, ui_push(&page_depth, 0), 1; }
+static int open_ring(const char *n) { return (void)n, ui_push(&page_ring, 0), 1; }
 static int open_gallery(const char *n) { return (void)n, gallery_push(), 1; }
 static int open_card(const char *n) { return (void)n, ui_push(&page_card, 0), 1; }
 static int open_home_edit(const char *n) { return (void)n, home_edit_push(), 1; }
@@ -96,6 +97,7 @@ const ui_named ui_pages[] = {
     { "guestnp", open_guest_np, 0, 0 },
     { "guestfail", open_guest_fail, 0, 0 },
     { "depth", open_depth, 0, 0 },
+    { "ring", open_ring, 0, 0 },
     { "gallery", open_gallery, 0, 0 },
     { "card", open_card, 0, 0 },
     { "radio", open_radio, 1, 0 },

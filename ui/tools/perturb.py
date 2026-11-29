@@ -105,6 +105,10 @@ CASES = {
  'np-hold-nothing': ('ui/page_now.c', '        ui_demo_page("playermore_page");', '        ;', 'pages', "Centre held on Now Playing opens demo's More"),
  'library-order-ignored': ('ui/page_library.c', '    FILE *f = fopen(library_order_file, "rb");', '    FILE *f = 0;', 'pages', "user's own order"),
  'library-hidden-shown': ('ui/page_library.c', ' && find(hidden, h, out[i]) < 0) lib_shown', ') lib_shown', 'pages', "user's own order"),
+ 'ring-everyone': ('ui/ui.c', 'return depth && stack[depth - 1].ring; }', 'return depth > 0; }', 'ring', 'does not ask is sent no report'),
+ 'ring-no-travel': ('ui/input.c', 'n += ring_event(e, 1, -d, out, max);', 'n += ring_event(e, 1, 0, out, max);', 'ring', 'a page that asks is sent the ring'),
+ 'ring-never-stops': ('ui/ui.c', '    if (depth) stack[depth - 1].ring = on != 0;', '    if (depth) stack[depth - 1].ring = 1;', 'ring', 'a page that stops asking is sent no report'),
+ 'ring-scaled': ('ui/input.c', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel };', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel * WHEEL_PCT_DEFAULT / config_wheel_pct() };', 'ring', 'Wheel Sensitivity scales the ticks alone'),
 }
 names = sys.argv[1:] or list(CASES)
 bad = 0
