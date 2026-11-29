@@ -221,6 +221,7 @@ Games ([internals: Games](internals.md#games), the engine's five in [games-engin
 | A server's streamed clips | asked of the app (`clip_worker`, [server-library: Clips](server-library.md#clips)) | Parked: the app's half is not built; `source song` plays a server song's offline copy |
 | Card games: start and stop | fork and `execl` `.<id>/q2-<id>`, `Q2_POPUP`, TERM at Return's hold and KILL 3 s on | Q2PKG/1 `start ID popup=P` and `stop`, added ([packages: Card games](platform/packages.md#card-games)) |
 | Card games: the screen and input | `/dev/fb0` handed over, input datagrams to `/tmp/q2-<id>.input.sock`, the 2 minute idle close | UI: `q2ui`, the canvas broker ([The API](#the-api)) |
+| The art and the rows' icons | `usr/share/q2games/` in the root filesystem (`tools/build.py` `GAMES_ART`, from `assets/games/` and `assets/popstall/`) | Served: the same files at the same paths from the same `assets/`, by the `vamp-assets` package ([games-engine: Budgets](games-engine.md#budgets)) |
 | Card games with the sound (`audio=1`) | the player stopped, the device as the game's argument, Mono and Swap from `/tmp/q2mono` and `/tmp/q2swap` | Parked: `err audio`; `q2playd` holds the output, and the hand-over is not designed |
 
 ### Start-up side effects
