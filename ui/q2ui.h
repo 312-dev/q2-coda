@@ -254,6 +254,10 @@ typedef struct ui_page {
     void (*select)(void *st, int sel);          /* the selection put back, with no motion */
     /* a script's trace line for the page, "sel=N ..."; 0: the list last stepped's (list_trace) */
     int (*trace)(void *st, char *out, size_t room);
+    void (*covered)(void *st); /* another page is being pushed over it (a game holds: ui/page_games.c) */
+    /* 1: e is the page's alone, before the toolkit acts on it: a press makes no click of the toolkit's, a held key
+     * is no hold of ui_on_hold's (Control Center) and a finger from the top edge pulls nothing down (a game running) */
+    int (*own)(void *st, const input_t *e);
 } ui_page;
 /* The stack as "name:sel/name:sel", bottom first, as far as its pages say where they are. */
 void ui_route(char *out, size_t room);
@@ -1028,6 +1032,28 @@ void wait_draw(rect_t r);
 /* the note, line in 16 px Text Secondary and hint (0 none) in 15 px Text Tertiary 24 px lower, centred between free
  * (a y) and the list's end */
 void empty_note_draw(rect_t r, int free, const char *line, const char *hint);
+
+/* ---- game_host.c: patch/engine.h over q2ui, the host the engine's games compile into (docs/ui-rewrite.md#games) ---- */
+struct eng_game;
+extern const char *games_dir; /* the saves' folder, /mnt/data (--games) */
+extern unsigned games_seed;   /* rand_below's state: 0 seeds it from the clock; a script fixes it (--games-seed) */
+int eng_host_open(const struct eng_game *game, int h); /* 0 no memory; 1 open; 2 open on the game in progress kept */
+void eng_host_close(void);  /* held (its saves written), then freed */
+void eng_host_run(void);
+void eng_host_hold(void);   /* the game's pause, then its game in progress written (game-SLUG.run) */
+void eng_host_restart(void);
+int eng_host_live(void);    /* running, and stepping now or at its clock's next second */
+void *eng_host_state(void); /* the open game's state, 0 with none */
+int eng_host_key(int key, int down); /* KEY_UI_* pressed or let go; 1: one the game takes */
+void eng_host_tick(int dir, int speed);
+void eng_host_wheel(int units); /* an ENG_RAW game's travel: nothing calls it until input.c has a raw wheel event */
+void eng_host_touch(int type, int x, int y);
+int eng_host_step(void);    /* the frame's steps at ui_time; 1 when the game asked to end */
+void eng_host_draw(rect_t r);
+/* ---- page_games.c: Home's Games, its chooser and a game's page ---- */
+extern const char *games_icons; /* the rows' icons, /usr/share/q2games/icons (--games-icons) */
+void games_push(void);
+int games_game_push(int k); /* the chooser's game k opened over the page on top: 1, 0 when it cannot be */
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {
