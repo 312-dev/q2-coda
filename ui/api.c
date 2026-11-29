@@ -39,8 +39,9 @@
  * page speaks to it, not every second as the status row's services are.
  *
  * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is the card apps': Streaming's row asks
- * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens and `front -`
- * as it closes (api_pkg_front, ui/page_app.c); each answer, `ok` or an err, goes to stream_started or app_fronted in
+ * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens, `stop ID` for
+ * its Retry on a running app whose socket is gone, and `front -` as it closes (api_pkg_front, api_pkg_stop,
+ * ui/page_app.c); each answer, `ok` or an err, goes to stream_started, app_fronted or app_stopped in
  * the order the commands went; one connection dropped with commands out answers each with "". It has no watch, and is connected to
  * only when an app is started, never at the start nor each second as the status row's services are.
  *
@@ -202,8 +203,9 @@ static char radio_paid(void) {
 }
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
-/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, '-'
- * `front -`): their answers come in that order, a start's to ui/page_stream.c, a front's to ui/page_app.c */
+/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, 'x'
+ * `stop ID`, '-' `front -`): their answers come in that order, a start's to ui/page_stream.c, a front's and a stop's to
+ * ui/page_app.c */
 #define PKG_PENDING 8
 static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
@@ -215,6 +217,8 @@ static void pkg_answered(const char *answer) {
         stream_started(id + 1, answer);
     else if (*id == 'f')
         app_fronted(id + 1, answer);
+    else if (*id == 'x')
+        app_stopped(id + 1, answer);
 }
 static int radio_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
@@ -771,6 +775,8 @@ int api_pkg_has(const char *w) {
 }
 /* Q2PKG/1 `start ID`: its answer goes to ui/page_stream.c stream_started as it comes; 0 sent */
 int api_pkg_start(const char *id) { return pkg_send('s', id, "start"); }
+/* Q2PKG/1 `stop ID` (docs/platform/packages.md), its answer to ui/page_app.c app_stopped; 0 sent */
+int api_pkg_stop(const char *id) { return pkg_send('x', id, "stop"); }
 /* Q2PKG/1 `front ID` (docs/platform/packages.md#the-app-in-front), its answer to ui/page_app.c app_fronted; "-" none
  * in front, its answer unheard; 0 sent */
 int api_pkg_front(const char *id) { return pkg_send(*id == '-' ? '-' : 'f', id, "front"); }

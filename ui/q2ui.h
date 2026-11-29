@@ -792,6 +792,7 @@ void api_pct(const char *s, char *out, size_t room); /* free text percent-encode
 const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
+int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
 int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
@@ -1094,6 +1095,7 @@ int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `
  * link waited for, the app put in front, then its page; 0 when an open is under way already */
 int app_open(const char *id, const char *name);
 void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
+void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
 void app_net_changed(void);                          /* Q2NET/1 said a new status */
 void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */
 /* ---- wait.c: the loading wait over the top page (docs/oled-design.md#loading) and the empty note

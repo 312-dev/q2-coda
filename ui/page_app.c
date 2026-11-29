@@ -80,6 +80,7 @@ struct app {
     /* opened by app_open: put in front (`front -` as it goes); no socket before start_until is looked for again at
      * retry_at (its ask's kind and level kept meanwhile); the link held again at hold_at */
     int fronted;
+    int restart; /* Retry's `stop ID` is out: `front ID` goes once it answers (app_stopped) */
     uint64_t start_until, retry_at, hold_at;
 };
 static struct app *live; /* the app app_open opened, while it has a level or its first is being asked for */
@@ -272,7 +273,7 @@ static void push_cancel(void) { /* the wait given up: what it asked for is dropp
     waiting = 0;
     if (!a) return;
     q2spot_cancel(a->ask);
-    a->ask = 0, a->kind = A_NONE, a->at = 0, a->retry_at = 0;
+    a->ask = 0, a->kind = A_NONE, a->at = 0, a->retry_at = 0, a->restart = 0;
     if (!a->levels) app_free(a);
 }
 /* a level op with tail asked over the top page, titled title once it opens */
@@ -294,10 +295,18 @@ static void l_chosen(void *ctx, int i) {
         if (i == 1) {
             ui_pop(); /* Cancel, as Return */
         } else if (a->kind == A_NONE) {
-            /* an app opened in front whose first level found no socket: put in front again (q2pkgd starts it if it
-             * has stopped) and looked for as at the open */
-            if (a->fronted && l->nosock && a->levels == 1) api_pkg_front(a->id), a->start_until = ui_time() + START_MS * 1000ull;
-            wait_for(a);
+            /* an app opened in front whose first level found no socket: stopped, then put in front again once the stop
+             * has answered (today's app_stop(restart) and launch), and looked for as at the open; a q2pkgd that takes no
+             * `stop` is asked `front ID` alone */
+            if (a->fronted && l->nosock && a->levels == 1) {
+                wait_for(a);
+                if (!api_pkg_stop(a->id)) {
+                    a->restart = 1, a->at = l;
+                    return;
+                }
+                api_pkg_front(a->id), a->start_until = ui_time() + START_MS * 1000ull;
+            } else
+                wait_for(a);
             ask(a, A_RELOAD, l, l->op, l->tail);
         }
         return;
@@ -516,6 +525,15 @@ void app_fronted(const char *id, const char *answer) {
     a->start_until = ui_time() + START_MS * 1000ull;
     a->hold_at = ui_time() + HOLD_S * 1000000ull;
     ask_level(a, 0, "menu", "", 0, op.name); /* the wait goes on, now the ask's */
+}
+void app_stopped(const char *id, const char *answer) {
+    struct app *a = live;
+    (void)answer; /* an err stop (the app would not end) is followed by `front ID` all the same, as today's start after 20 s */
+    if (!a || !a->restart || strcmp(id, a->id)) return;
+    struct level *l = a->at;
+    a->restart = 0, a->at = 0;
+    api_pkg_front(a->id), a->start_until = ui_time() + START_MS * 1000ull;
+    ask(a, A_RELOAD, l, l->op, l->tail);
 }
 void app_step(void) {
     uint64_t now = ui_time(), next = 0;
