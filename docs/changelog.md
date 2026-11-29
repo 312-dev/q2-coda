@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, the Library reads your songs again when they change (a scan, a song deleted, a server's catalogue), with no pause, and every open page stays on the song or album it was on; one that's gone takes you to the top of its list.
   - New UI (preview): on VampOS, the toast after pairing a phone with Car Remote comes from Car Remote itself, so it also shows when pairing fails.
   - New UI (preview): a choice whose words are too long to pass on (a very long name) now says "Too long to send" instead of sending part of it.
   - New UI (preview): on VampOS, Settings > General's Restart and Shut Down work, each asking first as on today's Vamp.

@@ -6126,12 +6126,16 @@ class Service:
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
     has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
     are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
-    answer that is a function; watch() pushes to the connection that last sent `watch`."""
+    answer that is a function; watch() pushes to the connection that last sent `watch`.
+    A Q2LIB/1 stand-in is always threaded: q2ui's ui/api.c holds a connection to it open for the library's watch
+    (hello, caps, watch, then only listening), and lines leaves that connection's three out, so a test of what q2ui
+    asks of Q2LIB/1 sees its asks alone."""
 
     def __init__(self, path, proto, answers, hold=None, at_release=None, on=None, threads=False):
-        self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
+        self.proto, self.answers, self.on, self.conn = proto, answers, on or {}, None
+        self.said, self.quiet, self.conns = [], set(), 0  # (connection, line) in order; the library watch's connections
         self.ids, self.watcher = [], None
-        self.threads = threads
+        self.threads = threads or proto == 'Q2LIB/1'
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
@@ -6149,14 +6153,24 @@ class Service:
             else:
                 self.talk(c)
 
+    @property
+    def lines(self):
+        """Every line said to the stand-in in order, the library watch's connection's left out"""
+        return [line for k, line in self.said if k not in self.quiet]
+
     def talk(self, c):
         self.conn = c
+        self.conns += 1
+        me, mine = self.conns, []
         f = c.makefile('rb')
         try:
             for raw in f:
                 line = raw.decode().rstrip('\n')
-                self.lines.append(line)
-                if len(self.lines) == 1 or line.startswith('Q2'):
+                self.said.append((me, line))
+                mine.append(line)
+                if self.proto == 'Q2LIB/1' and mine == ['Q2LIB/1', 'caps', 'watch']:
+                    self.quiet.add(me)  # ui/api.c's watch of the library, held open
+                if len(mine) == 1 or line.startswith('Q2'):
                     c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
                     continue
                 word = line.split(' ')[0]
@@ -6164,7 +6178,7 @@ class Service:
                 if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
                     for _ in range(int(line.split()[-1])):
                         self.ids.append(f.readline().decode().rstrip('\n'))
-                        self.lines.append(self.ids[-1])
+                        self.said.append((me, self.ids[-1]))
                 if line == 'watch':
                     self.watcher = c
                 if line in self.hold:
@@ -11383,6 +11397,259 @@ def cover_flow(binary, work):
     return good
 
 
+def lib_reload_vamp(binary, work):
+    """The library read again on Vamp OS (ui/lib.c lib_reload, docs/ui-rewrite.md#reading-it-again): the stand-in
+    Q2LIB/1 writes library.db again whole (renamed over the old, as q2libd writes it) and says `changed library`, and
+    the script waits on q2ui's own word that it swapped the new library in (`library 1`: the trace's lib gen=1), never
+    a set time. Grown, by songs, an album and an artist that sort before every one there (so every song's and album's
+    number moves) and a song put first in the album under test, each page keeps the same song or album selected and
+    Centre plays or opens that one: Songs, Albums, an album's songs, Most Played, Ratings' Top Rated and its Albums
+    shelf, Years' albums, Up Next, Now Playing's More (Look up Album), Folder view and Cover Flow. Shrunk under a page,
+    its item gone, the page drops to its list's top and q2ui runs on (exit 0)."""
+    good = True
+    n = 60
+    q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
+    base = pathlib.Path(tempfile.mkdtemp(dir=work))/'library.db'
+    fixture.make(n, base)  # the library every run's q2ui reads first (script's folder(work, n))
+    with sqlite3.connect(base) as db:
+        songs = {i: (t, al, ar) for i, t, al, ar in db.execute('select id, name, album, songer from songtable')}
+    seen = {}
+    for t, al, _ in songs.values():
+        seen[t] = seen.get(t, 0) + 1
+        seen[('album', al)] = seen.get(('album', al), 0) + 1
+    by_title = {t: i for i, (t, _, _) in songs.items() if seen[t] == 1}
+    albums = sorted({al for _, al, _ in songs.values()}, key=str.lower)  # lib.c's album order: strcasecmp
+    # the album under test: one song, its title the library's alone, a few albums in, so a move by one shows
+    pick = next(k for k, al in enumerate(albums) if k >= 3 and seen[('album', al)] == 1
+                and any(a == al and t in by_title for t, a, _ in songs.values()))
+    album = albums[pick]
+    a_id = next(i for i, (t, al, _) in songs.items() if al == album)
+    a_title, _, a_artist = songs[a_id]
+    others = [i for i in sorted(by_title.values()) if songs[i][1] != album][:3]  # three more songs, each of its own title
+    into = '0 Into The Album'
+
+    def add(db, title, al, ar, track):
+        db.execute(f'insert into songtable({",".join(fixture.COLUMNS)}) values ({",".join("?" * len(fixture.COLUMNS))})',
+                   (f'{title}.flac', f'/mnt/mmc/Music/{ar}/{al}/{title}.flac', al, ar, 'Test Tones', title, '', ar, 2001, track,
+                    1000, 0, 0, 1794900000, 48, 16, 44100))
+
+    def grow(db):  # an album, an artist and songs first in every order, and a song first in the album under test
+        for k in range(3):
+            add(db, f'0 New Song {k}', '0 New Album', '0 New Artist', k + 1)
+        add(db, into, album, a_artist, 0)
+
+    def shrink(*ids):
+        return lambda db: db.execute(f'delete from songtable where id in ({",".join(map(str, ids))})')
+
+    def run(lines, change=None, page='home', lib=None, play=None, model=None, now=PLAY_IDLE + ' wait=0 down=0', code=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            if model:
+                model.titles = {i: s[0] for i, s in songs.items()}
+                held['play'] = model.service(d/'vamp/play.sock')
+            else:
+                held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [now], 'rating 0': ['err none'],
+                                                                        **(play or {})}, threads=True)
+            # no covers (art.c's worker would wait 2 s on each `art` an ok left unanswered)
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], 'art': ['err none'], **(lib or {})})
+            if change:
+                def rewrite():  # once the script's `told @go` has made the file (30 s at most, as Service's hold)
+                    for _ in range(3000):
+                        if (d/'go').exists():
+                            break
+                        time.sleep(0.01)
+                    else:
+                        return
+                    shutil.copy(d/'library.db', d/'library.new')
+                    db = sqlite3.connect(d/'library.new')
+                    change(db)
+                    db.commit()
+                    db.close()
+                    os.replace(d/'library.new', d/'library.db')
+                    held['lib'].watch('changed library')
+                threading.Thread(target=rewrite, daemon=True).start()
+        try:
+            trace, _, stats, (_, _, d) = script(binary, work, n, lines, '--page', page, '--api-dir', '@vamp', '--api', 'auto',
+                                                queue=True, before=start, code=code)
+            out = {k: dumped(d, f'{k}.txt') for k in ('rows', 'after', 'then', 'back')}
+            out['cur'] = int(trace[-1]['sel']) if trace and isinstance(trace[-1].get('sel'), float) else 0
+            text = (d/'trace').read_text().splitlines() if (d/'trace').exists() else []
+            at = next((k for k, x in enumerate(text) if ' lib gen=' in x), None)
+            out['gen'] = int(re.search(r'lib gen=(\d+)', text[at]).group(1)) if at is not None else 0
+            out['sel'] = next((int(re.search(r' sel=(-?\d+)', x).group(1)) for x in text[at + 1:] if ' sel=' in x), None) \
+                if at is not None else None
+            out['stats'], out['play'] = stats, list(held['play'].lines)
+            out['watched'] = held['lib'].watcher is not None
+            return out
+        finally:
+            for v in held.values():
+                v.close()
+
+    def titles(rows):
+        return [r.split('\t')[0] for r in rows]
+
+    def ticks(got, label):
+        """the ticks from the row selected now to the row of that title, one at a time past a few (row_ticks')"""
+        k = titles(got['rows']).index(label) - got['cur']
+        return ([f'tick {k}'] if abs(k) <= 8 else [x for _ in range(abs(k)) for x in (f'tick {1 if k > 0 else -1}', 'run 250')]) + ['rest']
+
+    def walk(path, lines=('api', 'rest'), **kw):
+        lines = list(lines)
+        for name in path:
+            got = run(lines + ['api', 'rest', 'rows @rows.txt'], **kw)
+            if name not in titles(got['rows']):
+                raise ValueError(f'no {name!r} among {titles(got["rows"])}')
+            lines += ['api', 'rest'] + ticks(got, name) + ['run 1000', 'key centre', 'api', 'rest']
+        return lines
+
+    def played(said):
+        """the id a play's list starts at (play AT SHUFFLE N, then its N ids), the last play's; None with none"""
+        for k in range(len(said) - 1, -1, -1):
+            m = re.fullmatch(r'play (\d+) (\d+) (\d+)', said[k])
+            if m:
+                ids = said[k + 1:k + 1 + int(m[3])]
+                return int(ids[int(m[1])]) if int(m[1]) < len(ids) else None
+        return None
+
+    def selected(got):
+        rows = titles(got['after'])
+        return rows[got['sel']] if got['sel'] is not None and 0 <= got['sel'] < len(rows) else None
+
+    tail = ['told @go', 'library 1', 'rest', 'rows @after.txt', 'key centre', 'api', 'rest', 'rows @then.txt']
+    album_rows = [into, a_title]  # the album under test's songs in the grown library, by track
+
+    def same(what, lines, label, then=None, play_id=None, **kw):
+        """a reload under a page with label selected: the same row selected, and Centre plays play_id or opens then"""
+        try:
+            got = run(lines + tail, grow, code=0, **kw)
+        except RuntimeError as e:
+            return check(f'{what}: the library read again with it open', False, str(e))
+        ok = got['gen'] == 1 and selected(got) == label
+        ok &= (then is None or titles(got['then']) == then) and (play_id is None or played(got['play']) == play_id)
+        return check(f'{what}: read again under it ({len(songs)} songs, 4 more first), {label!r} stays selected and Centre '
+                     + (f'plays it (id {play_id})' if play_id else f'opens it ({then})'), ok,
+                     f"gen={got['gen']} sel={got['sel']} {selected(got)!r} then={titles(got['then'])[:4]} "
+                     f"played={played(got['play'])} watched={got['watched']}")
+
+    def to_label(lines, label, **kw):
+        got = run(lines + ['api', 'rest', 'rows @rows.txt'], **kw)
+        if label not in titles(got['rows']):
+            raise ValueError(f'no {label!r} among {titles(got["rows"])[:12]}')
+        lines = lines + ['api', 'rest']
+        for _ in range(3):  # a heading the wheel passes over (Up Next's) takes no tick: ticked again from where it came
+            lines += ticks(got, label)
+            got = run(lines + ['rows @rows.txt'], **kw)  # there, by the trace
+            if 0 <= got['cur'] < len(got['rows']) and titles(got['rows'])[got['cur']] == label:
+                return lines
+        raise ValueError(f'{label!r} not reached: row {got["cur"]} of {titles(got["rows"])[:12]}')
+
+    try:
+        # Songs: a song a dozen rows down
+        lines = walk(['Library', 'Songs'])
+        rows = run(lines + ['rows @rows.txt'])['rows']
+        label = next(t for t in titles(rows)[12:] if t in by_title)
+        on_song = to_label(lines, label)
+        good &= same('Songs', on_song, label, play_id=by_title[label])
+        try:
+            got = run(on_song + ['told @go', 'library 1', 'rest', 'rows @after.txt'], shrink(by_title[label], *others[:2]), code=0)
+            good &= check('Songs: shrunk under it, the selected song gone, it drops to its top (the Shuffle row) and runs on',
+                          got['gen'] == 1 and got['sel'] == 0 and len(got['after']) == n - 2, f"gen={got['gen']} sel={got['sel']} "
+                          f"rows={len(got['after'])}")
+        except RuntimeError as e:
+            good &= check('Songs: shrunk under it, q2ui runs on', False, str(e))
+
+        # Albums, and the album's songs
+        on_albums = walk(['Library', 'Albums'])
+        on_album = to_label(on_albums, album)
+        good &= same('Albums', on_album, album, then=album_rows)
+        in_album = walk([album], on_album)
+        good &= same("An album's songs", in_album, a_title, play_id=a_id)
+        try:
+            got = run(in_album + ['told @go', 'library 1', 'rest', 'rows @after.txt', 'key return', 'rest', 'rows @back.txt'],
+                      shrink(a_id), code=0)
+            good &= check("An album's songs: shrunk under it, the album wholly gone, it is an empty list, and Return goes back "
+                          'to Albums, which no longer has it', got['gen'] == 1 and got['after'] == [] and got['back']
+                          and album not in titles(got['back']), f"gen={got['gen']} {got['after']} {titles(got['back'])[:6]}")
+        except RuntimeError as e:
+            good &= check("An album's songs: shrunk under it, q2ui runs on", False, str(e))
+
+        # Most Played and Ratings' Top Rated: rows from the ids Q2PLAY/1 gave, titled from the library
+        three = [others[0], a_id, others[1]]
+        plays = {'plays': [f'played id={i} plays={9 - k}' for k, i in enumerate(three)] + ['ok']}
+        on_mp = to_label(walk(['Library', 'Most Played'], play=plays), a_title, play=plays)
+        good &= same('Most Played', on_mp, a_title, play=plays, play_id=a_id)
+        got = run(on_mp + ['told @go', 'library 1', 'rest', 'rows @after.txt'], shrink(a_id), play=plays, code=0)
+        good &= check('Most Played: shrunk under it, its selected song gone, the row is left out and it drops to its top',
+                      got['gen'] == 1 and titles(got['after']) == [songs[others[0]][0], songs[others[1]][0]] and got['sel'] == 0,
+                      f"{titles(got['after'])} sel={got['sel']}")
+        rated = {'rated stars=4-5': [f'rated id={i} stars={5 - k % 2}' for k, i in enumerate(three)] + ['ok'],
+                 'rated albums': [f'album name={q(songs[i][1])} artist={q(songs[i][2])} year=2001 songs=1 first={i}'
+                                  for i in three] + ['ok']}
+        on_rt = to_label(walk(['Library', 'Ratings', 'Top Rated'], play=rated), a_title, play=rated)
+        good &= same("Ratings' Top Rated", on_rt, a_title, play=rated, play_id=a_id)
+        shelf = walk(['Library', 'Ratings', 'Albums'], play=rated) + ['tick 1', 'run 250', 'rest']
+        got = run(shelf + tail, grow, play=rated, code=0)
+        good &= check("Ratings' Albums shelf: read again under it, it stays on the second rated album and Centre opens it",
+                      got['gen'] == 1 and got['sel'] == 1 and titles(got['then']) == album_rows,
+                      f"gen={got['gen']} sel={got['sel']} then={titles(got['then'])}")
+
+        # Years: a decade's album rows hold Q2LIB/1's first ids
+        era = decade_answer(['decade year=2000 albums=3'], {2000: [
+            f'album name={q(songs[i][1])} artist={q(songs[i][2])} year=2001 songs=1 first={i}' for i in three]})
+        decades = {'decades': era, 'albums': era}
+        on_year = to_label(walk(['Library', 'Years', '2000s'], lib=decades), album, lib=decades)
+        good &= same('Years', on_year, album, lib=decades, then=album_rows)
+
+        # Folder view: a folder's songs, by Q2LIB/1's ids
+        tree = {'/mnt/mmc': [folder_song(i, songs[i][0], k + 1, 100) for k, i in enumerate(three)]}
+        folders = {'folder': folder_answer(tree)}
+        on_folder = to_label(walk(['Folders'], lib=folders), a_title, lib=folders)
+        good &= same('Folder view', on_folder, a_title, lib=folders, play_id=a_id)
+
+        # Now Playing's More: Look up Album opens the album of the song playing, found again
+        now = np_now(id=a_id, title=q(a_title), artist=q(a_artist), album=q(album))
+        more = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+        on_more = to_label(more, 'Look up Album', page='now', now=now)
+        good &= same("Now Playing's More", on_more, 'Look up Album', page='now', now=now, then=album_rows)
+
+        # Up Next: the queue's rows titled from the library by id
+        queue = [others[0], others[1], a_id, others[2]] + [i for i in sorted(by_title.values()) if i not in three][:4]
+        model = lambda: PlayQueue(ids=queue, nxt=1)  # noqa: E731
+        got = run(more + ['rows @rows.txt'], page='now', model=model())
+        on_queue = more + ticks(got, 'Queue') + ['run 1000', 'key centre', 'rest', 'api', 'rest', 'api', 'rest']
+        before = run(on_queue + ['rows @rows.txt'], page='now', model=model())['rows']
+        on_un = to_label(on_queue, a_title, page='now', model=model())
+        m = model()
+        try:
+            got = run(on_un + tail, grow, page='now', model=m, code=0)
+        except RuntimeError as e:
+            got = {'gen': 0, 'sel': None, 'after': [], 'play': [str(e)]}
+        asked = [x for x in got['play'] if x.startswith('queue play ')]
+        good &= check('Up Next: read again under it, its rows are the same songs, the same one selected, and Centre plays '
+                      'that place', got['gen'] == 1 and titles(got['after']) == titles(before) and selected(got) == a_title
+                      and asked and queue[int(asked[-1].split()[2])] == a_id,
+                      f"gen={got['gen']} {selected(got)!r} {titles(got['after'])[:5]} {asked}")
+
+        # Cover Flow, Home's own: the album under test at the middle
+        on_cf = walk(['Cover Flow']) + [x for _ in range(pick) for x in ('tick 1', 'run 250')] + ['rest']
+        got = run(on_cf + tail, grow, code=0)
+        good &= check('Cover Flow: read again under it, the same album stays in the middle (one place on, the new album '
+                      'first) and Centre opens it', got['gen'] == 1 and got['sel'] == pick + 1 and titles(got['then']) == album_rows,
+                      f"gen={got['gen']} sel={got['sel']} (was {pick}) then={titles(got['then'])}")
+        got = run(on_cf + ['told @go', 'library 1', 'rest'], shrink(a_id), code=0)
+        good &= check("Cover Flow: shrunk under it, the middle album gone, it rests on the shelf's first album and runs on",
+                      got['gen'] == 1 and got['sel'] == 0, f"gen={got['gen']} sel={got['sel']}")
+        good &= check('The stats say the reads: one read, its time, and the swap on the loop under 50 ms',
+                      got['stats'].get('lib_generation') == 1 and got['stats'].get('lib_reloads') == 1
+                      and 0 <= got['stats'].get('lib_swap_us', 1 << 30) < 50000, str({k: v for k, v in got['stats'].items()
+                                                                                      if k.startswith('lib_')}))
+    except (RuntimeError, ValueError) as e:
+        good &= check('Each page is reached by its rows\' labels', False, str(e))
+    return good
+
+
 def main():
     flags = ('--allow-skip', '--docs-latest')
     only = [a for a in sys.argv[1:] if a not in flags]
@@ -11504,6 +11771,8 @@ def main():
             good &= most_played_vamp(binary, work)
         if not only or 'upnext' in only:  # Now Playing More's Queue: Up Next on Vamp OS over Q2PLAY/1's queue words
             good &= up_next(binary, work)
+        if not only or 'libreload' in only:  # the library read again on Q2LIB/1's changed library, every page on its item
+            good &= lib_reload_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:

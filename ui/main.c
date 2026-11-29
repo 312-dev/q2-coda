@@ -315,6 +315,10 @@ static void write_stats(void) {
         }
         fputc(']', f);
     }
+    unsigned reloads, load_ms, swap_us; /* the library read again (lib.c lib_reload) */
+    lib_reload_stats(&reloads, &load_ms, &swap_us);
+    fprintf(f, ",\n \"lib_generation\": %u, \"lib_reloads\": %u, \"lib_load_ms\": %u, \"lib_swap_us\": %u", lib_generation(),
+            reloads, load_ms, swap_us);
     fputs(",\n \"input_log\": [", f);
     for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
         const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
@@ -555,6 +559,8 @@ static int key_code(const char *name) {
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
  * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
+ * library N (Q2LIB/1's watch read, real time, until the library has been read again N times since the start or 5 s
+ * have gone: then "lib gen=G songs=S" in the trace; lib.c lib_reload) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
  * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0) |
@@ -645,6 +651,11 @@ static int script(const char *path) {
             search_wait(2000);
             lib_ask_wait(2000);
             q2spot_wait(2000); /* a card app's (ui/q2spot.c) */
+        } else if (sscanf(line, "library %319s", arg) == 1) {
+            unsigned want = (unsigned)atoi(arg);
+            for (uint64_t end = mono_us() + 5000000u; lib_generation() < want && mono_us() < end;) api_lib_wait(5);
+            if (trace) fprintf(trace, "t=%llu lib gen=%u songs=%d\n", (unsigned long long)fake_us, lib_generation(), lib_songs());
+            script_frame(0, 0); /* the swap's frame */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);
