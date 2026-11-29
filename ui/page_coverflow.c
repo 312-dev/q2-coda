@@ -1012,6 +1012,37 @@ static void select_album(void *st, int sel) {
     if (sel < 0 || sel >= cf.n) return;
     cf.goal = sel, cf.pos = sel, cf.vel = 0, cf.stale = 1, th.on = 0, th.arch = 0, cf.gl.on = 0, tc.down = 0;
 }
+/* The library read again (docs/ui-rewrite.md#reading-it-again). Before the swap the album at the centre, and a
+ * Ratings shelf's albums each, are kept by their first songs' ids (Q2LIB/1's `first`); after it the shelf is the new
+ * library's albums in lib.c's order, or the Ratings albums found again (one gone left off), and it rests on the album
+ * it was on, at the shelf's first album when that is gone. The caption and the ring are made again. */
+static int cf_kept, cf_scope_first[CF_SCOPE_MAX];
+static void relib(void *st, int phase) {
+    (void)st;
+    if (!phase) {
+        cf_kept = cf.n ? lib_group_first(LIB_ALBUM, wrap(th.on ? th_aim() : whole(cf.goal))) : 0;
+        for (int i = 0; i < cf_scope_n; ++i) cf_scope_first[i] = lib_group_first(LIB_ALBUM, cf_scope[i]);
+        return;
+    }
+    if (cf_scope_n >= 0) {
+        int n = 0;
+        for (int i = 0; i < cf_scope_n; ++i) {
+            int g = lib_group_by_first(LIB_ALBUM, cf_scope_first[i]);
+            if (g >= 0) cf_scope[n++] = g;
+        }
+        cf_scope_n = n;
+    }
+    cf.n = cf_scope_n >= 0 ? cf_scope_n : lib_groups(LIB_ALBUM);
+    int g = lib_group_by_first(LIB_ALBUM, cf_kept), at = 0;
+    if (g >= 0 && cf_scope_n < 0) at = g;
+    for (int i = 0; g >= 0 && i < cf_scope_n; ++i)
+        if (cf_scope[i] == g) at = i;
+    cf.goal = cf.pos = at, cf.vel = 0, cf.ticks = 0, th.on = 0, th.arch = 0, cf.gl.on = 0, tc.down = 0;
+    cf.stale = 1, cf.drawn_valid = 0;
+    cap.g = -1; /* named again at the next step, from the new library's words */
+    if (cf.n) ring_ask(at), cap_name(wrap(at));
+    ui_again();
+}
 static int trace(void *st, char *out, size_t room) {
     (void)st;
     return snprintf(out, room, "sel=%d pos=%.4f goal=%.4f vel=%.3f albums=%d covers=%d band0=%d band1=%d named=%d thumb=%d dir=%d arch=%.3f touch=%d posbar=%d posx=%d",
@@ -1020,7 +1051,7 @@ static int trace(void *st, char *out, size_t room) {
 }
 
 const ui_page page_coverflow = { .name = "coverflow", .open = open, .event = event, .step = step, .draw = draw,
-                                 .close = close, .where = where, .select = select_album, .trace = trace };
+                                 .close = close, .where = where, .select = select_album, .trace = trace, .relib = relib };
 void coverflow_push(void) { ui_push(&page_coverflow, 0); }
 void coverflow_push_albums(const int *groups, int n) {
     cf_scope_n = n < 0 ? 0 : n > CF_SCOPE_MAX ? CF_SCOPE_MAX : n;
