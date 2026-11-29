@@ -329,6 +329,7 @@ int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, 
  * the frame. Returns whether a frame went out. */
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
+    unsigned shown; /* frames shown since the start: ui_stats_reset leaves it, so "the first turns" stay the start's and notice.c's count of frames holds */
     unsigned frames, ticks, px, dropped, late;
     unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
@@ -365,7 +366,19 @@ struct ui_frame_rec {
     uint32_t faults;       /* major page faults since the frame before (a mapped font's pages read from flash) */
     uint32_t pan_us;       /* its pan ioctl's time, the refresh wait included: work_us less this is the frame's own */
     uint32_t loop_us;      /* the loop's own work since the frame before: the watches' readers and the second's hook */
+    uint32_t slow;         /* SLOW_*: the phase that took longest when the frame's own cost was over a refresh, else 0 */
+    uint32_t minflt;       /* minor page faults since the frame before (what faults counts, major) */
 };
+/* The phases of a pass of the loop, for a slow frame's cause (the frame log's slow): the loop's own work before the frame
+ * (loop_us), the inputs, the steps, the draw, and the swap (fb_present less its pan, which waits for the refresh) */
+#define SLOW_LOOP 1
+#define SLOW_INPUT 2
+#define SLOW_STEP 3
+#define SLOW_DRAW 4
+#define SLOW_SWAP 5
+extern int ui_stall_phase;       /* --stall PHASE MS: a host test's way to make that phase of every pass take ui_stall_us longer */
+extern unsigned ui_stall_us;
+void ui_stats_reset(void); /* the stats' counters, maxima, histograms and the frame log start again (SIGUSR2, the script's `stats reset`) */
 #define FRAME_MOVING 1  /* the frame asked for the next */
 #define FRAME_OVERLAP 2 /* the panel said the page this frame was turned onto was the one shown */
 #define FRAME_DEFER 4   /* glyphs were left for the next frame */
@@ -394,7 +407,6 @@ struct ui_input_rec {
 };
 extern struct ui_input_rec ui_input_log[UI_INPUT_LOG];
 extern unsigned ui_input_log_at;
-void ui_stats_reset(void);
 
 /* ---- theme.c ---- */
 #include "../patch/tokens.h"
