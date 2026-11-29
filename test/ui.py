@@ -23,6 +23,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -8167,6 +8168,145 @@ def ring_raw(binary, work):
     return good
 
 
+# the words a made-up library and its queries are drawn from: common English, nothing from a real library
+KB_WORDS = ('time year people way day man thing woman life child world school state family student group country problem hand '
+            'part place case week company system program question work number night point home water room mother area money '
+            'story fact month lot right study book eye job word business issue side kind head house service friend father '
+            'power hour game line end member law car city community name team minute idea kid body back parent face level '
+            'office door health person art war history party result change morning reason girl guy moment air teacher force '
+            'foot boy age music love heart road river mountain summer winter light dark blue green red gold silver dream fire '
+            'rain snow wind star moon sun sky ocean sea island forest garden flower stone glass paper street bridge tower '
+            'train plane radio dance song voice sound echo silence shadow ghost angel devil king queen prince soldier sailor '
+            'stranger lover brother sister daughter son baby honey sugar whiskey wine coffee smoke dust iron steel velvet silk '
+            'cotton diamond pearl ruby crystal mirror window letter picture memory promise secret trouble mercy glory freedom '
+            'fortune danger thunder lightning hurricane desert valley canyon highway midnight sunrise sunset yesterday '
+            'tomorrow forever never always sometimes maybe goodbye hello wild young old new last first little big long slow '
+            'fast sweet bitter lonely happy sad crazy golden broken burning falling running waiting leaving coming').split()
+KB_SMALL = 'the of in a my your and to on for'.split()
+KB_NAMES = ('kitchen speaker', 'living room', 'road songs', 'morning run', 'car stereo', 'bedroom', 'office desk', 'workout mix',
+            'sunday morning', 'dinner party', 'guest room', 'garage', 'headphones', 'travel bag', 'rainy day', 'late night',
+            'summer drive', 'study time', 'my music player', 'party speaker', 'bathroom radio', 'front porch', 'old favorites',
+            'new finds', 'quiet hours', 'long flight', 'beach house', 'mountain cabin', 'camping trip', 'coffee shop', 'gym bag',
+            'night shift', 'slow jams', 'loud and fast', 'calm and easy', 'family room', 'back yard', 'basement',
+            'holiday songs', 'best of the year')
+KB_PX_MM = 375 / 40.0  # the panel: 375 px across about 40 mm (docs/hardware.md's 2.09 in panel)
+KB_SIGMAS = (1.0, 1.5, 2.0, 2.5)  # a touch's spread, mm; 1.5 is FFitts' law's finger (Bi, Li and Zhai, CHI 2013)
+KB_OFFSETS = ((0.5, 0.9), (-0.5, 0.9))  # where a thumb lands from where it aims, mm: low, and to its own side
+KB_MARGIN = {'search': 0.60, 'name': 0.80, 'password': 0.92}  # the decoder's errors over plain hit testing's, at most, at 1.5 mm
+
+
+def kb_library(path, n=3000, seed=7):
+    """A library of n made-up songs in stock's schema, its titles, artists and albums phrases of KB_WORDS."""
+    rng = random.Random(seed)
+
+    def phrase(least, most):
+        words = []
+        for i in range(rng.randint(least, most)):
+            if i and rng.random() < 0.3:
+                words.append(rng.choice(KB_SMALL))
+            words.append(rng.choice(KB_WORDS))
+        return ' '.join(words).title()
+    artists = [phrase(1, 2) for _ in range(n // 8)]
+    albums = [(phrase(1, 3), rng.choice(artists)) for _ in range(n // 6)]
+    db = sqlite3.connect(path)
+    db.execute(fixture.SCHEMA)
+    for t in fixture.OTHERS:
+        db.execute(fixture.SCHEMA.replace('songtable', t))
+    names = []
+    for i in range(n):
+        album, artist = rng.choice(albums)
+        title = phrase(1, 4)
+        names += [title, artist, album]
+        db.execute(f"INSERT INTO songtable ({','.join(fixture.COLUMNS)}) VALUES ({','.join('?' * len(fixture.COLUMNS))})",
+                   (f'{i}.flac', f'/mnt/mmc/Music/{i}.flac', album, artist, 'Test', title, '', artist, 2000, i % 12 + 1, 1000, 0, 0,
+                    1794857326 + i, ord(title[0]), 16, 44100))
+    db.commit()
+    db.close()
+    return names
+
+
+def kb_strings(kind, names, seed=11):
+    """What the simulated thumb types: Search's queries (the start of a word in the library on for 4 to 10 characters),
+    names, or passwords (10 letters at random)."""
+    rng = random.Random(seed)
+    if kind == 'name':
+        return list(KB_NAMES)
+    if kind == 'password':
+        return [''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(10)) for _ in range(60)]
+    out = []
+    while len(out) < 150:
+        s = rng.choice(names).lower()
+        starts = [0] + [i + 1 for i, c in enumerate(s) if c == ' ']
+        a = rng.choice(starts)
+        q = s[a:a + rng.randint(4, 10)].rstrip()
+        if len(q) >= 3:
+            out.append(q)
+    return out
+
+
+def kb_sim(engine, kind, strings, db, sigma, offset, seed, *switches):
+    """The strings typed by a thumb whose touches land `offset` mm from each key's middle with a spread of sigma mm:
+    (characters, plain hit testing's errors, the decoder's)."""
+    keys = subprocess.run([str(engine), '--kbsim', kind], input='keys\n', capture_output=True, text=True, timeout=30).stdout.split('\n')
+    where = {}
+    for line in keys:
+        f = line.split()
+        if len(f) == 5 and int(f[0]):
+            where[chr(int(f[0]))] = (float(f[1]), float(f[2]))
+    rng = random.Random(seed)
+    lines, want = [], []
+    for s in strings:
+        lines.append('new')
+        for c in s:
+            x, y = where[c]
+            lines.append(f'tap {x + (offset[0] + rng.gauss(0, sigma)) * KB_PX_MM:.2f} {y + (offset[1] + rng.gauss(0, sigma)) * KB_PX_MM:.2f}')
+            want.append(ord(c))
+    out = subprocess.run([str(engine), '--kbsim', kind, str(db), *switches], input='\n'.join(lines) + '\n', capture_output=True,
+                         text=True, timeout=120).stdout.split('\n')
+    got = [tuple(int(v) for v in line.split()) for line in out if line.strip()]
+    if len(got) != len(want):
+        raise RuntimeError(f'--kbsim answered {len(got)} taps of {len(want)}')
+    return len(want), sum(g[0] != w for g, w in zip(got, want)), sum(g[1] != w for g, w in zip(got, want))
+
+
+def kb_decode(engine, work):
+    """The QWERTY keyboard's accuracy, measured (docs/ui-rewrite.md#text-entry, "Measured"): a simulated thumb types
+    Search queries, names and passwords on the real keys through the real decoder (ui/kb_decode.c, ui/kb_prior.c;
+    q2ui-test --kbsim), its touches a key's middle plus a fixed offset (KB_OFFSETS, each hand's) plus a normal spread
+    (KB_SIGMAS). The character error rate of plain hit testing (the key whose box holds the touch) against the
+    decoder's is printed for each, and at the realistic spread, 1.5 mm, the decoder's errors must be at most KB_MARGIN
+    of plain hit testing's."""
+    good = True
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    names = kb_library(d/'kb.db')
+    table = {}
+    for kind in ('search', 'name', 'password'):
+        strings = kb_strings(kind, names)
+        for sigma in KB_SIGMAS:
+            n = plain = decoded = 0
+            for i, offset in enumerate(KB_OFFSETS):
+                a, b, c = kb_sim(engine, kind, strings, d/'kb.db', sigma, offset, 100 + i)
+                n, plain, decoded = n + a, plain + b, decoded + c
+            table[kind, sigma] = (n, plain / n, decoded / n)
+    print('     character error rate, plain hit testing -> the decoder (a thumb landing 0.5 mm to its side and 0.9 mm low):')
+    for kind in ('search', 'name', 'password'):
+        print(f'     {kind:9}' + ''.join(f'  {s} mm: {table[kind, s][1] * 100:4.1f}% -> {table[kind, s][2] * 100:4.1f}%' for s in KB_SIGMAS)
+              + f'  ({table[kind, 1.5][0]} taps each)')
+    for kind in ('search', 'name', 'password'):
+        n, plain, decoded = table[kind, 1.5]
+        good &= check(f"the decoder's errors on a {kind} at a 1.5 mm spread are at most {KB_MARGIN[kind]:.2f} of plain hit "
+                      "testing's", plain > 0.05 and decoded <= KB_MARGIN[kind] * plain,
+                      f'{decoded * 100:.1f}% against {plain * 100:.1f}%, {decoded / plain if plain else 0:.2f}')
+    for kind in ('search', 'name', 'password'):
+        worse = [s for s in KB_SIGMAS if table[kind, s][2] > table[kind, s][1]]
+        good &= check(f'the decoder is no worse than plain hit testing on a {kind} at any spread from 1.0 to 2.5 mm', not worse, worse)
+    # a deliberate press: a touch at a key's own middle (the offset learnt or not) types that key whatever is likely
+    n, plain, decoded = kb_sim(engine, 'search', kb_strings('password', names), d/'kb.db', 0.05, (0, 0), 5, 'learn=0', 'offset=0')
+    good &= check("a touch on a key's middle types that key whatever the library makes likely (letters at random, in Search)",
+                  decoded == 0 and plain == 0, f'{decoded} of {n} wrong')
+    return good
+
+
 def kb_types(binary, work):
     """Text entry under each kind of keyboard (ui/entry.c, ui/kb.h; docs/ui-rewrite.md#text-entry): which kind opens
     is --keyboard's, else [Q2POD] KEYBOARD's, and the page's trace says which (kb=, a KB_KIND_*)."""
@@ -11811,6 +11951,8 @@ def main():
             good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
+        if not only or 'kbdecode' in only:  # the QWERTY decoder's accuracy, measured
+            good &= kb_decode(engine, work)
         if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
             good &= kb_types(binary, work)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks

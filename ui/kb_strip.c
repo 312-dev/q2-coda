@@ -287,6 +287,10 @@ static rect_t strip_rect(const void *k) {
     return (rect_t){ STRIP_X, STRIP_Y + KEY_IN + POP_KEY_H - POP_H, STRIP_RX - STRIP_X, POP_H - KEY_IN - POP_KEY_H + STRIP_H };
 }
 
+static void strip_place(int mode, kb_place *p) {
+    (void)mode;
+    *p = (kb_place){ .top = STRIP_Y, .tall = 0 };
+}
 static void *strip_open(kb_host *h) {
     strip_st *s = calloc(1, sizeof *s);
     if (!s) abort(); /* a few words: the entry has no keyboard without them */
@@ -302,7 +306,7 @@ static int strip_trace(const void *k, const kb_host *h, char *out, size_t room) 
 }
 const kb_kind kb_strip = { .word = "strip",
                            .id = KB_KIND_STRIP,
-                           .top = STRIP_Y,
+                           .place = strip_place,
                            .edge_swipe = 1,
                            .open = strip_open,
                            .event = strip_event,

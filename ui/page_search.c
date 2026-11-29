@@ -179,8 +179,8 @@ static int r_song(void *ctx, int i) { return (void)ctx, se.row[i].kind == K_SONG
 
 /* The list laid out for the keyboard shown, its top at kb_top, or shut (0), the selection kept; made again when its
  * place changes. */
-static void place(int kb_top) {
-    int open = kb_top != 0, y = open ? BODY_Y : LIST_Y;
+static void place(int kb_top, int y0) {
+    int open = kb_top != 0, y = open ? y0 : LIST_Y;
     if (se.list && y == se.list_y && kb_top == se.kb_top) return;
     int sel = se.list ? list_selected(se.list) : 0;
     if (se.list) list_free(se.list);
@@ -369,9 +369,9 @@ static int b_event(const input_t *e) {
     list_event(se.list, e);
     return ENTRY_KEEP;
 }
-static void b_step(int kb_top) {
+static void b_step(int kb_top, int y0) {
     if (kb_top && se.focus != ON_TEXT) focus(ON_TEXT); /* the keyboard opened again (a tap in the text) */
-    place(kb_top);
+    place(kb_top, y0);
     list_step(se.list);
 }
 /* A segmented control (slider_page.c segments_paint): the track in the raised grey, the open segment on its own
@@ -398,7 +398,8 @@ static void line_mid(const char *s, int face, int px, float y, uint32_t rgb) {
     run_draw(&t, (SCREEN_W - t.w) / 2, y - px / 2.0f, rgb, 256);
 }
 static int empty(void) { return se.answered && *se.text && !se.rows; }
-static void b_draw(rect_t r, int kb_top) {
+static void b_draw(rect_t r, int kb_top, int y0) {
+    (void)y0; /* the list is where b_step placed it */
     if (!kb_top) tabs_draw();
     list_draw(se.list, r);
     clip_set(r);
@@ -426,7 +427,7 @@ static const entry_body body = { "Search your music", b_changed, b_enter, b_even
 
 void search_push(void) {
     se.tab = TAB_ALL, se.focus = ON_TEXT, se.list = 0;
-    place(entry_kb_top());
+    place(entry_kb_top(ENTRY_SEARCH), BODY_Y); /* until the entry's first step says where */
     entry_open(&(entry_opts){ .mode = ENTRY_SEARCH, .ret = ENTRY_GO, .body = &body });
 }
 

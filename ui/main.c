@@ -176,6 +176,8 @@ static void parse(int argc, char **argv) {
             games_seed = (unsigned)strtoul(v, 0, 0), ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
+        else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
+            kb_trace_file = v, ++i;
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
             if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
             ++i;

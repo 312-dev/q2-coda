@@ -23,12 +23,22 @@ int kb_turn_cont(const kb_host *h); /* the tick being handled came within a turn
 void kb_type(kb_host *h, char c);   /* c at the cursor, in place of a selection; nothing past the most bytes */
 int kb_submit(kb_host *h);          /* the text handed to the caller: 1 when the page closed (the keyboard's state is gone) */
 void kb_changed(kb_host *h);        /* the keyboard changed what shows from its step: laid out again and marked */
+void kb_erase(kb_host *h);          /* the character before the cursor taken off, or the selection */
+void kb_retype(kb_host *h, char c); /* the character before the cursor, one the keyboard typed, changed to c */
+const char *kb_text(const kb_host *h, int *caret); /* the text and the cursor's byte in it: for what is likely next, never kept or written */
+
+/* Where a keyboard sits for a text of `mode`: its top on the screen (the text's forms and Search's results end above
+ * it, a finger from it down is its), and tall: it takes most of the glass, so the text shows in the one box over it
+ * and Search's line takes the status row's place (entry.c). */
+typedef struct {
+    int top, tall;
+} kb_place;
 
 enum { KB_IGNORED, KB_TOOK, KB_CLOSED }; /* an event's answer: nothing changed; something did; the page closed */
 typedef struct kb_kind {
     const char *word; /* --keyboard's word for it */
     int id;           /* its KB_KIND_*, the Keyboard setting's number and a trace's kb= */
-    int top;          /* its top on the screen: the text's forms and Search's results end above it, a finger from it down is its */
+    void (*place)(int mode, kb_place *out);
     int edge_swipe;   /* 1: it keeps clear of the left edge, so the edge swipe that shuts it may start over it */
     void *(*open)(kb_host *h); /* its state, for the text and mode kb_opts tells */
     /* a tick (IN_TICK), the wheel raw (IN_RING, with .ring), Centre's key events, and a finger that came down on it
@@ -42,7 +52,37 @@ typedef struct kb_kind {
     void (*close)(void *k);
     int ring; /* 1: it reads the wheel raw (IN_RING) */
 } kb_kind;
-extern const kb_kind kb_strip; /* the letter strip (kb_strip.c) */
+extern const kb_kind kb_strip;  /* the letter strip (kb_strip.c) */
+extern const kb_kind kb_qwerty; /* QWERTY (kb_qwerty.c) */
+
+/* ---- kb_decode.c: which key a touch meant ---- */
+#define KD_KEYS 48
+typedef struct {
+    int n;
+    float cx[KD_KEYS], cy[KD_KEYS], hw[KD_KEYS], hh[KD_KEYS]; /* each key's middle and half its width and height, px */
+    float unit_hw, unit_hh; /* a letter key's: a larger key is a run of these */
+} kd_layout;
+typedef struct {
+    float sx, sy;   /* the touch's spread about where it was aimed, px */
+    float ox, oy;   /* where touches land from the key's middle to start with, px (down is more) */
+    float core;     /* the middle share of a key's half-size where a touch is that key whatever the prior */
+    float weight;   /* the prior's weight against the touch */
+    float lx, ly;   /* the offset learnt since, added to ox, oy */
+    int ln;         /* ... from this many touches */
+} kd_model;
+int kd_nearest(const kd_layout *L, float x, float y); /* plain hit testing: the key whose box holds the point, else the nearest */
+int kd_decode(const kd_layout *L, const kd_model *m, float x, float y, const float *logp); /* logp: each key's log prior, 0 none */
+void kd_learn(kd_model *m, const kd_layout *L, int key, float x, float y); /* a touch accepted as `key` teaches the offset */
+/* ---- kb_prior.c: what is likely next ---- */
+#define KB_PRIOR_N 27 /* the space (0) and a to z */
+int kb_prior(int mode, const char *text, int caret, float logp[KB_PRIOR_N]); /* 0: this text has no prior */
+/* ---- kb_qwerty.c, for a test of the decoder on its keys (test_engine.c --kbsim) ---- */
+int kb_qwerty_layout(int mode, kd_layout *L, char chars[KD_KEYS], kd_model *m);
+int kb_qwerty_prior(int mode, const char *text, int caret, const char *chars, int n, float logp[KD_KEYS]);
+/* A key press's sound (kb.c): a letter's, the space's, the erase key's or the return key's; `key` varies a letter's
+ * pitch a little from key to key. */
+enum { UI_TICK_KEY, UI_TICK_SPACE, UI_TICK_ERASE, UI_TICK_RETURN };
+void ui_keytick(int kind, int key);
 const kb_kind *kb_current(void); /* the kind a text entry opens now: --keyboard's, else the Keyboard setting's */
 
 #endif

@@ -17,6 +17,7 @@
 
 #include "../patch/night_scale.h"
 #include "px.h"
+#include "kb.h"
 #include "q2ui.h"
 
 static int failed;
@@ -609,6 +610,55 @@ static void ctl_lines(void) {
     close(fd[0]), close(fd[1]);
 }
 
+/* --kbsim MODE [LIBRARY_DB] [prior=0] [offset=0] [learn=0]: the QWERTY keyboard's reading of touches, alone, for
+ * test/ui.py kbdecode (docs/ui-rewrite.md#text-entry, "Measured"). MODE is search, name or password. Lines in:
+ * `keys` (each key of the letters out: its character's code, 0 for a key that types none, its middle and half
+ * size), `new` (a new text: empty, the offset's learning started over), `tap X Y` (a touch there: out, the
+ * character's code plain hit testing gives and the decoder's; the decoder's is typed, a key that types none typing
+ * nothing, and teaches the offset as a tap does). The three switches turn a part of the decoder off, to measure
+ * what each is worth; core=, weight=, sx=, sy= and oy= give the model another number (kd_model), for tuning. */
+static int kbsim(int argc, char **argv) {
+    int mode = !strcmp(argv[0], "search") ? ENTRY_SEARCH : !strcmp(argv[0], "name") ? ENTRY_NAME : ENTRY_PASSWORD;
+    int use_prior = 1, use_offset = 1, use_learn = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "prior=0")) use_prior = 0;
+        else if (!strcmp(argv[i], "offset=0")) use_offset = 0;
+        else if (!strcmp(argv[i], "learn=0")) use_learn = 0;
+        else if (strchr(argv[i], '=')) continue; /* a number of the model's, below */
+        else if (lib_open(argv[i], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[i]), 2;
+    }
+    kd_layout L;
+    kd_model start, m;
+    char chars[KD_KEYS], text[ENTRY_MAX + 1] = "", line[80];
+    float logp[KD_KEYS], x, y, v;
+    int n = kb_qwerty_layout(mode, &L, chars, &start), len = 0;
+    for (int i = 1; i < argc; ++i) { /* core=, weight=, sx=, sy=, oy= try another number, for tuning */
+        if (sscanf(argv[i], "core=%f", &v) == 1) start.core = v;
+        if (sscanf(argv[i], "weight=%f", &v) == 1) start.weight = v;
+        if (sscanf(argv[i], "sx=%f", &v) == 1) start.sx = v;
+        if (sscanf(argv[i], "sy=%f", &v) == 1) start.sy = v;
+        if (sscanf(argv[i], "oy=%f", &v) == 1) start.oy = v;
+    }
+    if (!use_offset) start.ox = start.oy = 0;
+    m = start;
+    while (fgets(line, sizeof line, stdin)) {
+        if (!strncmp(line, "keys", 4)) {
+            for (int k = 0; k < n; ++k) printf("%d %.2f %.2f %.2f %.2f\n", chars[k], L.cx[k], L.cy[k], L.hw[k], L.hh[k]);
+            puts("end");
+        } else if (!strncmp(line, "new", 3)) {
+            m = start, len = 0, text[0] = 0;
+        } else if (sscanf(line, "tap %f %f", &x, &y) == 2) {
+            int prior = use_prior && kb_qwerty_prior(mode, text, len, chars, n, logp);
+            int plain = kd_nearest(&L, x, y), got = kd_decode(&L, &m, x, y, prior ? logp : 0);
+            if (use_learn && use_offset) kd_learn(&m, &L, got, x, y);
+            if (chars[got] && len < ENTRY_MAX) text[len++] = chars[got], text[len] = 0;
+            printf("%d %d\n", chars[plain], chars[got]);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     char regular[300], medium[300];
     if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
@@ -622,6 +672,7 @@ int main(int argc, char **argv) {
             for (int x = 0; x < side; ++x) putchar('0' + m[y][x]);
         return !side;
     }
+    if (argc >= 3 && !strcmp(argv[1], "--kbsim")) return kbsim(argc - 2, argv + 2);
     if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
     if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
     if (fb_open(argv[1], 6)) return fprintf(stderr, "cannot use %s\n", argv[1]), 2;

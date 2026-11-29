@@ -981,9 +981,10 @@ typedef struct {
     int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
     int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): ENTRY_* */
     /* each frame, and the results drawn under the query line: kb_top is the keyboard's top on the screen while it
-     * shows (the results end above it), 0 while it is shut (they run to the screen's foot) */
-    void (*step)(int kb_top);
-    void (*draw)(rect_t r, int kb_top);
+     * shows (the results end above it), 0 while it is shut (they run to the screen's foot); y0 is where they start
+     * while it shows (under the query line, which a tall keyboard moves up) */
+    void (*step)(int kb_top, int y0);
+    void (*draw)(rect_t r, int kb_top, int y0);
     int (*trace)(char *out, size_t room); /* their part of the trace line, after the entry's */
     void (*close)(void);
 } entry_body;
@@ -1010,7 +1011,8 @@ int entry_typing(void); /* the top page is a text entry's (Search's too) and its
 enum { KB_KIND_QWERTY, KB_KIND_GROUPS, KB_KIND_RING, KB_KIND_STRIP, KB_KINDS };
 #define KB_KIND_DEFAULT KB_KIND_STRIP
 int config_keyboard(void); /* [Q2POD] KEYBOARD: a KB_KIND_*, else KB_KIND_DEFAULT (config.c) */
-int entry_kb_top(void); /* where the keyboard a text entry would open now has its top, on the screen */
+int entry_kb_top(int mode); /* where the keyboard a text entry of `mode` would open now has its top, on the screen */
+extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
 int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting; 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
