@@ -2558,7 +2558,8 @@ def car_vamp(binary, engine, work):
     # Control Center's Car stop held opens the same page, nothing asked of demo
     try:
         trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
-            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 3', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
+            # Car the third stop on Vamp OS, past Bluetooth with no AirPlay circle (ui/page_control.c stop_shown)
+            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 2', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
             files={'car': two})
         good &= check("Control Center's Car held opens q2ui's Car Remote, nothing asked of demo",
                       dumped(d, 'rows.txt') == want_rows and not (d/'ask').exists() and not stats.get('toast_text'),
