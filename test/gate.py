@@ -243,6 +243,22 @@ def test_the_playback_page_s_settings_are_written_where_q2playd_reads_them(gate)
     assert until(lambda: '\nRESUMEMIN=0\n' in config(root)), 'Off'
 
 
+def test_replaygain_and_dsd_output_are_written_as_stock_s_pages_write_them(gate):
+    """config_replaygain and config_dsdoutputmode: [PLAYSET] REPLAYGAIN (0 Off, 1 Song, 2 Album) and DSDMODE (0 D2P,
+    1 DoP, 2 Native), each page's three rows; a value out of range refused with nothing written, and every other byte
+    of config.ini kept"""
+    root, s, ctl = gate
+    send(ctl, 'set replaygain 3', 'set replaygain -1', 'set dsdmode 3', 'set dsdmode -1', 'set maxvol 80')
+    time.sleep(0.5)
+    assert config(root) == CONFIG, 'out of range: nothing written'
+    send(ctl, 'set replaygain 2', 'set dsdmode 1')
+    assert until(lambda: '\nDSDMODE=1\n' in config(root)), config(root)
+    assert config(root) == CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nDSDMODE=1\nREPLAYGAIN=2\n'), config(root)
+    send(ctl, 'set replaygain 0', 'set dsdmode 2')
+    assert until(lambda: '\nDSDMODE=2\n' in config(root)), config(root)
+    assert config(root) == CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nDSDMODE=2\nREPLAYGAIN=0\n'), 'changed in place'
+
+
 def test_smart_crossfade_on_turns_gapless_on_and_off_leaves_it(gate):
     """crossfade.c xfade_set: XFADE written, and on with Gapless off GAPLESS=1 too; off leaves Gapless as it is"""
     root, s, ctl = gate
