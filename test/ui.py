@@ -12018,8 +12018,8 @@ def ratings_vamp(binary, work):
         db.execute('create table servertable(id integer, name, songer, album, track integer, fileurl, time integer, time_end integer, '
                    'style, time_create integer)')
         db.execute("insert into servertable values (?, 'Server Song', 'Sam', 'Live', 1, 'http://server/0', 200, 0, '', 0)", (server,))
-    names, held = {}, {}
-    top = ['rated id=3 stars=5 liked=0', f'rated id={server} stars=4 liked=1', 'rated id=7 stars=4 liked=0',
+    names, held, libheard = {}, {}, []
+    top = ['rated id=3 stars=5 liked=0', f'rated id={server} stars=4 liked=1 away=1', 'rated id=7 stars=4 liked=0',
            'rated id=999999 stars=4 liked=0', 'ok']
     answers = {'rated stars=4-5': top, 'rated liked=1': [f'rated id={server} stars=4 liked=1', 'rated id=5 stars=0 liked=1', 'ok'],
                'rated stars=1-5': ['ok'], 'rated stars=1-1': ['err rated stars=1-1'],
@@ -12035,8 +12035,9 @@ def ratings_vamp(binary, work):
                 names.update({i: (t, a, al) for i, t, a, al in db.execute('select id, name, songer, album from songtable where id in (3, 5, 7)')})
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_IDLE], **answers, **over},
                                    threads=True)
+            # the song line Q2LIB/1 would give says nothing of away: a row dimmed is the rated line's say (playback.md)
             line = (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 track=1 '
-                    f'disc=1 time=200 source=subsonic away=1')
+                    f'disc=1 time=200 source=subsonic')
             held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], f'song {server}': [line]})
         return svc
 
@@ -12048,6 +12049,7 @@ def ratings_vamp(binary, work):
                                                    before=start(over or {}, caps))
             return trace, pics, stats, d, list(held['play'].lines) if held else []
         finally:
+            libheard[:] = list(held['lib'].lines) if 'lib' in held else []
             for x in held.values():
                 x.close()
 
@@ -12076,7 +12078,8 @@ def ratings_vamp(binary, work):
                   'rated stars=4-5' in said and dumped(d, 'rows.txt') == [names[3][0], 'Server Song', names[7][0]]
                   and dumped(d, 'subs.txt') == [f'· {names[3][1]}', '· Sam', ' '] and stars[-1:] == [544],  # the trace's digits, a star count a row
                   f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')} {stars[-1:]}")
-    good &= check('... the server row Q2LIB/1 says away=1 dimmed, the card rows not', dim[-1:] == [2], str(dim[-1:]))
+    good &= check("... the server row whose rated line ends away=1 dimmed, the card rows not, and no song asked of Q2LIB/1",
+                  dim[-1:] == [2] and not [x for x in libheard if x.startswith('song ')], f'{dim[-1:]} {libheard}')
     x0 = float(dumped(d, 'lay.txt')[0].split('\t')[1].split()[0]) if dumped(d, 'lay.txt') else 0
     four = {'rated stars=4-5': ['rated id=3 stars=4 liked=0'] + top[1:]}
     _, pics4, _, _, _ = run(into('Top Rated') + ['tick 2', 'rest', 'shot @a.ppm'], four)
@@ -12624,7 +12627,8 @@ class Library(dict):
     song artist holding it once a name, A to Z, as `artist name=A albums=N songs=N`; `albums name=TEXT`, each album name
     holding it once a name, A to Z, as `album name=AL artist=AA year=Y songs=N first=ID` over all its songs (`first` and
     `artist` its first song's in the album order); each with `from=N` and `count=N` (100 not given). A song in away (a
-    stand-in's choice of ids) ends ` away=1`, as a server song that cannot play does. Any other command its fixed
+    stand-in's choice of ids) ends ` away=1`, as a server song that cannot play does, and so does an artist or album
+    line all of whose songs are in away (library.md: no song of its name can play now). Any other command its fixed
     answer."""
 
     def __init__(self, db, fixed, away=()):
@@ -12658,11 +12662,12 @@ class Library(dict):
         if word == 'search':
             hit = [s for s in self.songs if any(text in ascii_fold(f) for f in (s[1], s[2], s[4]))]
             return [self.line(s, s[0] in self.away) for s in sorted(hit, key=lambda s: title_key(s[1]))]  # stable: equal titles in album order
+        gone = lambda songs: ' away=1' if all(s[0] in self.away for s in songs) else ''  # noqa: E731
         if word == 'artists':
-            return [f'artist name={q(name)} albums={len({ascii_fold(s[4]) for s in songs if s[4]})} songs={len(songs)}'
+            return [f'artist name={q(name)} albums={len({ascii_fold(s[4]) for s in songs if s[4]})} songs={len(songs)}' + gone(songs)
                     for name, songs in self.named(self.songs, 2, text)]
         return [f'album name={q(name)} artist={q(songs[0][3] or songs[0][2])} year={max(s[6] for s in songs)} songs={len(songs)} '
-                f'first={songs[0][0]}' for name, songs in self.named(self.songs, 4, text)]
+                f'first={songs[0][0]}' + gone(songs) for name, songs in self.named(self.songs, 4, text)]
 
     def get(self, line, default=None):
         words = line.split(' ')
@@ -12824,6 +12829,22 @@ def search_page(binary, work):
                   len(at) == 1 and plays[at[0]] == f'play 0 0 {len(ids)} from=search:Search'
                   and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
                   and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
+    # an album none of whose songs can play: its `album` line ends away=1 (and its artist's, when that is all theirs),
+    # and its row is dimmed as a song's, Centre still opening its songs (today's search_strip.c greys it, catalogue.c
+    # catalogue_album_unavailable)
+    def album_away(lib):
+        name = next(r[1] for r in search_expected(lib, 'ar') if r[0] == 'album')
+        return {s[0] for s in lib.songs if ascii_fold(s[4]) == ascii_fold(name)}
+    tabs = ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest']  # the results, then up onto the tabs (All)
+    for tab, label in ((3, 'Albums'), (2, 'Artists')):
+        fr, _, stats, _, _, _, _, d = run(f'away{tab}', TO_SEARCH + H + A + tabs + [f'tick {tab}', 'rest'], away=album_away)
+        lib = lib0(d)
+        lib.away = album_away(lib)
+        want = search_expected(lib, 'ar', tab=tab)
+        mask = sum(1 << i for i, r in enumerate(want[:30]) if r[3])
+        good &= check(f"On {label}, a row whose line ends away=1 (an album none of whose songs can play, an artist only when "
+                      'that album is all of theirs) is dimmed, and no other', bool(fr) and fr[-1].get('tab') == tab
+                      and (mask or tab == 2) and fr[-1].get('dim') == mask, (fr[-1:] and fr[-1].get('dim'), mask))
 
     # a tab its whole list: 600 songs, a page of 500 and the rest asked for, the Songs tab all of them
     fr, asked, _, _, rows, _, _, d = run('pages', TO_SEARCH + H + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'tick 1',
