@@ -1548,7 +1548,13 @@ int main(void) {
     write_whole(QG_PID, pid, (unsigned)n, 0);
     config_load();
     trusted_load();
-    if (!qg_pass_ok(qg.hotspot_pass)) hotspot_new_pass(), config_save();
+    /* No password saved: one is made, and saved now only into a config already there. A fresh
+     * tree's first config_save is the owner's first turn-on (set_enabled), so a start alone
+     * creates nothing in QG_DATA. */
+    if (!qg_pass_ok(qg.hotspot_pass)) {
+        hotspot_new_pass();
+        if (!access(QG_CONFIG, 0)) config_save();
+    }
     unlink(QG_CMD);
     mkfifo(QG_CMD, 0600);
     qg.fifo = open(QG_CMD, O_RDONLY | O_NONBLOCK);
