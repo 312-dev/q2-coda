@@ -4,7 +4,7 @@
 
 | Command | Answer |
 | --- | --- |
-| `status` | `status state=off\|searching\|scanning\|associated\|connected ssid=... ip=... smart=0\|1 held=SECONDS` |
+| `status` | `status state=off\|searching\|scanning\|associated\|connected ssid=... ip=... mac=AA:BB:CC:DD:EE:FF\|- smart=0\|1 held=SECONDS`: `mac` is the Wi-Fi interface's hardware address as the kernel reports it, upper-case hex with colons, `-` when the interface is absent ([q2netd: Status line](../netd.md#status-line)) |
 | `scan` | the radio on (a 5 minute hold), then an `ap ssid=... signal=DBM secure=0\|1` line for each network heard, and `ok`; with the radio just on it first waits up to 5 s for `wpa_supplicant`, the connection's later lines answered after; `err scan` when it does not answer |
 | `networks` | a `network ssid=...` line for each saved network, and `ok` |
 | `add SSID PASSPHRASE`, `add SSID` (an open network) | `ok`, `err saved already`, `err network` |
@@ -39,7 +39,7 @@
 > join Home
 < ok
 > status
-< ~ status state=\S+ ssid=\S* ip=\S* smart=1 held=\d+
+< ~ status state=\S+ ssid=\S* ip=\S* mac=(-|[0-9A-F]{2}(:[0-9A-F]{2}){5}) smart=1 held=\d+
 > time
 < ~ time auto=[01] state=(idle|syncing|external) synced=\d+ server=\S+
 > smart off

@@ -202,10 +202,12 @@ def test_payload_change_runs_the_unit_rules_over_every_patch_file(tmp_path):
     root = tree(tmp_path, {'patch/tilt.c': 'int tilt_now(void) {\n  return 0;\n}\n', 'test/fw/test_x.py': '',
                            'test/unit/test_xiph.py': "src = ROOT/'patch/xiph.c'\n"})
     assert affected.plan_for({'patch/tilt.c': {1}}, root).as_dict()['unit'] == ['test_art.py', 'test_docs.py',
-                                                                              'test_theme.py']
-    assert affected.plan_for({'patch/theme.h': {1}}, root).as_dict()['unit'] == ['test_docs.py', 'test_theme.py']
+                                                                              'test_theme.py', 'test_vampos_games.py']
+    assert affected.plan_for({'patch/theme.h': {1}}, root).as_dict()['unit'] == ['test_docs.py', 'test_theme.py',
+                                                                               'test_vampos_games.py']
     assert affected.plan_for({'patch/xiph.c': {1}}, root).as_dict()['unit'] == ['test_art.py', 'test_docs.py',
-                                                                              'test_theme.py', 'test_xiph.py']
+                                                                              'test_theme.py', 'test_vampos_games.py',
+                                                                              'test_xiph.py']
 
 
 def test_a_python_change_plans_the_mypy_suite_that_checks_it(tmp_path):
