@@ -16,12 +16,13 @@
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
- * firmware= in its status file, patch/q2ui_gate.c tell: they are demo's build's constants), and what
+ * firmware= in its status file, patch/q2ui_gate.c tell: they are demo's build's constants), the Wi-Fi Address (the
+ * adapter's MAC, empty until Wi-Fi first connects, as stock's row is) and the Serial Number as demo says them (mac=,
+ * serial=: stock's own values, the device's identifiers, kept in this page's rows alone and never logged), and what
  * q2ui reads itself: the Model (the Q2's own name), the card's capacity and room left (statvfs of --card, in
  * GB of 10^9 bytes, two decimals) and wlan0's IPv4 address as IP Address, "Not connected" without one; the rows are today's
- * About's in its order (Model, Firmware, the product's version, Capacity, Available, IP Address). Today's About also has a Wi-Fi
- * Address row, the adapter's MAC, and a Serial Number; demo's status file gives q2ui neither, and q2ui reads no /sys, so it has
- * neither row here. Read as the page opens; its rows choose nothing.
+ * About's in its order (Model, Firmware, the product's version, Capacity, Available, Wi-Fi Address, IP Address, Serial
+ * Number). Read as the page opens; its rows choose nothing.
  *
  * On Vamp OS the system's values are Q2SYS/1 `about`'s (VampOS's docs/platform/system.md, docs/sysd.md#about), asked
  * as the page opens and shown as its answer comes (general_about): the product and this build's version, the stock
@@ -44,11 +45,9 @@
 
 const char *general_card = "/mnt/mmc";
 
-/* today's About's rows in its order (patch/nav/chapters_streams_folders.c ringnav_about). Wi-Fi Address (the MAC) goes
- * between A_AVAILABLE and A_IP and Serial Number after A_IP once demo's status file carries mac= and serial=; until
- * then A_ROWS is the rows there are */
-enum { A_MODEL, A_FIRMWARE, A_PRODUCT, A_CAPACITY, A_AVAILABLE, A_IP, A_ROWS };
-#define MODEL "Shanling Q2" /* the Q2's own name, as stock's Model row reads it; demo's status file does not say it */
+/* today's About's rows in its order (patch/nav/chapters_streams_folders.c ringnav_about) */
+enum { A_MODEL, A_FIRMWARE, A_PRODUCT, A_CAPACITY, A_AVAILABLE, A_WIFI, A_IP, A_SERIAL, A_ROWS };
+#define MODEL "Shanling Q2" /* stock's Model row's literal (systemset_about_row_build), which ringnav_about leaves as it is */
 /* Vamp OS's rows, in their order */
 enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_IP, V_SERIAL, V_ROWS };
 static struct {
@@ -123,7 +122,9 @@ static void about_read(void) {
         gb(about.value[A_CAPACITY], sizeof about.value[A_CAPACITY], (unsigned long long)fs.f_blocks * fs.f_frsize);
         gb(about.value[A_AVAILABLE], sizeof about.value[A_AVAILABLE], (unsigned long long)fs.f_bavail * fs.f_frsize);
     }
+    status_told_value("mac", about.value[A_WIFI], sizeof about.value[A_WIFI]);
     ip_address(about.value[A_IP], sizeof about.value[A_IP]);
+    status_told_value("serial", about.value[A_SERIAL], sizeof about.value[A_SERIAL]);
 }
 static int about_count(void *ctx) {
     (void)ctx;
@@ -131,7 +132,7 @@ static int about_count(void *ctx) {
 }
 static void about_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    static const char *const titles[] = { "Model", "Firmware", 0, "Capacity", "Available", "IP Address" };
+    static const char *const titles[] = { "Model", "Firmware", 0, "Capacity", "Available", "Wi-Fi Address", "IP Address", "Serial Number" };
     static const char *const vamp[] = { 0,           "Firmware",          "Build",          "Songs",        "Capacity",
                                         "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address", "IP Address", "Serial Number" };
     out->title = about.vamp ? (!i ? about.product : vamp[i]) : i == A_PRODUCT ? about.product : titles[i];

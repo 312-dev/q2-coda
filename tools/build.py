@@ -2406,6 +2406,10 @@ CONTEXT_DATA = {'bt_showcoding': 4, 'g_memory_info': 3476, 'g_folder_path': 1024
                 # a join tries, and the network and password the password entry asks for
                 'g_wifiStatus': 248, 'wifi_name': 256, 'prepare_linkssid': 256, 'prepare_linkpasswd': 128,
                 'pdeq_btshowlist': 4,  # Bluetooth's paired then found devices: MAC @4, name @0x24 (bt_ui.c)
+                # About's Wi-Fi Address and Serial Number as stock's About reads them (systemset_about_row_build rows 4
+                # and 6): the adapter's MAC, which network_checkstatus fills from networkGetMac as Wi-Fi connects, and
+                # the serial authcode_fun reads, told to q2ui's About (q2ui_gate.c tell)
+                'wifi_mac': 32, 'g_product_sncode': 16,
                 'g_keyboard_vtable': 172}  # a keyboard window's widget vtable (keyboard.c kb_host_open)
 # Windows the payload creates at runtime (window_create), so no rootfs asset names them.
 PAYLOAD_WINDOWS = {'searchstrip_page', 'playlistedit_page', 'playlistsongs_page', 'addsongs_page', 'chapters_page', 'coverflow_page', 'games_page', 'tuner_page', 'mostplayed_page', 'shuffle_page', 'upnext_page', 'ratings_page', 'era_page', 'era_albums_page', 'rated_page', 'longsongs_page', 'spotify_page',

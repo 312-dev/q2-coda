@@ -12,6 +12,7 @@ from conftest import O
 
 TARGET, BINARY, ASK = b'/mnt/data/ui-target', b'/usr/bin/q2ui', b'/tmp/q2ui.open'
 CHILD, ASKED = 4242, 3 << 8  # q2ui's pid here, and waitpid's status for its exit code 3
+O_CREAT = 0x100  # MIPS's, as the payload passes it
 
 
 class Gate:
@@ -29,7 +30,7 @@ class Gate:
         fw.mock('fw_read', self.read)
         fw.mock('time_now_ms', lambda *_: self.ms)
         fw.mock('navigator_to', lambda name, *_: self.opened.append(C.string_at(name).decode()))
-        fw.mock('fw_close', lambda *_: 0)
+        fw.mock('fw_close', self.close)
         fw.mock('fw_access', lambda path, *_: 0 if binary and C.string_at(path) == BINARY else -1)
         fw.mock('fw_fork', self.fork)
         fw.mock('chapter_pipe2', lambda *_: -1)  # no settings pipe unless a test makes one (Piped)
@@ -44,11 +45,24 @@ class Gate:
         self.poll = fw.fn('q2ui_poll', None)
         self.input = fw.fn('q2ui_input', C.c_int, C.c_uint, C.c_uint)
 
-    def open(self, path, *_):
+    @property
+    def files(self):
+        """the test's Files (conftest.py), where a file demo writes with open() lands, or None"""
+        return getattr(self.fw, 'files', None)
+
+    def fds(self):
+        return self.files.fds if self.files else {}
+
+    def open(self, path, flags=0, mode=0, *_):
         name = C.string_at(path)
         if name == TARGET and self.target is not None:
             return 9
-        return 10 if name == ASK and self.ask is not None else -1
+        if name == ASK and self.ask is not None:
+            return 10
+        return self.files.fd_open(name.decode(), flags, mode) if self.files and flags & O_CREAT else -1
+
+    def close(self, fd, *_):
+        return self.files.fd_close(fd) if fd in self.fds() else 0
 
     def read(self, fd, out, room, *_):
         data = ((self.target if fd == 9 else self.ask) or b'')[:room]
@@ -660,6 +674,40 @@ def test_q2ui_is_told_abouts_versions(fw, mcl):
     g.poll()
     said = dict(line.split('=', 1) for line in files.files['/tmp/q2ui.status'].decode().splitlines())
     assert said['product'] == 'Vamp' and said['firmware'] == 'V1.36' and said['version'] and 'Muse' not in said['version']
+
+
+FIXTURE_MAC, FIXTURE_SN = b'02:00:00:00:00:99', b'FIXTURE0000001'  # no device's: a locally administered MAC, a made-up serial
+
+
+def test_q2ui_is_told_abouts_wifi_address_and_serial_in_a_file_only_root_reads(fw, mcl):
+    """q2ui's About shows the Wi-Fi Address and Serial Number stock's About shows: stock's wifi_mac (network_checkstatus
+    fills it from networkGetMac as Wi-Fi connects) and g_product_sncode (authcode_fun's), as mac= and serial=. They are
+    the device's own, so the status file is made 0600, through its .tmp, never wider."""
+    from conftest import Files
+    files = Files(fw)
+    fw.var('fw_ctx_wifi_mac', C.c_char * 32).value = FIXTURE_MAC
+    fw.var('fw_ctx_g_product_sncode', C.c_char * 16).value = FIXTURE_SN
+    g = Gate(fw)
+    fw.mock('mclGetOutputWay', lambda *_: 0)
+    g.poll()
+    g.poll()
+    said = dict(line.split('=', 1) for line in files.files['/tmp/q2ui.status'].decode().splitlines())
+    assert said['mac'] == FIXTURE_MAC.decode() and said['serial'] == FIXTURE_SN.decode()
+    flags, mode = files.modes['/tmp/q2ui.status.tmp']
+    assert mode == 0o600 and flags == 0x80301  # O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC (MIPS)
+    assert not files.fds and '/tmp/q2ui.status.tmp' not in files.files  # closed and renamed over the status
+
+
+def test_no_wifi_address_yet_is_told_empty(fw, mcl):
+    """Before Wi-Fi first connects stock's wifi_mac is empty, and stock's About's row with it: mac= says the same."""
+    from conftest import Files
+    files = Files(fw)
+    g = Gate(fw)
+    fw.mock('mclGetOutputWay', lambda *_: 0)
+    g.poll()
+    g.poll()
+    said = dict(line.split('=', 1) for line in files.files['/tmp/q2ui.status'].decode().splitlines())
+    assert said['mac'] == '' and said['serial'] == ''
 
 
 def test_q2ui_is_told_demo_takes_the_tick_word(fw, mcl):
