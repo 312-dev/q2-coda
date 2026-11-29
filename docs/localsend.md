@@ -116,6 +116,11 @@ is up, as it held Wi-Fi Transfer's page. Ponytail: no "always receivable" switch
   register), each with its glyph and system ("macOS", "Android"). Center sends. On the LocalSend page itself,
   Center on a device asks what to send it (Logs, Battery Log). The peer's user then accepts on their device: the Q2
   shows "Waiting for MacBook Air…" with Cancel until the answer, then progress, then a toast.
+- **The wait** for that answer is up to 10 minutes (`REPLY_MS`), and Cancel ends it at once. Bytes arriving on the
+  connection are not yet the answer: a TLS 1.3 receiver sends session tickets after the handshake, which OpenSSL reads
+  and returns nothing for. So `answer()` reads in 200 ms slices (`SLICE_MS`, the socket's receive timeout while it
+  waits) until the reply's head is whole, a slice that ends wanting more being a wait, and looks at the cancel and the
+  deadline between slices; then the 30 s silence limit (`IO_S`) is back for the body.
 - Export Log on Battery History becomes **Share Log** and opens the sheet with `battery-log.txt` (written to
   `/tmp`, not the card).
 - **Send Logs** on the LocalSend page sends the unified log and its companions: a fresh `q2guard` snapshot of
@@ -144,6 +149,8 @@ Built and on the branch `feat/localsend`: the protocol core and `q2send` (`patch
 the Accept card, Trusted Devices), Network's row, Battery History's Share Log, and Wi-Fi File Transfer's removal.
 Tests: `test/unit/test_localsend.py` (the core against the reference app's texts), `test/localsend_e2e.py CLI`
 (`q2send` beside the reference CLI 1.18.2: discovery both ways, accept, decline, hold, trust, sending, identity kept),
-`test/fw/test_localsend_ui.py` and `test/fw/test_battery.py`. Measured in the emulator against the reference CLI and
+`test/fw/test_localsend_ui.py` and `test/fw/test_battery.py`, and `test/localsend_send.py` (`q2send`'s wait for
+the answer against a receiver made here, with and without session tickets: Cancel at once, an answer after `IO_S`
+taken, the whole `REPLY_MS` waited, on a build with both shortened). Measured in the emulator against the reference CLI and
 a Python peer (2026-11-18): found both ways, logs sent and accepted, two files (43 MB) and three (9 MB) received
 after Accept, a trusted sender received with no card, a name clash saved as " (2)".
