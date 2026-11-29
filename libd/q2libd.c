@@ -1027,6 +1027,7 @@ static int scan_catalogue(void) {
 #define LIB_CLIENTS 8
 #define PAGE_DEFAULT 100
 #define PAGE_MAX 500
+#define NEXT_MAX 20000 /* search-next's songs walked at most (docs/libd.md#search-next) */
 
 /* pending: its lyrics ID waits for a server (srv_run), and nothing more is read from it until it is answered; gen tells a
  * connection from a later one in the same slot */
@@ -3064,6 +3065,78 @@ static void search_say(struct lclient *c, sqlite3 *d, const char *pat, const str
     free(v);
     lsay(c, bad ? "err library" : "ok");
 }
+/* `search-next TEXT` (docs/libd.md#search-next): for Search's letter strip, each character that can follow TEXT and
+ * still find a song, under search_say's rule. Each song search_say would find for TEXT (MUSIC_ONLY, the same LIKE) is
+ * walked, its title, artist and album, at every place TEXT is (ASCII case aside, as LIKE), and the character after it
+ * counted once a song: a UTF-8 sequence whole, else the byte, A to Z as a to z. So a character's n is the songs
+ * `search TEXT+CHAR` finds. At most next_max songs are walked, in the library's own order (the card's, then the
+ * servers'); with more holding TEXT the answer says `cut walked=N` before `ok`, its counts those N songs'. */
+static long next_max = NEXT_MAX; /* --next-max, for test/libd.py */
+struct nextc { unsigned key; int n; long last; };
+static unsigned next_key(const unsigned char *p, int *len) { /* the character at p, packed, its bytes in *len */
+    int k = *p < 0x80 ? 1 : (*p & 0xe0) == 0xc0 ? 2 : (*p & 0xf0) == 0xe0 ? 3 : (*p & 0xf8) == 0xf0 ? 4 : 1;
+    for (int i = 1; i < k; ++i)
+        if ((p[i] & 0xc0) != 0x80) { k = 1; break; } /* a cut-short sequence (its NUL among them): the lead byte alone */
+    unsigned key = k == 1 && *p >= 'A' && *p <= 'Z' ? *p + 32u : *p;
+    for (int i = 1; i < k; ++i) key = key << 8 | p[i];
+    return *len = k, key;
+}
+static int nextc_cmp(const void *pa, const void *pb) {
+    const struct nextc *a = pa, *b = pb;
+    return a->n != b->n ? b->n - a->n : a->key < b->key ? -1 : a->key > b->key;
+}
+static void search_next(struct lclient *c, sqlite3 *d, const char *text, const char *pat) {
+    sqlite3_stmt *st = 0;
+    struct nextc *v = 0;
+    int *at = 0;                   /* v's places by key, open addressing, -1 free */
+    size_t n = 0, slots = 0, tl = strlen(text);
+    long songs = 0;
+    int bad = sqlite3_prepare_v2(d, "select s.name, s.songer, s.album from s where (s.name like ?1 escape '\\' or s.songer like ?1 escape '\\'"
+                                    " or s.album like ?1 escape '\\') and" MUSIC_ONLY " limit ?2", -1, &st, 0) != SQLITE_OK;
+    if (!bad) sqlite3_bind_text(st, 1, pat, -1, SQLITE_TRANSIENT), sqlite3_bind_int64(st, 2, next_max + 1);
+    while (!bad && songs < next_max && sqlite3_step(st) == SQLITE_ROW) {
+        ++songs;
+        for (int f = 0; !bad && f < 3; ++f) {
+            const unsigned char *s = sqlite3_column_text(st, f);
+            for (size_t i = 0; !bad && s && s[i]; ++i) {
+                if (strncasecmp((const char *)s + i, text, tl) || !s[i + tl]) continue;
+                int len;
+                unsigned key = next_key(s + i + tl, &len);
+                if (2 * (n + 1) > slots) { /* half full at most: twice the slots, every key placed again */
+                    size_t more = slots ? 2 * slots : 256;
+                    int *g = malloc(more * sizeof *g);
+                    struct nextc *w = realloc(v, more / 2 * sizeof *v);
+                    if (!g || !w) { free(g), v = w ? w : v, bad = 1; break; }
+                    v = w, free(at), at = g, slots = more;
+                    for (size_t j = 0; j < slots; ++j) at[j] = -1;
+                    for (size_t j = 0; j < n; ++j) {
+                        size_t h = v[j].key * 2654435761u & (slots - 1);
+                        while (at[h] >= 0) h = (h + 1) & (slots - 1);
+                        at[h] = (int)j;
+                    }
+                }
+                size_t h = key * 2654435761u & (slots - 1);
+                while (at[h] >= 0 && v[at[h]].key != key) h = (h + 1) & (slots - 1);
+                if (at[h] < 0) at[h] = (int)n, v[n++] = (struct nextc){key, 0, 0};
+                struct nextc *e = &v[at[h]];
+                if (e->last != songs) e->last = songs, ++e->n; /* once a song, whichever fields and places have it */
+            }
+        }
+    }
+    int more = !bad && songs == next_max && sqlite3_step(st) == SQLITE_ROW; /* a song past next_max's: not walked */
+    sqlite3_finalize(st);
+    if (!bad) qsort(v, n, sizeof *v, nextc_cmp);
+    for (size_t k = 0; !bad && c->fd >= 0 && k < n; ++k) {
+        char ch[5] = {0}, enc[16];
+        int len = v[k].key > 0xffffff ? 4 : v[k].key > 0xffff ? 3 : v[k].key > 0xff ? 2 : 1;
+        for (int i = 0; i < len; ++i) ch[i] = (char)(v[k].key >> 8 * (len - 1 - i));
+        lenc(enc, sizeof enc, ch);
+        lsay(c, "next c=%s n=%d", enc, v[k].n);
+    }
+    if (more) lsay(c, "cut walked=%ld", songs);
+    free(v), free(at);
+    lsay(c, bad ? "err library" : "ok");
+}
 /* text as a LIKE pattern holding it anywhere, its %, _ and \ escaped */
 static void like_pat(char *pat, size_t room, const char *text) {
     size_t j = 0;
@@ -3095,7 +3168,7 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan search-next");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
     if (!strcmp(line, "scan")) { /* Update Library (docs/libd.md#update-library): the state, or with start a card scan */
         int start = !strcmp(rest, "start"), none = 0;
@@ -3136,7 +3209,7 @@ static void lib_command(struct lclient *c, char *line) {
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
-                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u");
+                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u") || !strcmp(line, "search-next");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -3174,9 +3247,15 @@ static void lib_command(struct lclient *c, char *line) {
     char q[1500], *end;
     long long id = 0;
     char text[600] = "";
+    int next = 0; /* search-next TEXT */
     if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "about")) {
         id = strtoll(rest, &end, 10);
         if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
+    } else if (!strcmp(line, "search-next")) { /* search-next TEXT, one word or none */
+        snprintf(text, sizeof text, "%s", rest);
+        if (strchr(text, ' ')) return lsay(c, "err argument");
+        ldec(text);
+        next = 1;
     } else if (!strcmp(line, "search") || !strcmp(line, "folder") || !strcmp(line, "m3u")) {
         char *sp = strchr(rest, ' ');
         if (sp) *sp++ = 0;
@@ -3219,6 +3298,10 @@ static void lib_command(struct lclient *c, char *line) {
             if (sqlite3_step(st) == SQLITE_ROW) song_line(c, st);
             else lsay(c, "err none");
         }
+    } else if (next) {
+        char pat[1300];
+        like_pat(pat, sizeof pat, text);
+        search_next(c, d, text, pat);
     } else if (!strcmp(line, "search")) {
         char pat[1300];
         like_pat(pat, sizeof pat, text);
@@ -3555,14 +3638,10 @@ static void lib_start(void) {
     snprintf(lib_webca, sizeof lib_webca, "%s", path("/etc/ssl/certs/ca-certificates.crt"));
     snprintf(lib_net, sizeof lib_net, "%s", path("/run/vamp/net.sock"));
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    if (strlen(lib_sock) >= sizeof a.sun_path) return say("Q2LIB/1: %s too long", lib_sock);
-    memcpy(a.sun_path, lib_sock, strlen(lib_sock) + 1);
     unlink(lib_sock);
     lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *)&a, sizeof a) || listen(lfd, LIB_CLIENTS))
+    if (lfd < 0 || q2perm_bind(lfd, lib_sock, lib_group, "library") || listen(lfd, LIB_CLIENTS)) /* 0660, the library group's */
         return say("Q2LIB/1: %s: %s", lib_sock, strerror(errno));
-    q2perm_socket(lib_sock, lib_group, "library");
     sigset_t all, old;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, &old);
@@ -3612,7 +3691,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--once")) once = 1;
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) snprintf(after, sizeof after, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--lrclib") && i + 1 < argc) lrclib_search_url = argv[++i]; /* a test's stand-in */
-        else return fprintf(stderr, "usage: q2libd [--root DIR] [--once] [--after COMMAND] [--lrclib URL]\n"), 2;
+        else if (!strcmp(argv[i], "--next-max") && i + 1 < argc && atol(argv[i + 1]) > 0) next_max = atol(argv[++i]);
+        else return fprintf(stderr, "usage: q2libd [--root DIR] [--once] [--after COMMAND] [--lrclib URL] [--next-max N]\n"), 2;
     }
     av_log_set_level(AV_LOG_QUIET);
     signal(SIGHUP, on_hup);

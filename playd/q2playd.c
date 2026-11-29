@@ -5430,17 +5430,19 @@ static void air_poll(void) {
 
 /* ---- setup ---- */
 
-static int listen_unix(const char *where, int type, int backlog) {
+/* A socket at where: with perm, Vamp API 1's, 0660 and perm's group (perm/q2perm.h q2perm_bind); else 0600, root's */
+static int listen_unix(const char *where, int type, int backlog, const char *perm) {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     snprintf(a.sun_path, sizeof a.sun_path, "%s", where);
     unlink(where);
     int fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
-    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || (type == SOCK_STREAM && listen(fd, backlog))) {
+    if (fd < 0 || (perm ? q2perm_bind(fd, where, path("/etc/group"), perm) : bind(fd, (struct sockaddr *)&a, sizeof a)) ||
+        (type == SOCK_STREAM && listen(fd, backlog))) {
         logf_("%s: %s", where, strerror(errno));
         if (fd >= 0) close(fd);
         return -1;
     }
-    chmod(where, 0600);
+    if (!perm) chmod(where, 0600);
     return fd;
 }
 
@@ -5579,11 +5581,10 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     for (int i = 0; i < CLIENTS; ++i) cl[i].fd = -1;
-    listen_fd = listen_unix(path(sock_rel), SOCK_STREAM, 1);
-    push_fd = listen_unix(path(push_rel), SOCK_DGRAM, 0);
+    listen_fd = listen_unix(path(sock_rel), SOCK_STREAM, 1, 0);
+    push_fd = listen_unix(path(push_rel), SOCK_DGRAM, 0, 0);
     mkdir(path("/run/vamp"), 0755);
-    api_fd = listen_unix(path(api_rel), SOCK_STREAM, CLIENTS);
-    q2perm_socket(path(api_rel), path("/etc/group"), "playback"); /* 0660, the playback group's */
+    api_fd = listen_unix(path(api_rel), SOCK_STREAM, CLIENTS, "playback"); /* 0660, the playback group's */
     unlink(path(pcm_rel));
     if (mkfifo(path(pcm_rel), 0660)) logf_("%s: %s", path(pcm_rel), strerror(errno));
     q2perm_socket(path(pcm_rel), path("/etc/group"), "playback"); /* written by a holder with the playback permission */

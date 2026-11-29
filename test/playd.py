@@ -153,7 +153,13 @@ def prepare():
 
 
 @pytest.fixture
-def run(binary, shim, tmp_path, config, prepare):
+def pause(request):
+    """a conformance.BindPause to start q2playd with when a test asks (parametrize('pause', [True], indirect=True))"""
+    return conformance.BindPause() if getattr(request, 'param', False) else None
+
+
+@pytest.fixture
+def run(binary, shim, tmp_path, config, prepare, pause):
     for d in ('tmp', 'run', 'mnt/data', 'dev'):
         (tmp_path/d).mkdir(parents=True)
     (tmp_path/'dev/shanling_dac').write_text('')
@@ -167,7 +173,8 @@ def run(binary, shim, tmp_path, config, prepare):
     if prepare:
         prepare(tmp_path)
     env = dict(os.environ, LD_PRELOAD=str(shim), Q2_IOCTL_LOG=str(tmp_path/'dac.log'), Q2_DAC_LOG=str(tmp_path/'dacpower.log'))
-    p = subprocess.Popen([str(binary), '--root', str(tmp_path)], stderr=subprocess.PIPE, env=env)
+    p = subprocess.Popen([str(binary), '--root', str(tmp_path)], stderr=subprocess.PIPE, env={**env, **pause.env} if pause else env,
+                         **(pause.popen if pause else {}))
     player = Player(tmp_path)
     player.proc = p  # for a test that ends q2playd itself
     wait_for(tmp_path/'tmp/coda-rc.cmdq', 5)  # made after the player's socket, which Player waited for
@@ -1574,6 +1581,21 @@ def test_a_holder_that_goes_away_gives_the_queue_back(run):
     assert (n['title'], n['state'], n['pos']) == ('Beta', '2', '42000')
     pl.pump()
     assert pl.names()[-1] == 'mcl-stop'
+
+
+@pytest.mark.parametrize('pause', [True], indirect=True)
+def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(run, pause):
+    """perm/q2perm.h q2perm_bind: q2playd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    play.sock already owner-only there, then 0660"""
+    root, _ = run
+    (where, mode), = pause.seen()
+    sock = root/'run/vamp/play.sock'
+    assert where == str(sock)
+    api(root)  # its hello answered: listened on, past the chmod
+    if not conformance.socket_mode_kept(sock.parent):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
+    assert stat.S_IMODE(sock.stat().st_mode) == 0o660
 
 
 def test_source_pcm_plays_the_fifo_the_holder_writes(run):

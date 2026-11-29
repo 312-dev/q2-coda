@@ -1977,8 +1977,8 @@ int main(int argc, char **argv) {
     snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/sys.sock"));
     unlink(a.sun_path);
     api_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (api_fd < 0 || bind(api_fd, (struct sockaddr *)&a, sizeof a) || listen(api_fd, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
-    q2perm_socket(a.sun_path, path("/etc/group"), "settings"); /* 0660, the settings group's */
+    if (api_fd < 0 || q2perm_bind(api_fd, a.sun_path, path("/etc/group"), "settings") || listen(api_fd, CLIENTS)) /* 0660, the settings group's */
+        say("%s: %s", a.sun_path, strerror(errno));
     find_backlight();
     /* A boot from flash has no demo before it, which lit the panel at the saved LIGHTNESS as it started
      * (config_lightness): the light is set here, the PWM's way. A card boot keeps the light today's Vamp left, and a

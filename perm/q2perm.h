@@ -1,6 +1,6 @@
 /* Vamp API 1's run-time permissions (docs/platform/packages.md#users-and-groups), shared by the services that check them
- * (q2playd, q2sysd, q2netd) and by q2pkgd, which makes the users and groups. Header only: each service is one file
- * built alone, so this is included with -I perm.
+ * (q2playd, q2sysd, q2netd, q2libd, q2tuner) and by q2pkgd, which makes the users and groups. Header only: each
+ * service is one file built alone, so this is included with -I perm.
  *
  * A package's user (uid from Q2PERM_UID_MIN, named "app-<id>") is a member of one group per permission its manifest
  * names, each group named as the permission. A service asks, of a client on its socket: is the caller root, or a
@@ -9,11 +9,13 @@
  * q2pkgd composes in /run/vamp), not from the process, so a package cannot add a group to itself. */
 #ifndef Q2PERM_H
 #define Q2PERM_H
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #define Q2PERM_UID_MIN 10000 /* the first package's user; below it the system's */
@@ -95,5 +97,32 @@ static inline void q2perm_socket(const char *sock, const char *group, const char
     if (f) fclose(f);
     if (gid >= 0 && chown(sock, (uid_t)-1, (gid_t)gid) && geteuid() == 0) perror(sock);
     chmod(sock, 0660);
+}
+
+/* Bind fd, an AF_UNIX socket, to the path sock as a service's socket, then q2perm_socket's group and 0660. The bind
+ * is made under umask 077, so the node is its owner's alone from the moment it exists, whatever umask the service was
+ * started under (with 0 it would be 0777 until the chmod, open to any caller that connects first). The umask is the
+ * process's, put back after the bind: a file another thread makes in between is made owner-only too. 0, or -1 with
+ * bind's errno (ENAMETOOLONG for a path longer than sun_path).
+ *
+ * Q2PERM_BIND_PAUSE=FD is for the suites alone (conformance.py BindPause): after the bind, "bound PATH\n" is written to
+ * FD and one byte read back before the group and mode are given, so a test sees the node's mode in that window. */
+static inline int q2perm_bind(int fd, const char *sock, const char *group, const char *perm) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    size_t n = strlen(sock);
+    if (n >= sizeof a.sun_path) return errno = ENAMETOOLONG, -1;
+    memcpy(a.sun_path, sock, n + 1);
+    mode_t old = umask(077);
+    int r = bind(fd, (struct sockaddr *)&a, sizeof a), e = errno;
+    umask(old);
+    if (r) return errno = e, -1;
+    const char *pause = getenv("Q2PERM_BIND_PAUSE");
+    if (pause) {
+        char line[sizeof a.sun_path + 8], b;
+        int p = atoi(pause), k = snprintf(line, sizeof line, "bound %s\n", sock);
+        if (write(p, line, (size_t)k) == k && read(p, &b, 1) < 0) perror("Q2PERM_BIND_PAUSE");
+    }
+    q2perm_socket(sock, group, perm);
+    return 0;
 }
 #endif

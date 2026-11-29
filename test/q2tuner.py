@@ -22,6 +22,7 @@ import time
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+import conformance  # noqa: E402  test/'s, beside this file (pytest's rootdir and a script's own folder)
 SOURCE = pathlib.Path(os.environ.get('Q2TUNER_SOURCE') or ROOT/'tuner/q2tuner.c')
 
 # The contract's stand-ins: 99.9 WXYZ (Example 99, Springfield, a stream) and 101.1 WABC (no stream); an AM row the
@@ -74,7 +75,7 @@ def binary(tmp_path_factory):
 def compile_q2tuner(out):
     """q2tuner from SOURCE into the folder out (test/loglines.py builds it here too)"""
     (out/'q2tuner.c').write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'patch'), '-I', str(ROOT/'perm'),
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'patch'), '-I', str(conformance.PERM),
                     '-o', str(out/'q2tuner'), str(out/'q2tuner.c'), str(ROOT/'patch/fmrx.c'), str(ROOT/'patch/tuner_core.c'),
                     '-lm', '-lpthread'], check=True)
     return out/'q2tuner'
@@ -197,11 +198,12 @@ def make_root(root, freq=None, zip=None, listed=LIST, member=True):
 
 
 class Run:
-    def __init__(self, binary, root, second_ms=1000):
+    def __init__(self, binary, root, second_ms=1000, pause=None):
         self.root = root
         self.play = Play(root)
         self.p = subprocess.Popen([str(binary), '--root', str(root), '--fetch', str(root/'fetch'), '--decoder', str(root/'decoder'),
-                                   '--second-ms', str(second_ms)], stderr=open(root/'q2tuner.log', 'w'))
+                                   '--second-ms', str(second_ms)], stderr=open(root/'q2tuner.log', 'w'),
+                                  **({'env': {**os.environ, **pause.env}, **pause.popen} if pause else {}))
         for _ in range(100):
             if (root/'run/vamp/radio.sock').exists():
                 break
@@ -227,9 +229,9 @@ class Run:
 def run(binary, tmp_path):
     runs = []
 
-    def start(second_ms=1000, **kw):
+    def start(second_ms=1000, pause=None, **kw):
         make_root(tmp_path, **kw)
-        runs.append(Run(binary, tmp_path, second_ms))
+        runs.append(Run(binary, tmp_path, second_ms, pause))
         return runs[-1]
     yield start
     for r in runs:
@@ -429,6 +431,21 @@ def test_a_caller_without_playback_is_refused(run):
 
 def test_the_socket_is_mode_0660(run):
     r = run()
+    if not conformance.socket_mode_kept(r.root/'run/vamp'):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert stat.S_IMODE(os.stat(r.root/'run/vamp/radio.sock').st_mode) == 0o660
+
+
+def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(run):
+    """perm/q2perm.h q2perm_bind: q2tuner started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    radio.sock.new already owner-only there, then radio.sock 0660"""
+    pause = conformance.BindPause()
+    r = run(pause=pause)
+    (where, mode), = pause.seen()
+    assert where == str(r.root/'run/vamp/radio.sock.new')
+    if not conformance.socket_mode_kept(r.root/'run/vamp'):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
     assert stat.S_IMODE(os.stat(r.root/'run/vamp/radio.sock').st_mode) == 0o660
 
 

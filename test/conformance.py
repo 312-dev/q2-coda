@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import socket
+import threading
 
 PERM = pathlib.Path(os.environ.get('Q2PERM_DIR') or pathlib.Path(__file__).resolve().parents[1]/'perm')  # q2perm.h's folder; another, to show a gap fails
 DOCS = pathlib.Path(os.environ.get('Q2API_DOCS') or pathlib.Path(__file__).resolve().parents[1]/'docs/platform')  # another copy, to show a gap fails
@@ -27,6 +28,55 @@ def accounts(root, perms=PERMISSIONS, uid=None, name='tester'):
     gids = dict(zip(PERMISSIONS, range(2000, 2010)))
     (root/'etc/group').write_text('root:x:0:\n' + f'{name}:x:{uid}:\n' +
                                   ''.join(f'{p}:x:{g}:{name if p in perms else ""}\n' for p, g in gids.items()))
+
+
+def socket_mode_kept(folder):
+    """whether folder's file system keeps a Unix socket's mode, asked of the file system itself: a probe socket bound
+    there and made 0640. A shared folder of the Mac's in its container (tools/mac/q2env, a --basetemp there) refuses
+    a socket's chmod (EINVAL, which the services' chmod passes over) and shows every socket 0666, so a suite's
+    socket-mode assert has nothing to check there"""
+    probe = pathlib.Path(folder)/f'.mode{os.getpid()}'
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(str(probe))
+        try:
+            os.chmod(probe, 0o640)
+        except OSError:
+            return False
+        return os.stat(probe).st_mode & 0o777 == 0o640
+    finally:
+        s.close()
+        if os.path.lexists(probe):
+            os.unlink(probe)
+
+
+class BindPause:
+    """perm/q2perm.h q2perm_bind's Q2PERM_BIND_PAUSE from a suite's end. A service started with popen's keywords and
+    env's variable runs under umask 0 and holds after its bind; a thread here reads the node's mode while it holds,
+    then lets it go, so the suite's own wait for the socket goes on as ever. seen() is [(PATH, mode)], one per bind,
+    once the first has come"""
+    def __init__(self):
+        self.ours, theirs = socket.socketpair()
+        self.popen = {'umask': 0, 'pass_fds': (theirs.fileno(),)}
+        self.env = {'Q2PERM_BIND_PAUSE': str(theirs.fileno())}
+        self._theirs, self._seen, self._first = theirs, [], threading.Event()
+        threading.Thread(target=self._answer, daemon=True).start()
+
+    def _answer(self):
+        for line in self.ours.makefile('rb'):
+            p = line.decode().rstrip('\n').split(' ', 1)[1]
+            self._seen.append((p, os.stat(p).st_mode & 0o777))
+            self._first.set()
+            self.ours.send(b'k')
+
+    def seen(self, timeout=20):
+        assert self._first.wait(timeout), 'no "bound" from the service: it does not hold at Q2PERM_BIND_PAUSE'
+        return list(self._seen)
+
+
+MODE_NOT_KEPT = ('NOT CHECKED: this file system does not keep a socket\'s mode (conformance.socket_mode_kept\'s probe '
+                 'socket, made 0640, reads otherwise), so the socket\'s 0660 cannot be seen here; run with pytest\'s '
+                 'default --basetemp to check it')
 
 
 # Commands whose transcript is not replayed, a block each: each ends the service under test (test/os_image.py's image
@@ -83,10 +133,11 @@ def caps_words(page):
 
 def check_coverage(page):
     """every capability word is sent as a command by some block, so no command is served undocumented; a word with a
-    dash names a command's first words (usb-dac: `usb dac`); NOT_REPLAYED's commands count by their held block"""
+    dash names a command's first words (usb-dac: `usb dac`) or is itself the command's one word (Q2LIB/1's
+    search-next); NOT_REPLAYED's commands count by their held block"""
     check_held(page)
     sent = [t for b in blocks(page) for k, t in b if k == '>'] + NOT_REPLAYED.get(page, [])
-    missing = [w for w in caps_words(page) if not any(f'{t} '.startswith(w.replace('-', ' ') + ' ') for t in sent)]
+    missing = [w for w in caps_words(page) if not any(f'{t} '.startswith(v + ' ') for v in (w, w.replace('-', ' ')) for t in sent)]
     assert not missing, f'{page}: caps words never sent by a transcript: {missing}'
 
 

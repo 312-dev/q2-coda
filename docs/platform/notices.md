@@ -9,6 +9,7 @@
 | Command | Answer |
 | --- | --- |
 | `toast TEXT` | `ok`: the pill over the page ([oled-design: Dialogs and toasts](../oled-design.md#dialogs-and-toasts)), 2.5 s, queued behind one showing |
+| `toast icon=NAME TEXT` | `ok`: TEXT shown as `toast TEXT` shows it, NAME's glyph before the words, for 1.5 s (today's `toast_icon`). Read as an icon only when there are two words and the first starts `icon=`, so a plain TEXT (one percent-encoded word) never collides. NAME is one of a fixed set: `positive` (the Positive check-circle). An unknown NAME shows TEXT with no glyph and is not an error. `err toast` for any other count of words, `err text`, `err busy` as for `toast TEXT` |
 | `ask ID TITLE BODY CHOICE1 [CHOICE2 [CHOICE3]]` | `ok` at once (or `err busy` when 4 asks wait): the confirmation card ([oled-design: Confirmation card](../oled-design.md#confirmation-card)), first choice focused; ID is the client's word (`a-z0-9-`, 32 at most) |
 | (later, on the same connection) | `answer ID N`: the choice taken, from 1; `answer ID 0`: dismissed (Back, the screen off with it open, or `TIMEOUT_S` 60 s); `answer ID gone`: the connection ends or `withdraw` came first |
 | `withdraw ID` | `ok`: the card closes, `answer ID gone` |
@@ -36,6 +37,15 @@
 > withdraw recv-1
 < ok
 < answer recv-1 gone
+```
+
+```
+> Q2UI/1
+< Q2UI/1 ok
+> toast icon=positive Pixel%20paired
+< ok
+> toast icon=positive Two Words
+< err toast
 ```
 
 LocalSend's use: `ask recv-<n> "Receive files?" "<alias> sends <n> files (<size>)" Accept Decline`, the transfer accepted only on `answer recv-<n> 1`, refused (HTTP 403, as the protocol's decline) on anything else.
