@@ -103,6 +103,9 @@ const ui_named ui_pages[] = {
     { "eqtypes", eq_open, 0, 0 },
     { "eqpresets", eq_open, 0, 0 },
     { "eqpick", eq_open, 0, 0 },
+    /* a card app's page (page_app.c), by its id: opened by --then app.ID until Streaming opens it; not reopened by a
+     * route, as it opens only once the app answers */
+    { "app.test", app_open_named, 0, "home" },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 

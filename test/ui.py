@@ -3082,6 +3082,283 @@ def streaming_vamp_os(binary, work, card, pkg):
     return good
 
 
+# A card app's page on Vamp OS (ui/q2spot.c, ui/page_app.c; docs/ui-rewrite.md#card-app-pages), against a stand-in app
+def spot_field(s):
+    """A Q2SPOT/1 field escaped (docs/librespot.md, Framing)"""
+    return s.replace('%', '%25').replace('\t', '%09').replace('\n', '%0A').replace('\r', '%0D')
+
+
+def spot_unescape(s):
+    return re.sub(r'%([0-9A-Fa-f]{2})', lambda m: chr(int(m.group(1), 16)), s)
+
+
+def spot_reply(rid, rows=(), status='ok', message='', cursor=''):
+    """A reply's bytes: the Q2SPOT/1 line, the header, a line a row of six fields"""
+    lines = ['Q2SPOT/1', '\t'.join(spot_field(x) for x in (rid, status, message, cursor))]
+    lines += ['\t'.join(spot_field(f) for f in (list(r) + [''] * 6)[:6]) for r in rows]
+    return ('\n'.join(lines) + '\n').encode()
+
+
+class SpotApp:
+    """A card app standing in on its browse socket (docs/librespot.md, Transport): each connection's request read to
+    the end of its write side and kept, then answered by ops[op](id, args) and the connection closed. An answer is a
+    reply's bytes, None (closed with nothing), or a function of the connection and the stop event that misbehaves on
+    it (a reply that never ends). An op it has no answer for is an error reply."""
+
+    def __init__(self, path, ops):
+        self.ops, self.requests, self.stop = ops, [], threading.Event()
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.bind(str(path))
+        self.s.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.talk, args=(c,), daemon=True).start()
+
+    def talk(self, c):
+        with c:
+            data = b''
+            try:
+                while chunk := c.recv(65536):
+                    data += chunk
+            except OSError:
+                return
+            self.requests.append(data)
+            fields = (data.decode('utf-8', 'surrogateescape').split('\n') + ['', ''])[1].split('\t')
+            rid, op, args = fields[0], spot_unescape(fields[1]) if len(fields) > 1 else '', [spot_unescape(a) for a in fields[2:]]
+            answer = self.ops.get(op)
+            out = answer(rid, args) if answer else spot_reply(rid, status='error', message=f'no op {op}')
+            try:
+                if callable(out):
+                    out(c, self.stop)
+                elif out is not None:
+                    c.sendall(out)
+            except OSError:  # q2ui gave the ask up first
+                pass
+
+    def asked(self):
+        """each request as (id, op, args)"""
+        out = []
+        for data in self.requests:
+            f = data.decode('utf-8', 'surrogateescape').split('\n')[1].split('\t')
+            out.append((f[0], spot_unescape(f[1]), [spot_unescape(a) for a in f[2:]]))
+        return out
+
+    def close(self):
+        self.stop.set()
+        try:
+            self.s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.s.close()
+
+
+def never_ends(c, stop):
+    c.sendall(b'Q2SPOT/1\n')
+    stop.wait(60)
+
+
+def late(seconds, reply):
+    """an answer sent `seconds` of real time after the request"""
+    def send(c, stop):
+        if not stop.wait(seconds):
+            c.sendall(reply)
+    return send
+
+
+APP_MENU = [('list', 'sub', '100% Sure', '', 'c\tx%'), ('action', 'ping', 'Ping', '', 'p1'), ('info', '', 'Version', '1.2.0'),
+            ('list', 'err', 'Errors'), ('list', 'dead', 'Dead'), ('list', 'never', 'Never'), ('list', 'slowlist', 'Slow List'),
+            ('action', 'slowact', 'Slow Action'), ('local', '/mnt/mmc/Music/a.flac', 'Inside'),
+            ('local', '/mnt/mmc/../etc/passwd', 'Outside'), ('info', '', 'After'), ('action', 'stop', 'Stop')]
+APP_TITLES = [r[2] for r in APP_MENU]
+APP_SUB = [('list', f's{i}', f'Sub {i}') for i in range(3)]
+# replies that break a bound each, and what they break (ui/q2spot.c's)
+APP_HOSTILE = {
+    'huge': lambda rid: b'Q2SPOT/1\n' + rid.encode() + b'\tok\t\t\n' + b'x' * (64 << 10),
+    'rows51': lambda rid: spot_reply(rid, [('info', '', f'R{i}') for i in range(51)]),
+    'badesc': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t', b'\tA%zz\t'),
+    'nul': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t', b'\tA\0B\t'),
+    'otherid': lambda rid: spot_reply(rid + '0', [('info', '', 'Wrong')]),
+    'longtitle': lambda rid: spot_reply(rid, [('info', '', 'T' * 256)]),
+    'noheader': lambda rid: spot_reply(rid, [('info', '', 'A')])[9:],
+    'shortline': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t\t\t\n', b'\tA\n'),
+}
+
+
+def app_ops(**over):
+    ops = {
+        'menu': lambda rid, args: spot_reply(rid, APP_MENU),
+        'sub': lambda rid, args: spot_reply(rid, APP_SUB),
+        'ping': lambda rid, args: spot_reply(rid, message='Pong'),
+        'err': lambda rid, args: spot_reply(rid, status='error', message='Server down'),
+        'dead': lambda rid, args: None,
+        'never': lambda rid, args: never_ends,
+        'slowlist': lambda rid, args: late(1.0, spot_reply(rid, APP_SUB)),
+        'slowact': lambda rid, args: late(3.0, spot_reply(rid, message='Done')),
+        'stop': lambda rid, args: spot_reply(rid),
+    }
+    for k, f in APP_HOSTILE.items():
+        ops[k] = (lambda f: lambda rid, args: f(rid))(f)
+    ops.update(over)
+    return ops
+
+
+def app_run(binary, work, lines, ops=None, app='test', name='Test App', extra=()):
+    """q2ui at Home with card app `app` (its manifest naming it) opened over it (--then app.ID, until Streaming opens
+    it), its socket the stand-in's: (trace, pictures, stats, folder, the stand-in)"""
+    held = []
+
+    def before(d):
+        (d/'socks').mkdir()
+        (d/f'.{app}').mkdir()
+        (d/f'.{app}'/'q2app').write_text(f'name={name}\n')
+        held.append(SpotApp(d/'socks'/'q2-test.browse.sock', ops if ops is not None else app_ops()))
+    try:
+        trace, pictures, stats, (_, _, d) = script(binary, work, 1, lines, '--page', 'home', '--app-socks', '@socks', '--then',
+                                                   f'app.{app}', *extra, before=before, queue=True)
+        return trace, pictures, stats, d, held[0]
+    finally:
+        for s in held:
+            s.close()
+
+
+def app_to(label, rows=APP_TITLES):
+    """the ticks to a row by its title, then Centre and the answer in"""
+    return row_ticks(rows, label) + ['key centre', 'api', 'rest']
+
+
+def shown_after(trace, frames):
+    """frames shown among the last `frames` of the trace"""
+    return sum(int(t.get('shown', 0)) for t in trace[-frames:])
+
+
+def card_app(binary, work):
+    """A card app's page drawn by q2ui over Q2SPOT/1 (ui/page_app.c), steps 1 and 2 of docs/ui-rewrite.md#card-app-pages:
+    the request's bytes and escapes, list, action, info and More… rows, the error page and its Retry and Cancel, Return,
+    the loading wait over the page pressed, and every hostile reply refused. The client's own checks and its fuzz pass
+    are ui/test_q2spot.c's, under the sanitizers."""
+    good = True
+    harness = ui.build('host', 'q2spot-test')
+    r = subprocess.run([str(harness)], capture_output=True, text=True, timeout=300)
+    fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL')]
+    fuzz = re.search(r'fuzz (\d+) cases, (\d+) parsed', r.stdout)
+    good &= check('ui/q2spot.c under the address and undefined-behaviour sanitizers: the parser held to every bound, '
+                  f'{fuzz.group(1) if fuzz else "no"} fuzzed replies, the client against misbehaving servers',
+                  r.returncode == 0 and not fails and fuzz is not None, (fails + [r.stderr[-400:]])[0] if fails or r.stderr else '')
+
+    trace, _, stats, d, app = app_run(binary, work, ['api', 'rest', 'rows @menu.txt'])
+    good &= check('The page opens once the app answers `menu`: the request is exactly Q2SPOT/1, id 1, menu; its rows by '
+                  'title, an escaped % in a title shown as %', app.requests[:1] == [b'Q2SPOT/1\n1\tmenu\n'] and
+                  dumped(d, 'menu.txt') == APP_TITLES and trace[-1].get('app_state') == 'ready', f"{app.requests[:1]} {dumped(d, 'menu.txt')}")
+
+    trace, _, _, d, app = app_run(binary, work, ['api', 'rest'] + app_to('100% Sure') + ['rows @sub.txt', 'key return', 'api',
+                                                                                         'rest', 'rows @back.txt'])
+    good &= check("A list row opens its level: `sub` with its context escaped (%09, %25) as the one argument, id 2; Return "
+                  "is back on the menu as it was, asked again (id 3)", app.requests[1:2] == [b'Q2SPOT/1\n2\tsub\tc%09x%25\n']
+                  and dumped(d, 'sub.txt') == [r[2] for r in APP_SUB] and dumped(d, 'back.txt') == APP_TITLES
+                  and [a[:2] for a in app.asked()] == [('1', 'menu'), ('2', 'sub'), ('3', 'menu')], f'{app.requests}')
+
+    # Back's reply, the same as shown, draws nothing; a changed one does (the control)
+    back = ['api', 'rest'] + app_to('100% Sure') + ['key return', 'run 600', 'api', 'run 300']
+    trace, _, _, _, _ = app_run(binary, work, back)
+    same = shown_after(trace, 18)
+    asks = []
+
+    def menu_changes(rid, args):
+        asks.append(rid)
+        return spot_reply(rid, APP_MENU if len(asks) == 1 else APP_MENU[:-1] + [('info', '', 'Changed')])
+    trace, _, _, _, _ = app_run(binary, work, back, app_ops(menu=menu_changes))
+    good &= check('Back asks the level again behind the scenes: a reply the same as shown draws no frame, a changed one '
+                  'draws', same == 0 and shown_after(trace, 18) > 0, f'{same} frames, changed {shown_after(trace, 18)}')
+
+    trace, _, stats, d, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Ping') +
+                                      ['key centre', 'run 100', 'key centre', 'api', 'api', 'rest', 'rows @after.txt'])
+    good &= check('An action row sends its uri with its context once, though Centre went twice; its message is the toast '
+                  '"Pong"; then the level is asked again in place', [a for a in app.asked() if a[1] == 'ping'] == [('2', 'ping', ['p1'])]
+                  and stats.get('toast_text') == 'Pong' and [a[1] for a in app.asked()] == ['menu', 'ping', 'menu']
+                  and dumped(d, 'after.txt') == APP_TITLES, f"{app.asked()} {stats.get('toast_text')!r}")
+
+    _, _, _, d, _ = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Slow Action') +
+                            ['key centre', 'run 300', 'rows @a.txt', 'run 150', 'rows @b.txt'])
+    slow = APP_TITLES.index('Slow Action')
+    good &= check('An action unanswered at 400 ms reads Working… on its row, not before', dumped(d, 'a.txt')[slow:slow + 1] == ['Slow Action']
+                  and dumped(d, 'b.txt')[slow:slow + 1] == ['Working…'], f"{dumped(d, 'a.txt')[slow:slow + 1]} {dumped(d, 'b.txt')[slow:slow + 1]}")
+
+    _, _, stats, _, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Version') + ['key centre', 'api', 'run 200'])
+    good &= check('An info row is inert: Centre sends nothing and toasts nothing', [a[1] for a in app.asked()] == ['menu']
+                  and not stats.get('toast_text'), f"{app.asked()} {stats.get('toast_text')!r}")
+
+    def paged(rid, args):
+        return spot_reply(rid, [('list', 'p2', 'Page 2')]) if args == ['c1'] else spot_reply(rid, APP_SUB, cursor='c1')
+    _, _, _, d, app = app_run(binary, work, ['api', 'rest', 'rows @one.txt'] + app_to('More…', [r[2] for r in APP_SUB] + ['More…']) +
+                              ['rows @two.txt'], app_ops(menu=paged))
+    good &= check('A reply with a cursor ends in More…, which asks the level\'s op with the cursor last and opens its rows',
+                  dumped(d, 'one.txt') == [r[2] for r in APP_SUB] + ['More…'] and app.asked()[1:] == [('2', 'menu', ['c1'])]
+                  and dumped(d, 'two.txt') == ['Page 2'], f"{dumped(d, 'one.txt')} {app.asked()}")
+
+    trace, pics, _, d, app = app_run(binary, work, ['api', 'rest'] + app_to('Errors') + ['rows @err.txt', 'shot @err.ppm',
+                                                                                         'key centre', 'api', 'rest'])
+    note = pics['err']
+    inked = sum(1 for y in range(190, 214) for x in range(60, 316) if max(note.at(x, y)) > 90)  # the note's band: (122 + 282) / 2 - 12
+    good &= check("An error reply opens its level's error page: Retry and Cancel, its message the note under them; Retry "
+                  "asks the level again", dumped(d, 'err.txt') == ['Retry', 'Cancel'] and inked > 40
+                  and [a[1] for a in app.asked()] == ['menu', 'err', 'err'] and trace[-1].get('app_note') == 'Server%20down',
+                  f"{dumped(d, 'err.txt')} {inked} px {app.asked()} {trace[-1].get('app_note')}")
+    _, _, _, d, _ = app_run(binary, work, ['api', 'rest'] + app_to('Errors') + ['tick 1', 'rest', 'key centre', 'api', 'rest', 'rows @back.txt'])
+    good &= check('Cancel leaves the error page as Return does', dumped(d, 'back.txt') == APP_TITLES, str(dumped(d, 'back.txt')))
+
+    trace, _, _, d, _ = app_run(binary, work, ['api', 'rest'] + app_to('Dead') + ['rows @dead.txt'])
+    good &= check('An app that closes with no reply: the error page, "Test App didn\'t answer"', dumped(d, 'dead.txt') == ['Retry', 'Cancel']
+                  and trace[-1].get('app_note') == 'Test%20App%20didn%27t%20answer', str(trace[-1].get('app_note')))
+
+    trace, _, _, d, _ = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Never') +
+                                ['key centre', 'api', 'run 14500', 'rows @a.txt', 'run 1000', 'rest', 'rows @b.txt'])
+    good &= check('A reply that never ends is given up at 15 s on the frame\'s clock: the wait before it, the error page '
+                  'after', dumped(d, 'a.txt') == APP_TITLES and dumped(d, 'b.txt') == ['Retry', 'Cancel']
+                  and trace[-1].get('app_note') == 'Test%20App%20didn%27t%20answer', f"{dumped(d, 'a.txt')[:2]} {dumped(d, 'b.txt')}")
+
+    trace, _, _, d, _ = app_run(binary, work, ['api', 'rest', 'rows @none.txt'], app='nobody', name='Nobody')
+    good &= check('No socket: the error page at once, "Nobody isn\'t running"', dumped(d, 'none.txt') == ['Retry', 'Cancel']
+                  and trace[-1].get('app_note') == 'Nobody%20isn%27t%20running', str(trace[-1].get('app_note')))
+
+    hostile = [('list', k, k) for k in APP_HOSTILE]
+    for k in APP_HOSTILE:
+        trace, _, _, d, _ = app_run(binary, work, ['api', 'rest'] + app_to(k, list(APP_HOSTILE)) + ['rows @h.txt'],
+                                    app_ops(menu=lambda rid, args: spot_reply(rid, hostile)))
+        good &= check(f'A hostile reply ({k}) is refused whole: the error page, "didn\'t answer", nothing of it drawn',
+                      dumped(d, 'h.txt') == ['Retry', 'Cancel'] and trace[-1].get('app_note') == 'Test%20App%20didn%27t%20answer',
+                      f"{dumped(d, 'h.txt')} {trace[-1].get('app_note') if trace else ''}")
+
+    inside = APP_TITLES.index('Inside')
+    trace, _, stats, _, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Inside') +
+                                      ['key centre', 'run 100', 'tick 1', 'rest'])
+    good &= check('A local row off the card (/mnt/mmc/../etc/passwd) is refused, greyed so the wheel passes it; one on the '
+                  f'card is not built yet ("{NOT_YET}")', int(trace[-1]['sel']) == inside + 2 and stats.get('toast_text') == NOT_YET
+                  and [a[1] for a in app.asked()] == ['menu'], f"sel {trace[-1]['sel']} {stats.get('toast_text')!r}")
+
+    trace, pics, _, d, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Slow List') +
+                                     ['key centre', 'run 200', 'shot @early.ppm', 'run 200', 'shot @spin.ppm', 'key centre',
+                                      'key return', 'api', 'run 1500', 'rest', 'rows @after.txt'])
+    raised = (0x1c, 0x1c, 0x1e)
+    good &= check('A level loading shows the spinner over the page pressed from 300 ms (a Raised square centred on the '
+                  'screen), Centre held meanwhile; Return gives it up, the page as it was and the late answer dropped',
+                  pics['early'].at(165, 140) != raised and pics['spin'].at(165, 140) == raised and pics['spin'].at(187, 160) == raised
+                  and dumped(d, 'after.txt') == APP_TITLES and [a[1] for a in app.asked()] == ['menu', 'slowlist']
+                  and trace[-1].get('app_levels') == 1.0, f"{pics['spin'].at(165, 140)} {dumped(d, 'after.txt')[:2]} {app.asked()}")
+
+    trace, _, _, d, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Stop') + ['key centre', 'api', 'rest',
+                                                                                                    'rows @home.txt'])
+    home = [r.split('\t')[0] for r in dumped(d, 'home.txt')]
+    good &= check("`stop` answered ok: the app ended, its page leaves", 'Settings' in home and 'app_state' not in trace[-1],
+                  str(home))
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -10880,6 +11157,8 @@ def main():
             good &= network_vamp(binary, work)
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
+        if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
+            good &= card_app(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
