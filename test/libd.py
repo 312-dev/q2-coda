@@ -866,6 +866,7 @@ def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):
 
 def test_q2lib_watch_tells_each_file_written_again(served, card):
     import socket
+    last = scan_settled(served.sock)  # the first scan's lines told before this watch
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     c.connect(str(served.sock))
     c.settimeout(8)
@@ -873,9 +874,10 @@ def test_q2lib_watch_tells_each_file_written_again(served, card):
     f.write('Q2LIB/1\nwatch\n')
     f.flush()
     assert [f.readline().strip() for _ in range(2)] == ['Q2LIB/1 ok', 'ok']
-    served.p.send_signal(signal.SIGHUP)  # a scan of both
-    got = sorted(f.readline().strip() for _ in range(2))
-    assert got == ['changed catalogue', 'changed library']
+    served.p.send_signal(signal.SIGHUP)  # a scan of both, its start and end around its files' changes
+    got = [f.readline().strip() for _ in range(4)]
+    assert got[0] == f'scan state=running last={last}' and got[3].startswith('scan state=idle last='), got
+    assert sorted(got[1:3]) == ['changed catalogue', 'changed library'], got
     (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid2\t/mnt/mmc/.subsonic/cache/sid2.mp3\n')  # an offline copy, in place
     assert f.readline().strip() == 'changed catalogue'
     c.close()
@@ -901,6 +903,105 @@ def test_q2lib_answers_while_a_scan_runs(served, card):
     scan = time.monotonic() - t0
     assert during >= 3, f'the scan ({scan:.1f} s, {during} answers in it) was too short to show anything'
     assert max(waits) < 0.5, f'an answer waited for the scan ({max(waits):.1f} s of a {scan:.1f} s scan)'
+
+
+# ---- Update Library (docs/libd.md#update-library) ----
+
+def scan_line(sock):
+    """Q2LIB/1's scan answer as (state, last)"""
+    import re
+    got = lines(sock, 'Q2LIB/1', 'scan', want=2)[1]
+    m = re.fullmatch(r'scan state=(idle|running) last=(\d+)', got)
+    assert m, got
+    return m[1], int(m[2])
+
+
+def scan_settled(sock):
+    """the service's first scan over, by its own answer: the last scan's time"""
+    end = time.monotonic() + 30
+    while (got := scan_line(sock))[0] == 'running' and time.monotonic() < end:
+        time.sleep(0.1)
+    assert got[0] == 'idle', 'the first scan never ended'
+    return got[1]
+
+
+def told_until_idle(w):
+    """a watching connection's lines up to and with a scan's end"""
+    told = [w.read()]
+    while told[-1] and not told[-1].startswith('scan state=idle '):
+        told.append(w.read())
+    assert told[-1], told
+    return told
+
+
+def test_q2lib_scan_start_scans_the_card_again_and_watch_follows_it_to_its_end(binary, served, card):
+    """Storage's Update Library: a new file read without a card change, the scan running then over on watch (its
+    library's change told before its end), the time it ended served and kept across a restart with no card"""
+    import socket as sk
+    last0 = scan_settled(served.sock)
+    assert last0 > 0, 'the first scan is a scan'
+    song(card/'mnt/mmc/Music/New/n.flac', title='Gamma')
+    w = Watch(served.sock)
+    t0 = int(time.time())
+    assert lines(served.sock, 'Q2LIB/1', 'scan start', want=2)[1] == f'scan state=running last={last0}'
+    told = told_until_idle(w)
+    w.c.close()
+    assert told[0] == f'scan state=running last={last0}', told
+    assert 'changed library' in told[1:-1], told
+    last1 = int(told[-1].split('last=')[1])
+    assert t0 <= last1 <= time.time() + 1, (t0, last1)
+    assert scan_line(served.sock) == ('idle', last1)
+    assert lines(served.sock, 'Q2LIB/1', 'search Gamma', want=2)[1].startswith('song id='), 'the new file not read'
+    served.stop()
+    (card/'proc/mounts').write_text('')  # no card: nothing scanned at the start
+    p = subprocess.Popen([str(binary), '--root', str(card)], stderr=subprocess.DEVNULL)
+    try:
+        end, got = time.monotonic() + 30, None
+        while got is None and time.monotonic() < end:
+            try:
+                got = lines(served.sock, 'Q2LIB/1', 'scan', 'scan start', want=3)[1:]
+            except (OSError, sk.timeout):
+                time.sleep(0.1)
+        assert got == [f'scan state=idle last={last1}', 'err none'], 'the time kept; no card, no scan'
+    finally:
+        p.terminate()
+        p.wait(10)
+
+
+def test_q2lib_scan_start_while_a_scan_runs_is_not_doubled(binary, card, hold_shim):
+    """a scan held at a card folder: scan start answered running and no second scan queued, the time the last
+    ended scan's until this one ends"""
+    (card/'mnt/mmc/Music/Hold').mkdir(parents=True)
+    s = Served(binary, card, env={'LD_PRELOAD': str(hold_shim), 'HOLD_ROOT': str(card)})
+    try:
+        last0 = scan_settled(s.sock)
+        w = Watch(s.sock)
+        (card/'hold-walk').touch()
+        while int(time.time()) <= last0:  # the time is whole seconds: this scan starts in a later one than last0
+            time.sleep(0.05)
+        assert lines(s.sock, 'Q2LIB/1', 'scan start', want=2)[1] == f'scan state=running last={last0}'
+        assert w.read() == f'scan state=running last={last0}'
+        assert lines(s.sock, 'Q2LIB/1', 'scan start', 'scan start', 'scan', want=4)[1:] == \
+            [f'scan state=running last={last0}'] * 3, 'the time is the last ended scan\'s while one runs'
+        (card/'go').touch()
+        told = told_until_idle(w)
+        w.c.close()
+        assert not any(t.startswith('scan state=running') for t in told), told
+        last1 = int(told[-1].split('last=')[1])
+        assert last1 > last0 and scan_line(s.sock) == ('idle', last1), 'a second scan queued'
+    finally:
+        s.stop()
+
+
+def test_q2lib_scan_start_needs_library_write(binary, card):
+    if os.getuid() == 0:
+        pytest.skip('root may use every socket')
+    s = Served(binary, card, perms=[p for p in conformance.PERMISSIONS if p != 'library-write'])
+    try:
+        scan_settled(s.sock)
+        assert lines(s.sock, 'Q2LIB/1', 'scan start', want=2)[1:] == ['err permission']
+    finally:
+        s.stop()
 
 
 if __name__ == '__main__':
