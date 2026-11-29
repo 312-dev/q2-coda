@@ -1022,6 +1022,7 @@ typedef struct {
 } entry_opts;
 void entry_open(const entry_opts *o); /* the entry opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
+const char *bt_name_refusal(const char *s); /* why not, as a toast says it (guest_set.c), 0 when it can be */
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int entry_hold(void); /* Return held on any page: 1 when the hold is a text entry's (its card closes it), not Control Center's */
 int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
