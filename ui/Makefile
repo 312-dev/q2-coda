@@ -30,6 +30,12 @@ $(OUT)/q2spot-test: test_q2spot.c q2spot.c q2ui.h cells.h ../patch/tokens.h | $(
 $(OUT)/%.o: %.c q2ui.h kb.h px.h bluenoise.inc cells.h ../patch/tokens.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# the firmware's own card folders, patch/netupdate.c's reserved[] (the list q2playd keeps a copy of), for page_app_local.c
+$(OUT)/reserved.inc: ../patch/netupdate.c | $(OUT)
+	awk '/reserved\[\] = \{/ { on = 1; sub(/.*= *\{/, "") } on { print } /\};/ { on = 0 }' $< | sed 's/ *};.*//' > $@
+$(OUT)/page_app_local.o: $(OUT)/reserved.inc
+$(OUT)/page_app_local.o: CFLAGS += -I$(OUT)
+
 $(OUT)/wheel_accel.o: ../patch/wheel_accel.c ../patch/wheel_accel.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 

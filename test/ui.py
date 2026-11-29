@@ -3742,9 +3742,26 @@ def card_local(binary, work):
         (songs/name).write_text('x')
         os.utime(songs/name, (1000 + k, 1000 + k))
     os.utime(songs/'b.flac', (2000, 2000))  # b newer than a: newest first b, a; by name a, b
+    outside = pathlib.Path(tempfile.mkdtemp(dir=work))/'outside'  # a folder off the card, a symlink on it leading there
+    outside.mkdir()
+    (outside/'x.flac').write_text('x')
+    os.symlink(outside, card/'.navi/Link')
+    for folder, name in (('.other', 'y.flac'), ('.q2pod', 'z.flac'), ('tidal', 't.flac')):  # another app's, and the firmware's own
+        (card/folder).mkdir(exist_ok=True)
+        (card/folder/name).write_text('x')
+    os.symlink('../.other', card/'.navi/Other')  # a symlink on the card into another app's folder
+    (card/'.navi/Many').mkdir()
+    for k in range(2100):  # past the 2000 rows a listing keeps
+        (card/'.navi/Many'/f'm{k:04d}.flac').write_text('')
     base = '/mnt/mmc/.navi/Downloads/'
     rows = [('local', base, 'Downloads'), ('local', base, 'Album', '', 'album'), ('local', base + 'a.flac', 'One'),
-            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', base + 'a b.flac', 'Spaced'), ('local', '/mnt/data/x.flac', 'Off')]
+            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', base + 'a b.flac', 'Spaced'),
+            ('local', base + './a.flac', 'DotSong'), ('local', base + './', 'DotFolder'), ('local', '/mnt/mmc/.navi/Link/', 'Link'),
+            ('local', '/mnt/mmc/.navi/Other/', 'OtherLink'), ('local', '/mnt/mmc/.other/', 'OtherFolder'),
+            ('local', '/mnt/mmc/tidal/', 'Reserved'), ('local', '/mnt/mmc/.q2pod/', 'ReservedDot'), ('local', base + 'a.flac/', 'NotDir'),
+            ('local', '/mnt/mmc/.navi/Many/', 'Many'), ('local', '/mnt/mmc/.other/y.flac', 'OtherSong'),
+            ('local', '/mnt/mmc/tidal/t.flac', 'ReservedSong'), ('local', '/mnt/mmc/.navi/Link/x.flac', 'LinkSong'),
+            ('local', '/mnt/mmc/.navi/Downloads/../../.other/', 'DotDot'), ('local', '/mnt/data/x.flac', 'Off'), ('info', '', 'End')]
     titles = [r[2] for r in rows]
     ops = app_ops(menu=lambda rid, args: spot_reply(rid, rows))
 
@@ -3766,6 +3783,33 @@ def card_local(binary, work):
                   play == [] and stats.get('toast_text') == NOT_YET, f"{play} {stats.get('toast_text')!r}")
     stats, d, play = run(*pick('One'), play_caps=NS_CAPS)
     good &= check('Without `play-folder` in Q2PLAY/1\'s caps: the toast, nothing sent', play == [] and stats.get('toast_text') == NOT_YET, f'{play}')
+    # what an app may name is held to q2playd's rule (playd.md's An app's queue, at the pin): a hostile reply names each way off
+    for title in ('DotFolder', 'Link', 'OtherLink', 'OtherFolder', 'Reserved', 'ReservedDot', 'NotDir'):
+        stats, d, play = run(*pick(title), 'rows @f.txt')
+        good &= check(f'A folder row {title!r} (a "." segment, a symlink off the card or into another app\'s folder, another app\'s '
+                      'folder, a firmware folder, a dot folder, or a file) lists nothing: the empty state, nothing sent',
+                      dumped(d, 'f.txt') == ['No Songs'] and play == [], f"{dumped(d, 'f.txt')[:3]} {play}")
+    for title in ('DotSong', 'OtherSong', 'ReservedSong', 'LinkSong'):
+        stats, d, play = run(*pick(title))
+        good &= check(f'A song row {title!r} (a "." segment, another app\'s file, a firmware folder\'s, a symlink off the card) is '
+                      'not sent: the toast "It isn\'t on the card any more", no Now Playing',
+                      play == [] and stats.get('top') == 'app' and stats.get('toast_text') == "It isn't on the card any more",
+                      f"{play} {stats.get('top')} {stats.get('toast_text')!r}")
+    stats, d, play = run(*pick('DotDot'), 'rows @f.txt')
+    good &= check('A folder row with ".." (greyed, so the wheel passes it; the page is the app\'s still) opens nothing',
+                  dumped(d, 'f.txt') == titles and play == [], f"{dumped(d, 'f.txt')[:3]} {play}")
+    stats, d, play = run(*pick('Many'), 'rows @f.txt')
+    good &= check('A folder of 2100 songs lists 2000 (the cap), so a huge folder cannot stall the loop',
+                  len(dumped(d, 'f.txt')) == 2000, str(len(dumped(d, 'f.txt'))))
+    gen = ROOT/'ui/build/host/reserved.inc'
+    res = gen.read_text() if gen.exists() else ''
+    ours = set(re.findall(r'"([^"]+)"', res))
+    mine = set(re.findall(r'"([^"]+)"', re.search(r'reserved\[\] = \{(.*?)\};', (ROOT/'patch/netupdate.c').read_text(), re.S).group(1)))
+    served = git('show', f'{vamp_pin()}:playd/q2playd.c').stdout
+    theirs = set(re.findall(r'"([^"]+)"', re.search(r'reserved_ids\[\] = \{(.*?)\}', served, re.S).group(1)))
+    good &= check("q2ui's reserved folder names (made at build time from patch/netupdate.c) are the payload's list and the "
+                  "service's copy at the pin (playd/q2playd.c reserved_ids): no drift", ours == mine == theirs and len(ours) >= 8,
+                  f'{sorted(ours)} {sorted(mine)} {sorted(theirs)}')
     stats, d, play = run(*pick('Downloads'), 'rows @f.txt')
     good &= check("A `local` folder row opens a page of its songs, newest first, by file name without the extension, no hidden "
                   'file and no file the player does not play', dumped(d, 'f.txt') == ['b', 'a'], str(dumped(d, 'f.txt')))
