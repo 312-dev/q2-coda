@@ -190,7 +190,7 @@ python3 test/patch.py /tmp/q2-build        # the patched MIPS payload, wheel and
 python3 test/chapters.py                   # embedded chapter parsing, both MP4 formats and async extraction
 python3 test/m4b.py /tmp/q2-build          # native TagLib M4B/MP4 metadata dispatch
 python3 test/player/run.py                  # the new player (player/): bit-exact output, the DSP, the click and the socket protocol; builds its FFmpeg on first use, needs ffmpeg, lame and cc, no ZIP
-python3 test/ui.py                          # q2ui, the menu UI (ui/), on this machine: the toolkit's checks, scripted motion, a live run; fails without the third-party cache (`--allow-skip` passes instead)
+python3 test/ui.py                          # q2ui, the menu UI (ui/), on this machine: the toolkit's checks, scripted motion, a live run; fails without the third-party cache (`--allow-skip` passes instead); each group's runs work in a folder of their own that goes when the group passes (a failed group's stays, named at the end), and the suite fails if the work folder ever held more than `TMP_BUDGET` (500 MB; it held about 210 MB, against 1.9 GB when nothing was removed), as the gate's /tmp is a 2 GB tmpfs every suite shares
 python3 test/ldac.py /tmp/q2-build         # shipped LDAC intermediate rates and native adaptive controller
 python3 test/headset_io.py /tmp/q2-build   # real MIPS headset worker with simulated kernel I/O (cc)
 python3 test/bluealsa.py /tmp/q2-build     # the patched bluealsa's DROP paths against stock's, delayed encoder signal; SBC's bitpool; AAC's peak (fdk-aac scripted); the write MTU through each encoder
