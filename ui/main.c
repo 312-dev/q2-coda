@@ -266,7 +266,7 @@ static void write_stats(void) {
             "\"latency_n\": %u, \"latency_us_mean\": %.0f, \"latency_us_max\": %llu, \"fb_checks\": %u, \"fb_overlaps\": %u,\n"
             " \"lcd_site_reads\": %u, \"lcd_site_outside\": %u, \"lcd_site_into\": %u,\n"
             " \"glyphs\": %u, \"glyph_bytes\": %u, \"glyphs_made\": %u, \"glyph_evictions\": %u, \"fallback_resident\": %d, "
-            "\"motion\": %d, \"panel_bits\": %d, \"page\": %d,\n"
+            "\"motion\": %d, \"touch_slop\": %d, \"touch_catchup\": %d, \"edge_give\": %.3f, \"panel_bits\": %d, \"page\": %d,\n"
             " \"now_seq\": %u, \"now_watched\": %d, \"playing\": %d, \"paused\": %d, \"cover\": %d, \"top\": \"%s\", \"clock\": \"%s\", \"resting\": %d,\n"
             " \"api_vamp\": %d, \"api_play\": %d, \"hearts\": %d, \"liked\": %d, \"title\": \"%s\", \"trace\": \"%s\",\n %s,\n %s%s%s",
             lib_songs(), open_ms, first_ms, s->frames, s->ticks, (double)s->draw_ns / frames / 1e3,
@@ -280,7 +280,7 @@ static void write_stats(void) {
             s->lat_n ? (double)s->lat_us / s->lat_n : 0.0, (unsigned long long)s->lat_max_us, s->fb_checks, s->fb_overlaps,
             s->lcd_site_reads, s->lcd_site_outside, s->lcd_site_into,
             text_stats.glyphs, text_stats.bytes,
-            text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, fb_bits, fb_page(), now_seq(), now_watched(),
+            text_stats.made, text_stats.evictions, text_fallback_resident(), list_motion, list_touch_slop, list_touch_catchup, (double)list_edge_give, fb_bits, fb_page(), now_seq(), now_watched(),
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
             now_get()->hearts, now_get()->liked, title, trace, notices, lock,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
