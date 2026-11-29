@@ -736,9 +736,9 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page'}  # their Vamp
+                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page'}  # their Vamp
                  # OS runs are their groups' (playset_page's is playset's, sysset_page's General's datetime,
-                 # equalizer_page's eq's, stream_page's streaming's)
+                 # equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -2124,7 +2124,7 @@ def display_keys(binary, work):
 # then power_rows' Restart, Shut Down and Reset Settings), with no demo page behind them
 GENERAL_VAMP = ['About', 'Software Update', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down',
                 'Reset Settings']
-GENERAL_NOT_YET = ['Software Update', 'Storage', 'USB', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
+GENERAL_NOT_YET = ['Software Update', 'Storage', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
 # General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
 DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
 
@@ -2196,6 +2196,67 @@ def zone_table():
         return None
     rules = ast.literal_eval(re.search(r'^ZONE_FOR_RULE = (\{.*?\})', vampos.stdout, re.S | re.M).group(1))
     return [rules.get(tz, tz) for _, tz in table], [label.split(' ', 1)[1] for label, _ in table]
+
+
+USB_ROWS = ['Automatic', 'Transfer Files', 'USB Audio', 'Charge Only', 'Ask Every Time']  # patch/usb_ui.c usb_pick_order
+
+
+def usb_vamp(binary, work):
+    """General > USB on Vamp OS, q2ui's own (ui/page_usb.c): today's picker's five rows (patch/usb_ui.c, a release
+    build's), the status file's `usb` (from [Q2POD] USBPICK) ticked and selected as it opens, that choice's note under
+    the rows, a pick `set usbpick N` down q2ui's pipe in VampOS's docs/gate.md numbering, ticked at once; with a cable
+    in, leaving Transfer Files asks first on the card (Cancel sends nothing, Switch the pick); Control Center's USB
+    stop opens the same page."""
+    good = True
+    try:
+        page = VampGeneral(binary, work).into('USB')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > USB is reached by its rows' titles", False, str(e))
+    trace, stats, d, said, _, _ = page.run(['rows @rows.txt'])
+    rows = dumped(d, 'rows.txt')
+    good &= check("USB on Vamp OS is q2ui's own: today's five rows, Automatic ticked and selected with no key, its note "
+                  'under them, nothing sent, no toast', rows == USB_ROWS + ['A car plays the Q2 through its speakers.', 'A computer opens the SD card.'] and trace[-1].get('checked') == 0
+                  and trace[-1]['sel'] == 0 and not said and not stats.get('toast_text'), f'{rows} {trace[-1:]} {said}')
+    trace, _, d, said, _, _ = page.run(['rows @rows.txt'], config='[Q2POD]\nUSBPICK=2\n')
+    good &= check('USBPICK 2 opens on Transfer Files ticked and selected, its note shown on its two lines',
+                  trace[-1].get('checked') == 2 and trace[-1]['sel'] == 1 and not said and dumped(d, 'rows.txt')[5:] ==
+                  ['A computer opens the SD card on every cable.', 'Stop on its page goes back to Automatic.'], f'{dumped(d, "rows.txt")} {trace[-1:]}')
+    for label, n in (('USB Audio', 3), ('Charge Only', 1), ('Ask Every Time', 5), ('Transfer Files', 2)):
+        trace, stats, _, said, _, _ = page.run(row_ticks(USB_ROWS, label) + ['key centre', 'run 100', 'key centre', 'run 100'])
+        good &= check(f'{label} picked says set usbpick {n}, ticked at once, the page stays; picked again it says nothing',
+                      said == [f'set usbpick {n}'] and trace[-1].get('checked') == n and not stats.get('toast_text'),
+                      f'{said} {trace[-1:]}')
+    _, _, _, said, _, _ = page.run(['key centre', 'run 100'])
+    good &= check('Automatic, already the choice, picked says nothing', said == [], str(said))
+    cable = {'battery': [SYS_BATTERY.replace('cable=0', 'cable=1')]}
+    files = '[Q2POD]\nUSBPICK=2\n'
+    to_audio = ['tick 1', 'rest']  # from Transfer Files' row, where the page opens
+    _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'rest'], config=files, sys=cable)
+    good &= check('A cable in, Transfer Files the choice: USB Audio asks on the card first and sends nothing yet',
+                  bool(stats.get('card')) and said == [], f"{stats.get('card')!r} {said}")
+    _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'rest', 'key centre', 'rest'], config=files, sys=cable)
+    good &= check("The card's Cancel, lit as it opens, sends nothing", said == [] and not stats.get('card'), str(said))
+    trace, _, _, said, _, _ = page.run(to_audio + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'run 100'],
+                                       config=files, sys=cable)
+    good &= check("The card's Switch sends set usbpick 3, ticked", said == ['set usbpick 3'] and trace[-1].get('checked') == 3,
+                  f'{said} {trace[-1:]}')
+    _, stats, _, said, _, _ = page.run(['tick -1', 'rest', 'key centre', 'run 100'],
+                                       config=files, sys=cable)
+    good &= check("Automatic (the next cable's) from Transfer Files with a cable in asks nothing: set usbpick 0",
+                  said == ['set usbpick 0'] and not stats.get('card'), f"{said} {stats.get('card')!r}")
+    _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'run 100'], config=files)
+    good &= check('No cable: USB Audio from Transfer Files asks nothing, set usbpick 3', said == ['set usbpick 3']
+                  and not stats.get('card'), str(said))
+    # Control Center's USB stop, shown while a cable is in, opens the same page: no toast, no demo page asked
+    try:
+        trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
+            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 9', 'run 50', 'key centre', 'run 500', 'rows @rows.txt'], sys=cable)
+        good &= check("Control Center's USB stop with a cable in opens q2ui's picker, nothing asked of demo",
+                      dumped(d, 'rows.txt')[:5] == USB_ROWS and not (d/'ask').exists() and not stats.get('toast_text'),
+                      f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+    except (RuntimeError, ValueError) as e:
+        good &= check("Control Center's USB stop opens q2ui's picker", False, str(e))
+    return good
 
 
 def datetime_vamp(binary, work):
@@ -10229,6 +10290,8 @@ def main():
             good &= display_keys(binary, work)
         if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
             good &= datetime_vamp(binary, work)
+        if not only or 'usbvamp' in only:  # General > USB on Vamp OS
+            good &= usb_vamp(binary, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)

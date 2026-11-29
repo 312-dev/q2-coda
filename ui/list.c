@@ -583,12 +583,13 @@ static struct rowc *row_text(ui_list *l, int i) {
     c->value.n = c->detail.n = c->sub.n = c->lead.n = c->length.n = 0;
     c->bars_right = end + TEXT_MARGIN;
     c->value.made = c->detail.made = c->sub.made = c->lead.made = c->length.made = c->title.made;
-    if (r->flags & ROW_NOTE) { /* on two lines when one is too short, broken at the last space that fits */
-        const char *s = r->title ? r->title : "";
+    if (r->flags & ROW_NOTE) { /* on two lines at its newline, else when one is too short, broken at the last space
+                                  that fits */
+        const char *s = r->title ? r->title : "", *nl = strchr(s, '\n');
         char first[200];
-        int w = (int)(end - x), at = 0;
+        int w = (int)(end - x), at = nl && nl - s < (int)sizeof first ? (int)(nl - s) : 0;
         run_make(&c->title, FACE_REGULAR, NOTE_PX, s, w);
-        for (int k = 0; c->title.cut && s[k] && k < (int)sizeof first; ++k)
+        for (int k = 0; !nl && c->title.cut && s[k] && k < (int)sizeof first; ++k)
             if (s[k] == ' ') {
                 snprintf(first, sizeof first, "%.*s", k, s);
                 if (text_width(FACE_REGULAR, NOTE_PX, first) > w) break;
