@@ -53,11 +53,13 @@ static rect_t area(void) {
     return (rect_t){ SCREEN_W / 2 - CAP_MAX / 2, SPIN_Y, CAP_MAX, CAP_Y + CAP_H - SPIN_Y };
 }
 
+/* A wait begun while one is on is the same work going on (a card app's open, then its first ask): its time and its
+ * spinner go on, its caption and cancel are the new ones */
 void wait_begin(const char *caption, void (*cancel)(void)) {
     if (wt.on && wt.frame >= 0) ui_mark(area());
-    wt.on = 1, wt.frame = -1, wt.since = ui_time(), wt.cancel = cancel;
+    if (!wt.on) wt.frame = -1, wt.since = ui_time(), ui_wake_ms(WAIT_SHOW_MS);
+    wt.on = 1, wt.cancel = cancel;
     snprintf(wt.caption, sizeof wt.caption, "%s", caption ? caption : "");
-    ui_wake_ms(WAIT_SHOW_MS);
 }
 void wait_end(void) {
     if (wt.on && wt.frame >= 0) ui_mark(area());

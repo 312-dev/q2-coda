@@ -38,9 +38,10 @@
  * Playing for Home and Control Center (page_radio.c radio_owner). It is connected at the start and then only when the
  * page speaks to it, not every second as the status row's services are.
  *
- * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is Streaming's (ui/page_stream.c): a
- * card app's row asks `start ID` (api_pkg_start) and each answer, `ok` or an err, goes to stream_started in the order
- * the starts went; one connection dropped with starts out answers each with "". It has no watch, and is connected to
+ * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is the card apps': Streaming's row asks
+ * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens and `front -`
+ * as it closes (api_pkg_front, ui/page_app.c); each answer, `ok` or an err, goes to stream_started or app_fronted in
+ * the order the commands went; one connection dropped with commands out answers each with "". It has no watch, and is connected to
  * only when an app is started, never at the start nor each second as the status row's services are.
  *
  * Q2LIB/1 (q2libd, lib.sock: docs/platform/library.md on feat/vamp-os-base) is watched here for the library's changes
@@ -201,15 +202,19 @@ static char radio_paid(void) {
 }
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
-/* the apps whose Q2PKG/1 `start` is out, oldest first: its answers come in that order (ui/page_stream.c) */
+/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, '-'
+ * `front -`): their answers come in that order, a start's to ui/page_stream.c, a front's to ui/page_app.c */
 #define PKG_PENDING 8
-static char pkg_ids[PKG_PENDING][32];
+static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
 static void pkg_answered(const char *answer) {
     char id[sizeof *pkg_ids];
     snprintf(id, sizeof id, "%s", pkg_ids[0]);
     memmove(pkg_ids, pkg_ids + 1, (size_t)--pkg_n * sizeof *pkg_ids);
-    stream_started(id, answer);
+    if (*id == 's')
+        stream_started(id + 1, answer);
+    else if (*id == 'f')
+        app_fronted(id + 1, answer);
 }
 static int radio_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
@@ -265,7 +270,7 @@ static void drop(service *s) {
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s == &radio) *radio_status = 0, radio_owing = 0, radio_said('s', "");
-    while (s == &pkg && pkg_n) pkg_answered(""); /* each start still out: no answer will come */
+    while (s == &pkg && pkg_n) pkg_answered(""); /* each command still out: no answer will come */
     if (s != &play && s != &pkg && s != &lib) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
@@ -503,6 +508,7 @@ static void net_line(char *line) {
         snprintf(net_status, sizeof net_status, "%s", line);
         status_told_changed();
         wifi_net_line('s', line);
+        app_net_changed(); /* a card app's open waiting for the link (ui/page_app.c) */
     } else if (!strncmp(line, "ap ", 3) && owed == 'a')
         wifi_net_line('a', line);
     else if (!strncmp(line, "network ", 8) && owed == 'n')
@@ -726,18 +732,30 @@ static void pkg_line(char *line) {
     else
         common(&pkg, line);
 }
-/* Q2PKG/1 `start ID` (connected first if it is not, and only if its caps name start): its answer goes to
- * ui/page_stream.c stream_started as it comes; 0 sent */
-int api_pkg_start(const char *id) {
+/* A Q2PKG/1 command of kind ('s', 'f' or '-', pkg_answered's) about id, connected first if it is not and only if its
+ * caps name word: 0 sent */
+static int pkg_send(char kind, const char *id, const char *word) {
     char cmd[48];
-    if (!api_vamp || pkg_n == PKG_PENDING || strlen(id) >= sizeof *pkg_ids || (pkg.fd < 0 && connect_to(&pkg)) ||
-        !strstr(pkg.caps, " start "))
+    if (!api_vamp || pkg_n == PKG_PENDING || strlen(id) >= sizeof *pkg_ids - 1 || (pkg.fd < 0 && connect_to(&pkg)) ||
+        !api_pkg_has(word))
         return -1;
-    snprintf(cmd, sizeof cmd, "start %s", id);
+    snprintf(cmd, sizeof cmd, "%s %s", word, id);
     if (command(&pkg, cmd)) return -1;
-    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%s", id);
+    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%c%s", kind, id);
     return 0;
 }
+/* the word w among Q2PKG/1's caps (connected first if it is not) */
+int api_pkg_has(const char *w) {
+    char word[40];
+    if (!api_vamp || (pkg.fd < 0 && connect_to(&pkg))) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(pkg.caps, word) != 0;
+}
+/* Q2PKG/1 `start ID`: its answer goes to ui/page_stream.c stream_started as it comes; 0 sent */
+int api_pkg_start(const char *id) { return pkg_send('s', id, "start"); }
+/* Q2PKG/1 `front ID` (docs/platform/packages.md#the-app-in-front), its answer to ui/page_app.c app_fronted; "-" none
+ * in front, its answer unheard; 0 sent */
+int api_pkg_front(const char *id) { return pkg_send(*id == '-' ? '-' : 'f', id, "front"); }
 
 /* Battery History's rows asked of Q2SYS/1, as its page opens (page_battery.c); 0 asked */
 int api_sys_history(void) { return api_sys_has("battery-history") ? api_sys_send("battery history") : -1; }

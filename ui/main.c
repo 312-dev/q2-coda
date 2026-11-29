@@ -564,6 +564,7 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
+ * sleep MS (MS of real time, the script's clock stopped: a stand-in acting on its own time) |
  * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
  * library N (Q2LIB/1's watch read, real time, until the library has been read again N times since the start or 5 s
  * have gone: then "lib gen=G songs=S" in the trace; lib.c lib_reload) |
@@ -662,6 +663,8 @@ static int script(const char *path) {
             for (uint64_t end = mono_us() + 5000000u; lib_generation() < want && mono_us() < end;) api_lib_wait(5);
             if (trace) fprintf(trace, "t=%llu lib gen=%u songs=%d\n", (unsigned long long)fake_us, lib_generation(), lib_songs());
             script_frame(0, 0); /* the swap's frame */
+        } else if (sscanf(line, "sleep %319s", arg) == 1) {
+            usleep((useconds_t)atoi(arg) * 1000u); /* real time passes, the clock stopped: a peer's own time to act */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

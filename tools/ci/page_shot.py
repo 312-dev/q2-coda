@@ -11,7 +11,9 @@ only inside q2env on the Mac (docs/building.md#building-on-macos), so this is on
 A fixture is the emulator's state when the picture is taken: the pool's card (~/.cache/q2-emu-pool/card) and
 settings (~/.cache/q2-emu-pool/data, a clean config.ini) at each lease, plus what this adds to config.ini
 (--light: [IPOD] LIGHT, 0 dark or 1 light; unset it is Auto, light 7:00 to 19:00 by the clock). The EQ pages show
-the defaults: EQ off, flat. The config.ini written is put back after.
+the defaults: EQ off, flat. The config.ini written is put back after. card-app also puts a stand-in app on the
+copy's card (tools/ci/spot_standin.c, built for the Q2 here) and shows today's page of it over its menu's reply; it
+starts from Home, so asked for alone it walks no page before it.
 
 Pictures show Shanling's UI: keep them out of the repository (~/.cache/q2-xfer/pages-ref/ holds the references).
 docs/ui-rewrite.md#rendering-a-payload-page.
@@ -84,10 +86,55 @@ def evening_puzzle_menu(e):
     e.settle(most_s=2)
 
 
+# card-app's stand-in app (tools/ci/spot_standin.c) and the reply its menu answers: test/ui.py card_app's rows, a
+# list with a second line, a plain list, an action with one, an info row, so today's row kinds and heights show
+CARD_APP = 'cardtest'
+CARD_MENU = ('Q2SPOT/1\n@\tok\t\t\nlist\tplaylists\tPlaylists\t12 lists\t\t\nlist\talbums\tAlbums\t\t\t\n'
+             'action\tspeaker\tKitchen\tConnected\tspk:3\t\ninfo\t\tVersion\t1.2.0\t\t\nlist\tartists\tArtists\t\t\t\n')
+
+
+def card_app_files(card):
+    """The stand-in app on the copy's card (its state/mmc): built for the Q2 from tools/ci/spot_standin.c with the
+    project's toolchain, a manifest naming it Card Test, a run script and its menu's reply."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+    import player  # noqa: E402
+    d = card/f'.{CARD_APP}'
+    (d/'r').mkdir(parents=True, exist_ok=True)
+    subprocess.run([f'{player.toolchain()}/{player.TRIPLE}-gcc', *player.ARCH, '-static', '-O2', '-o', d/f'q2-{CARD_APP}',
+                    pathlib.Path(__file__).resolve().parent/'spot_standin.c'], check=True)
+    (d/'q2app').write_text('name=Card Test\n')
+    (d/'run').write_text(f'#!/bin/sh\n/mnt/mmc/.{CARD_APP}/q2-{CARD_APP} >/dev/null 2>&1 &\n')
+    (d/'r/menu').write_text(CARD_MENU)
+
+
+def to_card_app(e):
+    """Home > Settings > Streaming (its fifth row, tools/ipod.py HOME_SETS) > Card Test: the card apps sort by name
+    among Streaming's rows, so each row from the third is tried until the card app's page opens (addon_page,
+    patch/addon.c), its first answer the stand-in's menu."""
+    e.home()
+    e.row(smoke.HOME_FROM_END['settings'], from_end=True)
+    e.do('key', 'centre')
+    e.settle(smoke.HOME_LIST)
+    e.row(4)
+    e.do('key', 'centre')
+    e.expect('stream_page', 'Settings > Streaming')
+    for n in range(2, 9):
+        e.row(n)
+        e.do('key', 'centre')
+        time.sleep(2)
+        if smoke.top(e.stack()) == 'addon_page':
+            break
+        e.do('key', 'return')
+        e.expect('stream_page', 'back to Streaming')
+    e.expect('addon_page', 'Streaming > Card Test')
+    e.settle(most_s=3)
+
+
 # The pages in the order they are reached, each step from the page before it: the walk goes on from where it is
 # (a page is one step on from the last), so asking for a later page takes the earlier ones' steps too.
 PAGES = (('eq-simple', to_eq), ('eq-advanced', eq_advanced), ('games', to_games), ('evening-puzzle', evening_puzzle),
-         ('evening-puzzle-menu', evening_puzzle_menu))
+         ('evening-puzzle-menu', evening_puzzle_menu), ('card-app', to_card_app))
+STANDALONE = {'card-app'}  # pages whose step starts from Home
 
 
 def light_config(ini, light):
@@ -118,6 +165,8 @@ def main(argv=None):
     saved = {}
 
     def prepare(k):
+        if args.page and 'card-app' in args.page:
+            card_app_files(emu_pool.copy_dir(k)/'state/mmc')
         ini = emu_pool.copy_dir(k)/'state/data/config.ini'
         if ini.exists():
             saved[k] = ini.read_bytes()
@@ -130,7 +179,10 @@ def main(argv=None):
         e.boot()
         names = [n for n, _ in PAGES]
         last = max(names.index(p) for p in args.page) if args.page else len(names) - 1
-        for name, step in PAGES[:last + 1]:
+        todo = PAGES[:last + 1]
+        if args.page and all(p in STANDALONE for p in args.page):  # each from Home: none of the walk before it
+            todo = [p for p in PAGES if p[0] in args.page]
+        for name, step in todo:
             step(e)
             e.q2emu('shot', args.outdir/f'{name}.png')
             print(f'{name}: {args.outdir/name}.png', flush=True)

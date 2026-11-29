@@ -10,10 +10,12 @@
  * pages the system draws); by name, case aside, APPS_MAX at most, as patch/addon.c addon_scan. The card is read as
  * the page opens, never while it is drawn.
  *
- * Centre on an app asks q2pkgd to start it, Q2PKG/1 `start ID` (ui/api.c api_pkg_start), and its answer is a toast:
- * `ok` "NAME started", `err not-added` (an API 1 app q2pkgd has not given a user) "NAME is not installed", anything
- * else, or no q2pkgd, "Couldn't start NAME". Today's row opens the app's page, which it draws over Q2SPOT/1, and
- * VampOS serves no Q2SPOT/1 yet, so the row's caption says it starts the app and its pages are not there. ponytail:
+ * Centre on an app opens its page, as today's row does (ui/page_app.c app_open: the link waited for, Q2PKG/1 `front
+ * ID`, then the page q2ui draws over Q2SPOT/1). A q2pkgd whose caps have no `front` is asked to start it instead,
+ * Q2PKG/1 `start ID` (ui/api.c api_pkg_start), and its answer is a toast: `ok` "NAME started", `err not-added` (an
+ * API 1 app q2pkgd has not given a user) "NAME is not installed", anything else, or no q2pkgd, "Couldn't start
+ * NAME". q2pkgd is connected to at the press, not as the page opens. card_app_page says whether an app has pages at
+ * all (Now Playing More's AirPlay row, ui/page_now.c). ponytail:
  * no app icon leads the row as today's does (its icon-40.png, drawn untinted); a row's icon here is a glyph inked as
  * the text, so it needs an untinted picture in ui_row.
  *
@@ -45,7 +47,6 @@
 #define AHEAD_DEFAULT 2 /* patch/stream_state.c AHEAD_DEFAULT, AHEAD_MAX */
 #define AHEAD_MAX 3
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
-#define APP_CAPTION "Starts the app. Its pages are not on VampOS yet"
 
 struct app {
     char id[ID_MAX + 1], name[48];
@@ -103,6 +104,23 @@ static int app_read(const char *id, struct app *a) {
     }
     snprintf(a->id, sizeof a->id, "%s", id);
     return 1;
+}
+int card_app_page(const char *id, char *name, size_t room) {
+    static const char *const api1[] = { "api", "version", "kind", "entry", "permissions" };
+    char path[600], text[MANIFEST_MAX], v[64];
+    if (!valid_id(id)) return -1;
+    snprintf(path, sizeof path, "%s/.%s/q2app", notice_card, id);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    if (!field(text, "name", name, room) || !*name) snprintf(name, room, "%s", id);
+    int is_api1 = 0;
+    for (unsigned i = 0; i < sizeof api1 / sizeof *api1; ++i) is_api1 |= field(text, api1[i], v, sizeof v);
+    if (is_api1) return field(text, "kind", v, sizeof v) && !strcmp(v, "browse");
+    snprintf(path, sizeof path, "%s/.%s/run", notice_card, id);
+    return access(path, F_OK) ? -1 : 1; /* an API 0 app with nothing to run is no app (app_read) */
 }
 int card_app_name(const char *id, char *out, size_t room) {
     char path[600], text[MANIFEST_MAX];
@@ -184,13 +202,15 @@ static void s_row(void *ctx, int i, ui_row *out) {
     if (k < 0)
         out->title = "Configuration", out->flags = ROW_CHEVRON;
     else
-        out->title = apps[k].name, out->caption = APP_CAPTION;
+        out->title = apps[k].name;
 }
 static void s_chosen(void *ctx, int i) {
     (void)ctx;
     int k = shown_app(i);
     if (k < 0)
         stream_config_push();
+    else if (api_pkg_has("front")) /* its page, over Q2SPOT/1 (page_app.c) */
+        app_open(apps[k].id, apps[k].name);
     else if (api_pkg_start(apps[k].id))
         stream_started(apps[k].id, "");
 }

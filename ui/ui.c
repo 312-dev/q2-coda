@@ -394,6 +394,7 @@ int ui_frame(const input_t *in, int n) {
     awake_step();
     notice_step();
     q2spot_step(); /* a card app's ask past its deadline (q2spot.c), whichever page is on top */
+    app_step();    /* ... and its open's waits and its link's hold (page_app.c) */
     wait_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
