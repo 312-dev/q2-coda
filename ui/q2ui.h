@@ -553,6 +553,7 @@ void playback_push(void);        /* Settings > Playback (page_playback.c) */
 void play_mode_push(void);       /* ... its Play Mode and Memory Playback pages, on Vamp OS */
 void eq_push(void);              /* ... its EQ, on Vamp OS once Q2PLAY/1's `eq state` answers (page_eq.c) */
 int eq_open(const char *name);   /* ... an EQ page by its name, over the state last read: 1 opened */
+int eq_on_tabs(void);            /* ... it is on top, the wheel on its tabs (Previous and Next its) */
 void memory_play_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
@@ -936,6 +937,10 @@ typedef struct {
      * the strip staying open */
     const char *(*done)(const char *text);
     const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
+    /* 1: a number (an EQ band's Frequency or Q): the 123 set alone, its digits and a point, no space and no switch,
+     * and the text selected as it opens, so the first key typed replaces it (the payload's T9 "123" page, peq_ui.c
+     * numbers) */
+    int numbers;
 } strip_opts;
 void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
@@ -946,6 +951,8 @@ int strip_typing(void); /* the top page is the strip's (Search's too) and the st
  * (docs/platform/library.md) ---- */
 void search_push(void);
 int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
+/* a segmented control of n names in x, y, w, h, the open one raised, in the accent while lit (Search's tabs, EQ's) */
+void segments_draw(int x, int y, int w, int h, const char *const *names, int n, int open, int lit);
 void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */
 int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */

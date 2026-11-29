@@ -64,6 +64,8 @@ static int keeps(int key) {
     const char *top = ui_top_name();
     /* Search keeps Previous and Next (its cursor, its results' and tabs'), and Play/Pause while the strip shows */
     if (!strcmp(top, "search")) return key != KEY_UI_PLAY || strip_typing();
+    /* the EQ keeps Previous and Next while the wheel is on its tabs, which they switch (page_eq.c) */
+    if (!strcmp(top, "eq")) return key != KEY_UI_PLAY && eq_on_tabs();
     return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
            (key == KEY_UI_PLAY && !strcmp(top, "edit"));
 }
