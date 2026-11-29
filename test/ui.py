@@ -1556,7 +1556,9 @@ def playset_vamp(binary, work):
                       '`set playmode` (0 to 3), `memplay` (0 to 2), `resumemin` (0, or 20 to 120 in fives), `mono`, `swaplr` '
                       '(0, 1), `maxvol` (0 to 100), `bootvol` (0, 1), `bootlevel` (0 to 100)' in gate
                       and '`xfade 1` with Gapless off writes `GAPLESS=1` too' in gate and '`xfade 0` leaves Gapless' in gate
-                      and 'Balance, Gain, ReplayGain, Digital Filters, DSD Output and USB Audio' in gate, '')
+                      and '`set replaygain` (0 to 2), `dsdmode` (0 to 2)' in gate
+                      and '`set balance` (-10 to 10), `gain` (0, 1), `filter` (0 to 3)' in gate
+                      and "Playback's USB Audio (a USB DAC output's volume mode" in gate, '')
 
     def services(config, now=PLAY_NOW):
         def svc(d):
@@ -7103,7 +7105,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -8323,7 +8325,7 @@ def np_more(binary, work):
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
            'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear '
-           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset')
+           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song')
 
 
 def np_now(**over):
