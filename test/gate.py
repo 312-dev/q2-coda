@@ -373,6 +373,20 @@ def test_usb_s_row_is_the_pickers_setting_and_the_status_file_reads_it_back(gate
     assert usb() == ['usb dac', 'usb storage', 'usb adb', 'usb adb'], ('no cable: the next cable\'s', usb())
 
 
+def test_the_sleep_timer_is_q2sysd_s_in_seconds_and_writes_nothing(gate):
+    """Settings > Playback's Sleep Timer, stock's sleepshutdown_page: its hours and minutes as minutes, 0 off and 1 to
+    1439 (23:59), sent as Q2SYS/1 sleep SECONDS or sleep off (docs/sysd.md#the-sleep-timer); stock keeps it in RAM, so
+    config.ini is left as it was"""
+    root, s, ctl = gate
+    before = config(root)
+    sleep = lambda: [l for l in s['sys'].asked() if l.startswith('sleep')]  # noqa: E731
+    send(ctl, 'set sleep 30', 'set sleep 0', 'set sleep 1440', 'set sleep -1', 'set sleep 1439', 'set sleep 90')
+    assert until(lambda: len(sleep()) >= 4), sleep()
+    time.sleep(0.3)
+    assert sleep() == ['sleep 1800', 'sleep off', 'sleep 86340', 'sleep 5400'], sleep()
+    assert config(root) == before
+
+
 def test_network_s_rows_are_dlna_s_switch_and_localsend_s_service(gate):
     """General > Network (patch/smart_wifi.c ringnav_netservice_row): stock's DLNA switch ([SYSSET] DLNA, which q2dlnad
     reads every 5 s) and Wi-Fi Transfer, today's LocalSend page, which starts q2send while it is open: the q2sendd

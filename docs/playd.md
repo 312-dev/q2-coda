@@ -176,7 +176,7 @@ Today's Vamp's card-app sleep timer (`patch/addon.c` `sleep_read`, `sleep_check`
 
 Done or let go, the file is removed: the app's sign that no timer runs. The caps line's `sleep` ([packages](platform/packages.md)) tells an app this is here. ponytail: Next pressed in a song's last 2 s does not count as its end, as today's does by the position it last saw; following the position at each Next would.
 
-**Stock's Sleep Timer page** (Settings > Playback's Sleep Timer and Control Center's tile: `systemset/sleepshutdown_page`, hours and minutes and a switch, which powers the Q2 off when it runs out) is not on VampOS: its keys and its countdown are `demo`'s and not in this tree. ponytail: `systemset_sleepshutdown_page_init` (`0x4d1224`), the globals `g_sleep_time` (`0xa4cb84`) and `g_sleepflag` (`0xa4cb88`), and `dialog_autoshutdown_dialog_init` (`0x498ffc`), read under the [study rules](vamp-os.md#study-hygiene), would give the saved keys and what the end does, for `q2sysd` (the power is its) to count it down.
+**Stock's Sleep Timer page** (Settings > Playback's Sleep Timer and Control Center's tile: `systemset/sleepshutdown_page`, hours and minutes and a switch) is a different timer, and not `q2playd`'s: it powers the Q2 off when it runs out, whatever plays, so it is `q2sysd`'s, Q2SYS/1 `sleep SECONDS` ([sysd: The Sleep Timer](sysd.md#the-sleep-timer)), and `q2gate`'s `set sleep` ([gate](gate.md#the-pipe)). The two run on their own: an app's timer pausing the music leaves the power-off timer counting, and that one ending powers off with an app's timer still set.
 
 ## Find My Vamp
 
