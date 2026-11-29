@@ -5090,20 +5090,25 @@ def general(binary, work, home):
     good = True
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     (d/'card').mkdir()
-    (d/'told').write_text('product=Vamp\nversion=9.8.7 dev test\nfirmware=V1.36\n')
+    # mac= and serial= are not in demo's status file today (patch/q2ui_gate.c tell); fixtures here would show a read of them
+    (d/'told').write_text(f'product=Vamp\nversion=9.8.7 dev test\nfirmware=V1.36\nmac={FIXTURE_MAC}\nserial=FIXTURE0001\n')
     to = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'rest']  # Home > Settings > General
     opts = (*home, '--told', d/'told', '--card', d/'card')
-    _, _, _, (_, _, out) = script(binary, work, 60, to + ['rows @general.txt', 'key centre', 'rest', 'rows @about.txt'], *opts,
-                                  queue=True)
+    _, _, _, (_, _, out) = script(binary, work, 60, to + ['rows @general.txt', 'key centre', 'rest', 'rows @about.txt',
+                                                         'shot @about.ppm'], *opts, queue=True)
     rows = (out/'general.txt').read_text().splitlines() if (out/'general.txt').exists() else []
     good &= check("General's rows are About, q2ui's Keyboard, then the rest of demo's page",
                   rows == ['About', 'Keyboard', 'More General Settings'], str(rows))
     about = [r.split('\t') for r in ((out/'about.txt').read_text().splitlines() if (out/'about.txt').exists() else [])]
     want = [['Vamp', '9.8.7 dev test'], ['Firmware', 'V1.36'], ['Songs', '60']]
     sized = [r for r in about[3:5] if len(r) == 2 and re.fullmatch(r'\d+\.\d\d GB', r[1])]
-    good &= check('About: the product and both versions as demo says them, the songs, the card in GB and Wi-Fi off',
+    good &= check("About: the product and both versions as demo says them, the songs, the card in GB and the IP address under IP Address "
+                  "(Not connected with Wi-Fi off), no Wi-Fi Address row: demo's status file gives no hardware address",
                   about[:3] == want and [r[0] for r in sized] == ['Capacity', 'Available'] and
-                  about[5:] == [['Wi-Fi Address', 'Not connected']], str(about))
+                  about[5:] == [['IP Address', 'Not connected']], str(about))
+    seen = [(str(f), s) for f in out.rglob('*') if f.is_file() and f.name != 'told' for s in (FIXTURE_MAC, 'FIXTURE0001')
+            if s.encode() in f.read_bytes() and f.name not in ('about.txt',)]
+    good &= check("a MAC or serial in demo's status file reaches no trace, stats or other file of the run", not seen, str(seen))
     _, _, _, (_, _, out) = script(binary, work, 60, to + ['tick 2', 'rest', 'key centre', 'run 100'], *opts, code=3, queue=True)
     asked = (out/'ask').read_text() if (out/'ask').exists() else ''
     good &= check("its last row opens demo's General page", asked == 'systemset/sysset_page\n', repr(asked))

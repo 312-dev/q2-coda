@@ -18,8 +18,9 @@
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
  * firmware= in its status file, patch/q2ui_gate.c tell: they are demo's build's constants), and what
  * q2ui reads itself: the library's songs, the card's capacity and room left (statvfs of --card, in
- * GB of 10^9 bytes, two decimals) and Wi-Fi's IPv4 address, "Not connected" without one. Read as the
- * page opens; its rows choose nothing.
+ * GB of 10^9 bytes, two decimals) and wlan0's IPv4 address as IP Address, "Not connected" without one. Today's About also
+ * has a Wi-Fi Address row, the adapter's MAC; demo's status file gives q2ui none, and q2ui reads no /sys, so it has no such
+ * row here. Read as the page opens; its rows choose nothing.
  *
  * On Vamp OS the system's values are Q2SYS/1 `about`'s (VampOS's docs/platform/system.md, docs/sysd.md#about), asked
  * as the page opens and shown as its answer comes (general_about): the product and this build's version, the stock
@@ -42,7 +43,7 @@
 
 const char *general_card = "/mnt/mmc";
 
-enum { A_PRODUCT, A_FIRMWARE, A_SONGS, A_CAPACITY, A_AVAILABLE, A_WIFI, A_ROWS };
+enum { A_PRODUCT, A_FIRMWARE, A_SONGS, A_CAPACITY, A_AVAILABLE, A_IP, A_ROWS };
 /* Vamp OS's rows, in their order */
 enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_IP, V_SERIAL, V_ROWS };
 static struct {
@@ -53,7 +54,7 @@ static struct {
 static void gb(char *out, size_t room, unsigned long long bytes) {
     snprintf(out, room, "%llu.%02llu GB", bytes / 1000000000ull, bytes % 1000000000ull / 10000000ull);
 }
-static void wifi_address(char *out, size_t room) {
+static void ip_address(char *out, size_t room) {
     struct ifaddrs *all = 0;
     snprintf(out, room, "Not connected");
     if (getifaddrs(&all)) return;
@@ -117,7 +118,7 @@ static void about_read(void) {
         gb(about.value[A_CAPACITY], sizeof about.value[A_CAPACITY], (unsigned long long)fs.f_blocks * fs.f_frsize);
         gb(about.value[A_AVAILABLE], sizeof about.value[A_AVAILABLE], (unsigned long long)fs.f_bavail * fs.f_frsize);
     }
-    wifi_address(about.value[A_WIFI], sizeof about.value[A_WIFI]);
+    ip_address(about.value[A_IP], sizeof about.value[A_IP]);
 }
 static int about_count(void *ctx) {
     (void)ctx;
@@ -125,7 +126,7 @@ static int about_count(void *ctx) {
 }
 static void about_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    static const char *const titles[] = { 0, "Firmware", "Songs", "Capacity", "Available", "Wi-Fi Address" };
+    static const char *const titles[] = { 0, "Firmware", "Songs", "Capacity", "Available", "IP Address" };
     static const char *const vamp[] = { 0,           "Firmware",          "Build",          "Songs",        "Capacity",
                                         "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address", "IP Address", "Serial Number" };
     out->title = !i ? about.product : about.vamp ? vamp[i] : titles[i];
