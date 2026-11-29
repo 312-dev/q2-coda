@@ -511,6 +511,7 @@ def accent_check(fb):
 
 
 UI_ARGS = '--touch-catchup on --edge-give 0\n'  # the owner's trial file: one line, ui/main.c parse_file
+UI_ARGS_WRITTEN = UI_ARGS  # what the boot's fixture wrote (args-unknown's own)
 
 
 def args_check(fs, data, log):
@@ -535,16 +536,23 @@ def args_check(fs, data, log):
     check(len(pids) == 1 and ui_pids() == pids and log.read_bytes().count(b'q2ui: start') == starts,
           f'q2ui with the options file keeps its pid for 5 s ({pids} then {ui_pids()})')
     f = data/'q2ui.args'
-    check(f.exists() and f.read_bytes() == UI_ARGS.encode(), 'q2ui leaves /mnt/data/q2ui.args byte for byte')
+    check(f.exists() and f.read_bytes() == UI_ARGS_WRITTEN.encode(), 'q2ui leaves /mnt/data/q2ui.args byte for byte')
+
+
+def ui_notices(fs):
+    """q2ui's notice state from its stats file (/tmp/q2ui-stats.json, ui/notice.c notice_stats): card, toast_text,
+    toasts_waiting; {} when it cannot be read"""
+    import json
+    try:
+        got = json.loads((fs/'tmp/q2ui-stats.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: got.get(k) for k in ('card', 'toast_text', 'toasts_waiting')}
 
 
 def ui_toast(fs):
-    """the text of q2ui's last toast, from its stats file (/tmp/q2ui-stats.json, ui/notice.c notice_stats), or None"""
-    import json
-    try:
-        return json.loads((fs/'tmp/q2ui-stats.json').read_text()).get('toast_text')
-    except (OSError, ValueError):
-        return None
+    """the text of q2ui's last toast, or None"""
+    return ui_notices(fs).get('toast_text')
 
 
 def notice_check(fs):
@@ -593,12 +601,15 @@ def notice_check(fs):
     ctl = os.open(fs/'run/vamp/ui.ctl', os.O_WRONLY | os.O_NONBLOCK)
     try:
         os.write(ctl, b'set carmode 1\n')
-        shown = until(lambda: ui_toast(fs) == 'Shutdown', 7)
+        # shown, or queued behind a question on the card (a toast waits for the card: ui/notice.c): q2ui's own In-Vehicle
+        # Mode countdown card (ui/page_battery.c, from Q2SYS/1's carmode off left=10), whichever of the two comes first
+        shown = until(lambda: ui_toast(fs) == 'Shutdown' or (ui_notices(fs).get('card') and (ui_notices(fs).get('toasts_waiting') or 0) >= 1), 7)
+        seen = ui_notices(fs)
         os.write(ctl, b'set carmode 0\n')
     finally:
         os.close(ctl)
     said = lambda: (fs/'run/vamp/services.log').read_bytes()  # noqa: E731
-    check(shown, f"q2sysd's In-Vehicle Mode with no cable reaches q2ui's Q2UI/1 as \"Shutdown\" ({ui_toast(fs)!r})")
+    check(shown, f"q2sysd's In-Vehicle Mode with no cable reaches q2ui's Q2UI/1 as \"Shutdown\", shown or waiting behind a card ({seen})")
     check(until(lambda: b'in-vehicle mode: the power is back' in said()), 'q2sysd: In-Vehicle Mode set off ends the countdown')
 
 
@@ -994,6 +1005,8 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
     import sqlite3
     (fs/'mnt/data/q2ui-stats.json').write_text('{}\n')  # a stale stats file, which q2ui removes (stats_check)
     ui_args = '--touch-catchupp on --edge-gives 0\n' if perturb == 'args-unknown' else UI_ARGS
+    global UI_ARGS_WRITTEN
+    UI_ARGS_WRITTEN = ui_args
     (fs/'mnt/data/q2ui.args').write_text(ui_args)  # args_check
     db = sqlite3.connect(fs/'mnt/data/database.db')
     db.execute('create table songtable (name text, songer text, id integer, album text, track integer, fileurl text)')
