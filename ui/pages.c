@@ -49,6 +49,11 @@ const ui_named ui_pages[] = {
     { "strip", open_strip, 0, "guestset" }, /* the letter strip, as Guest Play's Name opens it */
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
+    { "datetime", settings_route, 1, 0 },
+    { "timezone", settings_route, 1, "datetime" },
+    { "reset", settings_route, 1, 0 },
+    { "network", settings_route, 1, 0 },
+    { "localsend", settings_route, 1, "network" },
     { "playback", settings_route, 1, 0 },
     { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
     { "memplay", settings_route, 1, 0 },
@@ -94,7 +99,7 @@ const char *const ui_demo_missing[] = {
     "playermore_page", "searchstrip_page", "stream_page",
     "tuner_page", "usbpick_page", "playset/equalizer_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+    "systemset/sleepshutdown_page", "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
@@ -110,6 +115,7 @@ const char *const ui_demo_today[] = {
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
     "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
+    "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

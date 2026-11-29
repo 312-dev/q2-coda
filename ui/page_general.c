@@ -1,17 +1,27 @@
 /* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
- * Store, Network, Restart, Shut Down, Reset).
+ * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
+ * page is today's rows in their order: Date & Time (page_datetime.c), Network (page_network.c)
+ * and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
  * firmware= in its status file, patch/q2ui_gate.c tell: they are demo's build's constants), and what
  * q2ui reads itself: the library's songs, the card's capacity and room left (statvfs of --card, in
  * GB of 10^9 bytes, two decimals) and Wi-Fi's IPv4 address, "Not connected" without one. Read as the
- * page opens; its rows choose nothing. */
+ * page opens; its rows choose nothing.
+ *
+ * On Vamp OS the system's values are Q2SYS/1 `about`'s (VampOS's docs/platform/system.md, docs/sysd.md#about), asked
+ * as the page opens and shown as its answer comes (general_about): the product and this build's version, the stock
+ * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
+ * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
+ * while none is mounted (0 and 0). The songs are the Library's and the Wi-Fi address Q2NET/1 status's ip=. Stock's
+ * Serial Number row is not shown: `about` serves no serial, and the row stays off until it is released. */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/statvfs.h>
 
@@ -20,8 +30,11 @@
 const char *general_card = "/mnt/mmc";
 
 enum { A_PRODUCT, A_FIRMWARE, A_SONGS, A_CAPACITY, A_AVAILABLE, A_WIFI, A_ROWS };
+/* Vamp OS's rows, in their order */
+enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_ROWS };
 static struct {
-    char product[32], value[A_ROWS][64];
+    char product[32], value[V_ROWS][64];
+    int vamp; /* the rows are Vamp OS's (V_*), from `about` */
 } about;
 
 static void gb(char *out, size_t room, unsigned long long bytes) {
@@ -38,9 +51,47 @@ static void wifi_address(char *out, size_t room) {
         }
     freeifaddrs(all);
 }
+/* `about`'s field key into out: percent-decoded, "Unknown" for the image's none */
+static void about_field(const char *line, const char *key, char *out, size_t room) {
+    if (!api_field(line, key, out, room) || !strcmp(out, "none")) snprintf(out, room, "Unknown");
+}
+static void about_room(const char *line, const char *total, const char *free_, char *cap, char *avail, size_t room) {
+    char t[24] = "", f[24] = "";
+    api_field(line, total, t, sizeof t), api_field(line, free_, f, sizeof f);
+    unsigned long long tb = strtoull(t, 0, 10), fb = strtoull(f, 0, 10);
+    if (!tb) { /* a card not mounted: 0 and 0 (sysd.md) */
+        snprintf(cap, room, "No Card"), snprintf(avail, room, "No Card");
+        return;
+    }
+    gb(cap, room, tb), gb(avail, room, fb);
+}
+void general_about(const char *line) {
+    if (!about.vamp) return;
+    about_field(line, "product", about.product, sizeof about.product);
+    if (!strcmp(about.product, "Unknown")) snprintf(about.product, sizeof about.product, "Vamp");
+    about_field(line, "version", about.value[V_PRODUCT], sizeof about.value[V_PRODUCT]);
+    about_field(line, "firmware", about.value[V_FIRMWARE], sizeof about.value[V_FIRMWARE]);
+    about_field(line, "commit", about.value[V_BUILD], sizeof about.value[V_BUILD]);
+    if (strcmp(about.value[V_BUILD], "Unknown")) about.value[V_BUILD][12] = 0; /* a commit's first 12 digits */
+    about_room(line, "card_total", "card_free", about.value[V_CAPACITY], about.value[V_AVAILABLE], sizeof about.value[0]);
+    /* sysd.md says no "no card" for /mnt/data: 0 there is the image's own say */
+    about_room(line, "data_total", "data_free", about.value[V_DATA_CAP], about.value[V_DATA_FREE], sizeof about.value[0]);
+    list_rows_changed();
+    ui_mark_all();
+}
 static void about_read(void) {
     struct statvfs fs;
     memset(&about, 0, sizeof about);
+    if (api_vamp && api_sys_has("about")) {
+        char ip[48] = "";
+        about.vamp = 1;
+        snprintf(about.product, sizeof about.product, "Vamp");
+        snprintf(about.value[V_SONGS], sizeof about.value[V_SONGS], "%d", lib_songs());
+        api_field(api_net_status(), "ip", ip, sizeof ip);
+        snprintf(about.value[V_WIFI], sizeof about.value[V_WIFI], "%s", *ip ? ip : "Not connected");
+        api_sys_send("about");
+        return;
+    }
     if (!status_told_value("product", about.product, sizeof about.product) || !*about.product)
         snprintf(about.product, sizeof about.product, "Vamp");
     status_told_value("version", about.value[A_PRODUCT], sizeof about.value[A_PRODUCT]);
@@ -54,12 +105,14 @@ static void about_read(void) {
 }
 static int about_count(void *ctx) {
     (void)ctx;
-    return A_ROWS;
+    return about.vamp ? V_ROWS : A_ROWS;
 }
 static void about_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     static const char *const titles[] = { 0, "Firmware", "Songs", "Capacity", "Available", "Wi-Fi Address" };
-    out->title = i == A_PRODUCT ? about.product : titles[i];
+    static const char *const vamp[] = { 0,           "Firmware",          "Build",          "Songs",        "Capacity",
+                                        "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address" };
+    out->title = !i ? about.product : about.vamp ? vamp[i] : titles[i];
     out->value = about.value[i];
 }
 static void about_chosen(void *ctx, int i) { (void)ctx, (void)i; }
@@ -69,20 +122,45 @@ void about_push(void) {
     ui_push(&list_page, &src);
 }
 
+/* ---- General: today's Vamp's About and demo's page; Vamp OS's, today's rows (patch/nav/rows_settings.c sysset_order,
+ * then power_rows' Restart, Shut Down and Reset Settings, docs/ipod.md#settings), each a page of q2ui's where VampOS has
+ * the words for it and else a toast ---- */
+#define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
+enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
 static int count(void *ctx) {
     (void)ctx;
-    return 2;
+    return api_vamp ? G_ROWS : 2;
 }
 static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
+    static const char *const titles[] = { "About",    "Software Update", "Storage",  "USB",       "Date & Time",
+                                          "App Store", "Network",        "Restart", "Shut Down", "Reset Settings" };
+    if (!api_vamp) {
+        out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
+        return;
+    }
+    /* Reset Settings in Negative as today's destructive row (power_rows); selected, the danger card's gray */
+    out->title = titles[i], out->flags = i == G_RESET ? ROW_DANGER : ROW_CHEVRON;
 }
 static void chosen(void *ctx, int i) {
     (void)ctx;
-    if (i)
-        ui_demo_page("systemset/sysset_page");
-    else
+    if (!api_vamp) {
+        if (i)
+            ui_demo_page("systemset/sysset_page");
+        else
+            about_push();
+        return;
+    }
+    if (i == G_ABOUT)
         about_push();
+    else if (i == G_DATETIME)
+        datetime_push();
+    else if (i == G_RESET)
+        reset_push();
+    else if (i == G_NETWORK)
+        network_push();
+    else
+        notice_toast(NOT_YET);
 }
 void general_push(void) {
     ui_source src = { .count = count, .row = row, .chosen = chosen, .name = "general" };
