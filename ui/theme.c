@@ -7,7 +7,7 @@
 
 int ui_light;
 static const uint32_t tokens[TOK_N][2] = UI_TOKENS;
-static const uint32_t accents[UI_ACCENT_N][5] = UI_ACCENTS;
+static const uint32_t accents[UI_ACCENT_N][6] = UI_ACCENTS;
 const uint32_t *ui_accent = accents[UI_ACCENT_DEFAULT];
 
 /* a value the theme does not offer (a zero row, or out of range) reads as the default, as demo's

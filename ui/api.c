@@ -156,16 +156,17 @@ static int bt_answers(const char *line) {
     return strncmp(line, "device ", 7) && strncmp(line, "found ", 6) && strncmp(line, "pair-request ", 13);
 }
 /* Q2SYS/1's commands answered `ok` or `err` whose answers have not come, oldest first: 'h' `battery history` (its row
- * lines, then ok), 'r' a `reset` (its ok or err to page_reset.c), 'k' any other; a command answered by a line of its own (`battery`, `jack`, `screen` and the rest,
+ * lines, then ok), 'r' a `reset` (its ok or err to page_reset.c), 's' a `sleep SECONDS` or `sleep off` (its ok or err
+ * to page_sleep.c), 'k' any other; a command answered by a line of its own (`battery`, `jack`, `screen` and the rest,
  * whose words a watch's events share) is not kept, so an ok is known for the history's end */
 static char sys_owed[32];
 static int sys_owing;
 static void sys_owe(const char *cmd) {
-    static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps", "about" };
+    static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps", "about", "sleep" };
     for (unsigned i = 0; i < sizeof valued / sizeof *valued; ++i)
         if (!strcmp(cmd, valued[i])) return;
     if (sys_owing < (int)sizeof sys_owed)
-        sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : !strncmp(cmd, "reset ", 6) ? 'r' : 'k';
+        sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : !strncmp(cmd, "reset ", 6) ? 'r' : !strncmp(cmd, "sleep ", 6) ? 's' : 'k';
 }
 static char sys_paid(void) {
     char head = sys_owing ? sys_owed[0] : 0;
@@ -207,6 +208,10 @@ static int radio_answers(const char *line) {
     return strncmp(line, "station ", 8) && strncmp(line, "list ", 5);
 }
 static int sys_lit = -1; /* Q2SYS/1's screen: 1 on, 0 off, -1 not said (no q2sysd, or one with no `screen`) */
+/* the Sleep Timer as Q2SYS/1 last said it (`sleep`'s answer, a watch's `sleep left=S`, `sleep off`, `sleep end`):
+ * seconds left at sys_sleep_at, 0 none, -1 not said */
+static long sys_sleep = -1;
+static uint64_t sys_sleep_at;
 
 /* what Q2PLAY/1 said plays: its own fields of ui_now, and whether a now line has come since the connection; speed,
  * `speed`'s last answer (mode=, -1 before one) */
@@ -247,7 +252,7 @@ static void drop(service *s) {
     s->fd = -1, s->len = 0, s->outstanding = s->now_wait = 0, *s->caps = 0;
     s->tried_us = mono_us(); /* not again within the second: now_read below asks for it */
     if (s == &play) pl.live = pl.rated = 0, now_read();
-    if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1, sys_owing = 0, battery_history_done(0);
+    if (s == &sys) *sys_battery = *sys_jack = 0, sys_lit = -1, sys_sleep = -1, sys_owing = 0, battery_history_done(0);
     if (s == &bt) *bt_status = 0, bt_owing = 0, bt_api_line('s', "");
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
@@ -419,6 +424,11 @@ static void sys_line(char *line) {
         char paid = sys_paid();
         if (paid == 'h') battery_history_done(line[0] == 'o');
         else if (paid == 'r') reset_answered(line);
+        else if (paid == 's') sleep_answered(line);
+    } else if (!strncmp(line, "sleep ", 6)) { /* `sleep`'s answer or a watch's: the Sleep Timer's time left */
+        sys_sleep = !strncmp(line, "sleep left=", 11) ? num(line, "left", 0) : 0, sys_sleep_at = mono_us();
+        sleep_changed();
+        return;
     } else if (!strncmp(line, "row ", 4)) {
         if (sys_owing && sys_owed[0] == 'h') battery_history_row(line);
         return;
@@ -702,6 +712,12 @@ int api_pkg_start(const char *id) {
 
 /* Battery History's rows asked of Q2SYS/1, as its page opens (page_battery.c); 0 asked */
 int api_sys_history(void) { return api_sys_has("battery-history") ? api_sys_send("battery history") : -1; }
+/* the Sleep Timer's seconds left now, as Q2SYS/1 last said it and counted down since: 0 none, -1 not said */
+long api_sys_sleep_left(void) {
+    if (sys_sleep <= 0) return sys_sleep;
+    long gone = (long)((mono_us() - sys_sleep_at) / 1000000u), left = sys_sleep - gone;
+    return left > 0 ? left : 0;
+}
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */
 int api_sys_send(const char *verb) {
     if (!api_vamp || (sys.fd < 0 && connect_to(&sys))) return -1;

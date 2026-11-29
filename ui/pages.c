@@ -67,12 +67,16 @@ const ui_named ui_pages[] = {
     { "playback", settings_route, 1, 0 },
     { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
     { "memplay", settings_route, 1, 0 },
+    { "replaygain", settings_route, 1, 0 }, /* ... its ReplayGain, Digital Filters and DSD Output */
+    { "filters", settings_route, 1, 0 },
+    { "dsdout", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
     { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },
     { "buttonslock", settings_route, 1, 0 },
     { "battery", settings_route, 1, 0 },
     { "standby", settings_route, 1, 0 },
+    { "sleep", settings_route, 1, 0 }, /* the Sleep Timer on Vamp OS, from Playback and Battery (page_sleep.c) */
     { "batteryhistory", open_battery_history, 0, "battery" }, /* no route segment: it has no where */
     { "library", library_route, 1, 0 },
     { "songs", library_route, 1, 0 },
@@ -103,6 +107,9 @@ const ui_named ui_pages[] = {
     { "eqtypes", eq_open, 0, 0 },
     { "eqpresets", eq_open, 0, 0 },
     { "eqpick", eq_open, 0, 0 },
+    /* a card app's page (page_app.c), by its id: opened by --then app.ID until Streaming opens it; not reopened by a
+     * route, as it opens only once the app answers */
+    { "app.test", app_open_named, 0, "home" },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 
@@ -116,7 +123,7 @@ const char *const ui_demo_missing[] = {
     "playermore_page", "searchstrip_page",
     "tuner_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/sleepshutdown_page", "systemset/wifi_page",
+    "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
@@ -137,6 +144,7 @@ const char *const ui_demo_today[] = {
     "usbpick_page", /* General's USB and Control Center's USB stop: page_usb.c */
     "carremote_page", /* Settings' Car Remote and Control Center's Car held: page_carremote.c over q2gate's car words */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
+    "systemset/sleepshutdown_page", /* Playback's and Battery's Sleep Timer: page_sleep.c over Q2SYS/1's sleep words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

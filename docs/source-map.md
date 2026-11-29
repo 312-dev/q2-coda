@@ -288,14 +288,19 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
 | `page_datetime.c`   | General > Date & Time on VampOS: Set Time Automatically, 24-Hour Time, Automatic Time Zone and today's zone page, down q2ui's pipe to q2gate | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_reset.c`      | General > Reset Settings on VampOS: stock's three resets asked on the danger card, then Q2SYS/1 `reset settings\|database\|all` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
+| `page_sleep.c`      | The Sleep Timer on VampOS, from Playback and Battery: its switch, Hours, Minutes and OK over Q2SYS/1 `sleep` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_network.c`    | General > Network on VampOS: DLNA's switch and LocalSend's receive-only page (`localsend 1\|0` as it opens and closes) | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_upnext.c`     | Now Playing More's Queue on VampOS: Up Next over Q2PLAY/1's `queue list`, `move`, `remove`, `play` and `clear` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_stream.c`     | Settings > Streaming on VampOS: the card apps (Q2PKG/1 `start ID`) and Configuration's Download Ahead and Show in Streaming (`set ahead N`, `streamhide ID 0\|1`) | [ui-rewrite: Parity](ui-rewrite.md#parity) |
+| `q2spot.c`         | A card app's Q2SPOT/1: one request a connection, non-blocking on the loop, the reply held to every bound (hostile input) | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
+| `page_app.c`       | A card app's page over Q2SPOT/1: a level a page, list, action, info and More… rows, the error page, Return | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
+| `wait.c`           | The loading wait over any page (today's busy spinner) and the empty note | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
 | `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |
 | `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |
 | `test_engine.c`     | The toolkit's own checks, built by `tools/ui.py test host`                              |                                                 |
+| `test_q2spot.c`    | `q2spot.c`'s checks and fuzz pass under the sanitizers (`make q2spot-test`; `test/ui.py cardapp`) | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
 | `bluenoise.inc`, `tools/bluenoise.py` | The dither's noise table and the script that makes it                  | [Gradients](ui-rewrite.md#gradients)            |
 | `Makefile`          | Compile and link for `host` or `mips`; run through `tools/ui.py`                        |                                                 |
 | `tools/fixture.py`  | A library database of N made-up songs in stock's schema                                 | [Measurements](ui-rewrite.md#measurements)      |

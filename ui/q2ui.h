@@ -358,7 +358,7 @@ extern int list_drawn;
 #define UI_SINCE_INPUT 16 /* input came in */
 extern struct ui_stats ui_stats;
 /* the last inputs the loop dispatched, oldest first from ui_input_log_at, for a device read of a gesture (the stats'
- * input_log): the kind (IN_*), the place, what took it ('n' the notice card, 'p' a pull, 'g' the top page) and the
+ * input_log): the kind (IN_*), the place, what took it ('s' a side key, 'n' the notice card, 'w' a loading wait, 'p' a pull, 'g' the top page) and the
  * top page's trace line after it */
 #define UI_INPUT_LOG 24
 struct ui_input_rec {
@@ -374,11 +374,12 @@ void ui_stats_reset(void);
 #include "../patch/tokens.h"
 extern int ui_light;         /* Light Mode */
 uint32_t tok(int token);     /* the token's colour in the half in use */
-/* the accent chosen: { selection, pressed, text on black, text on white, caption on it } */
+/* the accent chosen: { selection, pressed, text on black, text on white, caption on it, light tone } */
 extern const uint32_t *ui_accent;
 int accent_set_value(int v); /* [IPOD] UI_ACCENT_KEY's value; 1 when the accent changed */
 #define RGB_ACCENT (ui_accent[0])
 #define RGB_ACCENT_PRESSED (ui_accent[1])
+#define RGB_ACCENT_LIGHT (ui_accent[5]) /* the scheme's light tone: the payload's accent_tone(2) */
 /* A size in em px as the design states it (docs/oled-design.md#type) to the line height text.c
  * takes: Inter's line is 1.21 em. */
 #define TYPE(px) ((int)((px) * 1.21f + 0.5f))
@@ -412,7 +413,7 @@ int notice_ask_timed(const char *from, const char *title, const char *body, cons
 void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
-void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text" */
+void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text", "toast_glyph" */
 /* ---- status.c: the status row, an overlay drawn over every page ---- */
 void status_draw(rect_t r);
 #define HOME_PANE_X 196   /* Home's art from here to the right edge, from the top (page_home.c) */
@@ -556,12 +557,20 @@ void eq_push(void);              /* ... its EQ, on Vamp OS once Q2PLAY/1's `eq s
 int eq_open(const char *name);   /* ... an EQ page by its name, over the state last read: 1 opened */
 int eq_on_tabs(void);            /* ... it is on top, the wheel on its tabs (Previous and Next its) */
 void memory_play_push(void);
+void replay_gain_push(void);     /* ... its ReplayGain, Digital Filters and DSD Output pages, on Vamp OS */
+void filters_push(void);
+void dsd_output_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (api.c) */
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void sleep_push(void);           /* the Sleep Timer on Vamp OS (page_sleep.c) */
+void sleep_row(void);            /* ... as Playback's and Battery's row opens it: the toast without `sleep` in caps */
+void sleep_answered(const char *line); /* ... Q2SYS/1's ok or err to its `sleep SECONDS` or `sleep off` (api.c) */
+void sleep_changed(void);        /* ... Q2SYS/1 said the time left again (an answer to `sleep`, a watch's event) */
+long api_sys_sleep_left(void);   /* the Sleep Timer's seconds left as Q2SYS/1 last said it: 0 none, -1 not said */
 const char *api_sys_usb(void); /* Q2SYS/1's USB mode as last said: adb (none said), storage, dac or car */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
@@ -572,6 +581,8 @@ extern const char *car_file;     /* q2gate's Car Remote file, /tmp/q2ui.car (--c
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card apps and Configuration (page_stream.c) */
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */
+/* a card app's name (its q2app's name=, else the id) for a valid id (a-z, 0-9 and -, 27 bytes at most): 1, else 0 */
+int card_app_name(const char *id, char *out, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
@@ -797,7 +808,8 @@ extern const char *player_queue, *player_list;               /* the FIFO and the
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
 int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
-int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
+int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent,
+                                                    * -1 not (a line too long toasts "Too long to send") */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
 extern int player_q2list;
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */
@@ -970,6 +982,52 @@ void years_push(void);
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
 int qr_encode(const char *text, unsigned char out[QR_MAX][QR_MAX]); /* its side, out[y][x] 1 dark; 0 too long */
+
+/* ---- q2spot.c: Q2SPOT/1, a card app's pages (docs/librespot.md; docs/ui-rewrite.md#card-app-pages) ---- */
+#define Q2SPOT_REPLY_MAX (64u << 10) /* librespot.md: a reply at most 64 KiB, a request 8 KiB, 15 s */
+#define Q2SPOT_REQ_MAX (8u << 10)
+#define Q2SPOT_WAIT_MS 15000u
+#define Q2SPOT_ROWS 50
+typedef struct {
+    const char *kind, *uri, *title, *sub, *context, *position;
+} q2spot_row;
+typedef struct {
+    char *buf; /* the reply, cut in place: every field points into it (q2spot_send's: the receiver's, to free) */
+    const char *id, *status, *message, *cursor;
+    int n;
+    q2spot_row row[Q2SPOT_ROWS];
+} q2spot_reply;
+extern const char *q2spot_dir; /* the browse sockets' folder (--app-socks; /tmp) */
+/* buf's len bytes (and one more, which it writes) cut into out: 0, or -1 malformed (today's spot_reply's rules) */
+int q2spot_parse(char *buf, size_t len, q2spot_reply *out);
+int q2spot_put(char *tail, size_t room, const char *arg); /* "\t" and arg escaped onto tail; 0 (tail as it was) past room */
+int q2spot_card_path(const char *path);                   /* 1: a path on the card, /mnt/mmc/, with no .. segment */
+uint32_t q2spot_hash(const char *s, size_t n);            /* FNV-1a 32 */
+enum { Q2SPOT_OK, Q2SPOT_NOSOCK, Q2SPOT_FAIL }; /* a reply; no socket (not running); none, malformed or late */
+typedef void (*q2spot_done)(void *ctx, int how, q2spot_reply *r); /* r only with Q2SPOT_OK */
+typedef struct q2spot_ask q2spot_ask;
+/* op, raw, and tail (its arguments, q2spot_put's) to app id's socket under a new id, as today's req_send words it.
+ * The ask, or 0 when done was told already (it could not be sent) */
+q2spot_ask *q2spot_send(const char *app, const char *op, const char *tail, q2spot_done done, void *ctx);
+void q2spot_cancel(q2spot_ask *a); /* the ask dropped, its done never told */
+int q2spot_asking(void);
+void q2spot_step(void);          /* the loop's: asks past Q2SPOT_WAIT_MS told Q2SPOT_FAIL, the loop woken for the next */
+void q2spot_wait(unsigned ms);   /* a script's wait for every answer, up to ms */
+/* ---- page_app.c: a card app's page over Q2SPOT/1 ---- */
+extern const ui_page page_app;
+int app_push(const char *id, const char *op, const char *tail, const char *title); /* its first level asked: 1 */
+int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `menu`, titled by its name */
+/* ---- wait.c: the loading wait over the top page (docs/oled-design.md#loading) and the empty note
+ * (docs/oled-design.md#empty-and-offline, feedback_empty's) ---- */
+void wait_begin(const char *caption, void (*cancel)(void)); /* caption 0: the spinner alone */
+void wait_end(void);
+int wait_on(void);
+int wait_event(const input_t *e); /* 1: e was the wait's (Centre, Return, a finger), the page not told */
+void wait_step(void);
+void wait_draw(rect_t r);
+/* the note, line in 16 px Text Secondary and hint (0 none) in 15 px Text Tertiary 24 px lower, centred between free
+ * (a y) and the list's end */
+void empty_note_draw(rect_t r, int free, const char *line, const char *hint);
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {
