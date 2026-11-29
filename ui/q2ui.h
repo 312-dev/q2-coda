@@ -560,8 +560,13 @@ void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (a
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+const char *api_sys_usb(void); /* Q2SYS/1's USB mode as last said: adb (none said), storage, dac or car */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
+void carremote_push(void);       /* Settings > Car Remote on Vamp OS, also Control Center's Car held (page_carremote.c) */
+int carremote_phone_push(int k); /* ... its k-th phone's page over it: 1, or 0 with no such phone */
+int carremote_pair_push(void);   /* ... its Pair a Phone */
+extern const char *car_file;     /* q2gate's Car Remote file, /tmp/q2ui.car (--car) */
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card apps and Configuration (page_stream.c) */
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */
@@ -937,7 +942,8 @@ void strip_edit(const strip_opts *o); /* the strip opened over the page; the str
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
 int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
-/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search (docs/platform/library.md) ---- */
+/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
+ * (docs/platform/library.md) ---- */
 void search_push(void);
 int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
 void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */

@@ -1,14 +1,22 @@
 /* Search on Vamp OS (docs/ipod.md#search): q2ui's own of today's payload's (patch/search_strip.c), Home's Search row
  * where Vamp OS has no demo to open it. The letter strip types the query on the page's first line (ui/strip.c, its
- * Search form); this file keeps what matches under it, asked of Q2LIB/1's `search TEXT count=N` on lib.sock
- * (docs/platform/library.md) as each character goes in, on a connection of its own read as it comes (ui_watch), so
- * the loop never waits on q2libd. While a new answer is on its way the last one stays.
+ * Search form); this file keeps what matches under it, asked of Q2LIB/1 on lib.sock (docs/platform/library.md,
+ * docs/libd.md#search) as each character goes in: `search TEXT`, then `artists name=TEXT`, then `albums name=TEXT`,
+ * each a page of ASK at a time to its end, on a connection of its own read as it comes (ui_watch), so the loop never
+ * waits on q2libd. A new text closes the connection asking for the old, so no answer for older text lands; while the
+ * new answer is on its way the last one stays.
  *
  * The results, as ss_filter lists them (ASCII case aside, none while the text is empty): the songs whose title,
- * artist or album holds the text, by title then id; then the artists, then the albums, whose name holds it, one row a
- * name, in the order their songs come. All lists GROUP of each; a group's own tab all of them, its artists or albums A
- * to Z. A song's row has its artist inline after the title, an artist's "Artist", an album's "Album" and its artist.
- * Nothing matching: No Matches, and "Try fewer letters" under it, between the results' top and their foot.
+ * artist or album holds the text, in the Library's title order as `search` sends them; then the artists (a song's own
+ * artist) and the albums whose name holds it, one row a name, A to Z as `artists name=` and `albums name=` send them.
+ * All lists the first GROUP of each; a group's own tab all of it. A song's row has its artist inline after the title,
+ * an artist's "Artist", an album's "Album" and its artist (its first song's). Nothing matching: No Matches, and "Try
+ * fewer letters" under it, between the results' top and their foot.
+ *
+ * A server song whose `song` line ends `away=1` (it cannot play now, today's greyed row, catalogue.c
+ * catalogue_unavailable) is dimmed, still selectable; Centre on it toasts "Not available offline" and plays nothing,
+ * as today's catalogue_load, and Centre on another song leaves the dimmed ones out of the queue, as today's offline
+ * queue does (catalogue.c cat_offline).
  *
  * The wheel (ss_submit, search_strip_key): the return key or Play/Pause hands it to the results (to the tabs while
  * the tab picked lists none, the query line when nothing matches). On the results it moves their bar; Centre plays a
@@ -19,12 +27,10 @@
  * past Albums or Centre goes back to the results; a turn up past All goes to the query line. Previous on the results
  * opens the strip again. The tab picked stays while the text changes.
  *
- * ponytail: q2libd's `search` gives songs alone (title, artist, album artist or album holding the text), so the
- * artists and albums are made here from the songs it sends, at most ASK of them, sorted by title here: a library with
- * more songs matching can miss an artist or album, and its first ASK songs in Q2LIB/1's album order are not its first
- * by title. Q2LIB/1 words for it would close that: `artists` and `albums` taking a text to hold (`name=TEXT`), and
- * `search` taking an order. A server song that cannot play now is not greyed (patch/search_strip.c's
- * catalogue_unavailable): a song line has no word saying so. */
+ * ponytail: today's All lists its artists and albums in the order their songs come; here they are the first GROUP of
+ * the A to Z lists, as docs/libd.md#search reads All ("the first 32 of each, a page of these"). An artist or album
+ * none of whose songs can play is not greyed (catalogue_artist_unavailable, catalogue_album_unavailable): an `artist`
+ * or `album` line has no word saying so. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -38,7 +44,7 @@
 #include "q2ui.h"
 
 #define GROUP 32 /* All's songs, artists and albums, at most (search_strip.c SS_GROUP) */
-#define ASK 500  /* songs asked for, Q2LIB/1's most a page */
+#define ASK 500  /* a page asked for, Q2LIB/1's most */
 /* Where the results are (search_strip.c's sheet plus the 58 px status row): under the query line from BODY_Y; under
  * the tabs, a 30 px segmented control from x 16 to 359 on TABS_Y, from LIST_Y while the strip is shut; to the strip's
  * top (STRIP_TOP) while it shows, else to the screen's foot */
@@ -55,17 +61,20 @@
 #define SEG_TRACK_R 9
 #define SEG_R 8
 
-enum { K_SONG, K_ARTIST, K_ALBUM };
+enum { K_SONG, K_ARTIST, K_ALBUM, KINDS };
 enum { TAB_ALL, TAB_SONGS, TAB_ARTISTS, TAB_ALBUMS, TABS };
 enum { ON_TEXT, ON_TABS, ON_LIST }; /* what has the wheel: the strip or the query line (strip.c's), the tabs, the results */
 static const char *const tab_names[TABS] = { "All", "Songs", "Artists", "Albums" };
+/* each kind's question and the line that answers it (library.md's `search`, `artists name=`, `albums name=`) */
+static const char *const ask_word[KINDS] = { "search ", "artists name=", "albums name=" };
+static const char *const line_word[KINDS] = { "song ", "artist ", "album " };
 
 typedef struct {
-    int id;
-    char *title, *artist, *album;
+    int id, away; /* a song's id and its away=1; an album's first song */
+    char *name, *artist, *album; /* a song's title, artist and album; an artist's or album's name, an album's artist */
 } hit_t;
 typedef struct {
-    int kind, hit; /* K_*, and the song in hit it names */
+    int kind, hit; /* K_*, and its place in that kind's hits */
 } res_t;
 typedef struct {
     hit_t *at;
@@ -73,14 +82,16 @@ typedef struct {
 } hits_t;
 
 static struct {
-    char text[STRIP_MAX + 1]; /* the text the results are for */
-    hits_t hit, got;          /* the answer, its songs by title; the answer coming */
+    char text[STRIP_MAX + 1];     /* the text the results are for */
+    char enc[STRIP_MAX * 3 + 1];  /* ... percent-encoded, as asked */
+    hits_t hit[KINDS], got[KINDS]; /* the answer, each kind's; the answer coming */
     res_t *row;
     int rows, row_room, songs, artists, albums;
-    int *ids;          /* the song rows' ids, in their order: the queue Centre plays */
+    int *ids;          /* the queue Centre plays: the song rows' ids less the dimmed */
     int answered, tab, focus, open, list_y;
     ui_list *list;
     int fd; /* the question asked, -1 none */
+    int kind, from, paged; /* the kind being asked, its page's first row, and the lines of that page */
     char buf[8192];
     size_t len;
     int asked; /* questions sent */
@@ -88,20 +99,13 @@ static struct {
 } se = { .fd = -1 };
 
 static void hits_free(hits_t *h) {
-    for (int i = 0; i < h->n; ++i) free(h->at[i].title), free(h->at[i].artist), free(h->at[i].album);
-    h->n = 0;
+    for (int k = 0; k < KINDS; ++k) {
+        for (int i = 0; i < h[k].n; ++i) free(h[k].at[i].name), free(h[k].at[i].artist), free(h[k].at[i].album);
+        h[k].n = 0;
+    }
 }
-static int has(const char *s) { return s && *s && strcasestr(s, se.text); }
-static int by_title(const void *a, const void *b) {
-    const hit_t *x = a, *y = b;
-    int c = strcasecmp(x->title, y->title);
-    return c ? c : (x->id > y->id) - (x->id < y->id);
-}
-static const char *name_of(const res_t *r) {
-    const hit_t *h = &se.hit.at[r->hit];
-    return r->kind == K_SONG ? h->title : r->kind == K_ARTIST ? h->artist : h->album;
-}
-static int by_name(const void *a, const void *b) { return strcasecmp(name_of(a), name_of(b)); }
+static int any_hit(void) { return se.hit[K_SONG].n || se.hit[K_ARTIST].n || se.hit[K_ALBUM].n; }
+static const hit_t *hit_of(const res_t *r) { return &se.hit[r->kind].at[r->hit]; }
 static void push(int kind, int hit) {
     if (se.rows == se.row_room) {
         se.row_room = se.row_room ? se.row_room * 2 : 64;
@@ -111,27 +115,15 @@ static void push(int kind, int hit) {
     se.row[se.rows++] = (res_t){ kind, hit };
 }
 
-/* The tab's rows from the answer (the module's comment). */
+/* The tab's rows from the answer (the module's comment): each kind's in the order the service sent it. */
 static void build(void) {
-    int all = se.tab == TAB_ALL;
-    se.rows = se.songs = se.artists = se.albums = 0;
-    for (int i = 0; i < se.hit.n && (all || se.tab == TAB_SONGS) && (!all || se.songs < GROUP); ++i) {
-        const hit_t *h = &se.hit.at[i];
-        if (!has(h->title) && !has(h->artist) && !has(h->album)) continue; /* an album artist's song alone */
-        push(K_SONG, i);
-        se.ids[se.songs++] = h->id;
-    }
-    for (int kind = K_ARTIST; kind <= K_ALBUM; ++kind) {
-        if (!all && se.tab != TAB_SONGS + kind) continue;
-        int from = se.rows;
-        for (int i = 0; i < se.hit.n && (!all || se.rows - from < GROUP); ++i) {
-            const char *name = kind == K_ARTIST ? se.hit.at[i].artist : se.hit.at[i].album;
-            int seen = !has(name);
-            for (int k = from; k < se.rows && !seen; ++k) seen = !strcasecmp(name_of(&se.row[k]), name);
-            if (!seen) push(kind, i);
-        }
-        if (!all) qsort(se.row + from, (size_t)(se.rows - from), sizeof *se.row, by_name);
-        *(kind == K_ARTIST ? &se.artists : &se.albums) = se.rows - from;
+    int all = se.tab == TAB_ALL, *count[KINDS] = { &se.songs, &se.artists, &se.albums };
+    se.rows = 0;
+    for (int k = 0; k < KINDS; ++k) {
+        int n = all || se.tab == TAB_SONGS + k ? se.hit[k].n : 0;
+        if (all && n > GROUP) n = GROUP;
+        for (int i = 0; i < n; ++i) push(k, i);
+        *count[k] = n;
     }
 }
 
@@ -140,10 +132,10 @@ static int r_count(void *ctx) { return (void)ctx, se.rows; }
 static void r_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     const res_t *r = &se.row[i];
-    const hit_t *h = &se.hit.at[r->hit];
-    out->title = name_of(r);
+    const hit_t *h = hit_of(r);
+    out->title = h->name;
     if (r->kind == K_SONG)
-        out->detail = h->artist;
+        out->detail = h->artist, out->flags = h->away ? ROW_DIM : 0;
     else if (r->kind == K_ARTIST)
         out->detail = "Artist";
     else {
@@ -151,15 +143,29 @@ static void r_row(void *ctx, int i, ui_row *out) {
         out->detail = se.detail;
     }
 }
+/* the Library's artist or album group of that name, case aside (lib.c groups them so), -1 with none */
+static int group_named(int kind, const char *name) {
+    for (int g = 0, n = lib_groups(kind); g < n; ++g)
+        if (!strcasecmp(lib_group_name(kind, g), name)) return g;
+    return -1;
+}
 static void r_chosen(void *ctx, int i) {
     (void)ctx;
     const res_t *r = &se.row[i];
-    if (r->kind == K_SONG) {
-        if (!player_play(se.ids, se.songs, i, 0)) ui_push(&page_now, 0); /* the song rows lead the list: i is its place */
+    if (r->kind == K_SONG) { /* the song rows lead the list: i is its place among them */
+        if (hit_of(r)->away) {
+            notice_toast("Not available offline");
+            return;
+        }
+        int n = 0, at = 0;
+        for (int k = 0; k < se.songs; ++k) {
+            if (k == i) at = n;
+            if (!se.hit[K_SONG].at[k].away) se.ids[n++] = se.hit[K_SONG].at[k].id;
+        }
+        if (!player_play(se.ids, n, at, 0)) ui_push(&page_now, 0);
         return;
     }
-    int kind = r->kind == K_ARTIST ? LIB_ARTIST : LIB_ALBUM, song = lib_song_of(se.hit.at[r->hit].id);
-    int g = song >= 0 ? lib_group_of(kind, song) : -1;
+    int kind = r->kind == K_ARTIST ? LIB_ARTIST : LIB_ALBUM, g = group_named(kind, hit_of(r)->name);
     if (g >= 0)
         group_songs_push(kind, g);
     else
@@ -167,10 +173,10 @@ static void r_chosen(void *ctx, int i) {
 }
 static void r_held(void *ctx, int i) {
     (void)ctx;
-    int song = se.row[i].kind == K_SONG ? lib_song_of(se.hit.at[se.row[i].hit].id) : -1;
+    int song = se.row[i].kind == K_SONG ? lib_song_of(hit_of(&se.row[i])->id) : -1;
     if (song >= 0) song_menu(song);
 }
-static int r_song(void *ctx, int i) { return (void)ctx, se.row[i].kind == K_SONG ? se.hit.at[se.row[i].hit].id : 0; }
+static int r_song(void *ctx, int i) { return (void)ctx, se.row[i].kind == K_SONG ? hit_of(&se.row[i])->id : 0; }
 
 /* The list laid out for the strip shown or shut (open), the selection kept; made again when its place changes. */
 static void place(int open) {
@@ -207,34 +213,65 @@ static void answered(void) {
     ui_mark_all();
 }
 
-/* ---- Q2LIB/1's search ---- */
+/* ---- Q2LIB/1's search, artists name= and albums name= ---- */
 static void ask_end(void) {
     if (se.fd >= 0) ui_unwatch(se.fd), close(se.fd);
     se.fd = -1, se.len = 0;
 }
+/* the page of se.kind from se.from asked on the connection; 0 sent */
+static int ask_page(void) {
+    char q[STRIP_MAX * 3 + 80], from[24] = "";
+    if (se.from) snprintf(from, sizeof from, " from=%d", se.from);
+    int n = snprintf(q, sizeof q, "%s%s%s count=%d\n", ask_word[se.kind], se.enc, from, ASK);
+    se.paged = 0;
+    return send(se.fd, q, (size_t)n, MSG_NOSIGNAL) == n ? 0 : -1;
+}
+static char *field(const char *l, const char *key, size_t room) {
+    char *v = malloc(room);
+    if (!api_field(l, key, v, room)) *v = 0;
+    return v;
+}
 static void take(const char *l) {
     char v[16];
     if (!strcmp(l, "Q2LIB/1 ok")) return;
-    if (!strncmp(l, "song ", 5) && api_field(l, "id", v, sizeof v)) {
-        hits_t *g = &se.got;
+    if (!strncmp(l, line_word[se.kind], strlen(line_word[se.kind]))) {
+        hits_t *g = &se.got[se.kind];
         if (g->n == g->room) g->room = g->room ? g->room * 2 : 64, g->at = realloc(g->at, (size_t)g->room * sizeof *g->at);
         size_t room = strlen(l) + 1; /* a field decoded is never longer than the line */
-        hit_t h = { atoi(v), malloc(room), malloc(room), malloc(room) };
-        if (!api_field(l, "title", h.title, room)) *h.title = 0;
-        if (!api_field(l, "artist", h.artist, room)) *h.artist = 0;
-        if (!api_field(l, "album", h.album, room)) *h.album = 0;
+        hit_t h = { 0 };
+        if (se.kind == K_SONG) {
+            h.id = api_field(l, "id", v, sizeof v) ? atoi(v) : 0;
+            h.away = api_field(l, "away", v, sizeof v) && !strcmp(v, "1");
+            h.name = field(l, "title", room), h.artist = field(l, "artist", room), h.album = field(l, "album", room);
+        } else {
+            h.id = se.kind == K_ALBUM && api_field(l, "first", v, sizeof v) ? atoi(v) : 0;
+            h.name = field(l, "name", room), h.album = strdup("");
+            h.artist = se.kind == K_ALBUM ? field(l, "artist", room) : strdup("");
+        }
         g->at[g->n++] = h;
+        ++se.paged;
         return;
     }
-    if (strcmp(l, "ok") && strncmp(l, "err", 3)) return;
+    int ok = !strcmp(l, "ok");
+    if (!ok && strncmp(l, "err", 3)) return;
+    /* an err is none of this kind (a Q2LIB/1 without name= answers its artists and albums err argument; caps cannot
+     * tell), but the songs' err, or the service gone, is no answer at all: nothing matches */
+    int none = !ok && (se.kind == K_SONG || !strcmp(l, "err gone"));
+    if (ok && se.paged == ASK)
+        se.from += ASK; /* a whole page: there may be more */
+    else
+        ++se.kind, se.from = 0;
+    if (!none && se.kind < KINDS && !ask_page()) return;
+    if (!none && se.kind < KINDS) none = 1; /* the next could not be asked */
     ask_end();
-    hits_free(&se.hit);
-    if (!strcmp(l, "ok")) { /* the new answer in place of the last; an err is none */
-        hits_t t = se.hit;
-        se.hit = se.got, se.got = t;
-        qsort(se.hit.at, (size_t)se.hit.n, sizeof *se.hit.at, by_title);
-    } else
-        hits_free(&se.got);
+    hits_free(se.hit);
+    if (!none) /* the new answer in place of the last */
+        for (int k = 0; k < KINDS; ++k) {
+            hits_t t = se.hit[k];
+            se.hit[k] = se.got[k], se.got[k] = t;
+        }
+    else
+        hits_free(se.got);
     answered();
 }
 static void readable(void) {
@@ -261,27 +298,30 @@ static void readable(void) {
 /* The text asked about, the question before it dropped; none while it is empty */
 static void ask(const char *text) {
     ask_end();
-    hits_free(&se.got);
+    hits_free(se.got);
     snprintf(se.text, sizeof se.text, "%s", text);
     se.answered = 0;
     if (!*text) {
-        hits_free(&se.hit);
+        hits_free(se.hit);
         answered();
         return;
     }
-    char path[300], enc[STRIP_MAX * 3 + 1], q[STRIP_MAX * 3 + 64];
+    char path[300];
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     snprintf(path, sizeof path, "%s/lib.sock", api_dir);
-    api_pct(text, enc, sizeof enc);
-    int n = snprintf(q, sizeof q, "Q2LIB/1\nsearch %s count=%d\n", enc, ASK);
+    api_pct(text, se.enc, sizeof se.enc);
+    se.kind = K_SONG, se.from = 0;
     int s = api_vamp && strlen(path) < sizeof a.sun_path ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) : -1;
     if (s >= 0) strcpy(a.sun_path, path);
-    if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a) || send(s, q, (size_t)n, MSG_NOSIGNAL) != n) {
+    static const char hello[] = "Q2LIB/1\n";
+    if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a) ||
+        send(s, hello, sizeof hello - 1, MSG_NOSIGNAL) != (ssize_t)(sizeof hello - 1) || (se.fd = s, ask_page())) {
         if (s >= 0) close(s);
-        take("err none"); /* no library to ask: nothing matches */
+        se.fd = -1;
+        se.kind = K_SONG, take("err none"); /* no library to ask: nothing matches */
         return;
     }
-    se.fd = s, ++se.asked;
+    ++se.asked;
     ui_watch(s, readable);
 }
 
@@ -294,7 +334,7 @@ static int b_enter(int how) {
         list_select(se.list, 0, 0);
         return focus(ON_LIST), 1;
     }
-    if (se.answered && se.hit.n && *se.text) return focus(ON_TABS), 1; /* matches, none under this tab */
+    if (se.answered && any_hit() && *se.text) return focus(ON_TABS), 1; /* matches, none under this tab */
     return 0;
 }
 static int b_event(const input_t *e) {
@@ -365,13 +405,16 @@ static void b_draw(rect_t r, int open) {
         line_mid("Try fewer letters", FACE_REGULAR, TYPE(15), mid + 14, tok(TOK_SECONDARY));
     }
 }
+/* its trace for a script; dim: the dimmed rows of the first 30, a bit a row (page_mostplayed.c's) */
 static int b_trace(char *out, size_t room) {
-    return snprintf(out, room, "search=%d tab=%d results=%d songs=%d artists=%d albums=%d empty=%d asked=%d", se.focus, se.tab,
-                    se.rows, se.songs, se.artists, se.albums, empty(), se.asked);
+    int dim = 0;
+    for (int i = 0; i < se.rows && i < 30; ++i) dim |= (se.row[i].kind == K_SONG && hit_of(&se.row[i])->away) << i;
+    return snprintf(out, room, "search=%d tab=%d results=%d songs=%d artists=%d albums=%d empty=%d asked=%d dim=%d", se.focus,
+                    se.tab, se.rows, se.songs, se.artists, se.albums, empty(), se.asked, dim);
 }
 static void b_close(void) {
     ask_end();
-    hits_free(&se.hit), hits_free(&se.got);
+    hits_free(se.hit), hits_free(se.got);
     if (se.list) list_free(se.list);
     se.list = 0, se.rows = se.songs = se.artists = se.albums = 0, se.text[0] = 0, se.answered = 0;
 }
@@ -387,7 +430,7 @@ void search_push(void) {
 /* Play/Pause held (ui/sidekeys.c, through list_song_hold): the selected result, when it is a song's, held */
 int search_song_hold(int go) {
     int i = se.list && se.focus == ON_LIST ? list_selected(se.list) : -1;
-    if (i < 0 || i >= se.rows || se.row[i].kind != K_SONG || lib_song_of(se.hit.at[se.row[i].hit].id) < 0) return 0;
+    if (i < 0 || i >= se.rows || se.row[i].kind != K_SONG || lib_song_of(hit_of(&se.row[i])->id) < 0) return 0;
     if (go) r_held(0, i);
     return 1;
 }
