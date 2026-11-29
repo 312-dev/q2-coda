@@ -1,6 +1,11 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Display has the old page's rows in its order: Brightness, Screen Off Time, Smart Awake, Night Shift, Light Mode, Accent, Home, Battery, Song Artist, Song Length, Track Time, Cover Flow's Fast Navigation and Position Bar, Enlarged Album Art and Reduce Motion. Fast Navigation and Enlarged Album Art are saved but do nothing in the new UI yet.
+  - New UI (preview): Cover Flow's Position Bar (Settings > Display) shows your place in the covers while you browse, as on the old Cover Flow, on both systems.
+  - New UI (preview): on VampOS, Smart Awake keeps the screen on while a song plays with its lyrics or its About page showing, as on today's Vamp.
+  - New UI (preview): Battery: Percent (Settings > Display) shows the battery as its percentage in the status row, as the old UI does, on both systems.
+  - New UI (preview): Now Playing's right-hand time follows Track Time (Settings > Display): the time left, or the song's length when set to Total, on both systems.
   - New UI (preview): on VampOS, Library > Ratings is the new UI's own: Top Rated, Loved, Albums, All Rated and Disliked, as on today's Vamp. Each song shows its stars and artist; press Center to play the list from it. Albums shows your rated albums in Cover Flow, most hearts first. A server song that can't play right now is dimmed and says "Not available offline".
   - New UI (preview): on VampOS, Folders on Home opens in your Folder Root folder when one is set, as on today's Vamp; Return climbs from it to the card. Settings > Playback > Library > Folders > Folder Root picks it: press Center to step through the card's top folders and back to Card.
   - New UI (preview): on VampOS, a decade's Play All and Shuffle in Library > Years play the decade's songs as today's Vamp queues them, album by album in the page's order, server songs included; a server song that can't play right now is left out.

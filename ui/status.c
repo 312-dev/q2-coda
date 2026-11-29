@@ -2,7 +2,8 @@
  * fill, drawn after the page so its glyphs stand over whatever runs under them. At the left the
  * clock, Inter Medium 15 from x 62, its figures on rows 17 to 27, in Text Secondary, and in Text
  * Primary on Home. At the right, right to left, each only while it has something to say: the
- * battery, its nub ending 62 px from the edge; the play state; Wi-Fi's fan; a card app's sync;
+ * battery, its nub ending 62 px from the edge (or, with Battery: Percent, [IPOD] BATTERY 1, its percentage in the
+ * clock's face ending there, as patch/nav/lyrics_status_bar.c paint_battery's mode 1); the play state; Wi-Fi's fan; a card app's sync;
  * wired headphones; Bluetooth; Buttons Lock's padlock; a card
  * app's server out of reach. Between them, for a moment after the volume changes, its level.
  *
@@ -56,6 +57,8 @@ static struct {
     int told;         /* status_told changed since it was read */
     char told_text[1536]; /* the file as last read, for status_told_value: a cover's path is up to 600 */
     int spin;         /* the sync arrows' frame shown */
+    run_t pct;        /* the battery as its percentage ([IPOD] BATTERY 1), laid out for pct_s */
+    char pct_s[8];
 } S = { .level = -1, .volume = -1, .net = 1, .told = 1, .clock24 = 1 };
 
 #define VOLUME_SHOW_US 1500000u
@@ -211,7 +214,18 @@ static void read_told(void) {
 #define RELAY_W 8
 /* Where the slots left of the battery start: the battery's body on whole pixels and GAP before it,
  * so the glyphs' 2 and 3 px strokes do not straddle pixels. */
-static float after_battery(void) { return S.level >= 0 ? floorf(RIGHT - 2.5f - BATT_W) - GAP : RIGHT; }
+/* The battery as its percentage, "73%" (Battery: Percent, config_battery_pct), laid out in the clock's face and size */
+static const run_t *pct_run(void) {
+    char t[8];
+    snprintf(t, sizeof t, "%d%%", S.level);
+    if (!S.pct.n || run_stale(&S.pct) || strcmp(t, S.pct_s))
+        snprintf(S.pct_s, sizeof S.pct_s, "%s", t), run_make(&S.pct, FACE_MEDIUM, TYPE(15), S.pct_s, -1);
+    return &S.pct;
+}
+static float after_battery(void) {
+    if (S.level < 0) return RIGHT;
+    return floorf(RIGHT - (config_battery_pct() ? pct_run()->w : 2.5f + BATT_W)) - GAP;
+}
 /* ... and demo's slots, past the play state and Wi-Fi */
 static float sync_right(void) { return after_battery() - (S.play ? 10 + GAP : 0) - (S.wifi ? WIFI_W + GAP : 0); }
 
@@ -308,7 +322,12 @@ static void glyphs(void) {
         if (S.volume > 0) fill_round((rectf_t){ VOLUME_X, 21, 4 + (VOLUME_W - 4) * (float)S.volume / 100, 4 }, 2, 0, ink, 1, 0);
     }
     float x = RIGHT;
-    if (S.level >= 0) {
+    uint32_t charge = S.cable ? tok(TOK_POSITIVE) : S.level < LOW ? tok(TOK_NEGATIVE) : ink;
+    if (S.level >= 0 && config_battery_pct()) { /* the percentage alone, ending where the nub would, in the charge's ink
+                                                  * (patch/nav/lyrics_status_bar.c paint_battery's mode 1) */
+        const run_t *p = pct_run();
+        run_draw(p, RIGHT - p->w, CLOCK_Y, charge, 256);
+    } else if (S.level >= 0) {
         /* the nub, the body's outline, and the charge 2 px inside it to the level */
         fill_round((rectf_t){ x - 1.5f, BATT_Y + 3.8f, 1.5f, 4.4f }, 0.8f, 0, 0x6e6e6e, 1, 0);
         x -= 1.5f + 1;
@@ -316,7 +335,6 @@ static void glyphs(void) {
         fill_round(body, 4, 0, 0x6e6e6e, 1, 0);
         fill_round((rectf_t){ body.x + 1, body.y + 1, body.w - 2, body.h - 2 }, 3, 0, tok(TOK_CANVAS), 1, 0);
         float full = (body.w - 4) * clampf((float)S.level / 100, 0.08f, 1);
-        uint32_t charge = S.cable ? tok(TOK_POSITIVE) : S.level < LOW ? tok(TOK_NEGATIVE) : ink;
         fill_round((rectf_t){ body.x + 2, body.y + 2, full, body.h - 4 }, 2.2f, 0, charge, 1, 0);
     }
     x = after_battery();
