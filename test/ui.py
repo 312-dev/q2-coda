@@ -72,6 +72,12 @@ def folder(work, n):
     return d
 
 
+# The time every run is given unless a script says its own (--clock-at, a later option wins): 22:00 local, in Light
+# Mode's Auto dark hours (ui/config.c config_light_now). A run given none reads the wall clock, and a config.ini with
+# no LIGHT key (Auto) draws the theme of the hour the suite runs at; folder()'s LIGHT=0 is the other half of this.
+DARK_AT = int(time.mktime((2023, 11, 14, 22, 0, 0, 0, 0, -1)))
+
+
 def base_args(binary, d):
     # Songs first, as these checks were written for it (a later --page wins); Home is the program's own first page
     # 8 bits to the panel file, so its pixels are the canvas's own: the Q2's default dithers them to 6
@@ -82,6 +88,7 @@ def base_args(binary, d):
             '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
             '--library-order', d/'library-order', '--durations', d/'durations', '--home-order', d/'home-order',
             '--notices', d/'ui.sock', '--apps', d/'apps', '--app-card', d,
+            '--clock-at', str(DARK_AT),
             '--living', '0']  # the plain platter, which the checks read; living() turns the cells on (a later option wins)
 
 
@@ -2434,21 +2441,25 @@ def display_keys(binary, work):
                 s.close()
 
     # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today.
-    # Both runs are given the time (--clock-at), the reference's text too (--clock after it keeps the time): Light
-    # Mode's Auto and Night Shift read the time, so a reference left on the wall clock is drawn in whatever theme
-    # the hour of the day it runs at has. The hours are the day's turns: midnight, Light Mode's 7 and 19, and noon.
-    for at in (1700000000, *(86400 * 19700 + h * 3600 + 1800 for h in (0, 1, 7, 9, 12, 13, 19, 23))):
-        t = time.localtime(at)
-        for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
-            try:
-                got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
-                ref = vamp(['shot @row.ppm'], '', '--clock-at', str(at), '--clock', want)[0]['row']
-                a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-                b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-                good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
-                              f'{sum(p != q for p, q in zip(a, b))} px differ')
-            except (RuntimeError, KeyError) as e:
-                good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
+    # Light Mode's Auto and Night Shift read the time (ui/config.c config_light_now), and a run given no time reads the
+    # wall clock, so both runs fix Light Mode (LIGHT=0 and 1) and the time (--clock-at; the reference's text after it
+    # keeps it): the picture is the same at any hour and in any zone the suite runs in. The times are 22:13 UTC and
+    # local midnight and noon, where the 12-hour form reads 12.
+    local = time.mktime((2023, 11, 14, 0, 30, 0, 0, 0, -1))
+    for light in ('0', '1'):
+        for at in (1700000000, int(local), int(local) + 12 * 3600):
+            t = time.localtime(at)
+            for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
+                what = f'On Vamp OS TIME24H {h24}, LIGHT {light}'
+                try:
+                    got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n[IPOD]\nLIGHT={light}\n', '--clock-at', str(at))[0]['row']
+                    ref = vamp(['shot @row.ppm'], f'[IPOD]\nLIGHT={light}\n', '--clock-at', str(at), '--clock', want)[0]['row']
+                    a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                    b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                    good &= check(f"{what} reads the status row's clock {want}", a == b and any(max(c) > 100 for c in b),
+                                  f'{sum(p != q for p, q in zip(a, b))} px differ')
+                except (RuntimeError, KeyError) as e:
+                    good &= check(f'{what} reads the clock {want}', False, str(e))
     # the accent, as the songs' list selects in it today (lists' check): absent Arterial, 10 Blue, 11 Arterial
     for stored, want in ((None, ACCENT), ('10', BLUE), ('11', ACCENT)):
         try:
@@ -2710,7 +2721,7 @@ def car_vamp(binary, engine, work):
     code and id in no trace or stats file."""
     import time as _time
     good = True
-    now = int(_time.time())
+    now = DARK_AT  # the time every run is given (base_args), so Today and Yesterday are the same on any day
     yesterday = now - 86400
     wifi_phone = (CAR_ONE, 1, 0, CAR_PAIRED, 0, 'Test Phone')
     bt_phone = (CAR_TWO, 0, 1, CAR_PAIRED, yesterday, 'Back\\\\slash')  # the name Back\slash, escaped
@@ -2909,8 +2920,9 @@ def datetime_vamp(binary, work):
     good &= check("No caption carries over from today's Vamp (its Automatic Time Zone names a lookup VampOS has not got)",
                   dumped(d, 'caps.txt') == ['', '', '', ''], str(dumped(d, 'caps.txt')))
 
-    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0
-    at = 1700000000
+    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0. 17:13 local, where the
+    # two forms differ ("5:13", "17:13"): at a morning hour they read alike and the check could not tell them apart.
+    at = int(time.mktime((2023, 11, 14, 17, 13, 20, 0, 0, -1)))
     t = time.localtime(at)
     h12, h24 = f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}', f'{t.tm_hour:02d}:{t.tm_min:02d}'
     to24 = row_ticks(DATETIME_ROWS, '24-Hour Time')
