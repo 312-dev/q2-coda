@@ -1,21 +1,22 @@
 #!/bin/sh
 # q2vampos: a --dev build's hand-off to a VampOS image on the card (docs/boot.md#vampos-card-boot). S90play runs it
-# before demo (tools/build.py VAMPOS_HOOK). Nothing is written to flash but its log: the image is mounted read-only
-# from the card, by a loop device or, on a kernel with none, by squashfuse_ll over FUSE, and run in a chroot, on the
-# kernel and the modules stock's boot has already loaded.
+# before demo (tools/build.py VAMPOS_HOOK). Nothing is written to flash, its log included: the image is mounted
+# read-only from the card, by a loop device or, on a kernel with none, by squashfuse_ll over FUSE, and run in a
+# chroot, on the kernel and the modules stock's boot has already loaded.
 #
 # It hands off only when the card's .vamp/os holds boot-once or boot-always, Play/Pause is not held (q2boot), and
 # vampos.squashfs has the SHA-256 that vampos.squashfs.sha256 names. boot-once is removed before anything else is
 # done, so a hang and a power cycle always come back to Vamp. Exit status: 2, VampOS ran and its runsvdir ended
 # (S90play reboots); 1, not handed off, and S90play goes on to demo as on any boot, as it does for any status but 2.
 # While VampOS runs it does not return.
-# Each decision and outcome is a line in /mnt/data/vamp/handoff.log; a boot without a switch writes nothing.
+# Each decision and outcome is a line in the card's /mnt/mmc/.vamp/os/handoff.log; a boot without a switch writes
+# nothing. An older build's log on flash (/mnt/data/vamp/handoff.log) is left as it is.
 # Q2VAMPOS_ROOT prefixes every path, and Q2VAMPOS_WAIT is how many 200 ms waits for the card, for test/q2vampos.py.
 R=${Q2VAMPOS_ROOT:-}
 d=$R/mnt/mmc/.vamp/os
 img=$d/vampos.squashfs
 new=$R/tmp/vamp-os-root
-log=$R/mnt/data/vamp/handoff.log
+log=$d/handoff.log
 
 say() {
     mkdir -p "${log%/*}" && echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$log"

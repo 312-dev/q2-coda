@@ -3,8 +3,9 @@
 commands that would reach the kernel (mount, umount, chroot, killall, reboot, squashfuse_ll) and the Q2's own (q2boot,
 S10mdev) as stand-ins that record their arguments: the decision (switch, key, image, hash), boot-once removed before
 anything is mounted, boot-always kept, each failure ending in exit 1 (S90play's normal Vamp) with its line in the
-log, a boot with no switch writing nothing, and with no loop device the FUSE mount, its supervisor's reboot when the
-daemon ends under VampOS and its quiet end when the image is unmounted here.
+log (on the card, .vamp/os/handoff.log; nothing on flash), a boot with no switch writing nothing, and with no loop
+device the FUSE mount, its supervisor's reboot when the daemon ends under VampOS and its quiet end when the image is
+unmounted here.
 
 The FUSE tests at the end run the real squashfuse_ll a --dev build ships (MIPS, under qemu-mipsel) over this
 machine's /dev/fuse, in a user namespace (unshare -Urm), on an LZO image made here: the mount, its options, the
@@ -144,12 +145,28 @@ def card(root, image=IMAGE, digest=None, switch='boot-once'):
     return d
 
 
+# The log is on the card, beside the switch; flash's mnt/data/vamp is never written (an older build's log there is
+# left as it was).
+FLASH_LOG = 'mnt/data/vamp/handoff.log'
+
+
+def card_log(root):
+    """The card's log, or None when nothing was logged; asserts nothing was written to flash's mnt/data/vamp."""
+    flash = root/'mnt/data/vamp'
+    assert not flash.exists() or sorted(p.name for p in flash.iterdir()) == ['handoff.log'], 'q2vampos wrote to flash'
+    assert not (root/FLASH_LOG).exists() or (root/FLASH_LOG).read_text() == OLD_LOG, 'q2vampos wrote to flash'
+    log = root/'mnt/mmc/.vamp/os/handoff.log'
+    return log.read_text() if log.exists() else None
+
+
+OLD_LOG = 'an older build\'s line\n'
+
+
 def run(root):
     env = dict(os.environ, Q2VAMPOS_ROOT=str(root), Q2VAMPOS_WAIT='2', PATH=f'{root/"bin"}:{os.environ["PATH"]}')
     r = subprocess.run(['sh', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
     rec = (root/'rec').read_text().splitlines()
-    log = root/'mnt/data/vamp/handoff.log'
-    return r.returncode, rec, log.read_text() if log.exists() else None
+    return r.returncode, rec, card_log(root)
 
 
 def names(rec):
@@ -174,6 +191,14 @@ def test_boot_once_hands_off_after_removing_itself(root):
     assert rec[5].startswith('S10mdev stop') and '/etc/init.d/rcS' in rec[6] and '/usr/bin/runsvdir -P /etc/sv' in rec[7]
     digest = hashlib.sha256(IMAGE).hexdigest()
     assert 'switch: boot-once' in log and f'handing off to {digest}' in log and 'runsvdir ended with 0: reboot' in log
+
+
+def test_an_older_builds_log_on_flash_is_left_as_it_was(root):
+    (root/'mnt/data/vamp').mkdir()
+    (root/FLASH_LOG).write_text(OLD_LOG)
+    card(root)
+    code, _, log = run(root)
+    assert code == 2 and 'switch: boot-once' in log and (root/FLASH_LOG).read_text() == OLD_LOG
 
 
 def test_boot_always_is_kept(root):
@@ -324,7 +349,8 @@ def test_boot_once_that_cannot_be_removed_is_not_used(root):
         code, rec, log = run(root)
     finally:
         d.chmod(0o755)
-    assert code == 1 and rec == [] and (d/'boot-once').exists() and 'boot-once could not be removed' in log
+    # the log is in the same folder, so its line cannot be written either; on flash there is none (card_log)
+    assert code == 1 and rec == [] and (d/'boot-once').exists() and log is None
 
 
 
@@ -388,8 +414,7 @@ def run_fuse(root):
     """run, inside a user and mount namespace of its own, where FUSE may mount."""
     env = dict(os.environ, Q2VAMPOS_ROOT=str(root), Q2VAMPOS_WAIT='2', PATH=f'{root/"bin"}:{os.environ["PATH"]}')
     r = subprocess.run(['unshare', '-Urm', 'sh', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
-    log = root/'mnt/data/vamp/handoff.log'
-    return r.returncode, (root/'rec').read_text().splitlines(), log.read_text() if log.exists() else None
+    return r.returncode, (root/'rec').read_text().splitlines(), card_log(root)
 
 
 def test_real_squashfuse_mounts_the_image_and_vamp_os_reads_it(fuse_root):
