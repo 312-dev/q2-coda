@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Playback > EQ is the new UI's own, as is Control Center's EQ when you hold it: Simple's switch, stock presets, Reset and Low, Mid and High, and Advanced's Reset to defaults, switch, Balance, Preamp, presets (load, save, rename, delete) and each band's switch, channels, type, frequency, gain and Q. Each change plays at once, with no Apply. EQ per Output shows its setting but says "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > Playback has the old page's rows: Play Mode, Memory Playback, Resume Songs, Max Volume, Default Volume, Mono Audio and Swap L/R now change the setting, and the volume on Now Playing stops at Max Volume. Gain, ReplayGain, Balance, Digital Filters and DSD Output are listed but say "Not on VampOS yet"; USB Audio is not listed yet.
   - New UI (preview): on VampOS, Settings > Display has the old page's rows in its order: Brightness, Screen Off Time, Smart Awake, Night Shift, Light Mode, Accent, Home, Battery, Song Artist, Song Length, Track Time, Cover Flow's Fast Navigation and Position Bar, Enlarged Album Art and Reduce Motion. Fast Navigation and Enlarged Album Art are saved but do nothing in the new UI yet.
   - New UI (preview): Cover Flow's Position Bar (Settings > Display) shows your place in the covers while you browse, as on the old Cover Flow, on both systems.

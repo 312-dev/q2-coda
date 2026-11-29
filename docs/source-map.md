@@ -283,6 +283,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `radio_pane.c`      | Home's art pane while Radio is Now Playing: the badge, its rings, the frequency, its way in | [oled-design: Home's art pane while Radio plays](oled-design.md#homes-art-pane-while-radio-plays) |
 | `page_search.c`     | Search on VampOS over Q2LIB/1's `search`: songs, artists and albums under the strip's query, the tabs, No Matches | [ipod: Search](ipod.md#search) |
 | `page_coverflow.c`  | Cover Flow on VampOS: today's shelf renderer ported, the follow easing, Centre opening an album; its textures from `art.c`, made from Q2LIB/1's `art` into the shared cache | [ui-rewrite: Cover Flow plan](ui-rewrite.md#cover-flow-plan) |
+| `page_eq.c`         | Settings > Playback > EQ on VampOS over Q2PLAY/1's eq words: Simple's 3EQ, Advanced's PEQ, its bands' pages and the presets (load, save, rename, delete) | [internals: Parametric EQ](internals.md#parametric-eq) |
 | `page_about.c`      | Now Playing More's About on VampOS: today's OLED info grid (header, quality line, cells) from Q2LIB/1's `song ID` and `about ID` | [oled-design: Track details](oled-design.md#track-details) |
 | `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |

@@ -546,6 +546,8 @@ void battery_history_event(const char *line); /* a watch's `history at=S level=P
 void battery_carmode(int left);               /* a watch's `carmode off left=N`, or -1 its `carmode cancelled` */
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
 void play_mode_push(void);       /* ... its Play Mode and Memory Playback pages, on Vamp OS */
+void eq_push(void);              /* ... its EQ, on Vamp OS once Q2PLAY/1's `eq state` answers (page_eq.c) */
+int eq_open(const char *name);   /* ... an EQ page by its name, over the state last read: 1 opened */
 void memory_play_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */

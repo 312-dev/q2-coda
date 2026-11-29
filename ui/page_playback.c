@@ -14,7 +14,7 @@
  * config.ini where VampOS keeps it and each choice sent down the pipe to q2gate in VampOS's docs/gate.md words
  * (The pipe), which q2playd follows at once (VampOS's docs/playd.md, The Playback settings):
  *
- *  - EQ, then Library (below).
+ *  - EQ, q2ui's own page over Q2PLAY/1's eq words (ui/page_eq.c), then Library (below).
  *  - Play Mode, its page of stock's four ([PLAYSET] PLAYMODE: 0 In Order, 1 Repeat One, 2 Shuffle, 3 Repeat All,
  *    "set playmode N"), q2playd reshuffling or unshuffling the queue playing.
  *  - Gapless and Smart Crossfade, as above; q2gate's "set xfade 1" turns Gapless on too, and "set xfade 0" leaves it.
@@ -294,7 +294,9 @@ static void chosen(void *ctx, int i) {
                                                 [P_SLEEP] = "systemset/sleepshutdown_page",
                                                 [P_MORE] = "playset/playset_page" };
     int k = kind(i);
-    if (k == P_LIBRARY) {
+    if (k == P_EQ && api_vamp)
+        eq_push(); /* q2ui's own over Q2PLAY/1's eq words (page_eq.c) */
+    else if (k == P_LIBRARY) {
         ui_source src = { .count = li_count, .row = li_row, .chosen = li_chosen };
         ui_push(&list_page, &src);
     } else if (pages[k])

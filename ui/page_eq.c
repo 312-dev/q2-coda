@@ -1,0 +1,780 @@
+/* Settings > Playback > EQ on Vamp OS: q2ui's own of today's EQ page (patch/peq_ui.c peq_page_init,
+ * at stock's playset/equalizer_page; docs/internals.md#parametric-eq, #3eq), where Vamp OS has no
+ * demo to open it. Everything is Q2PLAY/1's EQ words (VampOS's docs/platform/playback.md, `eq
+ * state` to `eq preset ...`; docs/playd.md, EQ bands and presets), each applied by q2playd at once:
+ * so there is no draft and no Apply row, and each step of a control sends one word, its value
+ * clamped here to the range the service takes. The page opens with `eq state`'s answer, as Most
+ * Played opens with `plays`', and only while Q2PLAY/1's caps name eq-state; a row whose word caps
+ * lacks shows its value and toasts NOT_YET.
+ *
+ * Simple (the 3EQ), the page's first: Enabled (on while any EQ plays; on `eq mode 3eq`, off `eq
+ * mode off`), Presets (stock's eight, `eq preset list`'s stock= lines; a pick is `eq preset load
+ * stock=NAME` then `eq mode peq`, played at once as today's Simple plays it, back on Simple; its
+ * value the PEQ's name while the PEQ plays, "Advanced" unnamed), Reset (the three gains to 0: `eq
+ * 3eq 0 0 0`, sent only when one is not 0), Low, Mid and High (inline sliders,
+ * docs/oled-design.md#inline-sliders, -6 to 6 dB in 0.5 steps, `eq 3eq L M H` a step; dimmed while
+ * the PEQ plays, and a step then turns the 3EQ on, as q2playd's 3EQ takes over), and Advanced, the
+ * PEQ's page:
+ *
+ *  - Reset to defaults, on the danger card first (it opens on Cancel), `eq reset`: today's Reset
+ * fills the draft, which Apply plays, and here there is no Apply to stop it.
+ *  - Enabled (on while the PEQ plays; on `eq mode peq`, off `eq mode off`).
+ *  - EQ per Output: [Q2POD] EQOUTPUT as its value; Centre toasts NOT_YET and sends nothing (q2playd
+ * has no swap: VampOS's docs/playd.md, EQ bands and presets).
+ *  - Balance (-12 to 12 dB in 0.5 steps, `eq balance B`; "R 1.0 dB" is the left 1 dB quieter, as
+ * today's row says it) and Preamp (Auto past +12, then 12 to -24 dB in 0.5 steps, `eq preamp
+ * P|auto`): inline sliders where today's pickers are. ponytail: Auto shows no cut, as `eq state`
+ * names Auto's dB only as `preamp=`, which its docs do not say is the cut; today's row reads "Auto
+ * (-3.5 dB)".
+ *  - Presets (the PEQ's name as its value): Stock presets, Save editor preset (the letter strip, a
+ * free "Manual NN" typed for it; `eq preset save NAME`, and `err exists` the danger card's Replace,
+ * then `... replace`), Rename a preset (its list, then the strip: `eq preset rename OLD NEW`),
+ * Delete a preset (its list, then the danger card: `eq preset delete NAME`), then the card's
+ * presets, a pick `eq preset load card=NAME` (the mode kept, as today's Apply keeps it). A load
+ * says what it left out as today's toast does ("Loaded; skipped Device, 2 more"), a file that does
+ * not read "Line 4: why".
+ *  - The bands, today's ten and one past the last in use, up to 30: "3  Peaking 125 Hz" and its
+ * gain, "On" for a gainless type, "Off"; each its page of Band (`eq band I on=0|1`), Channels while
+ * on (Both, Left, Right a press, `on=1..3`), Type (its page of eight, `type=T`, a Q over 10 brought
+ * down off a notch), Frequency (20 to 20,000 Hz, 1 Hz a step under 100, 10 under 1,000, 100 under
+ * 10,000, then 1,000: today's Raise and Lower over its Step), Gain (peaking and shelves alone, -24
+ * to 24 dB in 0.5 steps, turning an off band on), and Q (0.1 to 10 in 0.05 steps, a notch's to 30),
+ * the last three inline sliders.
+ *
+ * Words go down api.c's one connection (api_play_send), so q2playd takes them in the order turned;
+ * an answer whose page acts on it (state, the presets, a load, save, rename, delete, reset) is
+ * play_ask's, on a connection of its own. ponytail: today's tabs and Simple's vertical sliders
+ * (docs/oled-design.md#tabs) are list rows here, Advanced a row of Simple's; the band graph is not
+ * drawn; Frequency and Q are not typed (today's keyboard), only stepped. */
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "q2ui.h"
+
+#define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
+#define EQ_BANDS 30                 /* q2playd's bands, 0 to 29 */
+#define EQ_ALWAYS 10                /* the rows always shown; past them one past the last in use */
+#define EQ_NAMES 64                 /* the card's presets listed, at most */
+#define EQ_NAME 65                  /* a preset's name, the strip's STRIP_MAX and its end */
+#define EQ_STOCKS 8
+
+enum { M_OFF, M_3EQ, M_PEQ };
+enum {
+    C_STATE = 1,
+    C_MODE = 2,
+    C_BAND = 4,
+    C_PREAMP = 8,
+    C_BALANCE = 16,
+    C_3EQ = 32,
+    C_RESET = 64,
+    C_PRESET = 128
+};
+static const char *const cap_words[] = { "eq-state",   "eq-mode", "eq-band",  "eq-preamp",
+                                         "eq-balance", "eq-3eq",  "eq-reset", "eq-preset" };
+static const char *const types[] = {
+    "Peaking", "Low shelf", "High shelf", "Low pass", "High pass", "Band pass", "Notch", "All pass"
+};                           /* peq_ui.c's, type 0 to 7 */
+#define GAINED(t) ((t) <= 2) /* peaking and shelves alone take a gain */
+
+typedef struct {
+    int on, type, gain; /* on 0 off, 1 both, 2 left, 3 right; gain in half dB */
+    double freq, q;
+} band_t;
+typedef struct {
+    int mode, preamp, autop, balance, count, low, mid, high; /* dB values in half dB */
+    char name[EQ_NAME];
+    band_t b[EQ_BANDS];
+} eq_t;
+static eq_t eq, got;
+static unsigned caps;
+static int stating, listing; /* an `eq state` or `eq preset list` asked and not answered */
+
+static void defaults(eq_t *e) {
+    static const double at[EQ_ALWAYS] = {
+        31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
+    }; /* peq_default's */
+    memset(e, 0, sizeof *e);
+    e->count = EQ_ALWAYS, e->autop = 1;
+    for (int i = 0; i < EQ_BANDS; ++i)
+        e->b[i].freq = i < EQ_ALWAYS ? at[i] : 1000, e->b[i].q = 1.41;
+}
+static int half(const char *line, const char *key, int def) { /* a dB field in half dB */
+    char v[24];
+    if (!api_field(line, key, v, sizeof v)) return def;
+    double d = strtod(v, 0) * 2;
+    return (int)(d < 0 ? d - 0.5 : d + 0.5);
+}
+static double real(const char *line, const char *key, double def) {
+    char v[24];
+    return api_field(line, key, v, sizeof v) ? strtod(v, 0) : def;
+}
+static int whole(const char *line, const char *key, int def) {
+    char v[24];
+    return api_field(line, key, v, sizeof v) ? atoi(v) : def;
+}
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static int has(unsigned c) { return (caps & c) == c; }
+static void shown(void) {
+    list_rows_changed();
+    ui_mark_all();
+}
+/* one word down api.c's connection, 0 sent */
+static int say(const char *fmt, ...) {
+    char w[200];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(w, sizeof w, fmt, a);
+    va_end(a);
+    return api_play_send(w);
+}
+static double qmax(int type) {
+    return type == 6 ? 30 : 10;
+}                              /* a notch's Q runs to 30 (PEQ_Q_MAX) */
+static int shown_bands(void) { /* ten, then one past the last in use, at most 30 */
+    int n = eq.count + 1 > EQ_ALWAYS ? eq.count + 1 : EQ_ALWAYS;
+    return n > EQ_BANDS ? EQ_BANDS : n;
+}
+
+/* ---- `eq state` ---- */
+static void simple_push(void);
+static int state_said(void *ctx, const char *l) {
+    if (l && !strncmp(l, "eq ", 3)) {
+        char m[8] = "", name[EQ_NAME * 3];
+        api_field(l, "mode", m, sizeof m);
+        got.mode = !strcmp(m, "3eq") ? M_3EQ : !strcmp(m, "peq") ? M_PEQ : M_OFF;
+        got.preamp = half(l, "preamp", 0), got.autop = whole(l, "auto", 1),
+        got.balance = half(l, "balance", 0);
+        got.count = clampi(whole(l, "bands", EQ_ALWAYS), 0, EQ_BANDS);
+        api_field(l, "name", name, sizeof name) || (*name = 0);
+        snprintf(got.name, sizeof got.name, "%s", name);
+        return 0;
+    }
+    if (l && !strncmp(l, "band ", 5)) {
+        int i = whole(l, "i", -1);
+        if (i >= 0 && i < EQ_BANDS) {
+            band_t *b = &got.b[i];
+            b->on = clampi(whole(l, "on", 0), 0, 3), b->type = clampi(whole(l, "type", 0), 0, 7);
+            b->freq = real(l, "freq", b->freq), b->gain = half(l, "gain", 0),
+            b->q = real(l, "q", b->q);
+        }
+        return 0;
+    }
+    if (l && !strncmp(l, "eq3 ", 4)) {
+        got.low = half(l, "low", 0), got.mid = half(l, "mid", 0), got.high = half(l, "high", 0);
+        return 0;
+    }
+    stating = 0;
+    if (!l || strcmp(l, "ok")) {
+        if (ctx) notice_toast("EQ unavailable");
+        return 1;
+    }
+    eq = got;
+    if (ctx)
+        simple_push();
+    else
+        shown();
+    return 1;
+}
+static int ask_state(int open) {
+    if (stating) return 0;
+    defaults(&got);
+    if (play_ask("eq state", state_said, (void *)(long)open)) return -1;
+    stating = 1;
+    return 0;
+}
+static void read_caps(void) {
+    caps = 0;
+    for (unsigned k = 0; k < sizeof cap_words / sizeof *cap_words; ++k)
+        caps |= api_play_has(cap_words[k]) ? 1u << k : 0;
+}
+
+/* ---- the values as rows show them ---- */
+static char *db(char *s, size_t n, int h) { /* "+3.5 dB", "0.0 dB" */
+    snprintf(s, n, h ? "%+.1f dB" : "0.0 dB", h / 2.0);
+    return s;
+}
+static char *balance_text(char *s, size_t n,
+                          int h) { /* today's: "R 1.0 dB" the left 1 dB quieter */
+    if (!h)
+        snprintf(s, n, "Center");
+    else
+        snprintf(s, n, "%c %.1f dB", h > 0 ? 'R' : 'L', fabs(h / 2.0));
+    return s;
+}
+static char *preamp_text(char *s, size_t n) {
+    if (eq.autop)
+        snprintf(s, n, "Auto");
+    else
+        snprintf(s, n, "%.1f dB", eq.preamp / 2.0);
+    return s;
+}
+/* a slider's place in its range, 0 to 1 */
+static float span(int h, int lo, int hi) { return (float)(h - lo) / (float)(hi - lo); }
+static float freq_level(double f) { return (float)(log(f / 20) / log(1000)); }
+static float q_level(double q, int type) { return (float)(log(q / 0.1) / log(qmax(type) / 0.1)); }
+
+/* ---- the danger card's questions: Reset to defaults, Delete, Replace ---- */
+static char asked_name[EQ_NAME];
+static int asked_kind; /* the question on the card: A_RESET, A_DELETE or A_REPLACE */
+enum {
+    A_RESET = 1,
+    A_DELETE,
+    A_REPLACE,
+    A_SAVE,
+    A_RENAME
+}; /* the last two a strip's, asking nothing first */
+static void answered(int n);
+static int list_presets(int then);
+static int reset_said(void *ctx, const char *l) {
+    (void)ctx;
+    if (l && !strcmp(l, "ok"))
+        ask_state(0);
+    else
+        notice_toast("Reset failed");
+    return 1;
+}
+static int preset_said(void *ctx, const char *l) { /* save, rename, delete: ok or err, one line */
+    int k = (int)(long)ctx;
+    char said[EQ_NAME + 40];
+    if (l && !strcmp(l, "ok")) {
+        snprintf(said, sizeof said,
+                 k == A_DELETE                   ? "Deleted %s; active EQ unchanged"
+                 : k == A_REPLACE || k == A_SAVE ? "Saved as %s"
+                                                 : "Renamed to %s",
+                 asked_name);
+        notice_toast(said);
+        list_presets(0);
+    } else if (l && !strcmp(l, "err exists") &&
+               k == A_SAVE) { /* a save's name taken: Replace asks first */
+        static const char *const rows[] = { "Cancel", "Replace" };
+        char title[EQ_NAME + 16];
+        snprintf(title, sizeof title, "Replace \"%s\"?", asked_name);
+        asked_kind = A_REPLACE;
+        notice_ask_local(title, "The preset of that name is saved over.", rows, 2, 0, 1, answered);
+    } else if (l && !strcmp(l, "err exists"))
+        notice_toast("A preset has that name");
+    else
+        notice_toast(k == A_DELETE   ? "Can't delete it"
+                     : k == A_RENAME ? "Can't rename it"
+                                     : "Save failed");
+    return 1;
+}
+static void preset_word(const char *verb, const char *a, const char *b, int kind) {
+    char ea[EQ_NAME * 3], eb[EQ_NAME * 3], cmd[EQ_NAME * 6 + 40];
+    api_pct(a, ea, sizeof ea);
+    if (b) api_pct(b, eb, sizeof eb);
+    snprintf(cmd, sizeof cmd, "eq preset %s %s%s%s", verb, ea, b ? " " : "", b ? eb : "");
+    if (play_ask(cmd, preset_said, (void *)(long)kind)) notice_toast("EQ unavailable");
+}
+static void answered(int n) {
+    if (n != 2) return; /* Cancel, or the card withdrawn */
+    if (asked_kind == A_RESET) {
+        if (play_ask("eq reset", reset_said, 0)) notice_toast("EQ unavailable");
+    } else if (asked_kind == A_DELETE)
+        preset_word("delete", asked_name, 0, A_DELETE);
+    else if (asked_kind == A_REPLACE)
+        preset_word("save", asked_name, "replace", A_REPLACE);
+}
+static void ask(int kind, const char *name) {
+    static const char *const del[] = { "Cancel", "Delete" }, *const reset[] = { "Cancel", "Reset" };
+    char title[EQ_NAME + 16];
+    asked_kind = kind;
+    snprintf(asked_name, sizeof asked_name, "%s", name ? name : "");
+    if (kind == A_RESET)
+        notice_ask_local("Reset to defaults?", "Every band goes off and the preamp back to Auto.",
+                         reset, 2, 0, 1, answered);
+    else {
+        snprintf(title, sizeof title, "Delete \"%s\"?", asked_name);
+        notice_ask_local(title, "The EQ playing now stays as it is.", del, 2, 0, 1, answered);
+    }
+}
+
+/* ---- the presets: `eq preset list`, then a page of them ---- */
+static struct {
+    int n, stocks;
+    char card[EQ_NAMES][EQ_NAME], stock[EQ_STOCKS][EQ_NAME];
+} pr, pr_got;
+enum { THEN_REFRESH, THEN_PRESETS, THEN_SIMPLE_STOCK };
+static void presets_push(void);
+static void pick_push(int kind);
+static int list_said(void *ctx, const char *l) {
+    char v[EQ_NAME * 3];
+    if (l && !strncmp(l, "preset ", 7)) {
+        if (api_field(l, "card", v, sizeof v) && pr_got.n < EQ_NAMES)
+            snprintf(pr_got.card[pr_got.n++], EQ_NAME, "%s", v);
+        else if (api_field(l, "stock", v, sizeof v) && pr_got.stocks < EQ_STOCKS)
+            snprintf(pr_got.stock[pr_got.stocks++], EQ_NAME, "%s", v);
+        return 0;
+    }
+    listing = 0;
+    if (!l || strcmp(l, "ok")) {
+        notice_toast("Presets unavailable");
+        return 1;
+    }
+    pr = pr_got;
+    int then = (int)(long)ctx;
+    if (then == THEN_PRESETS)
+        presets_push();
+    else if (then == THEN_SIMPLE_STOCK)
+        pick_push(0);
+    else
+        shown();
+    return 1;
+}
+static int list_presets(int then) {
+    if (listing) return 0;
+    pr_got.n = pr_got.stocks = 0;
+    if (play_ask("eq preset list", list_said, (void *)(long)then))
+        return notice_toast("Presets unavailable"), -1;
+    listing = 1;
+    return 0;
+}
+/* a load's answer, then the state again; the pages above the one to come back to go first */
+static struct {
+    void *on;         /* the page the pick was made on, still on top */
+    int pops, simple; /* pages to pop; Simple's pick, which then plays the PEQ */
+} loading;
+static int load_said(void *ctx, const char *l) {
+    (void)ctx;
+    char said[64], what[60], why[60];
+    if (l && !strncmp(l, "eq loaded", 9)) {
+        int skipped = whole(l, "skipped", 0);
+        api_field(l, "what", what, sizeof what) || (*what = 0);
+        if (skipped == 1)
+            snprintf(said, sizeof said, "Loaded; skipped %.17s", what);
+        else if (skipped)
+            snprintf(said, sizeof said, "Loaded; skipped %.17s, %d more", what, skipped - 1);
+        if (skipped) notice_toast(said);
+        if (loading.simple) say("eq mode peq");
+        for (int k = 0; k < loading.pops && ui_top() == loading.on; ++k) ui_pop(), loading.on = 0;
+        ask_state(0);
+    } else if (l && api_field(l, "why", why, sizeof why)) {
+        int line = whole(l, "line", 0);
+        line ? snprintf(said, sizeof said, "Line %d: %s", line, why)
+             : snprintf(said, sizeof said, "%s", why);
+        notice_toast(said);
+    } else
+        notice_toast("No such preset");
+    return 1;
+}
+static void load(const char *where, const char *name, int pops, int simple) {
+    char enc[EQ_NAME * 3], cmd[EQ_NAME * 3 + 40];
+    api_pct(name, enc, sizeof enc);
+    snprintf(cmd, sizeof cmd, "eq preset load %s=%s", where, enc);
+    loading.on = ui_top(), loading.pops = pops, loading.simple = simple;
+    if (play_ask(cmd, load_said, 0)) notice_toast("EQ unavailable");
+}
+
+/* a name the strip gives: a file's on the card, so no slash, no dot first, not empty */
+static int name_ok(const char *t) {
+    return *t && *t != '.' && !strchr(t, '/') && strlen(t) < EQ_NAME;
+}
+static const char *save_done(const char *text) {
+    if (!name_ok(text)) return "Can't use that name";
+    snprintf(asked_name, sizeof asked_name, "%s", text);
+    preset_word("save", text, 0, A_SAVE);
+    return 0;
+}
+static char renaming[EQ_NAME];
+static const char *rename_done(const char *text) {
+    if (!name_ok(text)) return "Can't use that name";
+    snprintf(asked_name, sizeof asked_name, "%s", text);
+    preset_word("rename", renaming, text, A_RENAME);
+    return 0;
+}
+static void strip_for(const char *text, const char *(*done)(const char *)) {
+    strip_opts o = {
+        .text = text, .max = EQ_NAME - 1, .label = "Name", .ret = STRIP_SAVE, .done = done
+    };
+    o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
+    strip_edit(&o);
+}
+
+/* the pick pages: stock's eight (kind 0 from Simple, 1 from Presets), the card's to rename (2) or
+ * delete (3) */
+static int pick_kind;
+static int pk_count(void *ctx) {
+    (void)ctx;
+    return pick_kind < 2 ? pr.stocks : pr.n ? pr.n : 1;
+}
+static void pk_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    if (pick_kind >= 2 && !pr.n) {
+        out->title = "No presets found", out->flags = ROW_GREY;
+        return;
+    }
+    out->title = pick_kind < 2 ? pr.stock[i] : pr.card[i];
+}
+static void pk_chosen(void *ctx, int i) {
+    (void)ctx;
+    if (pick_kind >= 2 && !pr.n) return;
+    if (pick_kind < 2)
+        load("stock", pr.stock[i], pick_kind ? 2 : 1, !pick_kind);
+    else if (pick_kind == 2) {
+        snprintf(renaming, sizeof renaming, "%s", pr.card[i]);
+        strip_for(pr.card[i], rename_done);
+    } else
+        ask(A_DELETE, pr.card[i]);
+}
+static void pick_push(int kind) {
+    pick_kind = kind;
+    ui_source src = { .count = pk_count, .row = pk_row, .chosen = pk_chosen, .name = "eqpick" };
+    ui_push(&list_page, &src);
+}
+
+enum { PR_STOCK, PR_SAVE, PR_RENAME, PR_DELETE, PR_ROWS };
+static int ps_count(void *ctx) {
+    (void)ctx;
+    return PR_ROWS + pr.n;
+}
+static void ps_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    static const char *const titles[] = { "Stock presets", "Save editor preset", "Rename a preset",
+                                          "Delete a preset" };
+    out->title = i < PR_ROWS ? titles[i] : pr.card[i - PR_ROWS];
+    out->flags = i < PR_ROWS && i != PR_SAVE ? ROW_CHEVRON : 0;
+}
+static void ps_chosen(void *ctx, int i) {
+    (void)ctx;
+    if (i == PR_STOCK)
+        pick_push(1);
+    else if (i == PR_RENAME)
+        pick_push(2);
+    else if (i == PR_DELETE)
+        pick_push(3);
+    else if (i == PR_SAVE) { /* today's Save writes Manual NN: the first one free is typed for it */
+        char name[EQ_NAME] = "Manual 01";
+        for (int k = 1, taken = 1; k < 100 && taken; ++k) {
+            snprintf(name, sizeof name, "Manual %02d", k);
+            taken = 0;
+            for (int j = 0; j < pr.n; ++j) taken |= !strcmp(pr.card[j], name);
+        }
+        strip_for(name, save_done);
+    } else
+        load("card", pr.card[i - PR_ROWS], 1, 0);
+}
+static void presets_push(void) {
+    ui_source src = { .count = ps_count, .row = ps_row, .chosen = ps_chosen, .name = "eqpresets" };
+    ui_push(&list_page, &src);
+}
+
+/* ---- a band's page ---- */
+static int band; /* the band whose page is open */
+enum { B_HEAD, B_ON, B_CHANNELS, B_TYPE, B_FREQ, B_GAIN, B_Q };
+static int b_kind(int i) {
+    const band_t *b = &eq.b[band];
+    for (int k = B_HEAD, at = 0; k <= B_Q; ++k) {
+        if ((k == B_CHANNELS && !b->on) || (k == B_GAIN && !GAINED(b->type))) continue;
+        if (at++ == i) return k;
+    }
+    return B_Q;
+}
+static int b_count(void *ctx) {
+    (void)ctx;
+    return 7 - !eq.b[band].on - !GAINED(eq.b[band].type);
+}
+/* a change to the band, counted as q2playd counts it: past the last in use, it is now in use */
+static void touched(void) {
+    if (eq.count <= band) eq.count = band + 1;
+    shown();
+}
+static void b_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    static char head[16], freq[16], gain[16], q[16];
+    const band_t *b = &eq.b[band];
+    int slide = has(C_BAND) ? ROW_SLIDER : 0;
+    switch (b_kind(i)) {
+    case B_HEAD:
+        snprintf(head, sizeof head, "Band %d", band + 1), out->title = head,
+                                                          out->flags = ROW_HEADER;
+        break;
+    case B_ON:
+        out->title = "Band", out->flags = ROW_SWITCH | (b->on ? ROW_ON : 0);
+        break;
+    case B_CHANNELS:
+        out->title = "Channels",
+        out->value = (const char *[]){ "", "Both", "Left", "Right" }[b->on];
+        break;
+    case B_TYPE:
+        out->title = "Type", out->value = types[b->type], out->flags = ROW_CHEVRON;
+        break;
+    case B_FREQ:
+        snprintf(freq, sizeof freq, "%.0f Hz", b->freq);
+        out->title = "Frequency", out->value = freq, out->flags = slide,
+        out->level = freq_level(b->freq);
+        break;
+    case B_GAIN:
+        out->title = "Gain", out->value = db(gain, sizeof gain, b->gain), out->flags = slide,
+        out->level = span(b->gain, -48, 48);
+        break;
+    default:
+        snprintf(q, sizeof q, "%.2f", b->q);
+        out->title = "Q", out->value = q, out->flags = slide, out->level = q_level(b->q, b->type);
+    }
+}
+static void types_push(void);
+static void b_chosen(void *ctx, int i) {
+    (void)ctx;
+    band_t *b = &eq.b[band];
+    int k = b_kind(i);
+    if (k == B_HEAD) return;
+    if (!has(C_BAND)) {
+        notice_toast(NOT_YET);
+        return;
+    }
+    if (k == B_TYPE)
+        types_push();
+    else if (k == B_ON && !say("eq band %d on=%d", band, !b->on))
+        b->on = !b->on, touched();
+    else if (k == B_CHANNELS && !say("eq band %d on=%d", band, b->on % 3 + 1))
+        b->on = b->on % 3 + 1, touched();
+}
+static double freq_step(double f) { return f < 100 ? 1 : f < 1000 ? 10 : f < 10000 ? 100 : 1000; }
+static void b_adjust(void *ctx, int i, int steps) {
+    (void)ctx;
+    band_t *b = &eq.b[band];
+    int k = b_kind(i);
+    if (k == B_FREQ) {
+        double f = b->freq;
+        for (int n = 0; n < abs(steps); ++n) { /* each step on the grid of the decade it lands in */
+            double s = freq_step(steps > 0 ? f : f - 0.5);
+            f = (steps > 0 ? floor(f / s + 1e-9) + 1 : ceil(f / s - 1e-9) - 1) * s;
+        }
+        f = f < 20 ? 20 : f > 20000 ? 20000 : f;
+        if (f != b->freq && !say("eq band %d freq=%g", band, f)) b->freq = f, touched();
+    } else if (k == B_GAIN) {
+        int h = clampi(b->gain + steps, -48, 48);
+        if (h != b->gain && !say("eq band %d gain=%g", band, h / 2.0)) {
+            b->gain = h;
+            if (!b->on) b->on = 1; /* a gain turns an off band on, as q2playd's does */
+            touched();
+        }
+    } else if (k == B_Q) {
+        double q = round((b->q + steps * 0.05) * 100) / 100, top = qmax(b->type);
+        q = q < 0.1 ? 0.1 : q > top ? top : q;
+        if (q != b->q && !say("eq band %d q=%g", band, q)) b->q = q, touched();
+    }
+}
+static void band_push(int i) {
+    band = i;
+    ui_source src = {
+        .count = b_count, .row = b_row, .chosen = b_chosen, .adjust = b_adjust, .name = "eqband"
+    };
+    ui_push(&list_page, &src);
+}
+static int t_count(void *ctx) {
+    (void)ctx;
+    return 8;
+}
+static void t_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    out->title = types[i], out->flags = i == eq.b[band].type ? ROW_CHECK : 0;
+}
+static void t_chosen(void *ctx, int i) {
+    (void)ctx;
+    band_t *b = &eq.b[band];
+    if (i == b->type || say("eq band %d type=%d", band, i)) return;
+    b->type = i;
+    if (b->q > qmax(i)) b->q = qmax(i); /* off a notch, a Q over 10 comes down to 10 */
+    touched();
+    ui_pop();
+}
+static void types_push(void) {
+    ui_source src = { .count = t_count, .row = t_row, .chosen = t_chosen, .name = "eqtypes" };
+    ui_push(&list_page, &src);
+    ui_select_top(eq.b[band].type);
+}
+
+/* ---- Advanced: the PEQ ---- */
+enum { A_RESETROW, A_ENABLED, A_OUTPUT, A_BALANCE, A_PREAMP, A_PRESETS, A_BANDS };
+static int a_count(void *ctx) {
+    (void)ctx;
+    return A_BANDS + shown_bands();
+}
+static void a_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    static char bal[16], pre[16], title[EQ_BANDS][40], gain[EQ_BANDS][16];
+    switch (i) {
+    case A_RESETROW:
+        out->title = "Reset to defaults";
+        break;
+    case A_ENABLED:
+        out->title = "Enabled", out->flags = ROW_SWITCH | (eq.mode == M_PEQ ? ROW_ON : 0);
+        break;
+    case A_OUTPUT:
+        out->title = "EQ per Output",
+        out->value = config_int("Q2POD", "EQOUTPUT", 0) == 1 ? "On" : "Off";
+        break;
+    case A_BALANCE:
+        out->title = "Balance", out->value = balance_text(bal, sizeof bal, eq.balance);
+        out->flags = has(C_BALANCE) ? ROW_SLIDER : 0, out->level = span(eq.balance, -24, 24);
+        break;
+    case A_PREAMP: /* Auto at the top, past +12, as today's picker has it first */
+        out->title = "Preamp", out->value = preamp_text(pre, sizeof pre);
+        out->flags = has(C_PREAMP) ? ROW_SLIDER : 0,
+        out->level = eq.autop ? 1 : span(eq.preamp, -48, 25);
+        break;
+    case A_PRESETS:
+        out->title = "Presets", out->value = *eq.name ? eq.name : 0, out->flags = ROW_CHEVRON;
+        break;
+    default: {
+        int k = i - A_BANDS;
+        const band_t *b = &eq.b[k];
+        snprintf(title[k], sizeof title[k], "%d  %s %.0f Hz%s", k + 1, types[b->type], b->freq,
+                 (const char *[]){ "", "", " L", " R" }[b->on]);
+        if (!b->on)
+            snprintf(gain[k], sizeof gain[k], "Off");
+        else if (!GAINED(b->type))
+            snprintf(gain[k], sizeof gain[k], "On");
+        else
+            snprintf(gain[k], sizeof gain[k], "%+.1f dB", b->gain / 2.0);
+        out->title = title[k], out->value = gain[k],
+        out->flags = ROW_CHEVRON | (b->on ? 0 : ROW_DIM);
+    }
+    }
+}
+static void a_chosen(void *ctx, int i) {
+    (void)ctx;
+    static const unsigned need[] = { [A_RESETROW] = C_RESET,
+                                     [A_ENABLED] = C_MODE,
+                                     [A_BALANCE] = C_BALANCE,
+                                     [A_PREAMP] = C_PREAMP,
+                                     [A_PRESETS] = C_PRESET };
+    unsigned c = i >= A_BANDS ? C_BAND : need[i];
+    if (i == A_OUTPUT || !has(c))
+        notice_toast(NOT_YET); /* EQ per Output: no swap on Vamp OS, nothing sent */
+    else if (i == A_RESETROW)
+        ask(A_RESET, 0);
+    else if (i == A_ENABLED) {
+        int to = eq.mode == M_PEQ ? M_OFF : M_PEQ;
+        if (!say(to ? "eq mode peq" : "eq mode off")) eq.mode = to, shown();
+    } else if (i == A_PRESETS)
+        list_presets(THEN_PRESETS);
+    else if (i >= A_BANDS)
+        band_push(i - A_BANDS);
+}
+static void a_adjust(void *ctx, int i, int steps) {
+    (void)ctx;
+    if (i == A_BALANCE) {
+        int h = clampi(eq.balance + steps, -24, 24);
+        if (h != eq.balance && !say("eq balance %g", h / 2.0)) eq.balance = h, shown();
+    } else if (i == A_PREAMP) { /* half dB from -48 (-24 dB) to 24 (+12 dB), Auto one past it */
+        int at = eq.autop ? 25 : clampi(eq.preamp, -48, 24), to = clampi(at + steps, -48, 25);
+        if (to == at) return;
+        if (to == 25 ? !say("eq preamp auto") : !say("eq preamp %g", to / 2.0)) {
+            eq.autop = to == 25;
+            if (to < 25) eq.preamp = to;
+            shown();
+        }
+    }
+}
+static void advanced_push(void) {
+    ui_source src = {
+        .count = a_count, .row = a_row, .chosen = a_chosen, .adjust = a_adjust, .name = "eqadvanced"
+    };
+    ui_push(&list_page, &src);
+}
+
+/* ---- Simple: the 3EQ ---- */
+enum { S_ENABLED, S_PRESETS, S_RESET, S_LOW, S_MID, S_HIGH, S_ADVANCED, S_ROWS };
+static int s_count(void *ctx) {
+    (void)ctx;
+    return S_ROWS;
+}
+static void s_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    static const char *const titles[S_ROWS] = { "Enabled", "Presets", "Reset",   "Low",
+                                                "Mid",     "High",    "Advanced" };
+    static char gains[3][16];
+    out->title = titles[i];
+    if (i == S_ENABLED)
+        out->flags = ROW_SWITCH | (eq.mode != M_OFF ? ROW_ON : 0);
+    else if (i == S_PRESETS)
+        out->value = eq.mode == M_PEQ ? *eq.name ? eq.name : "Advanced" : 0,
+        out->flags = ROW_CHEVRON;
+    else if (i >= S_LOW && i <= S_HIGH) {
+        int h = (int[]){ eq.low, eq.mid, eq.high }[i - S_LOW];
+        out->value = db(gains[i - S_LOW], sizeof gains[0], h), out->level = span(h, -12, 12);
+        out->flags = (has(C_3EQ) ? ROW_SLIDER : 0) |
+                     (eq.mode == M_PEQ ? ROW_DIM : 0); /* dimmed under a playing PEQ */
+    } else if (i == S_ADVANCED)
+        out->flags = ROW_CHEVRON;
+}
+static int send_3eq(int low, int mid, int high) {
+    if (say("eq 3eq %g %g %g", low / 2.0, mid / 2.0, high / 2.0)) return -1;
+    eq.low = low, eq.mid = mid, eq.high = high;
+    if (eq.mode == M_PEQ) eq.mode = M_3EQ; /* over a playing PEQ the 3EQ takes over */
+    shown();
+    return 0;
+}
+static void s_chosen(void *ctx, int i) {
+    (void)ctx;
+    if (i == S_ADVANCED)
+        advanced_push();
+    else if (i == S_ENABLED) {
+        int to = eq.mode != M_OFF ? M_OFF : M_3EQ;
+        if (!has(C_MODE))
+            notice_toast(NOT_YET);
+        else if (!say(to ? "eq mode 3eq" : "eq mode off"))
+            eq.mode = to, shown();
+    } else if (i == S_PRESETS) {
+        if (!has(C_PRESET))
+            notice_toast(NOT_YET);
+        else
+            list_presets(THEN_SIMPLE_STOCK);
+    } else if (i == S_RESET) {
+        if (!has(C_3EQ))
+            notice_toast(NOT_YET);
+        else if (eq.low || eq.mid || eq.high)
+            send_3eq(0, 0, 0);
+    } else if (!has(C_3EQ))
+        notice_toast(NOT_YET);
+}
+static void s_adjust(void *ctx, int i, int steps) {
+    (void)ctx;
+    int g[3] = { eq.low, eq.mid, eq.high }, k = i - S_LOW;
+    if (k < 0 || k > 2) return;
+    int to = clampi(g[k] + steps, -12, 12);
+    if (to == g[k]) return;
+    g[k] = to;
+    send_3eq(g[0], g[1], g[2]);
+}
+static void simple_push(void) {
+    ui_source src = {
+        .count = s_count, .row = s_row, .chosen = s_chosen, .adjust = s_adjust, .name = "eq"
+    };
+    ui_push(&list_page, &src);
+}
+
+/* Playback's EQ row and Control Center's EQ held, on Vamp OS: the page, once `eq state` answers */
+void eq_push(void) {
+    read_caps();
+    if (!has(C_STATE))
+        notice_toast(NOT_YET);
+    else if (ask_state(1))
+        notice_toast("EQ unavailable");
+}
+/* a page of the EQ's by its name, at once over the state last read (pages.c's list, the engine's
+ * check) */
+int eq_open(const char *name) {
+    if (!stating && !eq.count && !eq.b[0].freq) defaults(&eq);
+    read_caps();
+    if (!strcmp(name, "eq"))
+        simple_push();
+    else if (!strcmp(name, "eqadvanced"))
+        advanced_push();
+    else if (!strcmp(name, "eqband"))
+        band_push(0);
+    else if (!strcmp(name, "eqtypes"))
+        types_push();
+    else if (!strcmp(name, "eqpresets"))
+        presets_push();
+    else if (!strcmp(name, "eqpick"))
+        pick_push(1);
+    else
+        return 0;
+    return 1;
+}
