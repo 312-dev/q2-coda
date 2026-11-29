@@ -2392,9 +2392,11 @@ def shelf_check(tmp, lib):
     assert [a[2] for a in sources('a/q2-x\nb/q2-x\nc/x\n', scratch)] == ['x']  # a repeated id: the first
     assert len(sources(''.join(f'me/q2-a{i}\n' for i in range(20)), scratch)) == 16
     assert [a[2] for a in sources('a/q2\nb/q2-tidal\nc/downpic\nd/q2-tidal2\n', scratch)] == ['tidal2']  # never the firmware's folders
-    own = {m for f in (ROOT/'patch').glob('**/*.[ch]')
+    own = {m for f in (ROOT/'patch').glob('**/*') if f.suffix in ('.c', '.h', '.sh')  # its C and the scripts it runs
            for m in re.findall(r'(?:mmc/|CARD "/)\.([a-z0-9-]+)["/]', f.read_text())} - {'rockbox', 'spotify', 'groovebox'}  # card apps the firmware knows by path
-    assert own and not [x for x in own if sources(f'a/q2-{x}\n', scratch)], own  # every card folder of the firmware's
+    reserved = set(re.findall(r'"([a-z0-9-]+)"', re.search(r'reserved\[\] = \{([^}]*)\}', (ROOT/'patch/netupdate.c').read_text())[1]))
+    assert own <= reserved, own - reserved  # netupdate.c's one list names every card folder of the firmware's
+    assert own and not [x for x in reserved if sources(f'a/q2-{x}\n', scratch)], reserved  # and refuses each
     unpinned = sources('me/q2-foo Foo\n', scratch, pin=False)
     assert unpinned == [] and sources('-me/q2-foo Foo\n', scratch, pin=False)[0][2] == 'foo'  # only a dropped app needs no pin
     C.c_int.in_dll(lib, 'shelf_n').value = len(sources((ROOT/'sources.list').read_text(), pin=False))
