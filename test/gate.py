@@ -6,8 +6,11 @@ Center's states, Wi-Fi's networks, Bluetooth's devices) in demo's gate's formats
 import fcntl
 import os
 import pathlib
+import signal
 import socket
+import struct
 import subprocess
+import termios
 import threading
 import time
 
@@ -90,6 +93,20 @@ def gate(request, binary, tmp_path):
     if getattr(request, 'param', None) == 'slow':
         binary = request.getfixturevalue('slow_binary')
     root = tmp_path
+    s = stand_ins(root)
+    p = subprocess.Popen([str(binary), '--root', str(root), '--sv', str(root/'sv')], stderr=subprocess.PIPE, text=True)
+    end = time.monotonic() + 5
+    while not (root/'run/vamp/ui.ctl').exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    ctl = os.open(root/'run/vamp/ui.ctl', os.O_WRONLY | os.O_NONBLOCK)
+    yield root, s, ctl
+    os.close(ctl)
+    p.terminate()
+    assert p.wait(5) in (0, -15)
+
+
+def stand_ins(root):
+    """the tree q2gate runs in: config.ini, the four services' stand-ins (returned by name), the zone table and sv"""
     (root/'mnt/data').mkdir(parents=True)
     (root/'tmp').mkdir()
     (root/'mnt/data/config.ini').write_text(CONFIG)
@@ -112,15 +129,7 @@ def gate(request, binary, tmp_path):
     sv = root/'sv'
     sv.write_text(f'#!/bin/sh\necho "$@" >> {root}/sv.log\n')
     sv.chmod(0o755)
-    p = subprocess.Popen([str(binary), '--root', str(root), '--sv', str(sv)], stderr=subprocess.PIPE, text=True)
-    end = time.monotonic() + 5
-    while not (root/'run/vamp/ui.ctl').exists() and time.monotonic() < end:
-        time.sleep(0.02)
-    ctl = os.open(root/'run/vamp/ui.ctl', os.O_WRONLY | os.O_NONBLOCK)
-    yield root, s, ctl
-    os.close(ctl)
-    p.terminate()
-    assert p.wait(5) in (0, -15)
+    return s
 
 
 def send(ctl, *lines):
@@ -643,6 +652,266 @@ def test_a_game_s_alert_takes_the_clicker_s_route_as_a_beep(gate, clicker, play,
     time.sleep(1.0)
     assert [l for l in s['play'].asked() if l.startswith('click')] == play
     assert [l for l in s['sys'].asked() if l.startswith('click')] == sys_
+
+
+# ---- a keyboard's key tick (docs/gate.md#a-keys-tick) ----
+
+@pytest.fixture(scope='session')
+def pwm_shim(tmp_path_factory):
+    """test/pwm_shim.c, the PWM driver's stand-in test/sysd.py preloads into q2sysd: each ioctl on a file named
+    jz_pwm logged to $Q2PWM_LOG"""
+    out = tmp_path_factory.mktemp('pwm')/'pwm_shim.so'
+    subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o', str(out), str(ROOT/'test/pwm_shim.c'), '-ldl'], check=True)
+    return out
+
+
+class PwmGate:
+    """q2gate with the shim preloaded and a stand-in dev/jz_pwm, started once it says it serves the pipe (its start's
+    release written before that); slow makes each tick last that many times its MS (--tick-slow), so a test can act
+    while one sounds"""
+    def __init__(self, binary, root, shim, slow=None):
+        self.root, self.log = root, root/'pwm.log'
+        (root/'dev').mkdir(exist_ok=True)
+        (root/'dev/jz_pwm').touch()
+        args = [str(binary), '--root', str(root), '--sv', str(root/'sv')] + (['--tick-slow', str(slow)] if slow else [])
+        self.p = subprocess.Popen(args, stderr=subprocess.PIPE, text=True,
+                                  env=dict(os.environ, LD_PRELOAD=str(shim), Q2PWM_LOG=str(self.log)))
+        self.said, serving = [], threading.Event()
+
+        def read():
+            for l in self.p.stderr:
+                self.said.append(l)
+                if "serving q2ui's pipe" in l:
+                    serving.set()
+        threading.Thread(target=read, daemon=True).start()
+        assert serving.wait(5), ('q2gate did not start', self.said)
+        self.ctl = os.open(root/'run/vamp/ui.ctl', os.O_WRONLY | os.O_NONBLOCK)
+
+    def stamped(self):
+        """the driver's calls, (ms, call)"""
+        rows = self.log.read_text().splitlines() if self.log.exists() else []
+        return [(int(t), c) for t, c in (r.split(' ', 1) for r in rows)]
+
+    def calls(self):
+        return [c for _, c in self.stamped()]
+
+    def end(self, sig=signal.SIGTERM):
+        if self.ctl is not None:
+            os.close(self.ctl)
+            self.ctl = None
+        if self.p.poll() is None:
+            self.p.send_signal(sig)
+        return self.p.wait(5)
+
+
+def pwm_state(calls):
+    """the channels the driver has given out and each one's level, replayed from its calls"""
+    held, level = set(), {}
+    for c in calls:
+        w = c.split()
+        if w[0] == 'request':
+            held.add(1)  # the shim answers channel 1
+        elif w[0] == 'release':
+            held.discard(int(w[1]))
+        elif w[0] == 'level':
+            level[int(w[1])] = int(w[2])
+    return held, level
+
+
+def tick_calls(hz):
+    """one tick as the shape has it: the channel let go and taken, its pitch, 15% duty, then 0 and let go"""
+    return ['release 1', 'request PC01', f'config {hz} 1', 'level 1 15', 'level 1 0', 'release 1']
+
+
+WHEEL = iter(range(10, 10**6, 10))
+
+
+def settle(g):
+    """every line sent so far handled, each to the end of its pass: the pipe read empty, then a line in a pass after
+    those answered (Wheel Sensitivity, written to config.ini in its own pass)"""
+    def unread():
+        return struct.unpack('i', fcntl.ioctl(g.ctl, termios.FIONREAD, b'\0' * 4))[0]
+    assert until(lambda: unread() == 0, 6), 'the pipe never read'
+    v = next(WHEEL) % 190 + 10
+    v -= v % 10
+    send(g.ctl, f'set wheel {v}')
+    assert until(lambda: f'\nWHEELSENSITIVITY={v}\n' in config(g.root)), config(g.root)
+
+
+@pytest.fixture
+def pwm(binary, pwm_shim, tmp_path):
+    """q2gate on the shim with Key Tone on, Speaker, nothing listening: the buzzer's route"""
+    s = stand_ins(tmp_path)
+    keytone(tmp_path, 1, 1)
+    s['sys'].answers['jack'] = 'jack po=0 bal=0'
+    s['play'].answers['click button'] = 'ok'
+    g = PwmGate(binary, tmp_path, pwm_shim)
+    settle(g)  # a status pass taken: what listens known
+    yield g, s
+    g.end()
+
+
+def test_the_gate_lets_the_buzzer_go_at_its_start_and_names_tick_in_its_words(pwm):
+    """the PWM's level 0 and its release before the pipe is served, so a start after a death mid-tick silences it;
+    /tmp/q2gate.words written whole by then, naming tick"""
+    g, s = pwm
+    assert g.calls()[:2] == ['level 1 0', 'release 1'], g.calls()
+    assert 'tick' in text(g.root, 'q2gate.words').split(), text(g.root, 'q2gate.words')
+    assert not list((g.root/'tmp').glob('q2gate.words?*')), 'written beside itself and renamed'
+
+
+TYPED = [(1900 + 25 * i, 4) for i in range(9)] + [(1340, 7), (2260, 6), (2700, 6)]  # q2ui's: a character's nine, erase, space, return
+
+
+def test_each_key_s_tick_is_one_tick_of_its_pitch_and_length_on_the_buzzer(pwm):
+    """what q2ui sends (ui/kb.c ui_keytick): RELEASE, REQUEST PC01, CONFIG at the pitch, LEVEL 15, MS later LEVEL 0
+    and RELEASE; nothing to the player or the MCU on Speaker; and the range's edges taken"""
+    g, s = pwm
+    for hz, ms in TYPED + [(800, 1), (4000, 20), (800, 20), (4000, 1)]:
+        before = len(g.calls())
+        send(g.ctl, f'tick {hz} {ms}')
+        assert until(lambda: len(g.calls()) >= before + 6), (hz, ms, g.calls()[before:])
+        rows = g.stamped()[before:]
+        assert [c for _, c in rows] == tick_calls(hz), (hz, ms, rows)
+        took = rows[4][0] - rows[3][0]
+        assert ms <= took < ms + 100, (hz, ms, took)
+    settle(g)
+    assert not [l for l in s['sys'].asked() if l.startswith('click')] and not [l for l in s['play'].asked() if l.startswith('click')]
+
+
+@pytest.mark.parametrize('bad', ['tick 799 4', 'tick 4001 4', 'tick 2000 0', 'tick 2000 21', 'tick 2k 4', 'tick 2000 4 x',
+                                 'tick 2000', 'tick +2000 4', 'tick -2000 4', 'tick 2000  4', 'tick 0x7d0 4', 'tick 2000 4.5',
+                                 'tick 2000 -4', 'tick 99999999999 4', 'tick 2000 4 '])
+def test_a_tick_out_of_range_or_not_two_decimals_is_dropped_not_clamped(pwm, bad):
+    g, s = pwm
+    before = len(g.calls())
+    send(g.ctl, bad)
+    settle(g)
+    assert g.calls()[before:] == [], (bad, g.calls()[before:])
+    send(g.ctl, 'tick 2000 4')
+    assert until(lambda: g.calls()[before:] == tick_calls(2000)), 'the line after it taken'
+
+
+def test_the_last_tick_of_a_pass_wins(pwm):
+    g, s = pwm
+    before = len(g.calls())
+    send(g.ctl, 'tick 1900 4', 'tick 2100 4', 'tick 2700 6')  # one write: one read, one pass
+    settle(g)
+    assert g.calls()[before:] == tick_calls(2700), g.calls()[before:]
+
+
+def test_a_tick_on_a_click_of_the_buzzer_is_dropped(pwm):
+    """Speaker: a press's click on the buzzer (Q2SYS/1 click, the MCU's) and a tick in the same pass: the click alone"""
+    g, s = pwm
+    before = len(g.calls())
+    send(g.ctl, 'click 1', 'tick 2000 4')
+    settle(g)
+    assert [l for l in s['sys'].asked() if l.startswith('click')] == ['click']
+    assert g.calls()[before:] == [], g.calls()[before:]
+
+
+@pytest.mark.parametrize('tone, clicker, jack, out, buzz, play', [
+    (0, 0, 0, 'dac', False, []),                     # Key Tone off: nothing
+    (1, 0, 1, 'dac', True, ['click button']),        # Both: both, whatever listens
+    (1, 1, 0, 'dac', True, []),                      # Speaker with nothing listening: the buzzer
+    (1, 1, 1, 'dac', False, []),                     # Speaker with headphones in: quiet
+    (1, 1, 0, 'bluetooth', False, []),               # Speaker with Bluetooth listening: quiet
+    (1, 1, 0, 'bluetooth soft', False, []),          # ... a speaker or a car: quiet
+    (1, 2, 0, 'dac', False, ['click button']),       # Headphones: the player's button click in its place
+])
+def test_a_tick_takes_a_press_s_clicker_route(binary, pwm_shim, tmp_path, tone, clicker, jack, out, buzz, play):
+    s = stand_ins(tmp_path)
+    keytone(tmp_path, tone, clicker)
+    s['sys'].answers['jack'] = f'jack po={jack} bal=0'
+    s['play'].answers['output'] = f'output {out}'
+    s['play'].answers['click button'] = 'ok'
+    g = PwmGate(binary, tmp_path, pwm_shim)
+    try:
+        settle(g)
+        before = len(g.calls())
+        send(g.ctl, 'tick 2260 6')
+        settle(g)
+        assert g.calls()[before:] == (tick_calls(2260) if buzz else []), g.calls()[before:]
+        assert [l for l in s['play'].asked() if l.startswith('click')] == play
+        assert not [l for l in s['sys'].asked() if l.startswith('click')], 'never the MCU\'s click'
+    finally:
+        g.end()
+
+
+@pytest.fixture
+def slow(binary, pwm_shim, tmp_path):
+    """the buzzer's route with each tick 100 times its length: 20 ms sounds 2 s"""
+    s = stand_ins(tmp_path)
+    keytone(tmp_path, 1, 1)
+    s['sys'].answers['jack'] = 'jack po=0 bal=0'
+    g = PwmGate(binary, tmp_path, pwm_shim, slow=100)
+    settle(g)
+    yield g, s
+    g.end()
+
+
+def sounding(g):
+    return until(lambda: g.calls()[-1:] == ['level 1 15'], 3)
+
+
+def test_a_tick_while_one_sounds_is_dropped(slow):
+    g, s = slow
+    before = len(g.calls())
+    send(g.ctl, 'tick 2000 20')
+    assert sounding(g), g.calls()[before:]
+    send(g.ctl, 'tick 2700 6')
+    settle(g)  # read and dropped while the first sounds (the pipe is read meanwhile)
+    assert until(lambda: len(g.calls()[before:]) >= 6), g.calls()[before:]
+    settle(g)
+    assert g.calls()[before:] == tick_calls(2000), g.calls()[before:]
+
+
+@pytest.mark.parametrize('how', [signal.SIGKILL, signal.SIGTERM])
+def test_a_gate_stopped_mid_tick_never_leaves_the_buzzer_sounding(binary, pwm_shim, slow, how):
+    """SIGTERM mid-tick: level 0 and the release before it exits, long before the tick's end. SIGKILL mid-tick leaves
+    the channel held at 15%; the next start lets it go, level 0 and released, before it serves the pipe"""
+    g, s = slow
+    send(g.ctl, 'tick 2000 20')
+    assert sounding(g), g.calls()
+    assert pwm_state(g.calls()) == ({1}, {1: 15})
+    at = time.monotonic()
+    code = g.end(how)
+    if how == signal.SIGTERM:
+        assert code == 0 and time.monotonic() - at < 1.0, (code, time.monotonic() - at)
+        assert pwm_state(g.calls()) == (set(), {1: 0}), g.calls()
+        return
+    assert code == -signal.SIGKILL and pwm_state(g.calls()) == ({1}, {1: 15}), 'killed sounding'
+    again = PwmGate(binary, g.root, pwm_shim)
+    try:
+        assert pwm_state(again.calls()) == (set(), {1: 0}), again.calls()
+    finally:
+        again.end()
+
+
+def test_the_keyboard_and_key_sounds_are_kept_in_config_ini_every_other_byte_as_it_was(gate):
+    """Settings > General > Keyboard (ui/page_keyboard.c): [Q2POD] KEYBOARD 0 QWERTY, 1 Groups, 2 Ring, 3 Strip, and
+    KEYSOUND 0 or 1, through the one config.ini lock; anything else refused with the file's bytes untouched"""
+    root, s, ctl = gate
+    path = root/'mnt/data/config.ini'
+    first = path.read_bytes()
+    assert first.count(b'[Q2POD]\n') == 1
+
+    def added(*lines):  # a key q2ini adds goes first in its section
+        return first.replace(b'[Q2POD]\n', b'[Q2POD]\n' + ''.join(l + '\n' for l in lines).encode())
+    send(ctl, 'set keyboard 2')
+    assert until(lambda: path.read_bytes() == added('KEYBOARD=2')), path.read_bytes()
+    send(ctl, 'set keysound 0')
+    assert until(lambda: path.read_bytes() == added('KEYSOUND=0', 'KEYBOARD=2')), path.read_bytes()
+    for v in (3, 0, 1):
+        send(ctl, f'set keyboard {v}')
+        assert until(lambda: path.read_bytes() == added('KEYSOUND=0', f'KEYBOARD={v}')), (v, path.read_bytes())
+    send(ctl, 'set keysound 1')
+    assert until(lambda: path.read_bytes() == added('KEYSOUND=1', 'KEYBOARD=1')), path.read_bytes()
+    kept = path.read_bytes()
+    for i, bad in enumerate(('set keyboard 4', 'set keyboard -1', 'set keysound 2', 'set keysound -1')):
+        send(ctl, bad, f'set dlna {i % 2}')  # the switch after it: the line before it handled
+        assert until(lambda: f'\nDLNA={i % 2}\n' in config(root)), (bad, config(root))
+        assert path.read_bytes().replace(f'DLNA={i % 2}\n'.encode(), b'') == kept, (bad, path.read_bytes())
 
 
 def test_folder_root_takes_a_top_level_card_folder_or_the_card(gate):

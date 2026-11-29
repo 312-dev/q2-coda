@@ -7,8 +7,10 @@
  *                     control_center.c q2ui_cc_state), key=value a line
  *   /tmp/q2ui.wifi    "scan N", then "LEVEL LOCK STATE NAME" a network (wifi_flows.c wifi_flows_networks)
  *   /tmp/q2ui.bt      "scan N", then "PAIRED STATE MAC NAME" a device, the paired first (bt_ui.c bt_q2ui_devices)
- * Each is written whole beside itself and renamed, only when it changes. Usage:
- *   q2gate [--root DIR] */
+ * Each is written whole beside itself and renamed, only when it changes. At its start it writes /tmp/q2gate.words,
+ * the words it takes beyond demo's gate's ("tick", a keyboard's key tick on the buzzer), and lets the buzzer's PWM
+ * channel go. Usage:
+ *   q2gate [--root DIR] [--sv PATH] [--tick-slow N] */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -433,6 +436,10 @@ static int set(const char *name, int v) {
     }
     /* General > Network: stock's DLNA switch, which q2dlnad reads every 5 s (docs/dlnad.md#on-and-off) */
     if (!strcmp(name, "dlna") && v >= 0 && v <= 1) return ini_set("SYSSET", "DLNA", v);
+    /* General > Keyboard (ui/page_keyboard.c): the kind, 0 QWERTY, 1 Groups, 2 Ring, 3 Strip, and Key Sounds, the
+     * keys' ticks (q2ui reads both back: a KEYBOARD absent or out of range is QWERTY, a KEYSOUND absent on) */
+    if (!strcmp(name, "keyboard") && v >= 0 && v <= 3) return ini_set("Q2POD", "KEYBOARD", v);
+    if (!strcmp(name, "keysound") && v >= 0 && v <= 1) return ini_set("Q2POD", "KEYSOUND", v);
     return -1; /* a name not known, or a value out of its range */
 }
 
@@ -570,13 +577,113 @@ static int hex16(const char *s) { return strspn(s, "0123456789abcdefABCDEF") == 
  * alone. kind 0 is a turn's (the wheel's click), 1 a press's (a button's), 2 a game's alert (engine.c eng_sfx's
  * ENG_SFX_ALERT, clicker.c's beep); the buzzer has one sound, its click, for all three. */
 static int listening; /* a jack plugged or another output: the tick's */
+static unsigned long long clicked; /* when the buzzer's last click was sent to q2sysd */
 static void click(int kind) {
     static const char *const sound[] = {"click wheel", "click button", "click beep"};
     if (ini_get("SYSSET", "KEYTONE", 0) != 1) return;
     int mode = ini_get("IPOD", "CLICKER", 0);
     if (mode == 0 || mode == 2) ask_ok(PLAY, sound[kind], 1);
-    if (mode == 0 || (mode == 1 && !listening)) ask_ok(SYS, "click", 1);
+    if ((mode == 0 || (mode == 1 && !listening)) && !ask_ok(SYS, "click", 1)) clicked = now_ms();
 }
+
+/* ---- a keyboard's key tick (docs/gate.md#a-keys-tick) ----
+ * "tick HZ MS" (ui/kb.c ui_keytick): a key's short pitched tick by a press's route above, the buzzer's part played
+ * on the buzzer itself through stock's PWM driver as Find My Vamp's jingle is (patch/findmy_tune.h: channel 1, pin
+ * PC01), at 15% duty, never the MCU's fixed click. The player cannot pitch one, so Headphones and Both send it
+ * Q2PLAY/1 "click button" in its place. The buzzer's thread sounds it and ends it MS later on a timed wait, so the
+ * loop never waits on it; one asked for while one sounds, or within CLICK_MS of a click sent to the MCU, is dropped.
+ * The channel is always given back: at the end of each tick, at TERM, and at q2gate's start, so a start after a
+ * death mid-tick silences a buzzer left sounding. */
+#define PWM_RELEASE 0x80045016u /* soc_pwm.ko's ioctls, as findmy_tune.h names them */
+#define PWM_REQUEST 0x8001500bu
+#define PWM_CONFIG 0x80185021u
+#define PWM_LEVEL 0xc004502cu
+#define PWM_CH 1 /* the buzzer's channel, pin PC01 */
+#define TICK_DUTY 15
+#define TICK_HZ_MIN 800
+#define TICK_HZ_MAX 4000
+#define TICK_MS_MAX 20
+/* ponytail: the MCU's click was never timed on the Q2, so a tick is kept off the buzzer this long after a click is
+ * sent to q2sysd, a guess at its length; a scope on the buzzer's pin would set it. */
+#define CLICK_MS 30
+static char pwm_dev[300];  /* the driver's node under --root: the buzzer's thread cannot use path() */
+static int tick_slow = 1;  /* --tick-slow N: each tick lasts N times its MS, for test/gate.py to act while one sounds */
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    unsigned hz, ms;   /* the tick asked for, hz 0 none */
+    int sounding, quit; /* from the ask until the channel is given back; TERM's */
+} bz = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static int pwm_level(int fd, int ch, unsigned duty) {
+    unsigned a[2] = {(unsigned)ch, duty};
+    return ioctl(fd, PWM_LEVEL, a);
+}
+/* the pin driven low and the channel given back, whoever had it */
+static void pwm_quiet(int fd, int ch) {
+    pwm_level(fd, ch, 0);
+    ioctl(fd, PWM_RELEASE, (unsigned long)ch);
+}
+static void *buzzer(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&bz.mu);
+    for (;;) {
+        while (!bz.hz && !bz.quit) pthread_cond_wait(&bz.cv, &bz.mu);
+        if (bz.quit) break;
+        unsigned hz = bz.hz, ms = bz.ms;
+        bz.hz = 0;
+        pthread_mutex_unlock(&bz.mu);
+        /* as fm_take and fm_note: let go of the channel the MCU's click leaves marked as working, take it, its pitch,
+         * then the level */
+        char pin[12] = "PC01";
+        int fd = open(pwm_dev, O_RDWR | O_CLOEXEC), ch = -1;
+        if (fd >= 0 && (ioctl(fd, PWM_RELEASE, (unsigned long)PWM_CH), (ch = ioctl(fd, PWM_REQUEST, pin)) >= 0)) {
+            unsigned c[6] = {1, 0, 0, hz, 100, (unsigned)ch};
+            if (ioctl(fd, PWM_CONFIG, c) < 0 || pwm_level(fd, ch, TICK_DUTY) < 0) ms = 0;
+        } else
+            ms = 0;
+        struct timespec end;
+        clock_gettime(CLOCK_MONOTONIC, &end);
+        end.tv_sec += ms / 1000, end.tv_nsec += (long)(ms % 1000) * 1000000;
+        if (end.tv_nsec >= 1000000000) ++end.tv_sec, end.tv_nsec -= 1000000000;
+        pthread_mutex_lock(&bz.mu);
+        while (!bz.quit && pthread_cond_timedwait(&bz.cv, &bz.mu, &end) != ETIMEDOUT) {}
+        pthread_mutex_unlock(&bz.mu);
+        if (ch >= 0) pwm_quiet(fd, ch);
+        if (fd >= 0) close(fd);
+        pthread_mutex_lock(&bz.mu);
+        bz.sounding = 0;
+    }
+    pthread_mutex_unlock(&bz.mu);
+    return 0;
+}
+/* the buzzer's part of a tick: dropped while one sounds or a click may */
+static void buzz(unsigned hz, unsigned ms) {
+    if (now_ms() < clicked + CLICK_MS) return;
+    pthread_mutex_lock(&bz.mu);
+    if (!bz.sounding) bz.hz = hz, bz.ms = ms * (unsigned)tick_slow, bz.sounding = 1, pthread_cond_signal(&bz.cv);
+    pthread_mutex_unlock(&bz.mu);
+}
+/* click 1's route, the buzzer's part pitched */
+static void key_tick(unsigned hz, unsigned ms) {
+    if (ini_get("SYSSET", "KEYTONE", 0) != 1) return;
+    int mode = ini_get("IPOD", "CLICKER", 0);
+    if (mode == 0 || mode == 2) ask_ok(PLAY, "click button", 1);
+    if (mode == 0 || (mode == 1 && !listening)) buzz(hz, ms);
+}
+/* "tick HZ MS", each a plain decimal of at most six digits, one space apart and nothing after, in range: 1 and the
+ * two; 0 for anything else, which is dropped, never clamped */
+static int decimal(const char **s, unsigned *v) {
+    int n = 0;
+    for (*v = 0; **s >= '0' && **s <= '9' && n < 7; ++n) *v = *v * 10 + (unsigned)(*(*s)++ - '0');
+    return n > 0 && n < 7;
+}
+static int tick_words(const char *l, unsigned *hz, unsigned *ms) {
+    const char *s = l + 5;
+    return !strncmp(l, "tick ", 5) && decimal(&s, hz) && *s++ == ' ' && decimal(&s, ms) && !*s &&
+           *hz >= TICK_HZ_MIN && *hz <= TICK_HZ_MAX && *ms >= 1 && *ms <= TICK_MS_MAX;
+}
+static unsigned tick_hz, tick_ms; /* the pass's last tick, played at the pass's end */
 
 /* Streaming > Configuration's Show in Streaming (patch/stream_config.c svc_toggle): [Q2POD] STREAMHIDE, the hidden
  * services' keys comma separated (a fixed row's upper case TIDAL, SPOTIFY, DOWNLOADS, RADIO, AIRPLAY, or a card app's
@@ -633,6 +740,10 @@ static void line(char *l) {
         if (set(word, v)) say("set %s %d refused", word, v);
     } else if (sscanf(l, "click %d", &v) == 1) {
         click(v == 2 ? 2 : v != 0);
+    } else if (!strncmp(l, "tick ", 5)) {
+        unsigned hz, ms;
+        if (tick_words(l, &hz, &ms)) tick_hz = hz, tick_ms = ms; /* the last of the pass wins */
+        return;                                                    /* nothing for the files */
     } else if (!strcmp(l, "scan")) {
         pthread_mutex_lock(&mu);
         int start = !wifi_scanning;
@@ -767,9 +878,26 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(root, sizeof root, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--sv") && i + 1 < argc) snprintf(sv_cmd, sizeof sv_cmd, "%s", argv[++i]);
-        else return fprintf(stderr, "usage: q2gate [--root DIR] [--sv PATH]\n"), 2;
+        else if (!strcmp(argv[i], "--tick-slow") && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= 1000) tick_slow = atoi(argv[++i]);
+        else return fprintf(stderr, "usage: q2gate [--root DIR] [--sv PATH] [--tick-slow N]\n"), 2;
     }
+    /* the buzzer let go first: a q2gate that died mid-tick may have left it sounding */
+    snprintf(pwm_dev, sizeof pwm_dev, "%s", path("/dev/jz_pwm"));
+    int pwm = open(pwm_dev, O_RDWR | O_CLOEXEC);
+    if (pwm >= 0) pwm_quiet(pwm, PWM_CH), close(pwm);
     signal(SIGPIPE, SIG_IGN), signal(SIGTERM, on_term), signal(SIGINT, on_term);
+    /* the buzzer's thread, TERM and INT kept from it so they wake the loop's poll */
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca), pthread_condattr_setclock(&ca, CLOCK_MONOTONIC), pthread_cond_init(&bz.cv, &ca);
+    sigset_t mask, old;
+    sigemptyset(&mask), sigaddset(&mask, SIGTERM), sigaddset(&mask, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &mask, &old);
+    pthread_t buzz_th;
+    int buzzing = !pthread_create(&buzz_th, 0, buzzer, 0);
+    pthread_sigmask(SIG_SETMASK, &old, 0);
+    /* the words q2ui may send beyond demo's gate's: /tmp/q2gate.words, written whole and renamed */
+    static char last_words[16];
+    put("/tmp/q2gate.words", "tick\n", last_words, sizeof last_words);
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
     if (mkfifo(path("/run/vamp/ui.ctl"), 0600) && errno != EEXIST) say("%s: %s", path("/run/vamp/ui.ctl"), strerror(errno));
     int ctl = open(path("/run/vamp/ui.ctl"), O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: no EOF when q2ui goes */
@@ -792,9 +920,18 @@ int main(int argc, char **argv) {
             got -= (size_t)(s - in);
             memmove(in, s, got + 1);
             if (got == sizeof in - 1) got = 0; /* no line is this long: dropped */
+            if (tick_hz && buzzing) key_tick(tick_hz, tick_ms);
+            tick_hz = 0;
         }
         t = now_ms();
         if (want_tick || t >= ticked + TICK_MS) tick(), ticked = t;
+    }
+    if (buzzing) { /* TERM: a tick sounding ended now, the channel given back */
+        pthread_mutex_lock(&bz.mu);
+        bz.quit = 1;
+        pthread_cond_broadcast(&bz.cv);
+        pthread_mutex_unlock(&bz.mu);
+        pthread_join(buzz_th, 0);
     }
     return 0;
 }
