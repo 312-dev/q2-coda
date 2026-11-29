@@ -2311,8 +2311,9 @@ class VampGeneral:
         return VampGeneral(self.binary, self.work, self.sys, self.net,
                            self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
 
-    def run(self, lines, config='', code=0, opts=(), sys=None, files=None):
-        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`)"""
+    def run(self, lines, config='', code=0, opts=(), sys=None, files=None, glyphs=None):
+        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`);
+        glyphs a theme image's name (usbtoast_ejected) to the colour of a 15 px square put in the icons folder as it"""
         held = []
         answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
                    'watch': ['ok'], **self.sys, **(sys or {})}
@@ -2322,6 +2323,8 @@ class VampGeneral:
             (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
             for name, text in (files or {}).items():
                 (d/name).write_text(text)
+            for name, rgb in (glyphs or {}).items():
+                png(d/f'oled_{name}.png', 15, 15, rgb)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
             if self.net:
@@ -2503,6 +2506,16 @@ def car_vamp(binary, engine, work):
     trace, stats, d, said, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300'], two)
     good &= check("Rename opens the letter strip on the name; submitted it sends carrename ID NAME, the backslash escaped",
                   said == [f'carrename {CAR_TWO} Back\\\\slash'] and not stats.get('toast_text'), f"{said} {stats.get('toast_text')!r}")
+    # the payload's cr_rename_done: the name's edge spaces gone, 31 bytes at most (gate.md's carrename, search_strip_text's
+    # max), "Name can't be empty" and "Could not rename the phone"
+    to_rename = ['tick 2', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300']
+    for name, want, toast in (('  Road Pad ', ['Road Pad'], None), ('x' * 40, ['x' * 31], None), ('   ', [], "Name can't be empty"),
+                              ('\\\\' * 31, [], 'Could not rename the phone')):
+        one = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED, 0, name),))
+        trace, stats, d, said, _ = run(to_rename, one)
+        good &= check(f"Rename of {name[:12]!r}: {want[0] if want else toast} (the payload's words), as cr_rename_done",
+                      said == [f'carrename {CAR_ONE} {w}' for w in want] and (stats.get('toast_text') or None) == toast,
+                      f"{said} {stats.get('toast_text')!r}")
     to_forget = ['tick 2', 'run 300', 'key centre', 'run 400', 'tick 1', 'run 300', 'key centre', 'run 400']
     trace, stats, d, said, _ = run(to_forget, two)
     good &= check('Forget Phone asks on the card first and sends nothing yet', bool(stats.get('card')) and said == [],
@@ -2550,10 +2563,25 @@ def car_vamp(binary, engine, work):
     modes = [t.get('mode') for t in trace if t.get('cpage') == 3]
     good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
                   'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
-    trace, _, d, said, _ = run(pair + ['carfile @paired', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE),
-                               files={'paired': two})
-    good &= check('A phone added to the file while Pair a Phone is up has paired: the page closes with carpairend',
-                  said == ['carpair', 'carpairend'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+    # a phone paired while Pair a Phone is up (a new id, or a phone's paired time changed: paired again): the page
+    # closes and a toast names it, the Positive check-circle before its words (patch/carremote_page.c carremote_paired)
+    green = (0, 250, 0)
+    waiting = car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE)
+    again = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED + 60, 0, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
+    left = car_text(phones=((CAR_ONE, 0, 0, CAR_PAIRED, now, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
+    for what, later, toast in (('A phone added', two, 'Back\\slash paired'), ('A phone paired again', again, 'Test Phone paired')):
+        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800', 'shot @toast.ppm'], waiting,
+                                          files={'paired': later}, glyphs={'usbtoast_ejected': green})
+        near = lambda c: all(abs(a - b) <= 3 for a, b in zip(c, green))  # noqa: E731 (the picture's dither)
+        glyph = pics.get('toast') and sum(near(pics['toast'].at(x, y)) for y in range(236, 268) for x in range(20, 355)) == 15 * 15
+        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend and '
+                      f'toasts "{toast}", the check-circle in its pill', said == ['carpair', 'carpairend']
+                      and trace[-1].get('cpage') == 1 and stats.get('toast_text') == toast and glyph and secret_free(d),
+                      f"{said} {trace[-1:]} {stats.get('toast_text')!r} {glyph}")
+    trace, stats, d, said, _ = run(pair + ['carfile @left', 'run 800'], waiting, files={'left': left})
+    good &= check('A phone leaving (connected 1 to 0) while Pair a Phone is up has not paired: the page stays, no toast',
+                  said == ['carpair'] and trace[-1].get('cpage') == 3 and not stats.get('toast_text'),
+                  f"{said} {trace[-1:]} {stats.get('toast_text')!r}")
 
     # Control Center's Car stop held opens the same page, nothing asked of demo
     try:
