@@ -73,6 +73,55 @@ def folder(work, n):
     return d
 
 
+# The most the suite's work folder may hold at once. The gate's /tmp is a 2 GB tmpfs that every suite running beside
+# this one shares (tools/mac/q2env, tools/ci/gate.py TMP); a run past this fails, so growth shows here and not as a
+# full /tmp in another suite (docs/building.md#tests).
+TMP_BUDGET = 500 << 20
+
+
+def held_bytes(top):
+    """What the files under top take on their filesystem: allocated blocks, so a sparse panel file counts for the pages
+    drawn into it. A file that goes while it is walked is passed over."""
+    total, todo = 0, [top]
+    while todo:
+        try:
+            entries = os.scandir(todo.pop())
+        except OSError:
+            continue
+        with entries:
+            for e in entries:
+                try:
+                    total += e.stat(follow_symlinks=False).st_blocks * 512
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                except OSError:
+                    pass
+    return total
+
+
+class Peak:
+    """The most held under a folder over the suite: sampled on a thread of its own every second, and by sample() at
+    each group's end, before a passed group's folder goes."""
+
+    def __init__(self, top):
+        self.top, self.most, self.done = top, 0, threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def sample(self):
+        self.most = max(self.most, held_bytes(self.top))
+        return self.most
+
+    def watch(self):
+        while not self.done.wait(1):
+            self.sample()
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+        return self.sample()
+
+
 # The time every run is given unless a script says its own (--clock-at, a later option wins): 22:00 local, in Light
 # Mode's Auto dark hours (ui/config.c config_light_now). A run given none reads the wall clock, and a config.ini with
 # no LIGHT key (Auto) draws the theme of the hour the suite runs at; folder()'s LIGHT=0 is the other half of this.
@@ -141,8 +190,8 @@ def trace_value(v):
 
 def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None):
     """q2ui run over a script; the trace (a dict a frame), the pictures it saved by name, and the stats. now is what
-    plays (the text of demo's file for it), code the exit code expected (None: any), and with queue the player's queue is a FIFO
-    whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
+    plays (the text of demo's file for it), code the exit code expected (None: any; killed by a signal always raises),
+    and with queue the player's queue is a FIFO whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
     settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service). A
     line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row)."""
@@ -171,6 +220,11 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     settings = [s for s in settings if clicks is None or s.startswith('click ') == clicks]  # clicks None: every line
     if pipe:
         os.close(pipe[0])
+    if done.returncode < 0:  # whatever code allows: a run killed shows as itself, not as the empty words of a later check
+        free = shutil.disk_usage(d).free
+        raise RuntimeError(f'q2ui --script killed by {signal.Signals(-done.returncode).name}, {free} bytes free under {d}'
+                           + (' (a full filesystem: the panel file is mapped, and a page it cannot store is SIGBUS)'
+                              if done.returncode == -signal.SIGBUS else ''))
     if code is not None and done.returncode != code:
         raise RuntimeError(f'q2ui --script exited {done.returncode}, not {code}')
     trace = []
@@ -13281,206 +13335,237 @@ def main():
         return 2
     binary, engine = ui.build('host'), ui.build('host', 'q2ui-test')
     good = docs_good
-    with tempfile.TemporaryDirectory() as work:
+    work = tempfile.mkdtemp(prefix='q2ui.')
+    peak = Peak(work)
+    held = {}  # a group's name -> what its folder held as it ended
+
+    def group(checks, *args):
+        """One group of checks (a function given work among its arguments) run in a folder of its own under work: its
+        runs' folders, fixture databases, panel files, traces and stand-ins' sockets go when it passes, and a failed
+        group's stay for a look (named as the suite ends). Without this the suite's folders outlive it and fill the
+        gate's /tmp (TMP_BUDGET)."""
+        mine = tempfile.mkdtemp(dir=work, prefix=checks.__name__ + '.')
+        ok = checks(*[mine if a is work else a for a in args])
+        peak.sample()
+        held[checks.__name__] = max(held.get(checks.__name__, 0), held_bytes(mine))
+        if ok:
+            shutil.rmtree(mine)
+        return ok
+
+    try:
         if not only or 'engine' in only:
             d = folder(work, 1)
             good &= subprocess.run([str(engine), d/'fb', d/'fonts', d/'library.db'], timeout=60).returncode == 0
             good &= pages_listed(engine)
         if not only or 'qr' in only:
-            good &= qr_codes(engine, work)
+            good &= group(qr_codes, engine, work)
         if not only or 'scripts' in only:
-            good &= scripts(binary, work)
+            good &= group(scripts, binary, work)
         if not only or 'pages' in only:
-            good &= pages(binary, work)
+            good &= group(pages, binary, work)
         if not only or 'lyrics' in only:
-            good &= lyrics_page(binary, work)
-            good &= lyrics_fetch(binary, work)
-            good &= lyrics_tap(binary, work)
-            good &= lyrics_server(binary, work)
+            good &= group(lyrics_page, binary, work)
+            good &= group(lyrics_fetch, binary, work)
+            good &= group(lyrics_tap, binary, work)
+            good &= group(lyrics_server, binary, work)
         if not only or 'live' in only:
-            good &= live(binary, work)
-            good &= live_stats(binary, work)
-            good &= stats_default(binary, work)
-            good &= stats_rests(binary, work)
-            good &= frame_log(binary, work)
-            good &= fallback_readahead(binary, work)
-            good &= input_log(binary, work)
-            good &= lcd_site(binary, work)
-            good &= routes(binary, work)
-            good &= reload(binary, work)
-            good &= early_hup(binary, work)
-            good &= swap(binary, work)
+            good &= group(live, binary, work)
+            good &= group(live_stats, binary, work)
+            good &= group(stats_default, binary, work)
+            good &= group(stats_rests, binary, work)
+            good &= group(frame_log, binary, work)
+            good &= group(fallback_readahead, binary, work)
+            good &= group(input_log, binary, work)
+            good &= group(lcd_site, binary, work)
+            good &= group(routes, binary, work)
+            good &= group(reload, binary, work)
+            good &= group(early_hup, binary, work)
+            good &= group(swap, binary, work)
         if not only or 'panel' in only:
-            good &= panel(binary, work)
+            good &= group(panel, binary, work)
         if not only or 'status' in only:
-            good &= status(binary, work)
+            good &= group(status, binary, work)
         if not only or 'az' in only:
-            good &= az_index(binary, work)
+            good &= group(az_index, binary, work)
         if not only or 'captions' in only:
-            good &= captions(binary, work, ('--page', 'home'))
+            good &= group(captions, binary, work, ('--page', 'home'))
         if not only or 'edit' in only:
-            good &= edit_library(binary, work, ('--page', 'home'))
+            good &= group(edit_library, binary, work, ('--page', 'home'))
         if not only or 'menu' in only:
-            good &= hold_menu(binary, work)
+            good &= group(hold_menu, binary, work)
         if not only or 'clock' in only:
-            good &= clock(binary, work)
+            good &= group(clock, binary, work)
         if not only or 'living' in only:
-            good &= living(binary, work)
+            good &= group(living, binary, work)
         if not only or 'night' in only:
-            good &= night_shift(binary, work, ('--page', 'home'))
+            good &= group(night_shift, binary, work, ('--page', 'home'))
         if not only or 'playing' in only:
-            good &= playing_row(binary, work)
+            good &= group(playing_row, binary, work)
         if not only or 'listtouch' in only:
-            good &= list_touch(binary, work, ('--page', 'home'))
-            good &= list_touch_device(binary, work, ('--page', 'home'))
+            good &= group(list_touch, binary, work, ('--page', 'home'))
+            good &= group(list_touch_device, binary, work, ('--page', 'home'))
         if not only or 'touchtune' in only:
-            good &= touch_tuning(binary, work)
+            good &= group(touch_tuning, binary, work)
         if not only or 'touchdev' in only:
-            good &= touch_device(binary, work, ('--page', 'home'))
+            good &= group(touch_device, binary, work, ('--page', 'home'))
         if not only or 'edithome' in only:
-            good &= edit_home(binary, work, ('--page', 'home'))
+            good &= group(edit_home, binary, work, ('--page', 'home'))
         if not only or 'homeglyphs' in only:
-            good &= home_glyphs(binary, work)
+            good &= group(home_glyphs, binary, work)
         if not only or 'songrows' in only:
-            good &= song_rows(binary, work, ('--page', 'home'))
+            good &= group(song_rows, binary, work, ('--page', 'home'))
         if 'volunknown' in only:  # a tick before the level is known ('volume' runs it too)
-            good &= volume_unknown(binary, work)
+            good &= group(volume_unknown, binary, work)
         if not only or 'volume' in only:
-            good &= wheel_volume(binary, work)
-            good &= volume_bar_motion(binary, work)
-            good &= volume_unknown(binary, work)
-            good &= volume_bar_touch(binary, work)
-            good &= cc_slider_motion(binary, work)
-            good &= volume_bar_cap(binary, work)
+            good &= group(wheel_volume, binary, work)
+            good &= group(volume_bar_motion, binary, work)
+            good &= group(volume_unknown, binary, work)
+            good &= group(volume_bar_touch, binary, work)
+            good &= group(cc_slider_motion, binary, work)
+            good &= group(volume_bar_cap, binary, work)
         if not only or 'absseed' in only:
-            good &= abs_seeded(binary, work)
+            good &= group(abs_seeded, binary, work)
         if not only or 'light' in only:
-            good &= light_default(binary, work, ('--page', 'home'))
+            good &= group(light_default, binary, work, ('--page', 'home'))
         if not only or 'npstream' in only:
-            good &= np_stream(binary, work) & np_more(binary, work)
+            good &= group(np_stream, binary, work) & group(np_more, binary, work)
         if not only or 'npmore' in only:  # Now Playing's More and its loading row over Vamp OS's words
-            good &= np_loading(binary, work) & np_more_rows(binary, work) & np_playlists(binary, work) & np_delete(binary, work)
-            good &= np_about(binary, work)
+            good &= group(np_loading, binary, work) & group(np_more_rows, binary, work)
+            good &= group(np_playlists, binary, work) & group(np_delete, binary, work)
+            good &= group(np_about, binary, work)
         if 'npmorerows' in only:  # More's rows, AB Repeat among them, alone ('npmore' runs it too)
-            good &= np_more_rows(binary, work)
+            good &= group(np_more_rows, binary, work)
         if 'npabout' in only:  # About alone ('npmore' runs it too)
-            good &= np_about(binary, work)
+            good &= group(np_about, binary, work)
         if 'npdelete' in only:  # Delete Song alone ('npmore' runs it too)
-            good &= np_delete(binary, work)
+            good &= group(np_delete, binary, work)
         if not only or 'librarymedia' in only:  # ... and on Vamp OS, from Q2LIB/1's media
-            good &= library_media_vamp(binary, work)
-            good &= media_folders_vamp(binary, work)
+            good &= group(library_media_vamp, binary, work)
+            good &= group(media_folders_vamp, binary, work)
         if not only or 'folders' in only:  # Folder view on Vamp OS over Q2LIB/1's folder
-            good &= folders_vamp(binary, work)
+            good &= group(folders_vamp, binary, work)
         if not only or 'folderroot' in only:  # Settings > Playback > Library > Folders > Folder Root on Vamp OS
-            good &= folder_root_vamp(binary, work)
+            good &= group(folder_root_vamp, binary, work)
         if not only or 'ratings' in only:  # Library > Ratings on Vamp OS over Q2PLAY/1's rated
-            good &= ratings_vamp(binary, work)
+            good &= group(ratings_vamp, binary, work)
         if not only or 'years' in only:  # Library > Years on Vamp OS over Q2LIB/1's decades
-            good &= years_vamp(binary, work)
+            good &= group(years_vamp, binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays
-            good &= most_played_vamp(binary, work)
+            good &= group(most_played_vamp, binary, work)
         if not only or 'upnext' in only:  # Now Playing More's Queue: Up Next on Vamp OS over Q2PLAY/1's queue words
-            good &= up_next(binary, work)
+            good &= group(up_next, binary, work)
         if not only or 'libreload' in only:  # the library read again on Q2LIB/1's changed library, every page on its item
-            good &= lib_reload_vamp(binary, work)
+            good &= group(lib_reload_vamp, binary, work)
         if not only or 'api' in only:
-            good &= api_play(binary, work) & api_status(binary, work)
+            good &= group(api_play, binary, work) & group(api_status, binary, work)
         if not only or 'guest' in only:
-            good &= guest_play(binary, work)
+            good &= group(guest_play, binary, work)
         if not only or 'radio' in only:
-            good &= radio(binary, work)
+            good &= group(radio, binary, work)
         if not only or 'radiofollow' in only:
-            good &= radio_follow(binary, work)
+            good &= group(radio_follow, binary, work)
         if not only or 'search' in only:
-            good &= search_page(binary, work)
+            good &= group(search_page, binary, work)
         if not only or 'coverflow' in only:
-            good &= cover_flow(binary, work)
+            good &= group(cover_flow, binary, work)
         if not only or 'guestset' in only:
-            good &= guest_settings(binary, engine, work)
+            good &= group(guest_settings, binary, engine, work)
         if not only or 'btdevice' in only:
-            good &= bt_device(binary, work)
+            good &= group(bt_device, binary, work)
         if not only or 'strip' in only:
-            good &= strip_entry(binary, work)
+            good &= group(strip_entry, binary, work)
         if not only or 'wifinet' in only:
-            good &= wifi_net(binary, work)
+            good &= group(wifi_net, binary, work)
         if not only or 'striptouch' in only:
-            good &= strip_touch(binary, work)
+            good &= group(strip_touch, binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
-            good &= stats_rests(binary, work)
+            good &= group(stats_rests, binary, work)
         if not only or 'kbdecode' in only:  # the QWERTY decoder's accuracy, measured
-            good &= kb_decode(engine, work)
+            good &= group(kb_decode, engine, work)
         if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
-            good &= kb_types(binary, work)
+            good &= group(kb_types, binary, work)
         if not only or 'kbmatrix' in only:  # every caller of text entry under every kind of keyboard, by the wheel and by touch
-            good &= kb_matrix(binary, work, engine)
+            good &= group(kb_matrix, binary, work, engine)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks
-            good &= ring_raw(binary, work)
+            good &= group(ring_raw, binary, work)
         if not only or 'wheelscroll' in only:
-            good &= wheel_scroll(binary, work)
+            good &= group(wheel_scroll, binary, work)
         if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
-            good &= live_minute(binary, work)
+            good &= group(live_minute, binary, work)
         if 'lcdsite' in only:  # --lcd-site alone ('live' runs it too)
-            good &= lcd_site(binary, work)
+            good &= group(lcd_site, binary, work)
         if 'inputlog' in only:  # the stats' input log alone ('live' runs it too)
-            good &= input_log(binary, work)
+            good &= group(input_log, binary, work)
         if 'readahead' in only:  # the fallback face's read-ahead alone ('live' runs it too)
-            good &= fallback_readahead(binary, work)
+            good &= group(fallback_readahead, binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
-            good &= frame_log(binary, work)
+            good &= group(frame_log, binary, work)
         if 'btdevices' in only:  # demo's Bluetooth devices alone ('pages' runs it too)
-            good &= bt_devices(binary, work, ('--page', 'home'))
+            good &= group(bt_devices, binary, work, ('--page', 'home'))
         if 'danger' in only:  # the danger card alone ('pages' runs it too)
-            good &= danger_card(binary, work, ('--page', 'home'))
+            good &= group(danger_card, binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
-            good &= screen_dark(binary, work)
+            good &= group(screen_dark, binary, work)
         if not only or 'games' in only:  # Home > Games and the Evening Puzzle on Vamp OS
-            good &= games(binary, work)
+            good &= group(games, binary, work)
         if not only or 'vampmissing' in only:
-            good &= vamp_missing(binary, work)
+            good &= group(vamp_missing, binary, work)
         if not only or 'vampset' in only:
-            good &= vamp_set(binary, work)
+            good &= group(vamp_set, binary, work)
         if not only or 'battery' in only:  # Settings > Battery on Vamp OS
-            good &= battery_vamp(binary, work)
-            good &= sleep_vamp(binary, work)
+            good &= group(battery_vamp, binary, work)
+            good &= group(sleep_vamp, binary, work)
         if not only or 'controls' in only:  # Settings > Controls on Vamp OS
-            good &= controls(binary, work)
+            good &= group(controls, binary, work)
         if not only or 'displayvamp' in only:  # Settings > Display on Vamp OS
-            good &= display_vamp(binary, work)
+            good &= group(display_vamp, binary, work)
         if not only or 'playset' in only:  # Settings > Playback on Vamp OS
-            good &= playset_vamp(binary, work)
+            good &= group(playset_vamp, binary, work)
         if not only or 'eq' in only:  # Settings > Playback > EQ on Vamp OS
-            good &= eq_vamp(binary, work)
+            good &= group(eq_vamp, binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
-            good &= display_keys(binary, work)
+            good &= group(display_keys, binary, work)
         if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
-            good &= datetime_vamp(binary, work)
+            good &= group(datetime_vamp, binary, work)
         if not only or 'usbvamp' in only:  # General > USB on Vamp OS
-            good &= usb_vamp(binary, work)
+            good &= group(usb_vamp, binary, work)
         if not only or 'carvamp' in only:  # Settings > Car Remote on Vamp OS
-            good &= car_vamp(binary, engine, work)
+            good &= group(car_vamp, binary, engine, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
-            good &= about_vamp(binary, work)
+            good &= group(about_vamp, binary, work)
         if not only or 'general' in only:  # General's Restart and Shut Down on Vamp OS (stand-in only)
-            good &= general_vamp(binary, work)
+            good &= group(general_vamp, binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
-            good &= reset_vamp(binary, work)
+            good &= group(reset_vamp, binary, work)
         if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS
-            good &= network_vamp(binary, work)
+            good &= group(network_vamp, binary, work)
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
-            good &= streaming_vamp(binary, work)
+            good &= group(streaming_vamp, binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work) & card_words(binary, work) & card_local(binary, work)
+            good &= group(card_app, binary, work) & group(card_app_wire, binary, work) & group(card_open, binary, work)
+            good &= group(card_words, binary, work) & group(card_local, binary, work)
         if not only or 'librarymedia' in only:
-            good &= library_media(binary, work)
+            good &= group(library_media, binary, work)
         if not only or 'sidekeys' in only:
-            good &= side_keys(binary, work) & side_keys_dark(binary, work)
+            good &= group(side_keys, binary, work) & group(side_keys_dark, binary, work)
         if not only or 'notices' in only:
-            good &= notices(binary, work)
+            good &= group(notices, binary, work)
         if not only or 'genres' in only:
-            good &= genres_recent(binary, work, ('--page', 'home'))
+            good &= group(genres_recent, binary, work, ('--page', 'home'))
         if 'cc' in only:  # Control Center alone ('pages' runs it too)
-            good &= control_center(binary, work, ('--page', 'home')) & control_center_touch(binary, work, ('--page', 'home'))
+            good &= group(control_center, binary, work, ('--page', 'home'))
+            good &= group(control_center_touch, binary, work, ('--page', 'home'))
+    finally:  # said even when a check raised, as a full /tmp makes one do
+        most = peak.stop()
+        heaviest = sorted(held.items(), key=lambda kv: -kv[1])[:3]
+        print(f'q2ui: the work folder held at most {most} bytes at once; the heaviest groups ' +
+              ', '.join(f'{name} {n >> 20} MB' for name, n in heaviest))
+    good &= check(f'The work folder held at most {TMP_BUDGET >> 20} MB at once (TMP_BUDGET)', most <= TMP_BUDGET,
+                  f'{most >> 20} MB')
+    if good:
+        shutil.rmtree(work)
+    else:
+        print(f'  (kept {work})')
     print('q2ui: ' + ('all checks passed' if good else 'FAILED'))
     return 0 if good else 1
 
