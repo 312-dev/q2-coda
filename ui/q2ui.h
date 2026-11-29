@@ -535,6 +535,7 @@ void controls_push(void);     /* Settings > Controls (page_controls.c) */
 void buttons_lock_push(void); /* ... and its Buttons Lock */
 void fb_warm(int kelvin);        /* Night Shift's warming of every pixel turned to the panel; 0 off (fb.c) */
 void display_push(void);         /* Settings > Display (page_display.c) */
+void light_time_push(void);      /* ... and its Screen Off Time, on Vamp OS */
 /* ---- page_battery.c: Settings > Battery on Vamp OS, its Standby page and Battery History ---- */
 void battery_push(void);
 void standby_push(void);

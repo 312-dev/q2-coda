@@ -51,6 +51,7 @@ const ui_named ui_pages[] = {
     { "about", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
+    { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },
     { "buttonslock", settings_route, 1, 0 },
     { "battery", settings_route, 1, 0 },
