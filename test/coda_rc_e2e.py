@@ -76,6 +76,20 @@ def until(s, want, wait=15):
     return None
 
 
+def library_ready(s, wait=120, **want):
+    """browse('albums', **want) once the daemon has the library loaded: the answer that says so, not a time. Until demo
+    has built or opened the library database a request is refused UNAVAILABLE "no library" (coda_rc_lib.c lib_open),
+    as on a Q2 just booted; any other error, or still no library after `wait` seconds, is raised."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return s.browse('albums', **want)
+        except client.RemoteError as e:
+            if e.name != 'UNAVAILABLE' or 'no library' not in str(e) or time.monotonic() > end:
+                raise
+        time.sleep(0.5)
+
+
 def playing(s):
     return s.get_state().get('now_playing', {})
 
@@ -223,7 +237,7 @@ def run(argv=None):
 
     root = s.browse('root')
     library = s.browse(root['items'][0]['id'])
-    albums = s.browse('albums', limit=5)
+    albums = library_ready(s, limit=5)
     check('browse', [i['id'] for i in library['items']][:1] == ['tracks'] and albums['total'] > 0,
           f"root {[i['id'] for i in root['items']]}, library {len(library['items'])} rows, {albums['total']} albums")
     album = next(i for i in albums['items'] if i['browsable'])
