@@ -3,7 +3,8 @@
 dbus-daemon of its own: the authentication, Hello and the three match rules a Q2's bus takes, the signals gdbus sends
 as bluetoothd would (a transport made, pending, active, removed) each read back as its line and a device's own
 properties never sent, and a bus that goes let go and tried again a minute on. Needs dbus-daemon and gdbus; without
-them it prints skip and passes. The parser alone is test/unit/test_q2dbus.py.
+them it prints skip and passes. The bus is waited for until it answers authentication, not only until its socket
+exists. The parser alone is test/unit/test_q2dbus.py.
 
     python3 test/q2dbus_bus.py
 """
@@ -11,6 +12,7 @@ import ctypes as C
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -40,16 +42,33 @@ def library(tmp):
     return lib
 
 
+def answers(path):
+    """True once the bus at path takes a connection and answers its authentication: the socket file is there
+    from bind(), before the daemon has run its main loop, and the client under test waits only DBUS_AUTH_MS
+    (500 ms) for that answer, which a loaded machine can keep from it."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(0.5)
+    try:
+        s.connect(str(path))
+        s.sendall(b'\0AUTH EXTERNAL ' + str(os.getuid()).encode().hex().encode() + b'\r\n')
+        return s.recv(64).startswith(b'OK ')
+    except OSError:  # refused (bound, not yet listening) or no answer yet
+        return False
+    finally:
+        s.close()
+
+
 def daemon(tmp):
     path = tmp / 'bus'
     (tmp / 'bus.conf').write_text(CONFIG.format(path=path))
     p = subprocess.Popen(['dbus-daemon', '--nofork', f'--config-file={tmp / "bus.conf"}'])
-    for _ in range(250):
-        if path.exists():
+    end = time.time() + 20
+    while time.time() < end:
+        if path.exists() and answers(path):
             return path, p
         time.sleep(0.02)
     p.terminate()
-    raise SystemExit('dbus-daemon made no socket in 5 s')
+    raise SystemExit('dbus-daemon did not answer on its socket in 20 s')
 
 
 def emit(path, obj, sig, *args):

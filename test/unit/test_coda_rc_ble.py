@@ -168,8 +168,19 @@ class Central:
     recv hands out, and sendall writes the stream to control, so coda_rc_client.Session runs over it."""
 
     def __init__(self, path):
-        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        CONNECT(self.s, str(path))
+        # The listener's file appears at bind(), before listen() (coda_rc_ble.c att_listen), and a connect in between
+        # is refused: retry until the daemon accepts rather than take the file's existence for "listening".
+        end = time.monotonic() + 30
+        while True:
+            self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            try:
+                CONNECT(self.s, str(path))
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.s.close()
+                if time.monotonic() > end:
+                    raise
+                WAIT(0.01)
         self.s.settimeout(5)
         self.mtu, self.stream, self.notes = 23, b'', 0
 
@@ -372,11 +383,12 @@ def test_find_my_vamp_over_ble_alone(q2):
                 seq, verb = cmd.read_text().strip().split(' ', 1)
                 cmd.unlink()
                 verbs.append(verb)
-                (tmp / 'coda-rc.ack.tmp').write_text(f'{seq} 0\n')
-                (tmp / 'coda-rc.ack.tmp').rename(tmp / 'coda-rc.ack')
-                if verb == 'find':
+                if verb == 'find':  # find= before the ack, as coda_rc_shim.c does (cr_now, then cr_ack): the phone's
+                    # next GetState follows its Ack, so an ack first would let it read the state before find=1
                     (tmp / 'coda-rc.now.tmp').write_text('seq=2\nstate=2\nfind=1\n')
                     (tmp / 'coda-rc.now.tmp').rename(tmp / 'coda-rc.now')
+                (tmp / 'coda-rc.ack.tmp').write_text(f'{seq} 0\n')
+                (tmp / 'coda-rc.ack.tmp').rename(tmp / 'coda-rc.ack')
             WAIT(0.01)
     t = threading.Thread(target=shim, daemon=True)
     t.start()
