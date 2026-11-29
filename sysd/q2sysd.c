@@ -1527,7 +1527,8 @@ static int music_playing(void) {
  * only a use or a cable change makes it whole again. */
 static long long standby_left, savepower_left; /* ms, already scaled */
 static unsigned long long ticked_at;
-static int charge_wait; /* Auto Power Off came with a cable in: waiting on the charge, as stock's poweroff_page does */
+static int charge_wait; /* Auto Power Off or the Sleep Timer ended with a cable in: waiting on the charge, as stock's
+                         * poweroff_page does */
 
 static int power_held(void) { return music_playing() || car_mode || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
 
