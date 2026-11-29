@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Now Playing's More has Queue, which opens Up Next: the song playing, then Playing Next with Clear, then the rest of the queue. Press Center on a song to play it, hold Play/Pause on a Playing Next song to move it to the top, or hold Center for Move and Remove from Queue, as on today's Vamp.
   - New UI (preview): on VampOS, Settings > Playback has the old page's rows: Play Mode, Memory Playback, Resume Songs, Max Volume, Default Volume, Mono Audio and Swap L/R now change the setting, and the volume on Now Playing stops at Max Volume. Gain, ReplayGain, Balance, Digital Filters and DSD Output are listed but say "Not on VampOS yet"; USB Audio is not listed yet.
   - New UI (preview): on VampOS, Settings > General > Network has DLNA's switch and LocalSend: while its page is open, the Q2 takes songs sent from LocalSend on a phone or computer. AirPlay's switch is not there, as VampOS has no AirPlay receiver.
   - New UI (preview): on VampOS, Settings > General > Reset Settings has the old page's three resets, each asking first on the red-verb card, which opens on Cancel. Run from the card, a reset says "Can't reset while running from the card" and changes nothing.

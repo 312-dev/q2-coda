@@ -288,6 +288,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_datetime.c`   | General > Date & Time on VampOS: Set Time Automatically, 24-Hour Time, Automatic Time Zone and today's zone page, down q2ui's pipe to q2gate | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_reset.c`      | General > Reset Settings on VampOS: stock's three resets asked on the danger card, then Q2SYS/1 `reset settings\|database\|all` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `page_network.c`    | General > Network on VampOS: DLNA's switch and LocalSend's receive-only page (`localsend 1\|0` as it opens and closes) | [ui-rewrite: Parity](ui-rewrite.md#parity) |
+| `page_upnext.c`     | Now Playing More's Queue on VampOS: Up Next over Q2PLAY/1's `queue list`, `move`, `remove`, `play` and `clear` | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
 | `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |

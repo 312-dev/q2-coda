@@ -1,0 +1,362 @@
+/* Up Next on Vamp OS: q2ui's own of today's Up Next (patch/upnext.c, docs/internals.md#queue-menu), opened by Now
+ * Playing More's Queue row (page_now.c), over Q2PLAY/1's queue words (docs/platform/playback.md#up-next, q2playd's Up
+ * Next in docs/playd.md on feat/vamp-os-base). Its rows are `queue list FROM N`'s places, asked on a connection of
+ * their own (ui/libask.c play_ask) at the open and again at each `now` line the watch brings (api_play_nows), as
+ * today's takes its rows again once a second, and after each action's answer.
+ *
+ * The rows, as today's in a list: the playing song first (its place P, `at=`), in the accent and never selected, as
+ * today's header; then Playing Next (the K places after it, `next=`) under a "Playing Next" row whose value, Clear, is
+ * a wheel stop as today's pill is; then the rest of the queue under "Next in Queue" (today's heading when it knows no
+ * source); Repeat One lists no rest, as today's playback_upcoming has none. Under Shuffle the places before P are the
+ * songs it played, most recent last, and stand above the playing song, the list opening on the first row after it. A
+ * song row is the song's cover, its title over its artist, titled from q2ui's library by its id ("Unknown Song" for one
+ * the library does not hold).
+ *
+ * Each action sends exactly one word on a connection of its own, then lists again:
+ * - Centre on a song: `queue play POS`; on its ok the page closes onto Now Playing, as today's sheet falls away. An
+ *   `err nooutput` leaves the page as it is and toasts nothing: q2playd itself shows "Connect headphones or Bluetooth
+ *   to play" (playback.md, any start).
+ * - Centre on Playing Next's row: `queue clear`, no confirm, as today's Clear.
+ * - Play/Pause held on a Playing Next song past the first (sidekeys.c through list_song_hold, upnext_hold): the bump,
+ *   `queue move K 0`; on any other row the hold is no bump and the release plays or pauses.
+ * - Centre held on a song: its menu sheet, Move (a Playing Next song's) and Remove from Queue. Remove sends
+ *   `queue remove POS`, its err toasting today's "Queue unchanged". Move lifts the row onto the raised card (list_lift,
+ *   as Edit Library's): the wheel carries it among Playing Next's rows, Centre puts it down and sends `queue move FROM
+ *   TO` (none when it did not move), Return puts it back.
+ * Every other err is silent, as today's are; the rows listed again show what the queue holds.
+ *
+ * The places are asked UN_ASK at a time (playback.md caps N at 500): from P (under Shuffle up to UN_PAST places
+ * before it), asked again from there when the answer's P says the guess missed; as the selection comes within
+ * UN_NEAR rows of the last one listed, the next UN_ASK are asked and joined on, up to UN_ROWS, today's limit.
+ *
+ * The page's draw reads only what its open and step asked. Off Vamp OS (or without queue-list in Q2PLAY/1's caps) More
+ * has no Queue row; the page opened anyway (a route, the engine's walk) asks nothing it cannot and lists nothing.
+ * ponytail: no "From <source>" heading (the source is the UI's, which q2ui does not keep), no bump arrow for a finger
+ * and no accent edge after a bump, a song's other hold-menu rows (Play Next, Go to Album, ...) not in its menu, no
+ * pending rows of a card app's session (Q2PLAY/1 lists none), Repeat All's wrap not listed, and UN_PAST played songs
+ * at most. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "q2ui.h"
+
+#define UN_ROWS 500 /* places kept at most: today's UN_ROWS, Q2PLAY/1's largest N */
+#define UN_ASK 100  /* places a `queue list` asks for */
+#define UN_NEAR 20  /* the next places asked once the selection is this near the last row */
+#define UN_PAST 50  /* played songs listed above the playing one under Shuffle */
+
+enum { K_PLAYED, K_NOW, K_CLEAR, K_NEXT, K_REST_HEAD, K_REST, K_EMPTY };
+
+static struct {
+    ui_list *list;
+    int open, asking, again, append, guessed; /* guessed: the answer's P said the FROM missed once already */
+    int lo, n, at, total, next;              /* places lo to lo+n-1 listed; at=, total=, next= */
+    int id[UN_ROWS];
+    int ask_from;
+    unsigned nows;                           /* api_play_nows when last asked */
+    int rows, kind[UN_ROWS + 4], place[UN_ROWS + 4];
+    int lifted, lift_from, lift_ids[UN_ROWS]; /* the carried row's Playing Next place when lifted; the ids then */
+    int menu_place;                           /* the place the hold menu was opened on */
+    menu_t menu;
+    menu_row menu_rows[2];
+    char menu_title[160], menu_line[330], now_sub[330];
+} un;
+/* the answer being read: kept apart until its ok, so a failed one leaves the rows */
+static struct {
+    int at, total, next, n, from;
+    int id[UN_ROWS];
+} got;
+
+static int first_place(void) { return now_get()->shuffle == 1 ? (un.at > UN_PAST ? un.at - UN_PAST : 0) : un.at; }
+
+/* the list's rows from the places: played, the playing song, Playing Next's heading and songs, the rest */
+static void lay_out(void) {
+    int k = 0, end = un.lo + un.n, repeat_one = now_get()->repeat == 1;
+#define ROW(KIND, PLACE) (un.kind[k] = (KIND), un.place[k++] = (PLACE))
+    if (!un.total) {
+        ROW(K_EMPTY, -1);
+        un.rows = k;
+        return;
+    }
+    for (int p = un.lo; p < un.at && p < end; ++p) ROW(K_PLAYED, p);
+    if (un.at >= un.lo && un.at < end) ROW(K_NOW, un.at);
+    if (un.next > 0) ROW(K_CLEAR, -1);
+    for (int p = un.at + 1; p <= un.at + un.next && p < end; ++p)
+        if (p >= un.lo) ROW(K_NEXT, p);
+    if (!repeat_one && un.at + un.next + 1 < end) {
+        ROW(K_REST_HEAD, -1);
+        for (int p = un.at + un.next + 1 > un.lo ? un.at + un.next + 1 : un.lo; p < end; ++p) ROW(K_REST, p);
+    }
+#undef ROW
+    un.rows = k;
+}
+static int place_id(int p) { return p >= un.lo && p < un.lo + un.n ? un.id[p - un.lo] : 0; }
+static int row_of_place(int p) {
+    for (int i = 0; i < un.rows; ++i)
+        if (un.place[i] == p && un.kind[i] != K_CLEAR && un.kind[i] != K_REST_HEAD) return i;
+    return -1;
+}
+
+/* ---- the listing ---- */
+static void ask(int from, int n, int append);
+static int listed(void *ctx, const char *l) {
+    (void)ctx;
+    char v[16];
+    if (l && !strncmp(l, "queue ", 6)) {
+        got.at = api_field(l, "at", v, sizeof v) ? atoi(v) : 0;
+        got.total = api_field(l, "total", v, sizeof v) ? atoi(v) : 0;
+        got.next = api_field(l, "next", v, sizeof v) ? atoi(v) : 0;
+        return 0;
+    }
+    if (l && !strncmp(l, "song ", 5)) {
+        int pos = api_field(l, "pos", v, sizeof v) ? atoi(v) : -1, i = pos - got.from;
+        if (i >= 0 && i < UN_ROWS && i == got.n) got.id[got.n++] = api_field(l, "id", v, sizeof v) ? atoi(v) : 0;
+        return 0;
+    }
+    int append = un.append;
+    un.asking = 0;
+    if (!un.open) return 1; /* the page has gone */
+    if (un.lifted) { /* a row is carried: its places stay until it is put down or back, which lists again */
+        un.again = 0;
+        return 1;
+    }
+    if (!l || strcmp(l, "ok")) {
+        if (!un.rows) notice_toast("Up Next unavailable");
+        if (un.again) un.again = 0, ask(un.ask_from, un.n > UN_ASK ? un.n : UN_ASK, 0);
+        return 1;
+    }
+    if (append && got.at == un.at && got.total == un.total && got.next == un.next && got.from == un.lo + un.n) {
+        int room = UN_ROWS - un.n, take = got.n < room ? got.n : room;
+        memcpy(un.id + un.n, got.id, (size_t)take * sizeof *got.id);
+        un.n += take;
+    } else {
+        un.at = got.at, un.total = got.total, un.next = got.next;
+        int want = first_place();
+        if (!append && want != got.from && !un.guessed && got.total) { /* the guess of P missed: from where it is */
+            un.guessed = 1;
+            ask(want, un.n > UN_ASK ? un.n : UN_ASK, 0);
+            return 1;
+        }
+        un.lo = got.from, un.n = got.n;
+        memcpy(un.id, got.id, (size_t)got.n * sizeof *got.id);
+    }
+    un.guessed = 0;
+    int was = un.list ? list_selected(un.list) : -1, first = !un.rows;
+    lay_out();
+    if (un.list && !un.lifted) {
+        list_changed(un.list);
+        list_rows_changed();
+        int sel = was;
+        if (first) { /* opened on the first row after the playing song (today's header at the top) */
+            int now = row_of_place(un.at);
+            sel = now >= 0 && now + 1 < un.rows ? now + 1 : 0;
+        }
+#define STILL(i) (un.kind[i] == K_NOW || un.kind[i] == K_REST_HEAD) /* no stop: the next row on, else back */
+        while (sel >= 0 && sel < un.rows && STILL(sel)) ++sel;
+        if (sel >= un.rows)
+            for (sel = un.rows - 1; sel > 0 && STILL(sel);) --sel;
+#undef STILL
+        if (sel >= 0 && sel != was) list_select(un.list, sel, 0);
+    }
+    if (un.again) un.again = 0, ask(first_place(), un.n > UN_ASK ? un.n : UN_ASK, 0);
+    return 1;
+}
+static void ask(int from, int n, int append) {
+    char cmd[40];
+    if (un.asking) {
+        if (!append) un.again = 1;
+        return;
+    }
+    if (n > UN_ROWS) n = UN_ROWS;
+    if (from < 0) from = 0;
+    snprintf(cmd, sizeof cmd, "queue list %d %d", from, n);
+    got.n = 0, got.from = from, got.at = got.total = got.next = 0;
+    un.append = append, un.ask_from = from, un.nows = api_play_nows();
+    if (!api_play_has("queue-list") || play_ask(cmd, listed, 0)) {
+        if (!un.rows) notice_toast("Up Next unavailable");
+        return;
+    }
+    un.asking = 1;
+}
+static void relist(void) { ask(first_place(), un.n > UN_ASK ? un.n : UN_ASK, 0); }
+
+/* ---- the actions: one word each, then the rows again ---- */
+enum { ACT_PLAY, ACT_CLEAR, ACT_MOVE, ACT_REMOVE };
+static int acted(void *ctx, const char *l) {
+    int what = (int)(long)ctx;
+    if (!un.open) return 1;
+    if (what == ACT_PLAY && l && !strcmp(l, "ok")) {
+        if (!strcmp(ui_top_name(), "upnext")) ui_pop(); /* the song plays: back on Now Playing, as today's sheet falls */
+        return 1;
+    }
+    if (what == ACT_REMOVE && (!l || strcmp(l, "ok"))) notice_toast("Queue unchanged"); /* upnext.c un_remove */
+    /* err nooutput: q2playd shows its own toast; every other err is silent, as today's */
+    relist();
+    return 1;
+}
+static void act(int what, const char *word, int a, int b) {
+    char cmd[48];
+    if (what == ACT_CLEAR) snprintf(cmd, sizeof cmd, "%s", word);
+    else if (what == ACT_MOVE) snprintf(cmd, sizeof cmd, "%s %d %d", word, a, b);
+    else snprintf(cmd, sizeof cmd, "%s %d", word, a);
+    static const char *const caps[] = { "queue-play", "queue-clear", "queue-move", "queue-remove" };
+    if (!api_play_has(caps[what]) || play_ask(cmd, acted, (void *)(long)what)) relist();
+}
+
+/* ---- the rows ---- */
+static int u_count(void *ctx) {
+    (void)ctx;
+    return un.rows;
+}
+static void u_row(void *ctx, int i, ui_row *out) {
+    (void)ctx;
+    int k = un.kind[i];
+    if (k == K_EMPTY) {
+        out->title = "No Songs Up Next", out->flags = ROW_GREY;
+        return;
+    }
+    if (k == K_CLEAR) {
+        out->title = "Playing Next", out->value = "Clear";
+        return;
+    }
+    if (k == K_REST_HEAD) {
+        out->title = "Next in Queue", out->flags = ROW_HEADER;
+        return;
+    }
+    int id = un.lifted && k == K_NEXT ? un.lift_ids[un.place[i] - un.at - 1] : place_id(un.place[i]);
+    int song = id > 0 ? lib_song_of(id) : -1;
+    if (k == K_NOW) { /* the playing song, as now says it: today's header, never selected */
+        const ui_now *n = now_get();
+        snprintf(un.now_sub, sizeof un.now_sub, *n->album ? "%s \xc2\xb7 %s" : "%s", n->artist, n->album);
+        out->title = *n->title ? n->title : song >= 0 ? lib_title(song) : "Unknown Song";
+        out->sub = un.now_sub, out->art = now_cover(), out->flags = ROW_PLAYING | ROW_STILL;
+        return;
+    }
+    out->title = song >= 0 ? lib_title(song) : "Unknown Song";
+    out->sub = song >= 0 ? lib_artist(song) : "";
+    if (song >= 0) {
+        unsigned key = art_key(lib_artist(song), lib_album(song));
+        out->art = art_cover(&key, 1);
+    }
+}
+static void u_chosen(void *ctx, int i) {
+    (void)ctx;
+    if (un.lifted) { /* put down where it was carried */
+        int to = un.place[i] - un.at - 1;
+        list_lift(un.list, 0);
+        un.lifted = 0;
+        for (int p = 0; p < un.next; ++p) /* shown where it was put until the listing after the word says so */
+            if (un.at + 1 + p >= un.lo && un.at + 1 + p < un.lo + un.n) un.id[un.at + 1 + p - un.lo] = un.lift_ids[p];
+        if (to != un.lift_from) act(ACT_MOVE, "queue move", un.lift_from, to);
+        else list_rows_changed(), relist();
+        return;
+    }
+    int k = un.kind[i];
+    if (k == K_CLEAR) act(ACT_CLEAR, "queue clear", 0, 0);
+    else if (k == K_PLAYED || k == K_NEXT || k == K_REST) act(ACT_PLAY, "queue play", un.place[i], 0);
+}
+static void lift(void) {
+    int i = row_of_place(un.menu_place);
+    if (i < 0 || un.kind[i] != K_NEXT) return;
+    for (int p = 0; p < un.next; ++p) un.lift_ids[p] = place_id(un.at + 1 + p);
+    un.lift_from = un.menu_place - un.at - 1, un.lifted = 1;
+    list_select(un.list, i, 0);
+    list_lift(un.list, 1);
+}
+static void menu_picked(void *ctx, int i) {
+    (void)ctx;
+    const char *what = un.menu_rows[i].title;
+    if (!strcmp(what, "Move")) lift();
+    else act(ACT_REMOVE, "queue remove", un.menu_place, 0);
+}
+static void u_held(void *ctx, int i) {
+    (void)ctx;
+    int k = un.kind[i], n = 0;
+    if (un.lifted || (k != K_PLAYED && k != K_NEXT && k != K_REST)) return;
+    int id = place_id(un.place[i]), song = id > 0 ? lib_song_of(id) : -1;
+    un.menu_place = un.place[i];
+    if (k == K_NEXT && api_play_has("queue-move")) un.menu_rows[n++] = (menu_row){ "Move", "menu_grip" };
+    if (api_play_has("queue-remove")) un.menu_rows[n++] = (menu_row){ "Remove from Queue", "menu_trash" };
+    if (!n) return;
+    snprintf(un.menu_title, sizeof un.menu_title, "%s", song >= 0 ? lib_title(song) : "Unknown Song");
+    const char *artist = song >= 0 ? lib_artist(song) : "", *album = song >= 0 ? lib_album(song) : "";
+    snprintf(un.menu_line, sizeof un.menu_line, *album ? "%s \xc2\xb7 %s" : "%s", artist, album);
+    un.menu = (menu_t){ un.menu_title, un.menu_line, 0, un.menu_rows, n, menu_picked, 0, 0, 0 };
+    menu_push(&un.menu);
+}
+/* the carried row a row on, among Playing Next's alone */
+static void carry(int dir) {
+    int a = list_selected(un.list), b = a + dir;
+    if (b < 0 || b >= un.rows || un.kind[b] != K_NEXT) return;
+    int pa = un.place[a] - un.at - 1, pb = un.place[b] - un.at - 1, t = un.lift_ids[pa];
+    un.lift_ids[pa] = un.lift_ids[pb], un.lift_ids[pb] = t;
+    list_moved_row(un.list, a, b);
+    ui_click(0);
+}
+
+/* Play/Pause held on the selected row (sidekeys.c, through list.c list_song_hold): a Playing Next song past the first
+ * is bumped to its top; 1 when the hold was the row's (with go, the word sent) */
+int upnext_hold(int go) {
+    if (!un.open || !un.list || un.lifted || strcmp(ui_top_name(), "upnext")) return 0;
+    int i = list_selected(un.list);
+    if (i < 0 || i >= un.rows || un.kind[i] != K_NEXT || un.place[i] == un.at + 1 || !api_play_has("queue-move")) return 0;
+    if (go) act(ACT_MOVE, "queue move", un.place[i] - un.at - 1, 0);
+    return 1;
+}
+
+static void *u_open(void *arg) {
+    (void)arg;
+    un.open = 1, un.rows = un.n = un.lo = un.total = un.at = un.next = 0;
+    un.asking = un.again = un.guessed = un.lifted = 0;
+    ui_source src = { .count = u_count, .row = u_row, .chosen = u_chosen, .held = u_held, .row_h = 52 };
+    un.list = list_new(&src);
+    if (api_vamp && api_play_has("queue-list")) ask(0, UN_ASK, 0); /* the first guess of P: the queue's start */
+    ui_mark_all();
+    return &un;
+}
+static void u_event(void *st, const input_t *e) {
+    (void)st;
+    if (un.lifted && e->type == IN_TICK) {
+        carry(e->value > 0 ? 1 : -1);
+        return;
+    }
+    if (e->type == IN_KEY_UP && e->value == KEY_UI_RETURN) {
+        if (!un.lifted) {
+            ui_pop();
+            return;
+        }
+        int at = list_selected(un.list), from = row_of_place(un.at + 1 + un.lift_from); /* put back */
+        list_lift(un.list, 0);
+        un.lifted = 0;
+        if (from >= 0 && at != from) list_moved_row(un.list, at, from);
+        list_rows_changed();
+        relist();
+        return;
+    }
+    list_event(un.list, e);
+}
+static void u_step(void *st) {
+    (void)st;
+    if (!un.lifted && api_play_nows() != un.nows && api_play_has("queue-list")) relist(); /* a watch's `now`: they moved */
+    int sel = list_selected(un.list);
+    if (!un.asking && !un.lifted && un.n && un.n < UN_ROWS && un.lo + un.n < un.total && sel >= un.rows - UN_NEAR)
+        ask(un.lo + un.n, UN_ASK, 1);
+    list_step(un.list);
+}
+static void u_draw(void *st, rect_t r) {
+    (void)st;
+    list_draw(un.list, r);
+}
+static void u_close(void *st) {
+    (void)st;
+    list_free(un.list);
+    un.list = 0, un.open = 0, un.rows = 0;
+}
+static void u_shown(void *st) {
+    (void)st;
+    ui_mark_all();
+}
+static const ui_page page_upnext = { "upnext", u_open, u_event, u_step, u_draw, u_close, u_shown, 0, 0 };
+
+void upnext_push(void) { ui_push(&page_upnext, 0); }

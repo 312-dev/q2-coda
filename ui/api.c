@@ -200,6 +200,7 @@ static struct {
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
+static unsigned pl_nows; /* now lines taken: Up Next lists again at each (page_upnext.c) */
 
 static int hex(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 /* the value of key=... among line's space-separated fields, percent-decoded into out; 0 when absent */
@@ -373,7 +374,7 @@ static void play_line(char *line) {
         if (ab != pl.ab_a * 100003 + pl.ab_b) list_rows_changed(); /* More's A-B Repeat row shows the points */
         char src[8];
         pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
-        pl.at_us = mono_us(), pl.live = 1;
+        pl.at_us = mono_us(), pl.live = 1, ++pl_nows;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
         status_told_changed(); /* the volume Control Center shows */
@@ -722,6 +723,7 @@ int api_now_overlay(ui_now *n) {
 }
 int api_play_live(void) { return play.fd >= 0; }
 int api_play_speed(void) { return pl_speed; }
+unsigned api_play_nows(void) { return pl_nows; }
 
 /* A script's wait for the answers to everything sent (main.c's `api`): up to ms of real time; then every line a
  * service has already sent between answers (a watch's), as the loop's ui_watch would have read it by then */
