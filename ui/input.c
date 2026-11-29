@@ -10,6 +10,10 @@
  * (docs/oled-design.md#selection-bar); the finger leaving is a tug of 0. A key held KEY_HOLD_MS
  * is IN_KEY_HOLD once, and its release is then not a key up but IN_KEY_LET: a hold and a press are two acts.
  *
+ * A page that asks (ui_page.ring) is sent the ring itself as well, IN_RING: the thumb's place, whether it is on the
+ * ring and its travel since the report before, stamped when the report happened. The ticks and tugs are made the
+ * same with or without it, and a page that does not ask is sent none.
+ *
  * The touchscreen is "hyn_ts": ABS_PRESSURE 1 and 0 for a finger down and up (a Q2's sends no BTN_TOUCH; the
  * emulator's stand-in sends both, either is taken), ABS_X and ABS_Y on the panel's own 320 x 375 portrait axes,
  * which the upright screen turns a quarter (tools/q2remote.py touch_xy): upright x is the panel's y,
@@ -33,7 +37,6 @@
 #include "q2ui.h"
 
 #define WHEEL_TICK_UNITS 28
-#define WHEEL_TURN 200
 
 static int wheel_fd = -1, keys_fd = -1, touch_fd = -1;
 static int touching, have_last, last_x, x, acc;
@@ -148,6 +151,22 @@ int input_fds(int *fds, int max) {
     return n;
 }
 
+/* When a wheel event happened, in ms on mono_us's clock, the one every input_t's ms is on (IN_RING's stamp): its
+ * kernel stamp's age taken from now, as stamp does; now for an event with no stamp or one out of the last second. */
+static unsigned happened_ms(const struct input_event *e) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    int64_t ev = (int64_t)e->input_event_sec * 1000000 + (int64_t)e->input_event_usec,
+            age = (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000 - ev;
+    return (unsigned)((mono_us() - (ev && age > 0 && age < 1000000 ? (uint64_t)age : 0)) / 1000u);
+}
+/* IN_RING for the top page, if it asks: the thumb on the ring or gone, where, and its travel */
+static int ring_event(const struct input_event *e, int on, int travel, input_t *out, int max) {
+    if (max < 1 || !ui_ring_wanted()) return 0;
+    out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel };
+    return 1;
+}
+
 static int wheel_event(const struct input_event *e, input_t *out, int max) {
     int n = 0;
     unsigned at = e->input_event_sec || e->input_event_usec
@@ -161,18 +180,19 @@ static int wheel_event(const struct input_event *e, input_t *out, int max) {
         if (!touching) have_last = 0, acc = 0;
         if (was && !touching && max > 0) {
             out[0] = (input_t){ IN_TUG, 0, 0, now_ms() };
-            return 1;
+            return 1 + ring_event(e, 0, 0, out + 1, max - 1);
         }
     }
     if (e->type != EV_SYN || !touching) return 0;
     if (!have_last) {
         have_last = 1, last_x = x;
         sp.speed = sp.moved = sp.dir = 0, sp.at = at; /* a new touch starts from rest */
-        return 0;
+        return ring_event(e, 1, 0, out, max);
     }
     int d = x - last_x;
     d = d < -WHEEL_TURN / 2 ? d + WHEEL_TURN : d > WHEEL_TURN / 2 ? d - WHEEL_TURN : d;
     last_x = x;
+    if (d) n += ring_event(e, 1, -d, out, max); /* before its ticks, so a full buffer drops a tick's tug, not the place */
     speed_sample(d * FINE, at);
     if (d && (d ^ acc) < 0) acc = 0; /* reversed: the carry the other way is dropped */
     int units = tick_fine();

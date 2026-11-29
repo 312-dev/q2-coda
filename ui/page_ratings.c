@@ -89,8 +89,24 @@ static void l_chosen(void *ctx, int i) {
     if (!player_play(rt.id, rt.n, i, 0)) ui_push(&page_now, 0);
 }
 
-/* the server rows' `song` lines, one at a time (page_mostplayed.c's) */
+/* The library read again (docs/ui-rewrite.md#reading-it-again): each row's song found again by its id, a song gone
+ * left out with its stars and dimming, the list's selection kept on its song (list.c lp_relib). A `song` answer still
+ * to come is for the old rows (rt.gen moves): the asks start again from the first row not yet asked. */
 static void ask_away(void);
+static void l_relib(void *ctx) {
+    (void)ctx;
+    int n = 0, at = 0, upto = rt.away_asking ? rt.away_at - 1 : rt.away_at;
+    for (int i = 0; i < rt.n; ++i) {
+        int song = lib_song_of(rt.id[i]);
+        if (song < 0) continue;
+        if (i < upto) at = n + 1;
+        rt.id[n] = rt.id[i], rt.song[n] = song, rt.stars[n] = rt.stars[i], rt.away[n++] = rt.away[i];
+    }
+    rt.n = n, rt.away_at = at, rt.away_asking = 0, rt.gen = (rt.gen + 1) % 1000;
+    if (lib_has("song")) ask_away();
+}
+
+/* the server rows' `song` lines, one at a time (page_mostplayed.c's) */
 static int away_said(void *ctx, const char *l) {
     long k = (long)ctx;
     int i = (int)(k % RT_MAX), gen = (int)(k / RT_MAX);
@@ -150,7 +166,7 @@ static int rated_said(void *ctx, const char *l) {
         if (song < 0) continue; /* not in q2ui's library: no title to show */
         rt.id[rt.n] = got.id[k], rt.song[rt.n] = song, rt.stars[rt.n++] = got.stars[k];
     }
-    ui_source src = { .count = l_count, .row = l_row, .chosen = l_chosen, .song = l_song, .row_h = 52 };
+    ui_source src = { .count = l_count, .row = l_row, .chosen = l_chosen, .song = l_song, .relib = l_relib, .row_h = 52 };
     if (!rt_page.step) rt_page = list_page, rt_page.trace = l_trace;
     ui_push(&rt_page, &src);
     if (lib_has("song")) ask_away();

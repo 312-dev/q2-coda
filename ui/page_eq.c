@@ -35,9 +35,9 @@
  * ponytail: Auto shows no cut, as `eq state` names Auto's dB only as `preamp=`, which its docs do
  * not say is the cut; today's row reads "Auto
  * (-3.5 dB)".
- *  - Presets (the PEQ's name as its value): Stock presets, Save editor preset (the letter strip, a
+ *  - Presets (the PEQ's name as its value): Stock presets, Save editor preset (a text entry, a
  * free "Manual NN" typed for it; `eq preset save NAME`, and `err exists` the danger card's Replace,
- * then `... replace`), Rename a preset (its list, then the strip: `eq preset rename OLD NEW`),
+ * then `... replace`), Rename a preset (its list, then the entry: `eq preset rename OLD NEW`),
  * Delete a preset (its list, then the danger card: `eq preset delete NAME`), then the card's
  * presets, a pick `eq preset load card=NAME` (the mode kept, as today's Apply keeps it). A load
  * says what it left out as today's toast does ("Loaded; skipped Device, 2 more"), a file that does
@@ -48,7 +48,7 @@
  * down off a notch), Frequency (20 to 20,000 Hz, 1 Hz a step under 100, 10 under 1,000, 100 under
  * 10,000, then 1,000: today's Raise and Lower over its Step), Gain (peaking and shelves alone, -24
  * to 24 dB in 0.5 steps, turning an off band on), and Q (0.1 to 10 in 0.05 steps, a notch's to 30),
- * the last three inline sliders; Centre held on Frequency or Q types it on the letter strip's
+ * the last three inline sliders; Centre held on Frequency or Q types it in a text entry's
  * number mode (typed_done), as today's keyboard on its 123 page.
  *
  * Words go down api.c's one connection (api_play_send), so q2playd takes them in the order turned;
@@ -70,7 +70,7 @@
 #define EQ_BANDS 30                 /* q2playd's bands, 0 to 29 */
 #define EQ_ALWAYS 10                /* the rows always shown; past them one past the last in use */
 #define EQ_NAMES 64                 /* the card's presets listed, at most */
-#define EQ_NAME 65                  /* a preset's name, the strip's STRIP_MAX and its end */
+#define EQ_NAME 65                  /* a preset's name, the entry's ENTRY_MAX and its end */
 #define EQ_STOCKS 8
 
 enum { M_OFF, M_3EQ, M_PEQ };
@@ -244,7 +244,7 @@ enum {
     A_REPLACE,
     A_SAVE,
     A_RENAME
-}; /* the last two a strip's, asking nothing first */
+}; /* the last two a text entry's, asking nothing first */
 static void answered(int n);
 static int list_presets(int then);
 static int reset_said(void *ctx, const char *l) {
@@ -387,7 +387,7 @@ static void load(const char *where, const char *name, int pops, int simple) {
     if (play_ask(cmd, load_said, 0)) notice_toast("EQ unavailable");
 }
 
-/* a name the strip gives: a file's on the card, so no slash, no dot first, not empty */
+/* a name the entry gives: a file's on the card, so no slash, no dot first, not empty */
 static int name_ok(const char *t) {
     return *t && *t != '.' && !strchr(t, '/') && strlen(t) < EQ_NAME;
 }
@@ -404,12 +404,12 @@ static const char *rename_done(const char *text) {
     preset_word("rename", renaming, text, A_RENAME);
     return 0;
 }
-static void strip_for(const char *text, const char *(*done)(const char *)) {
-    strip_opts o = {
-        .text = text, .max = EQ_NAME - 1, .label = "Name", .ret = STRIP_SAVE, .done = done
+static void name_entry(const char *text, const char *(*done)(const char *)) {
+    entry_opts o = {
+        .mode = ENTRY_NAME, .text = text, .max = EQ_NAME - 1, .label = "Name", .ret = ENTRY_SAVE, .done = done
     };
     o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
-    strip_edit(&o);
+    entry_open(&o);
 }
 
 /* the pick pages: stock's eight (kind 0 from Simple, 1 from Presets), the card's to rename (2) or
@@ -434,7 +434,7 @@ static void pk_chosen(void *ctx, int i) {
         load("stock", pr.stock[i], pick_kind ? 2 : 1, !pick_kind);
     else if (pick_kind == 2) {
         snprintf(renaming, sizeof renaming, "%s", pr.card[i]);
-        strip_for(pr.card[i], rename_done);
+        name_entry(pr.card[i], rename_done);
     } else
         ask(A_DELETE, pr.card[i]);
 }
@@ -471,7 +471,7 @@ static void ps_chosen(void *ctx, int i) {
             taken = 0;
             for (int j = 0; j < pr.n; ++j) taken |= !strcmp(pr.card[j], name);
         }
-        strip_for(name, save_done);
+        name_entry(name, save_done);
     } else
         load("card", pr.card[i - PR_ROWS], 1, 0);
 }
@@ -552,7 +552,7 @@ static void b_chosen(void *ctx, int i) {
     else if (k == B_CHANNELS && !say("eq band %d on=%d", band, b->on % 3 + 1))
         b->on = b->on % 3 + 1, touched();
 }
-/* Frequency or Q typed (Centre held on its row): the letter strip's number mode, the value selected
+/* Frequency or Q typed (Centre held on its row): a text entry's number mode, the value selected
  * so the first key replaces it, as today's keyboard opens on its 123 page (peq_ui.c numbers);
  * submitted, clamped as a step is, one word */
 static int typing; /* B_FREQ or B_Q */
@@ -585,14 +585,14 @@ static void b_held(void *ctx, int i) {
     }
     typing = k;
     snprintf(text, sizeof text, k == B_FREQ ? "%.0f" : "%g", k == B_FREQ ? b->freq : b->q);
-    strip_opts o = { .text = text,
+    entry_opts o = { .mode = ENTRY_NUMBER,
+                     .text = text,
                      .max = 8,
                      .label = k == B_FREQ ? "Frequency" : "Q",
-                     .ret = STRIP_SAVE,
-                     .done = typed_done,
-                     .numbers = 1 };
+                     .ret = ENTRY_SAVE,
+                     .done = typed_done };
     o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
-    strip_edit(&o);
+    entry_open(&o);
 }
 static double freq_step(double f) { return f < 100 ? 1 : f < 1000 ? 10 : f < 10000 ? 100 : 1000; }
 static void b_adjust(void *ctx, int i, int steps) {
@@ -1131,7 +1131,7 @@ static int eqp_trace(void *st, char *out, size_t room) {
                         p->bar, p->stop, p->grab, eq.low, eq.mid, eq.high);
 }
 static const ui_page eq_page = { "eq",      eqp_open,  eqp_event, eqp_step,   eqp_draw,
-                                 eqp_close, eqp_shown, eqp_where, eqp_select, eqp_trace };
+                                 eqp_close, eqp_shown, eqp_where, eqp_select, eqp_trace, .ring = 0 };
 static void simple_push(void) { ui_push(&eq_page, (void *)(long)last_tab); }
 int eq_on_tabs(void) { return !strcmp(ui_top_name(), "eq") && ((eqpage_t *)ui_top())->bar; }
 

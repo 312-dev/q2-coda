@@ -105,6 +105,22 @@ CASES = {
  'np-hold-nothing': ('ui/page_now.c', '        ui_demo_page("playermore_page");', '        ;', 'pages', "Centre held on Now Playing opens demo's More"),
  'library-order-ignored': ('ui/page_library.c', '    FILE *f = fopen(library_order_file, "rb");', '    FILE *f = 0;', 'pages', "user's own order"),
  'library-hidden-shown': ('ui/page_library.c', ' && find(hidden, h, out[i]) < 0) lib_shown', ') lib_shown', 'pages', "user's own order"),
+ 'entry-no-cancel': ('ui/entry.c', '    if (!s->committed && s->o.cancel) s->o.cancel();', '', 'engine', 'left by Return tells cancel once'),
+ 'entry-cancel-always': ('ui/entry.c', '    if (!s->committed && s->o.cancel) s->o.cancel();', '    if (s->o.cancel) s->o.cancel();', 'engine', 'committed hands done the text and closes with no cancel'),
+ 'kb-force-any': ('ui/kb.c', '        if (kinds[i] && !strcmp(name, kinds[i]->word)) return forced = i, 1;', '        if (kinds[i]) return forced = i, 1;', 'kbtypes', 'is refused'),
+ 'kb-prior-ignored': ('ui/kb_qwerty.c', '    if (!kb_prior(mode, text, caret, by_char)) return 0;', '    if (1 || !kb_prior(mode, text, caret, by_char)) return 0;', 'kbdecode', "the decoder's errors on a search"),
+ 'kb-offset-zeroed': ('ui/kb_decode.c', '    float tx = x - m->ox - m->lx, ty = y - m->oy - m->ly; /* where it was aimed, by the model */', '    float tx = x, ty = y;', 'kbdecode', "the decoder's errors on a password"),
+ 'kb-no-core': ('ui/kb_decode.c', '        if (dx <= L->hw[k] - (1 - m->core) * L->unit_hw && dy <= L->hh[k] - (1 - m->core) * L->unit_hh) return k;', '', 'kbdecode', "a touch on a key's middle types that key"),
+ 'qw-no-slide': ('ui/kb_qwerty.c', '    if (s->slid) {\n        int k = slide_key(s, e->x, e->y);', '    if (0 && s->slid) {\n        int k = slide_key(s, e->x, e->y);', 'kbtypes', 'a finger that slides to another key'),
+ 'qw-no-wheel-fix': ('ui/kb_qwerty.c', '        kb_retype(h, (char)upper(s, k, s->held));', '', 'kbtypes', 'the wheel steps the character typed'),
+ 'kb-trace-password': ('ui/kb_qwerty.c', '    if (!kb_trace_file || s->mode == ENTRY_PASSWORD) return;', '    if (!kb_trace_file) return;', 'kbtypes', 'nothing at all while a password is typed'),
+ 'ring-everyone': ('ui/ui.c', 'return depth && stack[depth - 1].ring; }', 'return depth > 0; }', 'ring', 'does not ask is sent no report'),
+ 'ring-no-travel': ('ui/input.c', 'n += ring_event(e, 1, -d, out, max);', 'n += ring_event(e, 1, 0, out, max);', 'ring', 'a page that asks is sent the ring'),
+ 'ring-never-stops': ('ui/ui.c', '    if (depth) stack[depth - 1].ring = on != 0;', '    if (depth) stack[depth - 1].ring = 1;', 'ring', 'a page that stops asking is sent no report'),
+ 'games-wheel-flipped': ('ui/page_games.c', 'eng_host_wheel(e->y); break;', 'eng_host_wheel(-e->y); break;', 'games', 'anticlockwise it is negative'),
+ 'games-wheel-never-stops': ('ui/page_games.c', 'ui_ring_ask(gs.paused == RUN && (gs.game->flags & ENG_RAW) != 0);', 'ui_ring_ask((gs.game->flags & ENG_RAW) != 0);', 'games', 'is ticks again'),
+ 'games-wheel-never-asks': ('ui/page_games.c', '    ring_ask(); /* an ENG_RAW', '    /* an ENG_RAW', 'games', 'asks for the ring while it runs'),
+ 'ring-scaled': ('ui/input.c', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel };', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel * WHEEL_PCT_DEFAULT / config_wheel_pct() };', 'ring', 'Wheel Sensitivity scales the ticks alone'),
 }
 names = sys.argv[1:] or list(CASES)
 bad = 0

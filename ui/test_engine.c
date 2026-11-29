@@ -17,6 +17,7 @@
 
 #include "../patch/night_scale.h"
 #include "px.h"
+#include "kb.h"
 #include "q2ui.h"
 
 static int failed;
@@ -340,6 +341,59 @@ static void paint_guard(void) {
     check("with nothing marked no frame goes out", ui_frame(0, 0) == 0, "");
 }
 
+/* A text entry answers its caller once (ui/entry.c entry_open): done with the text when it is committed, which closes
+ * the page or, turned away, keeps it; cancel when the page closes with nothing committed. In a child, on the letter
+ * strip, over a page of its own. */
+static int entry_done_n, entry_cancel_n, entry_refuse;
+static char entry_got[ENTRY_MAX + 1];
+static const char *entry_done(const char *text) {
+    ++entry_done_n;
+    snprintf(entry_got, sizeof entry_got, "%s", text);
+    return entry_refuse ? "No" : 0;
+}
+static void entry_cancelled(void) { ++entry_cancel_n; }
+static void entry_key(int key) {
+    static unsigned us = 2000000;
+    input_t in[2] = { { IN_KEY_DOWN, key, 0, us / 1000, 0, 0, 0 }, { IN_KEY_UP, key, 0, us / 1000, 0, 0, 0 } };
+    for (int i = 0; i < 2; ++i) ui_clock_fake(us += 16667), ui_frame(&in[i], 1);
+}
+static void entry_answers(void) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        static const ui_page under = { .name = "good", .draw = draw_none };
+        entry_opts o = { .mode = ENTRY_TEXT, .text = "ab", .max = 8, .done = entry_done, .cancel = entry_cancelled };
+        int bad = 0;
+        fclose(stderr);
+        kb_force("strip");
+        ui_push(&under, 0);
+        int base = ui_depth();
+        /* committed: Centre types the strip's first letter, Play/Pause commits; the page closes, no cancel */
+        entry_open(&o);
+        entry_key(KEY_UI_CENTRE), entry_key(KEY_UI_PLAY);
+        bad |= !(entry_done_n == 1 && !strcmp(entry_got, "aba") && !entry_cancel_n && ui_depth() == base);
+        /* cancelled: Return shuts the keyboard, Return again leaves; cancel once, done never */
+        entry_done_n = 0;
+        entry_open(&o);
+        entry_key(KEY_UI_RETURN), entry_key(KEY_UI_RETURN);
+        bad |= !(entry_done_n == 0 && entry_cancel_n == 1 && ui_depth() == base) << 1;
+        /* turned away, then left: done once, the page kept; then cancel */
+        entry_cancel_n = 0, entry_refuse = 1;
+        entry_open(&o);
+        entry_key(KEY_UI_PLAY);
+        bad |= !(entry_done_n == 1 && !entry_cancel_n && ui_depth() == base + 1) << 2;
+        entry_key(KEY_UI_RETURN), entry_key(KEY_UI_RETURN);
+        bad |= !(entry_done_n == 1 && entry_cancel_n == 1 && ui_depth() == base) << 3;
+        _exit(bad);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int bad = WIFEXITED(status) ? WEXITSTATUS(status) : 255;
+    check("a text entry committed hands done the text and closes with no cancel", !(bad & 1), "status %x", status);
+    check("a text entry left by Return tells cancel once and done never", !(bad & 2), "status %x", status);
+    check("a text done turns away stays open, and leaving it then is a cancel", !(bad & 12), "status %x", status);
+}
+
 /* the turn to a 6-bit panel: the bits the panel drops are clear, black stays black, a flat colour
  * is the nearest level, and a ramp, dithered where it was drawn, keeps its mean */
 static void narrow(const char *fb) {
@@ -556,6 +610,55 @@ static void ctl_lines(void) {
     close(fd[0]), close(fd[1]);
 }
 
+/* --kbsim MODE [LIBRARY_DB] [prior=0] [offset=0] [learn=0]: the QWERTY keyboard's reading of touches, alone, for
+ * test/ui.py kbdecode (docs/ui-rewrite.md#text-entry, "Measured"). MODE is search, name, password or number (a number's pad in place of the letters). Lines in:
+ * `keys` (each key of the letters out: its character's code, 0 for a key that types none, its middle and half
+ * size), `new` (a new text: empty, the offset learnt so far kept), `tap X Y` (a touch there: out, the
+ * character's code plain hit testing gives and the decoder's; the decoder's is typed, a key that types none typing
+ * nothing, and teaches the offset as a tap does). The three switches turn a part of the decoder off, to measure
+ * what each is worth; core=, weight=, sx=, sy= and oy= give the model another number (kd_model), for tuning. */
+static int kbsim(int argc, char **argv) {
+    int mode = !strcmp(argv[0], "search") ? ENTRY_SEARCH : !strcmp(argv[0], "name") ? ENTRY_NAME : !strcmp(argv[0], "number") ? ENTRY_NUMBER : ENTRY_PASSWORD;
+    int use_prior = 1, use_offset = 1, use_learn = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "prior=0")) use_prior = 0;
+        else if (!strcmp(argv[i], "offset=0")) use_offset = 0;
+        else if (!strcmp(argv[i], "learn=0")) use_learn = 0;
+        else if (strchr(argv[i], '=')) continue; /* a number of the model's, below */
+        else if (lib_open(argv[i], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[i]), 2;
+    }
+    kd_layout L;
+    kd_model start, m;
+    char chars[KD_KEYS], text[ENTRY_MAX + 1] = "", line[80];
+    float logp[KD_KEYS], x, y, v;
+    int n = kb_qwerty_layout(mode, &L, chars, &start), len = 0;
+    for (int i = 1; i < argc; ++i) { /* core=, weight=, sx=, sy=, oy= try another number, for tuning */
+        if (sscanf(argv[i], "core=%f", &v) == 1) start.core = v;
+        if (sscanf(argv[i], "weight=%f", &v) == 1) start.weight = v;
+        if (sscanf(argv[i], "sx=%f", &v) == 1) start.sx = v;
+        if (sscanf(argv[i], "sy=%f", &v) == 1) start.sy = v;
+        if (sscanf(argv[i], "oy=%f", &v) == 1) start.oy = v;
+    }
+    if (!use_offset) start.ox = start.oy = 0;
+    m = start;
+    while (fgets(line, sizeof line, stdin)) {
+        if (!strncmp(line, "keys", 4)) {
+            for (int k = 0; k < n; ++k) printf("%d %.2f %.2f %.2f %.2f\n", chars[k], L.cx[k], L.cy[k], L.hw[k], L.hh[k]);
+            puts("end");
+        } else if (!strncmp(line, "new", 3)) {
+            len = 0, text[0] = 0; /* the offset learnt stays, as the keyboard keeps it from one text to the next */
+        } else if (sscanf(line, "tap %f %f", &x, &y) == 2) {
+            int prior = use_prior && kb_qwerty_prior(mode, text, len, chars, n, logp);
+            int plain = kd_nearest(&L, x, y), got = kd_decode(&L, &m, x, y, prior ? logp : 0);
+            if (use_learn && use_offset) kd_learn(&m, &L, got, x, y);
+            if (chars[got] && len < ENTRY_MAX) text[len++] = chars[got], text[len] = 0;
+            printf("%d %d\n", chars[plain], chars[got]);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     char regular[300], medium[300];
     if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
@@ -569,6 +672,7 @@ int main(int argc, char **argv) {
             for (int x = 0; x < side; ++x) putchar('0' + m[y][x]);
         return !side;
     }
+    if (argc >= 3 && !strcmp(argv[1], "--kbsim")) return kbsim(argc - 2, argv + 2);
     if (argc < 3) return fprintf(stderr, "usage: q2ui-test PANEL_FILE FONTS_DIR [LIBRARY_DB]\n"), 2;
     if (argc > 3 && lib_open(argv[3], 0, 0)) return fprintf(stderr, "cannot open %s\n", argv[3]), 2;
     if (fb_open(argv[1], 6)) return fprintf(stderr, "cannot use %s\n", argv[1]), 2;
@@ -587,6 +691,7 @@ int main(int argc, char **argv) {
     pure_snapshots();
     paint_guard();
     ctl_lines();
+    entry_answers();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;
 }

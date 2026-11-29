@@ -23,6 +23,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -71,15 +72,23 @@ def folder(work, n):
     return d
 
 
+# The time every run is given unless a script says its own (--clock-at, a later option wins): 22:00 local, in Light
+# Mode's Auto dark hours (ui/config.c config_light_now). A run given none reads the wall clock, and a config.ini with
+# no LIGHT key (Auto) draws the theme of the hour the suite runs at; folder()'s LIGHT=0 is the other half of this.
+DARK_AT = int(time.mktime((2023, 11, 14, 22, 0, 0, 0, 0, -1)))
+
+
 def base_args(binary, d):
     # Songs first, as these checks were written for it (a later --page wins); Home is the program's own first page
     # 8 bits to the panel file, so its pixels are the canvas's own: the Q2's default dithers them to 6
-    return [str(binary), '--page', 'songs', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
+    # The letter strip for a text entry's keyboard, as these checks were written for (a later --keyboard wins)
+    return [str(binary), '--page', 'songs', '--keyboard', 'strip', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
             '--stats', d/'stats.json', '--state', d/'state', '--cmdq', d/'cmdq', '--playlist', d/'list', '--backlight', d/'backlight',
             '--now', d/'now', '--cover', d/'cover.jpg', '--ask', d/'ask', '--power', d/'power', '--wifi', d/'wifi',
             '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
             '--library-order', d/'library-order', '--durations', d/'durations', '--home-order', d/'home-order',
             '--notices', d/'ui.sock', '--apps', d/'apps', '--app-card', d,
+            '--clock-at', str(DARK_AT),
             '--living', '0']  # the plain platter, which the checks read; living() turns the cells on (a later option wins)
 
 
@@ -853,6 +862,49 @@ def games(binary, work):
                       str(trace[-1:]))
     except (RuntimeError, ValueError) as e:
         good &= check('A question holds the game', False, str(e))
+    good &= games_wheel(binary, work)
+    return good
+
+
+def games_wheel(binary, work):
+    """An ENG_RAW game's wheel (ui/page_games.c, docs/ui-rewrite.md#games): the game page subscribes to IN_RING while the
+    game runs, ui/game_host.c sums each frame's travel (clockwise positive) into the game's step and drops the ticks;
+    held (Return's menu, a question) the page stops asking, the menu's wheel is ticks again and no raw reaches the game,
+    and resumed it asks again. No game compiled in is ENG_RAW, so this is `--page rawgame`, ui/game_rawtest.c's stand-in
+    (it sums `wheel` and `ticks` and the trace shows both: wsum, wticks, wframes)."""
+    good = True
+    opts = ('--page', 'rawgame')
+
+    def play(lines):
+        trace, _, _ = script(binary, work, 0, ['rest', *lines], *opts)
+        return [t for t in trace if 'wsum' in t]
+    try:
+        t = play(['wheel 10 4', 'wheel lift', 'run 100'])
+        good &= check('An ENG_RAW game asks for the ring while it runs: a turn of 10 frames at 4 units reaches it summed (40), '
+                      'clockwise positive, and no tick', bool(t) and t[-1]['ring'] == 1 and t[-1]['wsum'] == 40
+                      and t[-1]['wticks'] == 0 and t[-1]['wframes'] == 10, str(t[-1:]))
+        t = play(['wheel 10 -4', 'wheel lift', 'run 100'])
+        good &= check('... anticlockwise it is negative', bool(t) and t[-1]['wsum'] == -40, str(t[-1:]))
+        t = play(['wheel 30 12', 'wheel lift', 'run 100'])
+        good &= check('... a fast turn is its travel whole, whatever ticks it makes', bool(t) and t[-1]['wsum'] == 30 * 12
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Return's menu: the page stops asking at once, the wheel is the menu's ticks, no travel reaches the game
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'wheel 40 4', 'wheel lift', 'run 100'])
+        good &= check("Held under Return's menu the game is asked for no ring and its wheel is ticks again: the menu's row "
+                      'moves, the game sees no travel',
+                      bool(t) and t[-1]['paused'] == 2 and t[-1]['ring'] == 0 and t[-1]['sel'] != 0 and t[-1]['wsum'] == 24
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Continue: it asks again, the travel counts from there
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'key return', 'run 50', 'wheel 6 4', 'wheel lift',
+                  'run 100'])
+        good &= check('Continued, it asks for the ring again and the travel adds on', bool(t) and t[-1]['paused'] == 0
+                      and t[-1]['ring'] == 1 and t[-1]['wsum'] == 48, str(t[-1:]))
+        # a question on the card holds it too
+        t = play(['wheel 6 4', 'wheel lift', 'notice ask g-1 T B Yes', 'run 200'])
+        good &= check('A question on the card holds the game and the ring is not asked for', bool(t)
+                      and t[-1]['paused'] == 1 and t[-1]['ring'] == 0 and t[-1]['wsum'] == 24, str(t[-1:]))
+    except (RuntimeError, ValueError, KeyError) as e:
+        good &= check("An ENG_RAW game's wheel", False, str(e))
     return good
 
 
@@ -2389,21 +2441,25 @@ def display_keys(binary, work):
                 s.close()
 
     # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today.
-    # Both runs are given the time (--clock-at), the reference's text too (--clock after it keeps the time): Light
-    # Mode's Auto and Night Shift read the time, so a reference left on the wall clock is drawn in whatever theme
-    # the hour of the day it runs at has. The hours are the day's turns: midnight, Light Mode's 7 and 19, and noon.
-    for at in (1700000000, *(86400 * 19700 + h * 3600 + 1800 for h in (0, 1, 7, 9, 12, 13, 19, 23))):
-        t = time.localtime(at)
-        for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
-            try:
-                got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
-                ref = vamp(['shot @row.ppm'], '', '--clock-at', str(at), '--clock', want)[0]['row']
-                a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-                b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-                good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
-                              f'{sum(p != q for p, q in zip(a, b))} px differ')
-            except (RuntimeError, KeyError) as e:
-                good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
+    # Light Mode's Auto and Night Shift read the time (ui/config.c config_light_now), and a run given no time reads the
+    # wall clock, so both runs fix Light Mode (LIGHT=0 and 1) and the time (--clock-at; the reference's text after it
+    # keeps it): the picture is the same at any hour and in any zone the suite runs in. The times are 22:13 UTC and
+    # local midnight and noon, where the 12-hour form reads 12.
+    local = time.mktime((2023, 11, 14, 0, 30, 0, 0, 0, -1))
+    for light in ('0', '1'):
+        for at in (1700000000, int(local), int(local) + 12 * 3600):
+            t = time.localtime(at)
+            for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
+                what = f'On Vamp OS TIME24H {h24}, LIGHT {light}'
+                try:
+                    got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n[IPOD]\nLIGHT={light}\n', '--clock-at', str(at))[0]['row']
+                    ref = vamp(['shot @row.ppm'], f'[IPOD]\nLIGHT={light}\n', '--clock-at', str(at), '--clock', want)[0]['row']
+                    a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                    b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                    good &= check(f"{what} reads the status row's clock {want}", a == b and any(max(c) > 100 for c in b),
+                                  f'{sum(p != q for p, q in zip(a, b))} px differ')
+                except (RuntimeError, KeyError) as e:
+                    good &= check(f'{what} reads the clock {want}', False, str(e))
     # the accent, as the songs' list selects in it today (lists' check): absent Arterial, 10 Blue, 11 Arterial
     for stored, want in ((None, ACCENT), ('10', BLUE), ('11', ACCENT)):
         try:
@@ -2665,7 +2721,7 @@ def car_vamp(binary, engine, work):
     code and id in no trace or stats file."""
     import time as _time
     good = True
-    now = int(_time.time())
+    now = DARK_AT  # the time every run is given (base_args), so Today and Yesterday are the same on any day
     yesterday = now - 86400
     wifi_phone = (CAR_ONE, 1, 0, CAR_PAIRED, 0, 'Test Phone')
     bt_phone = (CAR_TWO, 0, 1, CAR_PAIRED, yesterday, 'Back\\\\slash')  # the name Back\slash, escaped
@@ -2864,8 +2920,9 @@ def datetime_vamp(binary, work):
     good &= check("No caption carries over from today's Vamp (its Automatic Time Zone names a lookup VampOS has not got)",
                   dumped(d, 'caps.txt') == ['', '', '', ''], str(dumped(d, 'caps.txt')))
 
-    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0
-    at = 1700000000
+    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0. 17:13 local, where the
+    # two forms differ ("5:13", "17:13"): at a morning hour they read alike and the check could not tell them apart.
+    at = int(time.mktime((2023, 11, 14, 17, 13, 20, 0, 0, -1)))
     t = time.localtime(at)
     h12, h24 = f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}', f'{t.tm_hour:02d}:{t.tm_min:02d}'
     to24 = row_ticks(DATETIME_ROWS, '24-Hour Time')
@@ -3142,7 +3199,6 @@ def network_vamp(binary, work):
 STREAM_KEYS = ('TIDAL', 'SPOTIFY', 'DOWNLOADS', 'RADIO', 'AIRPLAY')
 STREAM_GONE = ('TIDAL', 'Spotify', 'Tidal Downloads', 'Internet Radio', 'AirPlay')
 STREAM_APPS = ['Navi', 'Radio', 'Subsonic']
-STREAM_CAPTION = 'Starts the app. Its pages are not on VampOS yet'
 AHEAD_WORDS = ['Off', '1 Song', '2 Songs', '3 Songs']  # Download Ahead's values, [Q2POD] AHEAD 0 to 3
 
 
@@ -3237,7 +3293,7 @@ def streaming_vamp(binary, work):
             if k1 == '>' and k2 == '<' and t1.startswith('start '):
                 starts[t1] = [t2]
     good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
-                  caps == 'caps start stop status' and starts.get('start navi') == ['ok']
+                  caps == 'caps start stop status streaming front' and starts.get('start navi') == ['ok']
                   and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
     good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
                   "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
@@ -3279,11 +3335,12 @@ def streaming_vamp_os(binary, work, card, pkg):
                   and not stats.get('toast_text') and not (d/'ask').exists(), f'{rows} {said} {stats.get("toast_text")!r}')
     good &= check('Q2PKG/1 is not connected to until an app is started: two seconds on Home and Streaming, nothing heard',
                   heard == [], str(heard))
-    good &= check("Each app's row says what Centre does on VampOS: it starts the app, whose pages are not served yet",
-                  dumped(d, 'caps.txt') == [STREAM_CAPTION] * 3 + [''], str(dumped(d, 'caps.txt')))
+    good &= check("The app rows have no caption: Centre opens the app's page (card_open), as today's",
+                  dumped(d, 'caps.txt') == [''] * 4, str(dumped(d, 'caps.txt')))
+    old = VampStream(binary, work, card, dict(pkg, caps=['caps start stop status']), st.lead)  # a q2pkgd before `front`
     for label, toast, word in (('Navi', 'Navi started', 'start navi'), ('Radio', 'Radio is not installed', 'start radio')):
-        _, stats, d, said, heard = st.run(row_ticks(rows, label) + ['key centre', 'api', 'run 30'])
-        good &= check(f'Centre on {label} asks Q2PKG/1 `{word}` and toasts its answer, {toast!r}; nothing down the pipe',
+        _, stats, d, said, heard = old.run(row_ticks(rows, label) + ['key centre', 'api', 'run 30'])
+        good &= check(f'With no `front` in its caps, Centre on {label} asks Q2PKG/1 `{word}` and toasts its answer, {toast!r}; nothing down the pipe',
                       heard[-1:] == [word] and stats.get('toast_text') == toast and not said, f'{heard} {stats.get("toast_text")!r}')
     _, stats, _, _, _ = VampStream(binary, work, card, None, st.lead).run(row_ticks(rows, 'Navi') + ['key centre', 'api', 'run 30'])
     good &= check("With no Q2PKG/1 to ask, Centre on Navi toasts \"Couldn't start Navi\"", stats.get('toast_text') == "Couldn't start Navi",
@@ -3355,10 +3412,15 @@ class SpotApp:
     reply's bytes, None (closed with nothing), or a function of the connection and the stop event that misbehaves on
     it (a reply that never ends). An op it has no answer for is an error reply."""
 
-    def __init__(self, path, ops):
+    def __init__(self, path, ops, listen=True):
+        """listen False: the socket is there but refuses (ECONNREFUSED, an app still starting) until listen()"""
         self.ops, self.requests, self.stop = ops, [], threading.Event()
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
+        if listen:
+            self.listen()
+
+    def listen(self):
         self.s.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -3522,7 +3584,7 @@ def today_requests(work, calls):
            f'static void none(void) {{ putchar(2), putchar(1); }}\nint main(void) {{ {" ".join(body)} return 0; }}\n')
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     (d/'today.c').write_text(src)
-    subprocess.run(['cc', '-o', d/'today', d/'today.c'], check=True)
+    subprocess.run(['cc', '-w', '-o', d/'today', d/'today.c'], check=True)  # -w: today's own op cut warns as it cuts
     out = subprocess.run([d/'today'], capture_output=True, check=True).stdout.split(b'\1')[:-1]
     return [None if o == b'\2' else o for o in out]
 
@@ -3578,6 +3640,208 @@ def card_app_wire(binary, work):
     good &= check("A reply today's parser takes is taken: fields past librespot.md's lengths (a 2000-byte uri, 300-byte "
                   'title and subtitle, 1500-byte context and cursor, a 200-byte message, 20-byte kind and position)',
                   rows[:1] == ['T' * 300] and rows[1:2] == ['Odd Kind'] and rows[2:] == ['More…'], str([r[:12] for r in rows]))
+    return good
+
+
+# The open of a card app's page on Vamp OS (ui/page_app.c app_open): Q2NET/1's link, Q2PKG/1's front, then Q2SPOT/1
+OPEN_NET_DOWN = 'status state=searching ssid= ip= smart=1 held=0'
+OPEN_NET_UP = 'status state=connected ssid=Home ip=10.0.0.9 smart=1 held=1800'
+OPEN_PKG_CAPS = 'caps start stop status streaming front'  # packages.md's at the pin
+
+
+class OpenRig:
+    """q2ui on Vamp OS with stand-ins for Q2PLAY/1 (now: its now line), Q2NET/1 (connected: its status as the run
+    starts; connects: whether `wake` brings a connected status to its watch), Q2PKG/1 (front: `front ID`'s answer; caps)
+    and the card app navi's own socket (ops; listen False: refusing until the script makes @go). run(lines) gives the
+    trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
+
+    def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
+                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False):
+        self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
+        self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
+        self.listen, self.page, self.app, self.hold_front, self.hold_stop = listen, page, app, hold_front, hold_stop
+
+    def run(self, lines):
+        held, log = {}, []
+        net_state = [OPEN_NET_UP if self.connected else OPEN_NET_DOWN]
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'socks').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NS_CAPS], 'now': [self.now or PLAY_NOW]})
+
+            def wake(line):
+                log.append(('net', line))
+                if self.connects:
+                    net_state[0] = OPEN_NET_UP
+                    held['net'].watch(OPEN_NET_UP)
+                return ['ok']
+
+            def hold(line):
+                log.append(('net', line))
+                return ['ok']
+            held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': lambda line: [net_state[0]],
+                                                                 'wake': wake, 'hold': hold, 'networks': ['ok']}, threads=True)
+
+            def front(line):
+                log.append(('pkg', line))
+                return ['ok'] if line == 'front -' else [self.front]
+            held['pkg'] = Service(d/'vamp/pkg.sock', 'Q2PKG/1', {'caps': [self.caps], 'front': front,
+                                                                 'start': lambda line: log.append(('pkg', line)) or ['ok'],
+                                                                 'stop': lambda line: log.append(('pkg', line)) or ['ok']},
+                                  hold=({f'front {self.app}': str(d/'gofront')} if self.hold_front else {})
+                                  | ({f'stop {self.app}': str(d/'gostop')} if self.hold_stop else {}))
+            ops = dict(self.ops or app_ops(menu=lambda rid, args: spot_reply(rid, APP_SUB)))
+            for op in list(ops):
+                ops[op] = (lambda f, op: lambda rid, args: log.append(('app', op)) or f(rid, args))(ops[op], op)
+            held['app'] = SpotApp(d/'socks'/f'q2-{self.app}.browse.sock', ops, listen=self.listen)
+            if not self.listen:
+                def later():
+                    for _ in range(3000):
+                        if (d/'go').exists():
+                            held['app'].listen()
+                            return
+                        time.sleep(0.01)
+                threading.Thread(target=later, daemon=True).start()
+        try:
+            trace, _, stats, (_, _, d) = script(self.binary, self.work, 60, self.lead + lines, '--page', self.page,
+                                                '--api-dir', '@vamp', '--app-card', self.card, '--app-socks', '@socks',
+                                                queue=True, before=svc, code=None)
+            return trace, stats, d, log, held['app']
+        finally:
+            for s in held.values():
+                s.close()
+
+
+def open_ok(trace, d, rows):
+    return dumped(d, 'page.txt') == rows and trace[-1].get('app_state') == 'ready'
+
+
+def card_open(binary, work):
+    """A card app's page opened as Streaming's row opens it on Vamp OS (ui/page_app.c app_open, today's addon_open):
+    Q2NET/1 `wake` and, with the link down, "Connecting to Wi-Fi…" and a wait for a connected status (15 s at most,
+    then on), Q2PKG/1 `front ID`, the spinner over Streaming throughout, then the page over Q2SPOT/1; a socket not
+    there yet looked for again for 10 s; `front -` as the page closes or the open is given up; `hold 60` each minute
+    while it is open; an err from `front` today's start toast. And Now Playing More's AirPlay row opening the sender's
+    page when its manifest serves one, else saying why."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    sub = [r[2] for r in APP_SUB]
+    good &= check("packages.md at the pin has `front ID`, `front -` and the caps line the rig serves",
+                  '`front ID [popup=P]`' in page and '`front -`' in page and OPEN_PKG_CAPS in page, '')
+
+    trace, stats, d, log, _ = OpenRig(binary, work, card, lead).run(navi + ['api', 'run 50', 'api', 'rest', 'rows @page.txt'])
+    good &= check("Centre on an app: Q2NET/1 `wake`, the link's connected status waited for, Q2PKG/1 `front navi`, then "
+                  "`menu` to the app and its page open; \"Connecting to Wi-Fi…\" while the link was down",
+                  log[:3] == [('net', 'wake'), ('pkg', 'front navi'), ('app', 'menu')] and open_ok(trace, d, sub)
+                  and stats.get('toast_text') == 'Connecting to Wi-Fi…', f"{log} {dumped(d, 'page.txt')} {stats.get('toast_text')!r}")
+
+    trace, stats, d, log, _ = OpenRig(binary, work, card, lead, connected=True).run(navi + ['api', 'run 50', 'api', 'rest',
+                                                                                             'rows @page.txt'])
+    first = sorted(log[:2])  # sent one after the other with nothing to wait for: two peers, heard in either order
+    good &= check('With the link up already: `wake` still (its 30 minutes held), no toast, the page at once',
+                  first == [('net', 'wake'), ('pkg', 'front navi')] and log[2:3] == [('app', 'menu')] and open_ok(trace, d, sub)
+                  and not stats.get('toast_text'), f"{log} {stats.get('toast_text')!r}")
+
+    rig = OpenRig(binary, work, card, lead, connects=False)
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 14500', 'rows @a.txt'])
+    trace, _, d2, log2, _ = rig.run(navi + ['api', 'run 15200', 'api', 'run 50', 'api', 'rest', 'rows @page.txt'])
+    good &= check('A link that never comes: nothing put in front for 15 s (today\'s SMART_CONNECT_MS), Streaming shown, '
+                  'then on anyway: `front navi` and the page', [w for w in log if w[0] != 'net'] == []
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'] and ('pkg', 'front navi') in log2
+                  and open_ok(trace, d2, sub), f'{log} {log2}')
+
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 300', 'key return', 'run 16000', 'rows @a.txt'])
+    good &= check('Return while the link is waited for gives the open up: nothing put in front, Streaming as it was',
+                  [w for w in log if w[0] != 'net'] == [] and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    for answer, toast in (('err not-added', 'Navi is not installed'), ('err app', "Couldn't start Navi")):
+        _, stats, d, log, _ = OpenRig(binary, work, card, lead, connected=True, front=answer).run(
+            navi + ['api', 'run 50', 'rest', 'rows @a.txt'])
+        good &= check(f'`front navi` answered {answer}: the toast {toast!r}, no page, nothing asked of the app',
+                      stats.get('toast_text') == toast and not [w for w in log if w[0] == 'app']
+                      and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], f"{log} {stats.get('toast_text')!r}")
+
+    up = OpenRig(binary, work, card, lead, connected=True)
+    trace, _, d, log, _ = up.run(navi + ['api', 'run 50', 'api', 'rest', 'key return', 'api', 'rest', 'rows @a.txt'])
+    good &= check('Return from the page puts none in front (`front -`) and Streaming is back',
+                  log[-1:] == [('pkg', 'front -')] and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    _, _, _, log, _ = up.run(navi + ['api', 'run 50', 'api', 'run 300', 'run 61000'])
+    good &= check('While the page is open the link is held a minute more each minute (`hold 60`)',
+                  ('net', 'hold 60') in log, str(log))
+
+    slow = OpenRig(binary, work, card, lead, connected=True,
+                   ops=app_ops(menu=lambda rid, args: late(3.0, spot_reply(rid, APP_SUB))))  # past `api`'s 2 s
+    _, _, d, log, _ = slow.run(navi + ['api', 'run 50', 'run 400', 'shot @spin.ppm', 'key return', 'api', 'run 2000', 'rows @a.txt'])
+    spin = Picture(d/'spin.ppm').at(165, 140)
+    good &= check('A slow app: the spinner over Streaming (the Raised square centred), and Return there gives the open up, '
+                  '`front -` after `front navi`, Streaming as it was', spin == (0x1c, 0x1c, 0x1e)
+                  and [w for w in log if w[0] == 'pkg'] == [('pkg', 'front navi'), ('pkg', 'front -')]
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], f"{spin} {log}")
+
+    held = OpenRig(binary, work, card, lead, connected=True, hold_front=True)
+    _, _, d, log, _ = held.run(navi + ['run 200', 'key return', 'run 100', 'told @gofront', 'api', 'run 100', 'api',
+                                       'run 500', 'rows @a.txt'])
+    good &= check('Return while `front navi` is unanswered gives the open up: once it answers ok, `front -`; no page, '
+                  'nothing asked of the app', [w for w in log if w[0] != 'net'] == [('pkg', 'front navi'), ('pkg', 'front -')]
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    gone = OpenRig(binary, work, card, lead, connected=True, listen=False)
+    trace, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 9500', 'rows @a.txt', 'run 700', 'rest', 'rows @b.txt'])
+    good &= check('No socket after `front`: looked for again for 10 s (today\'s ADDON_START_MS) under the spinner, then '
+                  '"Navi isn\'t running"', dumped(d, 'a.txt') == STREAM_APPS + ['Configuration']
+                  and dumped(d, 'b.txt') == ['Retry', 'Cancel'] and trace[-1].get('app_note') == 'Navi%20isn%27t%20running',
+                  f"{dumped(d, 'a.txt')[:1]} {dumped(d, 'b.txt')} {trace[-1].get('app_note')}")
+    trace, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 1200', 'told @go', 'sleep 300', 'run 600', 'api', 'rest',
+                                           'rows @page.txt'])
+    good &= check('A socket that comes while the app starts is found at the next look, and the page opens',
+                  open_ok(trace, d, sub) and ('app', 'menu') in log, f"{dumped(d, 'page.txt')} {log}")
+
+    # Retry on a running app whose socket is gone (today's addon.c l_chosen: app_stop(restart), launch once its loop is gone)
+    good &= check("packages.md at the pin has `stop ID` and caps the rig serves", '`stop ID`' in page, '')
+    held = OpenRig(binary, work, card, lead, connected=True, listen=False, hold_stop=True)
+    _, _, d, log, _ = held.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'key centre', 'api', 'run 400', 'rows @a.txt',
+                                       'told @go', 'sleep 300', 'told @gostop', 'api', 'sleep 300', 'run 1200', 'api', 'rest', 'rows @page.txt'])
+    pkg = [w[1] for w in log if w[0] == 'pkg']
+    good &= check('Retry on an app that was put in front and has no socket: `stop navi` first, `front navi` only once the stop '
+                  'is answered (the loading wait over the error page meanwhile), then the page when the socket is there',
+                  pkg == ['front navi', 'stop navi', 'front navi'] and dumped(d, 'a.txt') == ['Retry', 'Cancel']
+                  and dumped(d, 'page.txt') == sub, f"{pkg} {dumped(d, 'a.txt')[:2]} {dumped(d, 'page.txt')[:2]}")
+    between = OpenRig(binary, work, card, lead, connected=True, listen=False, hold_stop=True)
+    _, _, d, log, _ = between.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'key centre', 'api', 'run 1500'])
+    good &= check('... and no second `front navi` while the stop is unanswered, however long (the held stop is logged once '
+                  'it answers)', [w[1] for w in log if w[0] == 'pkg'] == ['front navi'], str(log))
+
+    # Now Playing More's AirPlay row (today's patch/airplay.c air_open): the sender's page when it serves one
+    more = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    speaking = np_now(speaker='Kitchen')
+    for manifest, files, want in ((None, (), 'install'), ('name=AirPlay\napi=1\nkind=service\nentry=q2-airplay\n', (), 'none'),
+                                  ('name=AirPlay\nhidden=1\n', ('run', 'q2-airplay'), 'page')):
+        air = pathlib.Path(tempfile.mkdtemp(dir=work))/'card'
+        air.mkdir()
+        if manifest is not None:
+            (air/'.airplay').mkdir()
+            (air/'.airplay/q2app').write_text(manifest)
+            for f in files:
+                (air/'.airplay'/f).write_text('#!/bin/sh\n')
+        rig = OpenRig(binary, work, air, [], now=speaking, connected=True, page='now', app='airplay')
+        trace, stats, d, log, _ = rig.run(more + ['rows @more.txt', 'key centre', 'run 600', 'api', 'run 50', 'api', 'run 50', 'api',
+                                                  'rest', 'rows @page.txt'])  # the sheet away first, then the open
+        first = dumped(d, 'more.txt')[:1]
+        if want == 'install':
+            ok = stats.get('toast_text') == 'Install AirPlay in System settings → App Store' and not log[1:]
+        elif want == 'none':
+            ok = stats.get('toast_text') == 'AirPlay has no page here' and not [w for w in log if w[0] != 'net']
+        else:
+            ok = [w for w in log if w[0] != 'net'][:2] == [('pkg', 'front airplay'), ('app', 'menu')] and open_ok(trace, d, sub)
+        good &= check(f"More's AirPlay row ({want}: {'none on the card' if manifest is None else manifest.split(chr(10))[1]}) "
+                      + {'install': "says today's install toast", 'none': 'says it has no page, nothing put in front',
+                         'page': "opens the sender's page as Streaming's row does"}[want],
+                      first[:1] and first[0].startswith('AirPlay') and ok, f"{first} {log} {stats.get('toast_text')!r}")
     return good
 
 
@@ -6129,13 +6393,17 @@ class Service:
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
     has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
-    are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
-    answer that is a function; watch() pushes to the connection that last sent `watch`."""
+    are taken after `play AT SHUFFLE N [from=KIND:NAME]`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
+    answer that is a function; watch() pushes to the connection that last sent `watch`.
+    A Q2LIB/1 stand-in is always threaded: q2ui's ui/api.c holds a connection to it open for the library's watch
+    (hello, caps, watch, then only listening), and lines leaves that connection's three out, so a test of what q2ui
+    asks of Q2LIB/1 sees its asks alone."""
 
     def __init__(self, path, proto, answers, hold=None, at_release=None, on=None, threads=False):
-        self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
+        self.proto, self.answers, self.on, self.conn = proto, answers, on or {}, None
+        self.said, self.quiet, self.conns = [], set(), 0  # (connection, line) in order; the library watch's connections
         self.ids, self.watcher = [], None
-        self.threads = threads
+        self.threads = threads or proto == 'Q2LIB/1'
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
@@ -6153,22 +6421,32 @@ class Service:
             else:
                 self.talk(c)
 
+    @property
+    def lines(self):
+        """Every line said to the stand-in in order, the library watch's connection's left out"""
+        return [line for k, line in self.said if k not in self.quiet]
+
     def talk(self, c):
         self.conn = c
+        self.conns += 1
+        me, mine = self.conns, []
         f = c.makefile('rb')
         try:
             for raw in f:
                 line = raw.decode().rstrip('\n')
-                self.lines.append(line)
-                if len(self.lines) == 1 or line.startswith('Q2'):
+                self.said.append((me, line))
+                mine.append(line)
+                if self.proto == 'Q2LIB/1' and mine == ['Q2LIB/1', 'caps', 'watch']:
+                    self.quiet.add(me)  # ui/api.c's watch of the library, held open
+                if len(mine) == 1 or line.startswith('Q2'):
                     c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
                     continue
                 word = line.split(' ')[0]
                 self.ids = []
                 if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
-                    for _ in range(int(line.split()[-1])):
+                    for _ in range(int(line.split()[3 if word == 'play' else -1])):  # play AT SHUFFLE N [from=...]
                         self.ids.append(f.readline().decode().rstrip('\n'))
-                        self.lines.append(self.ids[-1])
+                        self.said.append((me, self.ids[-1]))
                 if line == 'watch':
                     self.watcher = c
                 if line in self.hold:
@@ -6896,7 +7174,7 @@ def bt_device(binary, work):
     return good
 
 
-STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/kb_strip.c: the strip's top, a cell, the run's first cell
 GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
 # the alias last on the longest line Q2BT/1 can send: a connected device's 248-byte name (BlueZ's most), every byte
 # percent-encoded, so the alias is read only when the whole line is kept
@@ -6923,8 +7201,10 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
                                                                                       'kind= codec= battery=-1 output=dac']})
         held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
         held['d'] = d
-    _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
-                        code=None)[:3]
+    _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
+                            code=None)[:3]
+    strip_run.stats = stats  # the run's stats, for a check of its cost (kb_cost)
+    strip_run.dir = held['d']  # ... and its folder
     for k in ('guest', 'bt', 'play'):
         held[k].close()
     if keep:
@@ -6938,7 +7218,7 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
 
 
 def strip_entry(binary, work):
-    """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
+    """The letter strip (ui/entry.c and ui/kb_strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
     Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
     with the text typed: a word by the wheel and Centre, the set switch and the space, the cursor moved and a character put
     in the middle, Previous held erasing sooner each time, one turn stopping at either end, Return shutting the strip and
@@ -7196,7 +7476,7 @@ def wifi_net(binary, work):
                   rows.get('joined', [''] * 5)[2:4] == ['Café Test\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
                   f"{verbs} {rows.get('joined')}")
     dots = pics.get('dots')
-    if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
+    if dots:  # the field's text line (ui/entry.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
         ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
         good &= check("The password shows as dots: ink on the dots' line, none where b's ascenders rise",
                       ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
@@ -7224,12 +7504,12 @@ def strip_first(frames, test, start=0):
     return next((i for i in range(start or 0, len(frames)) if test(frames[i])), None)
 
 
-PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/entry.c lay)
 NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
 
 
 def strip_touch(binary, work):
-    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    """The letter strip's touch and holds (ui/entry.c and ui/kb_strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
     hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
     grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
     once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
@@ -8088,6 +8368,377 @@ def wheel_scroll(binary, work):
     d = steps(trace)
     good &= check('a fast turn moves the rows one way only, and to whole rows', min(d) >= -0.01 and whole(trace, 32),
                   f'least step {min(d):.2f}, rest {trace[-1]["scroll"]}')
+    return good
+
+
+def ring_raw(binary, work):
+    """The wheel raw (IN_RING, ui/input.c): the top page that asks for it (ui_page.ring; the test card, --page ring)
+    is sent the thumb's place round the ring, whether a thumb is on it and the travel since the report before, each
+    stamped with its own time, beside the ticks every page gets; a page that does not ask is sent none, and its ticks
+    are the same ticks. Wheel Sensitivity scales the ticks alone."""
+    good = True
+    # a thumb down at 100, 30 frames of 4 units clockwise (the place falls), lifted; down again where it was, 10
+    # frames of 7 the other way, lifted
+    turn = ['rest', 'wheel 30 4', 'wheel lift', 'run 100', 'wheel 10 -7', 'wheel lift', 'rest']
+
+    def run(page, config=None, lines=turn):
+        def before(d):
+            if config:
+                (d/'config.ini').write_text(config)
+        trace, _, stats = script(binary, work, 400, lines, '--page', page, before=before)
+        return trace, [x[0] for x in stats.get('input_log', [])], stats.get('ticks')
+
+    trace, kinds, ticks = run('ring')
+    seen = [t for a, t in zip(trace, trace[1:]) if t.get('reports') != a.get('reports')]  # a frame a report
+    first = seen[:31]
+    good &= check('a page that asks is sent the ring as the thumb lands (place 100, travel 0) and at each report after: the '
+                  'place falling 4 a frame clockwise, the travel +4 each, 120 in all',
+                  len(first) == 31 and [t['ring'] for t in first] == [(100 - 4 * i - 1) % 200 + 1 for i in range(31)]
+                  and [t['travel'] for t in first] == [0] + [4] * 30 and all(t['on'] == 1 for t in first) and first[-1]['sum'] == 120,
+                  f"{[(t['ring'], t['travel'], t['on']) for t in first[:4]]} ... {len(first)} reports, sum {first[-1]['sum'] if first else None}")
+    stamps = [t['ms'] for t in first]
+    good &= check("each report carries its own time: a frame's 16 or 17 ms after the one before",
+                  len(stamps) == 31 and all(16 <= b - a <= 17 for a, b in zip(stamps, stamps[1:])), stamps[:6])
+    lift = seen[31] if len(seen) > 31 else {}
+    good &= check('the thumb leaving is a report too: off the ring, the last place, no travel',
+                  (lift.get('on'), lift.get('ring'), lift.get('travel')) == (0, 180, 0), lift)
+    back = seen[32:43]
+    good &= check('the other way round the travel is negative and the place rises, past 200 to 1 on',
+                  [t['ring'] for t in back] == [(180 + 7 * i - 1) % 200 + 1 for i in range(11)]
+                  and [t['travel'] for t in back] == [0] + [-7] * 10 and trace[-1]['sum'] == 50 and trace[-1]['on'] == 0
+                  and trace[-1]['reports'] == 44, f"{[(t['ring'], t['travel']) for t in back]} {trace[-1]}")
+    good &= check('the ticks go on beside it, a tick 28 units of travel: 4 down, then 2 back',
+                  (trace[-1]['ticks'], trace[-1]['ticksum'], ticks) == (6, 2, 6) and 't' in kinds and 'r' in kinds,
+                  f"{trace[-1]} {''.join(kinds)}")
+    # a page that does not ask: Songs under the same turn
+    plain, plain_kinds, plain_ticks = run('songs')
+    good &= check('a page that does not ask is sent no report: the same turn on Songs is its ticks and tugs alone, the ticks '
+                  'the same six',
+                  'r' not in plain_kinds and set(plain_kinds) == {'t', 'w'} and plain_ticks == 6
+                  and ''.join(plain_kinds).endswith(''.join(k for k in kinds if k != 'r')) and plain[-1]['sel'] > 0,
+                  f"{''.join(plain_kinds)} against {''.join(kinds)}; {plain_ticks} ticks")
+    # Wheel Sensitivity at 100%: a tick every 14 units, the reports as they were
+    fast, _, _ = run('ring', '[IPOD]\nLIGHT=0\n[Q2POD]\nWHEELSENSITIVITY=100\n')
+    good &= check('Wheel Sensitivity scales the ticks alone: at 100% twice the ticks, the same reports and travel',
+                  (fast[-1]['ticks'], fast[-1]['reports'], fast[-1]['sum']) == (13, 44, 50)
+                  and [t['travel'] for t in fast] == [t['travel'] for t in trace], fast[-1])
+    # the card stops asking (Centre, ui_ring_ask) with the thumb still down: the next report is not sent, the ticks go
+    # on; it asks again and the reports come back, the travel of the turn between never made up
+    trace, _, _ = run('ring', lines=['rest', 'wheel 14 4', 'key centre', 'wheel 14 4', 'key centre', 'wheel 14 4', 'wheel lift', 'rest'])
+    good &= check('a page that stops asking is sent no report from that moment, its ticks going on; asking again, the '
+                  'reports come back with their own travel alone',
+                  (trace[-1]['reports'], trace[-1]['sum'], trace[-1]['ticks']) == (15 + 14 + 1, 112, 6), trace[-1])
+    # a page pushed over the one that asks (Control Center, pulled down by a finger): the page under is sent none
+    trace, _, _ = run('ring', lines=['rest', 'wheel 7 4', 'swipe 180 10 180 200 200', 'rest', 'wheel 14 4', 'wheel lift', 'rest',
+                                     'key return', 'rest'])
+    good &= check('a page under another is sent no report: Control Center pulled over the card, the turn after it is not the '
+                  "card's", trace[-1].get('reports') == 8 and trace[-1].get('sum') == 28, trace[-1])
+    return good
+
+
+# the words a made-up library and its queries are drawn from: common English, nothing from a real library
+KB_WORDS = ('time year people way day man thing woman life child world school state family student group country problem hand '
+            'part place case week company system program question work number night point home water room mother area money '
+            'story fact month lot right study book eye job word business issue side kind head house service friend father '
+            'power hour game line end member law car city community name team minute idea kid body back parent face level '
+            'office door health person art war history party result change morning reason girl guy moment air teacher force '
+            'foot boy age music love heart road river mountain summer winter light dark blue green red gold silver dream fire '
+            'rain snow wind star moon sun sky ocean sea island forest garden flower stone glass paper street bridge tower '
+            'train plane radio dance song voice sound echo silence shadow ghost angel devil king queen prince soldier sailor '
+            'stranger lover brother sister daughter son baby honey sugar whiskey wine coffee smoke dust iron steel velvet silk '
+            'cotton diamond pearl ruby crystal mirror window letter picture memory promise secret trouble mercy glory freedom '
+            'fortune danger thunder lightning hurricane desert valley canyon highway midnight sunrise sunset yesterday '
+            'tomorrow forever never always sometimes maybe goodbye hello wild young old new last first little big long slow '
+            'fast sweet bitter lonely happy sad crazy golden broken burning falling running waiting leaving coming').split()
+KB_SMALL = 'the of in a my your and to on for'.split()
+KB_NAMES = ('kitchen speaker', 'living room', 'road songs', 'morning run', 'car stereo', 'bedroom', 'office desk', 'workout mix',
+            'sunday morning', 'dinner party', 'guest room', 'garage', 'headphones', 'travel bag', 'rainy day', 'late night',
+            'summer drive', 'study time', 'my music player', 'party speaker', 'bathroom radio', 'front porch', 'old favorites',
+            'new finds', 'quiet hours', 'long flight', 'beach house', 'mountain cabin', 'camping trip', 'coffee shop', 'gym bag',
+            'night shift', 'slow jams', 'loud and fast', 'calm and easy', 'family room', 'back yard', 'basement',
+            'holiday songs', 'best of the year')
+KB_PX_MM = 375 / 40.0  # the panel: 375 px across about 40 mm (docs/hardware.md's 2.09 in panel)
+KB_SIGMAS = (1.0, 1.5, 2.0, 2.5)  # a touch's spread, mm; 1.5 is FFitts' law's finger (Bi, Li and Zhai, CHI 2013)
+KB_OFFSETS = ((0.5, 0.9), (-0.5, 0.9))  # where a thumb lands from where it aims, mm: low, and to its own side
+KB_MARGIN = {'search': 0.50, 'name': 0.72, 'password': 0.88}  # the decoder's errors over plain hit testing's, at most, at 1.5 mm
+
+
+def kb_library(path, n=3000, seed=7):
+    """A library of n made-up songs in stock's schema, its titles, artists and albums phrases of KB_WORDS."""
+    rng = random.Random(seed)
+
+    def phrase(least, most):
+        words = []
+        for i in range(rng.randint(least, most)):
+            if i and rng.random() < 0.3:
+                words.append(rng.choice(KB_SMALL))
+            words.append(rng.choice(KB_WORDS))
+        return ' '.join(words).title()
+    artists = [phrase(1, 2) for _ in range(n // 8)]
+    albums = [(phrase(1, 3), rng.choice(artists)) for _ in range(n // 6)]
+    db = sqlite3.connect(path)
+    db.execute(fixture.SCHEMA)
+    for t in fixture.OTHERS:
+        db.execute(fixture.SCHEMA.replace('songtable', t))
+    names = []
+    for i in range(n):
+        album, artist = rng.choice(albums)
+        title = phrase(1, 4)
+        names += [title, artist, album]
+        db.execute(f"INSERT INTO songtable ({','.join(fixture.COLUMNS)}) VALUES ({','.join('?' * len(fixture.COLUMNS))})",
+                   (f'{i}.flac', f'/mnt/mmc/Music/{i}.flac', album, artist, 'Test', title, '', artist, 2000, i % 12 + 1, 1000, 0, 0,
+                    1794857326 + i, ord(title[0]), 16, 44100))
+    db.commit()
+    db.close()
+    return names
+
+
+def kb_strings(kind, names, seed=11):
+    """What the simulated thumb types: Search's queries (the start of a word in the library on for 4 to 10 characters),
+    names, or passwords (10 letters at random)."""
+    rng = random.Random(seed)
+    if kind == 'name':
+        return list(KB_NAMES)
+    if kind == 'password':
+        return [''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(10)) for _ in range(60)]
+    out = []
+    while len(out) < 150:
+        s = rng.choice(names).lower()
+        starts = [0] + [i + 1 for i, c in enumerate(s) if c == ' ']
+        a = rng.choice(starts)
+        q = s[a:a + rng.randint(4, 10)].rstrip()
+        if len(q) >= 3:
+            out.append(q)
+    return out
+
+
+def kb_sim(engine, kind, strings, db, sigma, offset, seed, *switches):
+    """The strings typed by a thumb whose touches land `offset` mm from each key's middle with a spread of sigma mm:
+    (characters, plain hit testing's errors, the decoder's)."""
+    keys = subprocess.run([str(engine), '--kbsim', kind], input='keys\n', capture_output=True, text=True, timeout=30).stdout.split('\n')
+    where = {}
+    for line in keys:
+        f = line.split()
+        if len(f) == 5 and int(f[0]):
+            where[chr(int(f[0]))] = (float(f[1]), float(f[2]))
+    rng = random.Random(seed)
+    lines, want = [], []
+    for s in strings:
+        lines.append('new')
+        for c in s:
+            x, y = where[c]
+            lines.append(f'tap {x + (offset[0] + rng.gauss(0, sigma)) * KB_PX_MM:.2f} {y + (offset[1] + rng.gauss(0, sigma)) * KB_PX_MM:.2f}')
+            want.append(ord(c))
+    out = subprocess.run([str(engine), '--kbsim', kind, str(db), *switches], input='\n'.join(lines) + '\n', capture_output=True,
+                         text=True, timeout=120).stdout.split('\n')
+    got = [tuple(int(v) for v in line.split()) for line in out if line.strip()]
+    if len(got) != len(want):
+        raise RuntimeError(f'--kbsim answered {len(got)} taps of {len(want)}')
+    return len(want), sum(g[0] != w for g, w in zip(got, want)), sum(g[1] != w for g, w in zip(got, want))
+
+
+def kb_decode(engine, work):
+    """The QWERTY keyboard's accuracy, measured (docs/ui-rewrite.md#text-entry, "Measured"): a simulated thumb types
+    Search queries, names and passwords on the real keys through the real decoder (ui/kb_decode.c, ui/kb_prior.c;
+    q2ui-test --kbsim), its touches a key's middle plus a fixed offset (KB_OFFSETS, each hand's) plus a normal spread
+    (KB_SIGMAS). The character error rate of plain hit testing (the key whose box holds the touch) against the
+    decoder's is printed for each, and at the realistic spread, 1.5 mm, the decoder's errors must be at most KB_MARGIN
+    of plain hit testing's."""
+    good = True
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    names = kb_library(d/'kb.db')
+    table = {}
+    for kind in ('search', 'name', 'password'):
+        strings = kb_strings(kind, names)
+        for sigma in KB_SIGMAS:
+            n = plain = decoded = 0
+            for i, offset in enumerate(KB_OFFSETS):
+                a, b, c = kb_sim(engine, kind, strings, d/'kb.db', sigma, offset, 100 + i)
+                n, plain, decoded = n + a, plain + b, decoded + c
+            table[kind, sigma] = (n, plain / n, decoded / n)
+    print('     character error rate, plain hit testing -> the decoder (a thumb landing 0.5 mm to its side and 0.9 mm low):')
+    for kind in ('search', 'name', 'password'):
+        print(f'     {kind:9}' + ''.join(f'  {s} mm: {table[kind, s][1] * 100:4.1f}% -> {table[kind, s][2] * 100:4.1f}%' for s in KB_SIGMAS)
+              + f'  ({table[kind, 1.5][0]} taps each)')
+    for kind in ('search', 'name', 'password'):
+        n, plain, decoded = table[kind, 1.5]
+        good &= check(f"the decoder's errors on a {kind} at a 1.5 mm spread are at most {KB_MARGIN[kind]:.2f} of plain hit "
+                      "testing's", plain > 0.05 and decoded <= KB_MARGIN[kind] * plain,
+                      f'{decoded * 100:.1f}% against {plain * 100:.1f}%, {decoded / plain if plain else 0:.2f}')
+    for kind in ('search', 'name', 'password'):
+        worse = [s for s in KB_SIGMAS if table[kind, s][2] > table[kind, s][1]]
+        good &= check(f'the decoder is no worse than plain hit testing on a {kind} at any spread from 1.0 to 2.5 mm', not worse, worse)
+    # a number's pad: the digits and a point, an erase key and a return key, each key a quarter of the panel wide or so
+    pad = [x.split() for x in subprocess.run([str(engine), '--kbsim', 'number'], input='keys\n', capture_output=True, text=True,
+                                             timeout=30).stdout.split('\n') if len(x.split()) == 5]
+    typed = sorted(chr(int(k[0])) for k in pad if int(k[0]))
+    good &= check("a number's keys are the digits and a point alone, on a pad of keys 84 px wide, with an erase and a return key",
+                  ''.join(typed) == '.0123456789' and len(pad) == 13 and all(float(k[3]) > 40 for k in pad), f'{typed} {len(pad)}')
+    # a deliberate press: a touch at a key's own middle (the offset learnt or not) types that key whatever is likely
+    n, plain, decoded = kb_sim(engine, 'search', kb_strings('password', names), d/'kb.db', 0.05, (0, 0), 5, 'learn=0', 'offset=0')
+    good &= check("a touch on a key's middle types that key whatever the library makes likely (letters at random, in Search)",
+                  decoded == 0 and plain == 0, f'{decoded} of {n} wrong')
+    return good
+
+
+def kb_types(binary, work):
+    """Text entry under each kind of keyboard (ui/entry.c, ui/kb.h; docs/ui-rewrite.md#text-entry): which kind opens
+    is --keyboard's, else [Q2POD] KEYBOARD's, and the page's trace says which (kb=, a KB_KIND_*)."""
+    good = True
+    done = subprocess.run([str(binary), '--keyboard', 'nosuch'], capture_output=True, text=True, timeout=20)
+    good &= check('--keyboard with a name no keyboard has is refused: exit 2 and a line saying so',
+                  done.returncode == 2 and 'no keyboard named nosuch' in done.stderr, f'{done.returncode} {done.stderr[:80]}')
+    _, _, frames, _ = strip_run(binary, work, 'kinds', TO_NAME + ['run 100'], options=('--keyboard', 'strip'))
+    good &= check("a name's entry under --keyboard strip opens the letter strip: kb=3 in its trace, the highlight on a",
+                  bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
+    good &= kb_qwerty(binary, work)
+    good &= kb_cost(binary, work)
+    return good
+
+
+def kb_cost(binary, work):
+    """What each keyboard costs to draw (docs/ui-rewrite.md#text-entry, "Cost"): six characters typed on Guest Play's
+    password under each kind, the frames' draw time from q2ui's own stats on this machine. The letter strip is the
+    measure: a kind may cost more a frame, its keys being most of the screen, but not KB_COST_MOST times its worst."""
+    good = True
+    typing = {'strip': ['tick 1', 'run 60', 'key centre', 'run 60'] * 6,
+              'qwerty': [x for k in 'qwerty' for x in (f'touch {qw(k)}', 'run 60', 'lift', 'run 60')]}
+    cost = {}
+    for kind, lines in typing.items():
+        strip_run(binary, work, 'cost-' + kind, TO_PASS + ['rest'] + lines + ['rest'], options=('--keyboard', kind))
+        s = strip_run.stats
+        cost[kind] = (s.get('draw_us_per_frame', 0), s.get('draw_us_max', 0), s.get('frames', 0))
+    print('     draw time a frame on this machine, mean and worst, typing six characters: '
+          + '; '.join(f'{k} {v[0]:.0f} and {v[1]:.0f} us over {v[2]} frames' for k, v in cost.items()))
+    for kind in cost:
+        if kind != 'strip':
+            good &= check(f"{kind}'s worst frame draws in at most {KB_COST_MOST} times the letter strip's worst",
+                          0 < cost[kind][1] <= KB_COST_MOST * cost['strip'][1], f'{cost[kind][1]:.0f} us against {cost["strip"][1]:.0f}')
+    return good
+
+
+KB_COST_MOST = 3
+QW_ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
+
+
+def qw(key, top=104, foot=312):
+    """Where a QWERTY key's middle is (ui/kb_qwerty.c build), as `X Y`: a letter, or shift, erase, mode, space, return;
+    top is the keyboard's (104 under a box or a field, 148 under Search)."""
+    rh = (foot - top) / 4
+    named = {'shift': (28, 2), 'erase': (347, 2), 'mode': (51, 3), 'space': (187, 3), 'return': (322, 3)}
+    if key in named:
+        x, row = named[key]
+    else:
+        row = next(i for i, r in enumerate(QW_ROWS) if key in r)
+        x = (375 - len(QW_ROWS[row]) * 37.5) / 2 + (QW_ROWS[row].index(key) + 0.5) * 37.5
+    return f'{round(x)} {round(top + (row + 0.5) * rh)}'
+
+
+def qw_tap(*keys, **where):
+    return [x for k in keys for x in (f'touch {qw(k, **where)}', 'lift', 'run 30')]
+
+
+def kb_qwerty(binary, work):
+    """The QWERTY keyboard (ui/kb_qwerty.c) on Guest Play's Name, Rename and hotspot password: typed by touch (a name's
+    capitals, the layers, the erase key held), a finger sliding to another key before it lifts, the wheel stepping the
+    character a tap typed, the wheel alone, a letter held for its capital, and the decoder reading a touch near two
+    keys by what is likely where the text has a prior and by the touch alone in a password. Pictures to
+    $Q2UI_PAGES/strip when set."""
+    good = True
+
+    def run(name, lines, answers=None):
+        return strip_run(binary, work, 'qwerty-' + name, lines, answers, options=('--keyboard', 'qwerty'))
+
+    # a name by touch: the erase key held clears "Test Q2"; a name's words start with capitals by themselves; 123
+    # for the digit; the return key commits
+    pics, verbs, frames, _ = run('name', TO_NAME + ['shot @open.ppm', f'touch {qw("erase")}', 'run 4000', 'lift', 'run 50']
+                                 + qw_tap('k', 'i', 't', 'space', 'q', 'mode') + ['touch 56 130', 'lift', 'run 30', 'shot @typed.ppm']
+                                 + qw_tap('return') + ['api', 'rest'])
+    good &= check("QWERTY by touch: the erase key held clears the name, a name's words start with capitals, 123 has the "
+                  'digits, the return key commits: name Kit Q2 sent', verbs == ['name Kit%20Q2'], verbs)
+    good &= check('... the page is the entry under kind 0, its keys 31 and then 123\'s 30, the text in the box over them',
+                  bool(frames) and frames[0]['kb'] == 0 and frames[0]['keys'] == 31 and any(f['keys'] == 30 and f['qlayer'] == 1 for f in frames),
+                  frames[:1])
+    # a finger slides before it lifts: down on g, across to h: h; down on a, up off the keyboard: nothing
+    _, verbs, frames, _ = run('slide', TO_PASS + [f'touch {qw("g")}', 'run 30', f'move {qw("h")}', 'run 30', 'lift', 'run 30',
+                                                  f'touch {qw("a")}', 'run 30', 'move 40 150', 'move 40 40', 'run 30', 'lift', 'run 30']
+                              + qw_tap('return') + ['api', 'rest'])
+    good &= check('a finger that slides to another key types the key it lifts on, and one that slides up off the keyboard '
+                  'types nothing', verbs == ['hotspot pass tulip-river-42h'], verbs)
+    # the wheel corrects a tap: g typed, a tick on makes it h, two back f; Centre accepts, and the next tick is the
+    # wheel's own highlight, typing nothing
+    _, verbs, frames, _ = run('wheelfix', TO_PASS + qw_tap('g') + ['tick 1', 'run 30', 'tick -2', 'run 30', 'key centre', 'tick 1',
+                                                                   'run 30'] + qw_tap('return') + ['api', 'rest'])
+    ring = [f['adjust'] for f in frames]
+    good &= check('after a tap the wheel steps the character typed to the key beside it (g, h, then f) and Centre accepts it',
+                  verbs == ['hotspot pass tulip-river-42f'] and 1 in ring and ring[-1] == 0, f'{verbs} {ring[-5:]}')
+    # the wheel alone: the highlight from q, three keys on to r, Centre types it; round the other way to the return
+    # key, Centre commits. Centre held on a letter types its capital
+    _, verbs, frames, _ = run('wheel', TO_PASS + ['tick 4', 'run 30', 'key centre', 'run 30', 'down centre', 'hold centre',
+                                                  'let centre', 'run 30', 'tick -4', 'run 30', 'key centre', 'api', 'rest'])
+    good &= check('the wheel alone types: the highlight walks the keys, Centre presses the lit one, Centre held types its '
+                  'capital, and Centre on the return key commits', verbs == ['hotspot pass tulip-river-42rR'], verbs)
+    # a letter held under the finger turns to its capital; the shift's one tap is one capital, two taps lock
+    _, verbs, frames, _ = run('caps', TO_PASS + [f'touch {qw("a")}', 'run 500', 'lift', 'run 30'] + qw_tap('shift', 'b', 'b')
+                              + [f'touch {qw("shift")}', 'lift', 'run 30', f'touch {qw("shift")}', 'lift', 'run 30'] + qw_tap('c', 'c', 'return')
+                              + ['api', 'rest'])
+    good &= check('a letter held 380 ms is its capital; the shift tapped once is one capital, twice capitals until tapped again',
+                  verbs == ['hotspot pass tulip-river-42ABbCC'], verbs)
+    # every symbol is two switches away: 123, then #+=, then # (the fifth key of its first row)
+    _, verbs, frames, _ = run('symbols', TO_PASS + qw_tap('mode') + [f'touch {qw("shift")}', 'lift', 'run 30', 'touch 169 130', 'lift',
+                                                                     'run 30'] + qw_tap('mode', 'z', 'return') + ['api', 'rest'])
+    good &= check('123 and then #+= reach the symbols, abc comes back to the letters', verbs == ['hotspot pass tulip-river-42%23z'], verbs)
+    # the decoder: a touch 4 px on y's side of the line between y and u. After Q, English says u; in a password
+    # nothing is likely and the touch alone says y. On u's own middle a touch is u either way
+    edge = '221 130'
+    _, verbs, frames, _ = run('prior', TO_NAME + [f'touch {qw("erase")}', 'run 4000', 'lift', 'run 50'] + qw_tap('q')
+                              + [f'touch {edge}', 'lift', 'run 30'] + qw_tap('return') + ['api', 'rest'])
+    primed = [f['prior'] for f in frames]
+    _, plain, _, _ = run('noprior', TO_PASS + qw_tap('q') + [f'touch {edge}', 'lift', 'run 30'] + qw_tap('return') + ['api', 'rest'])
+    good &= check('a touch just on y\'s side of the line between y and u types u after Q in a name, where English makes it '
+                  'likely, and y in a password, which is read by the touch alone',
+                  verbs == ['name Qu'] and plain == ['hotspot pass tulip-river-42qy'] and primed[-1] == 1, f'{verbs} {plain}')
+    # --kb-trace: a name's touches are written for tuning the touch model, a password's never
+    def traced(to):
+        strip_run(binary, work, 'qwerty-trace', to + qw_tap('g', 'h') + ['run 50'], options=('--keyboard', 'qwerty', '--kb-trace', '@taps'))
+        f = strip_run.dir/'taps'
+        return f.read_text().splitlines() if f.exists() else []
+    named, secret = traced(TO_NAME), traced(TO_PASS)
+    good &= check("--kb-trace writes each touch a name's keyboard commits (where it landed, the key read) and nothing at all "
+                  'while a password is typed', len(named) == 2 and all(x.startswith('tap mode=1 ') and ' x=' in x for x in named)
+                  and secret == [], f'{named} {secret}')
+    # Search under QWERTY: the status row gives its place to the query line while the keys show, the results between it
+    # and the keys; "ha" typed by touch lists what holds it, each letter asking again
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['d'] = d
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}, ()), threads=True)
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+    top = {'top': 148}
+    _, pics, _ = script(binary, work, 60, TO_SEARCH + ['shot @empty.ppm'] + qw_tap('h', **top) + ['api', 'rest'] + qw_tap('a', **top)
+                        + ['api', 'rest', 'shot @typed.ppm', f'touch {qw("mode", **top)}', 'lift', 'rest', 'shot @digits.ppm',
+                           'key return', 'rest', 'shot @shut.ppm'],
+                        '--page', 'home', '--api-dir', '@vamp', '--keyboard', 'qwerty', before=start, code=None)[:3]
+    asked = [urllib.parse.unquote(x.split(' ')[1]) for x in held['lib'].lines if x.startswith('search ')]
+    for s in ('lib', 'play'):
+        held[s].close()
+    text = (held['d']/'trace').read_text().splitlines()
+    typed = next((x for x in reversed(text) if 'qlayer=0' in x and 'len=2' in x), '')
+    found = dict(p.split('=') for p in typed.split()) if typed else {}
+    good &= check('Search under QWERTY: h and then a typed by touch ask the library for h and for ha, and its results show',
+                  asked[-2:] == ['h', 'ha'] and int(found.get('results', 0)) > 0 and found.get('kb') == '0', f'{asked} {typed[-120:]}')
+    keep = os.environ.get('Q2UI_PAGES')
+    if keep:
+        for pic in pics:
+            save_png(pics[pic], pathlib.Path(keep)/'strip'/f'qwerty-search-{pic}.png')
+    shot_, shut = pics.get('typed'), pics.get('shut')
+    rows = lambda pic: sum(1 for y in range(60, 146) if any(max(pic.at(x, y)) > 150 for x in range(24, 200)))  # noqa: E731
+    good &= check('... the status row hidden while the keys show (the query line in its place) with the results between it '
+                  'and the keys, and back when Return shuts the keyboard',
+                  bool(shot_ and shut) and max(shot_.at(70, 22)) < 60 and max(max(shut.at(x, 22)) for x in range(55, 105)) > 150
+                  and rows(shot_) > 30, f'{shot_.at(70, 22) if shot_ else None} {rows(shot_) if shot_ else None}')
     return good
 
 
@@ -9789,8 +10440,9 @@ def most_played_vamp(binary, work):
 class PlayQueue:
     """A Q2PLAY/1 stand-in's queue, as docs/platform/playback.md's queue rows and its Up Next transcript (at
     test/vamp_docs.pin) have it: play AT 0 N and queue next|last N load and fill it, queue list FROM N lists places
-    FROM to FROM+N-1 under its queue at= total= next= head, queue move, remove, play and clear edit it with that page's
-    errs, and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
+    FROM to FROM+N-1 under its queue at= total= next= wrap= from= head (the last play's from=, and with mode's Repeat All
+    in order one lap more, places 0 to at= again=1), queue move, remove, play and clear edit it with that page's errs,
+    and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
     refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
     sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
@@ -9799,6 +10451,7 @@ class PlayQueue:
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
+        self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -9827,7 +10480,14 @@ class PlayQueue:
             return [f'err {line}']
         if w[0] == 'play':
             self.q, self.at, self.next = ids, int(w[1]), 0
+            self.src = w[4][5:] if len(w) > 4 and w[4].startswith('from=') else ''
             self.changed()
+            return ['ok']
+        if w[0] == 'mode':  # mode SHUFFLE REPEAT, -1 leaving either
+            if w[1] != '-1':
+                self.shuffle = int(w[1])
+            if w[2] != '-1':
+                self.repeat = int(w[2])
             return ['ok']
         op = w[1] if len(w) > 1 else ''
         if op in ('next', 'last'):
@@ -9843,8 +10503,12 @@ class PlayQueue:
             frm, n = int(w[2]), int(w[3])
             if n < 1 or n > 500 or frm < 0:
                 return [f'err {line}']
-            out = [f'queue at={self.at} total={len(self.q)} next={self.next}' if self.q else 'queue at=0 total=0 next=0']
-            out += [f'song pos={p} id={self.q[p]}' for p in range(frm, min(frm + n, len(self.q)))] + ['ok']
+            wrap = int(bool(self.q) and self.repeat == 2 and not self.shuffle)
+            out = [f'queue at={self.at} total={len(self.q)} next={self.next} wrap={wrap} from={self.src}' if self.q
+                   else 'queue at=0 total=0 next=0 wrap=0 from=']
+            places = len(self.q) + (self.at + 1 if wrap else 0)  # the lap: places 0 to at= once more, past the end
+            out += [f'song pos={p % len(self.q)} id={self.q[p % len(self.q)]}' + (' again=1' if p >= len(self.q) else '')
+                    for p in range(frm, min(frm + n, places))] + ['ok']
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
@@ -9894,7 +10558,7 @@ class PlayQueue:
         """The stand-in on path: the hello, caps, now, rating and like, and the queue's words through answer"""
         self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
                                               'rating 0': ['err none'], 'rating': self.rating, 'like': self.like,
-                                              'play': self.answer, 'queue': self.answer},
+                                              'play': self.answer, 'queue': self.answer, 'mode': self.answer},
                            threads=True)
         return self.svc
 
@@ -10774,7 +11438,7 @@ def radio_follow(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
@@ -11334,6 +11998,259 @@ def cover_flow(binary, work):
     return good
 
 
+def lib_reload_vamp(binary, work):
+    """The library read again on Vamp OS (ui/lib.c lib_reload, docs/ui-rewrite.md#reading-it-again): the stand-in
+    Q2LIB/1 writes library.db again whole (renamed over the old, as q2libd writes it) and says `changed library`, and
+    the script waits on q2ui's own word that it swapped the new library in (`library 1`: the trace's lib gen=1), never
+    a set time. Grown, by songs, an album and an artist that sort before every one there (so every song's and album's
+    number moves) and a song put first in the album under test, each page keeps the same song or album selected and
+    Centre plays or opens that one: Songs, Albums, an album's songs, Most Played, Ratings' Top Rated and its Albums
+    shelf, Years' albums, Up Next, Now Playing's More (Look up Album), Folder view and Cover Flow. Shrunk under a page,
+    its item gone, the page drops to its list's top and q2ui runs on (exit 0)."""
+    good = True
+    n = 60
+    q = lambda v: urllib.parse.quote(v, safe='')  # noqa: E731
+    base = pathlib.Path(tempfile.mkdtemp(dir=work))/'library.db'
+    fixture.make(n, base)  # the library every run's q2ui reads first (script's folder(work, n))
+    with sqlite3.connect(base) as db:
+        songs = {i: (t, al, ar) for i, t, al, ar in db.execute('select id, name, album, songer from songtable')}
+    seen = {}
+    for t, al, _ in songs.values():
+        seen[t] = seen.get(t, 0) + 1
+        seen[('album', al)] = seen.get(('album', al), 0) + 1
+    by_title = {t: i for i, (t, _, _) in songs.items() if seen[t] == 1}
+    albums = sorted({al for _, al, _ in songs.values()}, key=str.lower)  # lib.c's album order: strcasecmp
+    # the album under test: one song, its title the library's alone, a few albums in, so a move by one shows
+    pick = next(k for k, al in enumerate(albums) if k >= 3 and seen[('album', al)] == 1
+                and any(a == al and t in by_title for t, a, _ in songs.values()))
+    album = albums[pick]
+    a_id = next(i for i, (t, al, _) in songs.items() if al == album)
+    a_title, _, a_artist = songs[a_id]
+    others = [i for i in sorted(by_title.values()) if songs[i][1] != album][:3]  # three more songs, each of its own title
+    into = '0 Into The Album'
+
+    def add(db, title, al, ar, track):
+        db.execute(f'insert into songtable({",".join(fixture.COLUMNS)}) values ({",".join("?" * len(fixture.COLUMNS))})',
+                   (f'{title}.flac', f'/mnt/mmc/Music/{ar}/{al}/{title}.flac', al, ar, 'Test Tones', title, '', ar, 2001, track,
+                    1000, 0, 0, 1794900000, 48, 16, 44100))
+
+    def grow(db):  # an album, an artist and songs first in every order, and a song first in the album under test
+        for k in range(3):
+            add(db, f'0 New Song {k}', '0 New Album', '0 New Artist', k + 1)
+        add(db, into, album, a_artist, 0)
+
+    def shrink(*ids):
+        return lambda db: db.execute(f'delete from songtable where id in ({",".join(map(str, ids))})')
+
+    def run(lines, change=None, page='home', lib=None, play=None, model=None, now=PLAY_IDLE + ' wait=0 down=0', code=None):
+        held = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            if model:
+                model.titles = {i: s[0] for i, s in songs.items()}
+                held['play'] = model.service(d/'vamp/play.sock')
+            else:
+                held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NP_CAPS], 'now': [now], 'rating 0': ['err none'],
+                                                                        **(play or {})}, threads=True)
+            # no covers (art.c's worker would wait 2 s on each `art` an ok left unanswered)
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], 'art': ['err none'], **(lib or {})})
+            if change:
+                def rewrite():  # once the script's `told @go` has made the file (30 s at most, as Service's hold)
+                    for _ in range(3000):
+                        if (d/'go').exists():
+                            break
+                        time.sleep(0.01)
+                    else:
+                        return
+                    shutil.copy(d/'library.db', d/'library.new')
+                    db = sqlite3.connect(d/'library.new')
+                    change(db)
+                    db.commit()
+                    db.close()
+                    os.replace(d/'library.new', d/'library.db')
+                    held['lib'].watch('changed library')
+                threading.Thread(target=rewrite, daemon=True).start()
+        try:
+            trace, _, stats, (_, _, d) = script(binary, work, n, lines, '--page', page, '--api-dir', '@vamp', '--api', 'auto',
+                                                queue=True, before=start, code=code)
+            out = {k: dumped(d, f'{k}.txt') for k in ('rows', 'after', 'then', 'back')}
+            out['cur'] = int(trace[-1]['sel']) if trace and isinstance(trace[-1].get('sel'), float) else 0
+            text = (d/'trace').read_text().splitlines() if (d/'trace').exists() else []
+            at = next((k for k, x in enumerate(text) if ' lib gen=' in x), None)
+            out['gen'] = int(re.search(r'lib gen=(\d+)', text[at]).group(1)) if at is not None else 0
+            out['sel'] = next((int(re.search(r' sel=(-?\d+)', x).group(1)) for x in text[at + 1:] if ' sel=' in x), None) \
+                if at is not None else None
+            out['stats'], out['play'] = stats, list(held['play'].lines)
+            out['watched'] = held['lib'].watcher is not None
+            return out
+        finally:
+            for v in held.values():
+                v.close()
+
+    def titles(rows):
+        return [r.split('\t')[0] for r in rows]
+
+    def ticks(got, label):
+        """the ticks from the row selected now to the row of that title, one at a time past a few (row_ticks')"""
+        k = titles(got['rows']).index(label) - got['cur']
+        return ([f'tick {k}'] if abs(k) <= 8 else [x for _ in range(abs(k)) for x in (f'tick {1 if k > 0 else -1}', 'run 250')]) + ['rest']
+
+    def walk(path, lines=('api', 'rest'), **kw):
+        lines = list(lines)
+        for name in path:
+            got = run(lines + ['api', 'rest', 'rows @rows.txt'], **kw)
+            if name not in titles(got['rows']):
+                raise ValueError(f'no {name!r} among {titles(got["rows"])}')
+            lines += ['api', 'rest'] + ticks(got, name) + ['run 1000', 'key centre', 'api', 'rest']
+        return lines
+
+    def played(said):
+        """the id a play's list starts at (play AT SHUFFLE N, then its N ids), the last play's; None with none"""
+        for k in range(len(said) - 1, -1, -1):
+            m = re.fullmatch(r'play (\d+) (\d+) (\d+)', said[k])
+            if m:
+                ids = said[k + 1:k + 1 + int(m[3])]
+                return int(ids[int(m[1])]) if int(m[1]) < len(ids) else None
+        return None
+
+    def selected(got):
+        rows = titles(got['after'])
+        return rows[got['sel']] if got['sel'] is not None and 0 <= got['sel'] < len(rows) else None
+
+    tail = ['told @go', 'library 1', 'rest', 'rows @after.txt', 'key centre', 'api', 'rest', 'rows @then.txt']
+    album_rows = [into, a_title]  # the album under test's songs in the grown library, by track
+
+    def same(what, lines, label, then=None, play_id=None, **kw):
+        """a reload under a page with label selected: the same row selected, and Centre plays play_id or opens then"""
+        try:
+            got = run(lines + tail, grow, code=0, **kw)
+        except RuntimeError as e:
+            return check(f'{what}: the library read again with it open', False, str(e))
+        ok = got['gen'] == 1 and selected(got) == label
+        ok &= (then is None or titles(got['then']) == then) and (play_id is None or played(got['play']) == play_id)
+        return check(f'{what}: read again under it ({len(songs)} songs, 4 more first), {label!r} stays selected and Centre '
+                     + (f'plays it (id {play_id})' if play_id else f'opens it ({then})'), ok,
+                     f"gen={got['gen']} sel={got['sel']} {selected(got)!r} then={titles(got['then'])[:4]} "
+                     f"played={played(got['play'])} watched={got['watched']}")
+
+    def to_label(lines, label, **kw):
+        got = run(lines + ['api', 'rest', 'rows @rows.txt'], **kw)
+        if label not in titles(got['rows']):
+            raise ValueError(f'no {label!r} among {titles(got["rows"])[:12]}')
+        lines = lines + ['api', 'rest']
+        for _ in range(3):  # a heading the wheel passes over (Up Next's) takes no tick: ticked again from where it came
+            lines += ticks(got, label)
+            got = run(lines + ['rows @rows.txt'], **kw)  # there, by the trace
+            if 0 <= got['cur'] < len(got['rows']) and titles(got['rows'])[got['cur']] == label:
+                return lines
+        raise ValueError(f'{label!r} not reached: row {got["cur"]} of {titles(got["rows"])[:12]}')
+
+    try:
+        # Songs: a song a dozen rows down
+        lines = walk(['Library', 'Songs'])
+        rows = run(lines + ['rows @rows.txt'])['rows']
+        label = next(t for t in titles(rows)[12:] if t in by_title)
+        on_song = to_label(lines, label)
+        good &= same('Songs', on_song, label, play_id=by_title[label])
+        try:
+            got = run(on_song + ['told @go', 'library 1', 'rest', 'rows @after.txt'], shrink(by_title[label], *others[:2]), code=0)
+            good &= check('Songs: shrunk under it, the selected song gone, it drops to its top (the Shuffle row) and runs on',
+                          got['gen'] == 1 and got['sel'] == 0 and len(got['after']) == n - 2, f"gen={got['gen']} sel={got['sel']} "
+                          f"rows={len(got['after'])}")
+        except RuntimeError as e:
+            good &= check('Songs: shrunk under it, q2ui runs on', False, str(e))
+
+        # Albums, and the album's songs
+        on_albums = walk(['Library', 'Albums'])
+        on_album = to_label(on_albums, album)
+        good &= same('Albums', on_album, album, then=album_rows)
+        in_album = walk([album], on_album)
+        good &= same("An album's songs", in_album, a_title, play_id=a_id)
+        try:
+            got = run(in_album + ['told @go', 'library 1', 'rest', 'rows @after.txt', 'key return', 'rest', 'rows @back.txt'],
+                      shrink(a_id), code=0)
+            good &= check("An album's songs: shrunk under it, the album wholly gone, it is an empty list, and Return goes back "
+                          'to Albums, which no longer has it', got['gen'] == 1 and got['after'] == [] and got['back']
+                          and album not in titles(got['back']), f"gen={got['gen']} {got['after']} {titles(got['back'])[:6]}")
+        except RuntimeError as e:
+            good &= check("An album's songs: shrunk under it, q2ui runs on", False, str(e))
+
+        # Most Played and Ratings' Top Rated: rows from the ids Q2PLAY/1 gave, titled from the library
+        three = [others[0], a_id, others[1]]
+        plays = {'plays': [f'played id={i} plays={9 - k}' for k, i in enumerate(three)] + ['ok']}
+        on_mp = to_label(walk(['Library', 'Most Played'], play=plays), a_title, play=plays)
+        good &= same('Most Played', on_mp, a_title, play=plays, play_id=a_id)
+        got = run(on_mp + ['told @go', 'library 1', 'rest', 'rows @after.txt'], shrink(a_id), play=plays, code=0)
+        good &= check('Most Played: shrunk under it, its selected song gone, the row is left out and it drops to its top',
+                      got['gen'] == 1 and titles(got['after']) == [songs[others[0]][0], songs[others[1]][0]] and got['sel'] == 0,
+                      f"{titles(got['after'])} sel={got['sel']}")
+        rated = {'rated stars=4-5': [f'rated id={i} stars={5 - k % 2}' for k, i in enumerate(three)] + ['ok'],
+                 'rated albums': [f'album name={q(songs[i][1])} artist={q(songs[i][2])} year=2001 songs=1 first={i}'
+                                  for i in three] + ['ok']}
+        on_rt = to_label(walk(['Library', 'Ratings', 'Top Rated'], play=rated), a_title, play=rated)
+        good &= same("Ratings' Top Rated", on_rt, a_title, play=rated, play_id=a_id)
+        shelf = walk(['Library', 'Ratings', 'Albums'], play=rated) + ['tick 1', 'run 250', 'rest']
+        got = run(shelf + tail, grow, play=rated, code=0)
+        good &= check("Ratings' Albums shelf: read again under it, it stays on the second rated album and Centre opens it",
+                      got['gen'] == 1 and got['sel'] == 1 and titles(got['then']) == album_rows,
+                      f"gen={got['gen']} sel={got['sel']} then={titles(got['then'])}")
+
+        # Years: a decade's album rows hold Q2LIB/1's first ids
+        era = decade_answer(['decade year=2000 albums=3'], {2000: [
+            f'album name={q(songs[i][1])} artist={q(songs[i][2])} year=2001 songs=1 first={i}' for i in three]})
+        decades = {'decades': era, 'albums': era}
+        on_year = to_label(walk(['Library', 'Years', '2000s'], lib=decades), album, lib=decades)
+        good &= same('Years', on_year, album, lib=decades, then=album_rows)
+
+        # Folder view: a folder's songs, by Q2LIB/1's ids
+        tree = {'/mnt/mmc': [folder_song(i, songs[i][0], k + 1, 100) for k, i in enumerate(three)]}
+        folders = {'folder': folder_answer(tree)}
+        on_folder = to_label(walk(['Folders'], lib=folders), a_title, lib=folders)
+        good &= same('Folder view', on_folder, a_title, lib=folders, play_id=a_id)
+
+        # Now Playing's More: Look up Album opens the album of the song playing, found again
+        now = np_now(id=a_id, title=q(a_title), artist=q(a_artist), album=q(album))
+        more = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+        on_more = to_label(more, 'Look up Album', page='now', now=now)
+        good &= same("Now Playing's More", on_more, 'Look up Album', page='now', now=now, then=album_rows)
+
+        # Up Next: the queue's rows titled from the library by id
+        queue = [others[0], others[1], a_id, others[2]] + [i for i in sorted(by_title.values()) if i not in three][:4]
+        model = lambda: PlayQueue(ids=queue, nxt=1)  # noqa: E731
+        got = run(more + ['rows @rows.txt'], page='now', model=model())
+        on_queue = more + ticks(got, 'Queue') + ['run 1000', 'key centre', 'rest', 'api', 'rest', 'api', 'rest']
+        before = run(on_queue + ['rows @rows.txt'], page='now', model=model())['rows']
+        on_un = to_label(on_queue, a_title, page='now', model=model())
+        m = model()
+        try:
+            got = run(on_un + tail, grow, page='now', model=m, code=0)
+        except RuntimeError as e:
+            got = {'gen': 0, 'sel': None, 'after': [], 'play': [str(e)]}
+        asked = [x for x in got['play'] if x.startswith('queue play ')]
+        good &= check('Up Next: read again under it, its rows are the same songs, the same one selected, and Centre plays '
+                      'that place', got['gen'] == 1 and titles(got['after']) == titles(before) and selected(got) == a_title
+                      and asked and queue[int(asked[-1].split()[2])] == a_id,
+                      f"gen={got['gen']} {selected(got)!r} {titles(got['after'])[:5]} {asked}")
+
+        # Cover Flow, Home's own: the album under test at the middle
+        on_cf = walk(['Cover Flow']) + [x for _ in range(pick) for x in ('tick 1', 'run 250')] + ['rest']
+        got = run(on_cf + tail, grow, code=0)
+        good &= check('Cover Flow: read again under it, the same album stays in the middle (one place on, the new album '
+                      'first) and Centre opens it', got['gen'] == 1 and got['sel'] == pick + 1 and titles(got['then']) == album_rows,
+                      f"gen={got['gen']} sel={got['sel']} (was {pick}) then={titles(got['then'])}")
+        got = run(on_cf + ['told @go', 'library 1', 'rest'], shrink(a_id), code=0)
+        good &= check("Cover Flow: shrunk under it, the middle album gone, it rests on the shelf's first album and runs on",
+                      got['gen'] == 1 and got['sel'] == 0, f"gen={got['gen']} sel={got['sel']}")
+        good &= check('The stats say the reads: one read, its time, and the swap on the loop under 50 ms',
+                      got['stats'].get('lib_generation') == 1 and got['stats'].get('lib_reloads') == 1
+                      and 0 <= got['stats'].get('lib_swap_us', 1 << 30) < 50000, str({k: v for k, v in got['stats'].items()
+                                                                                      if k.startswith('lib_')}))
+    except (RuntimeError, ValueError) as e:
+        good &= check('Each page is reached by its rows\' labels', False, str(e))
+    return good
+
+
 def main():
     flags = ('--allow-skip', '--docs-latest')
     only = [a for a in sys.argv[1:] if a not in flags]
@@ -11455,6 +12372,8 @@ def main():
             good &= most_played_vamp(binary, work)
         if not only or 'upnext' in only:  # Now Playing More's Queue: Up Next on Vamp OS over Q2PLAY/1's queue words
             good &= up_next(binary, work)
+        if not only or 'libreload' in only:  # the library read again on Q2LIB/1's changed library, every page on its item
+            good &= lib_reload_vamp(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
@@ -11479,6 +12398,12 @@ def main():
             good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
+        if not only or 'kbdecode' in only:  # the QWERTY decoder's accuracy, measured
+            good &= kb_decode(engine, work)
+        if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
+            good &= kb_types(binary, work)
+        if not only or 'ring' in only:  # the wheel raw, for a page that asks
+            good &= ring_raw(binary, work)
         if not only or 'wheelscroll' in only:
             good &= wheel_scroll(binary, work)
         if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
@@ -11533,7 +12458,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

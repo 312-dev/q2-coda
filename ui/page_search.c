@@ -1,5 +1,5 @@
 /* Search on Vamp OS (docs/ipod.md#search): q2ui's own of today's payload's (patch/search_strip.c), Home's Search row
- * where Vamp OS has no demo to open it. The letter strip types the query on the page's first line (ui/strip.c, its
+ * where Vamp OS has no demo to open it. A text entry types the query on the page's first line (ui/entry.c, its
  * Search form); this file keeps what matches under it, asked of Q2LIB/1 on lib.sock (docs/platform/library.md,
  * docs/libd.md#search) as each character goes in: `search TEXT`, then `artists name=TEXT`, then `albums name=TEXT`,
  * each a page of ASK at a time to its end, on a connection of its own read as it comes (ui_watch), so the loop never
@@ -22,10 +22,10 @@
  * the tab picked lists none, the query line when nothing matches). On the results it moves their bar; Centre plays a
  * song with the song results as the queue from it and opens Now Playing, opens an artist's songs or an album's
  * tracks (the Library's own pages); Centre held, or Play/Pause held, on a song opens its hold menu. A turn up from the
- * first result lands on the tabs (All, Songs, Artists, Albums, shown while the strip is shut), where the wheel moves
+ * first result lands on the tabs (All, Songs, Artists, Albums, shown while the keyboard is shut), where the wheel moves
  * between them, each picked as it is reached, Next and Previous pick the next and the one before, and a turn down
  * past Albums or Centre goes back to the results; a turn up past All goes to the query line. Previous on the results
- * opens the strip again. The tab picked stays while the text changes.
+ * opens the keyboard again. The tab picked stays while the text changes.
  *
  * ponytail: today's All lists its artists and albums in the order their songs come; here they are the first GROUP of
  * the A to Z lists, as docs/libd.md#search reads All ("the first 32 of each, a page of these"). An artist or album
@@ -46,15 +46,14 @@
 #define GROUP 32 /* All's songs, artists and albums, at most (search_strip.c SS_GROUP) */
 #define ASK 500  /* a page asked for, Q2LIB/1's most */
 /* Where the results are (search_strip.c's sheet plus the 58 px status row): under the query line from BODY_Y; under
- * the tabs, a 30 px segmented control from x 16 to 359 on TABS_Y, from LIST_Y while the strip is shut; to the strip's
- * top (STRIP_TOP) while it shows, else to the screen's foot */
+ * the tabs, a 30 px segmented control from x 16 to 359 on TABS_Y, from LIST_Y while the keyboard is shut; to the
+ * keyboard's top while it shows (the entry says where: entry_body.step's kb_top), else to the screen's foot */
 #define BODY_Y 98
 #define TABS_X 16
 #define TABS_Y 99
 #define TABS_W (SCREEN_W - 2 * TABS_X)
 #define TABS_H 30
 #define LIST_Y 130
-#define STRIP_TOP 254
 /* the segments (slider_page.c SEG_*): the track's corners, the picked one 2 px in with its own, its words Inter
  * Medium 17 */
 #define SEG_IN 2
@@ -63,7 +62,7 @@
 
 enum { K_SONG, K_ARTIST, K_ALBUM, KINDS };
 enum { TAB_ALL, TAB_SONGS, TAB_ARTISTS, TAB_ALBUMS, TABS };
-enum { ON_TEXT, ON_TABS, ON_LIST }; /* what has the wheel: the strip or the query line (strip.c's), the tabs, the results */
+enum { ON_TEXT, ON_TABS, ON_LIST }; /* what has the wheel: the keyboard or the query line (entry.c's), the tabs, the results */
 static const char *const tab_names[TABS] = { "All", "Songs", "Artists", "Albums" };
 /* each kind's question and the line that answers it (library.md's `search`, `artists name=`, `albums name=`) */
 static const char *const ask_word[KINDS] = { "search ", "artists name=", "albums name=" };
@@ -82,13 +81,13 @@ typedef struct {
 } hits_t;
 
 static struct {
-    char text[STRIP_MAX + 1];     /* the text the results are for */
-    char enc[STRIP_MAX * 3 + 1];  /* ... percent-encoded, as asked */
+    char text[ENTRY_MAX + 1];     /* the text the results are for */
+    char enc[ENTRY_MAX * 3 + 1];  /* ... percent-encoded, as asked */
     hits_t hit[KINDS], got[KINDS]; /* the answer, each kind's; the answer coming */
     res_t *row;
     int rows, row_room, songs, artists, albums;
     int *ids;          /* the queue Centre plays: the song rows' ids less the dimmed */
-    int answered, tab, focus, open, list_y;
+    int answered, tab, focus, open, list_y, kb_top;
     ui_list *list;
     int fd; /* the question asked, -1 none */
     int kind, from, paged; /* the kind being asked, its page's first row, and the lines of that page */
@@ -178,16 +177,17 @@ static void r_held(void *ctx, int i) {
 }
 static int r_song(void *ctx, int i) { return (void)ctx, se.row[i].kind == K_SONG ? hit_of(&se.row[i])->id : 0; }
 
-/* The list laid out for the strip shown or shut (open), the selection kept; made again when its place changes. */
-static void place(int open) {
-    int y = open ? BODY_Y : LIST_Y;
-    if (se.list && y == se.list_y) return;
+/* The list laid out for the keyboard shown, its top at kb_top, or shut (0), the selection kept; made again when its
+ * place changes. */
+static void place(int kb_top, int y0) {
+    int open = kb_top != 0, y = open ? y0 : LIST_Y;
+    if (se.list && y == se.list_y && kb_top == se.kb_top) return;
     int sel = se.list ? list_selected(se.list) : 0;
     if (se.list) list_free(se.list);
     ui_source src = { .count = r_count, .row = r_row, .chosen = r_chosen, .held = r_held, .song = r_song,
-                      .box = { 0, y, SCREEN_W, (open ? STRIP_TOP : SCREEN_H) - y }, .fade_to = open ? STRIP_TOP : 0 };
+                      .box = { 0, y, SCREEN_W, (open ? kb_top : SCREEN_H) - y }, .fade_to = kb_top };
     se.list = list_new(&src);
-    se.list_y = y, se.open = open;
+    se.list_y = y, se.open = open, se.kb_top = kb_top;
     if (se.rows) list_select(se.list, sel < se.rows ? sel : se.rows - 1, 0);
     list_unlit(se.list, se.focus != ON_LIST);
     ui_mark_all();
@@ -220,7 +220,7 @@ static void ask_end(void) {
 }
 /* the page of se.kind from se.from asked on the connection; 0 sent */
 static int ask_page(void) {
-    char q[STRIP_MAX * 3 + 80], from[24] = "";
+    char q[ENTRY_MAX * 3 + 80], from[24] = "";
     if (se.from) snprintf(from, sizeof from, " from=%d", se.from);
     int n = snprintf(q, sizeof q, "%s%s%s count=%d\n", ask_word[se.kind], se.enc, from, ASK);
     se.paged = 0;
@@ -325,7 +325,7 @@ static void ask(const char *text) {
     ui_watch(s, readable);
 }
 
-/* ---- the strip's results (strip_body) ---- */
+/* ---- the entry's results (entry_body) ---- */
 static void b_changed(const char *text) { ask(text); }
 static int b_enter(int how) {
     if (how == 2) return 1; /* a finger: on what it is on (b_event) */
@@ -345,33 +345,33 @@ static int b_event(const input_t *e) {
         if (finger_tabs) {
             if (e->type == IN_TOUCH_UP && e->x >= TABS_X && e->x < TABS_X + TABS_W) focus(ON_TABS), pick((e->x - TABS_X) * TABS / TABS_W);
             else if (e->type == IN_TOUCH_DOWN) focus(ON_TABS);
-            return STRIP_KEEP;
+            return ENTRY_KEEP;
         }
         if (e->type == IN_TOUCH_DOWN) focus(ON_LIST);
         list_event(se.list, e);
-        return STRIP_KEEP;
+        return ENTRY_KEEP;
     }
-    if (up && e->value == KEY_UI_PREV && se.focus == ON_LIST) return focus(ON_TEXT), STRIP_TO_STRIP;
+    if (up && e->value == KEY_UI_PREV && se.focus == ON_LIST) return focus(ON_TEXT), ENTRY_TO_KEYS;
     if (se.focus == ON_TABS) {
         int to = e->type == IN_TICK ? se.tab + e->value : se.tab;
-        if (e->type == IN_TICK && to < 0) return focus(ON_TEXT), STRIP_TO_FIELD;
+        if (e->type == IN_TICK && to < 0) return focus(ON_TEXT), ENTRY_TO_FIELD;
         if (e->type == IN_TICK && to < TABS)
             pick(to), ui_click(0);
         else if ((e->type == IN_TICK || (up && e->value == KEY_UI_CENTRE)) && se.rows)
             list_select(se.list, 0, 0), focus(ON_LIST), ui_click(0);
         else if (up && (e->value == KEY_UI_NEXT || e->value == KEY_UI_PREV))
             pick(se.tab + (e->value == KEY_UI_NEXT ? 1 : -1));
-        return STRIP_KEEP;
+        return ENTRY_KEEP;
     }
-    if (se.focus != ON_LIST) return STRIP_KEEP;
-    if (e->type == IN_TICK && e->value < 0 && list_selected(se.list) <= 0) return focus(ON_TABS), ui_click(0), STRIP_KEEP;
-    if (up && (e->value == KEY_UI_NEXT || e->value == KEY_UI_PREV || e->value == KEY_UI_PLAY)) return STRIP_KEEP;
+    if (se.focus != ON_LIST) return ENTRY_KEEP;
+    if (e->type == IN_TICK && e->value < 0 && list_selected(se.list) <= 0) return focus(ON_TABS), ui_click(0), ENTRY_KEEP;
+    if (up && (e->value == KEY_UI_NEXT || e->value == KEY_UI_PREV || e->value == KEY_UI_PLAY)) return ENTRY_KEEP;
     list_event(se.list, e);
-    return STRIP_KEEP;
+    return ENTRY_KEEP;
 }
-static void b_step(int open) {
-    if (open && se.focus != ON_TEXT) focus(ON_TEXT); /* the strip opened again (a tap in the text) */
-    place(open);
+static void b_step(int kb_top, int y0) {
+    if (kb_top && se.focus != ON_TEXT) focus(ON_TEXT); /* the keyboard opened again (a tap in the text) */
+    place(kb_top, y0);
     list_step(se.list);
 }
 /* A segmented control (slider_page.c segments_paint): the track in the raised grey, the open segment on its own
@@ -398,12 +398,13 @@ static void line_mid(const char *s, int face, int px, float y, uint32_t rgb) {
     run_draw(&t, (SCREEN_W - t.w) / 2, y - px / 2.0f, rgb, 256);
 }
 static int empty(void) { return se.answered && *se.text && !se.rows; }
-static void b_draw(rect_t r, int open) {
-    if (!open) tabs_draw();
+static void b_draw(rect_t r, int kb_top, int y0) {
+    (void)y0; /* the list is where b_step placed it */
+    if (!kb_top) tabs_draw();
     list_draw(se.list, r);
     clip_set(r);
     if (empty()) { /* the compact empty state (docs/oled-design.md#empty-and-offline), in the room left */
-        float mid = (se.list_y + (open ? STRIP_TOP : SCREEN_H)) / 2.0f;
+        float mid = (se.list_y + (kb_top ? kb_top : SCREEN_H)) / 2.0f;
         line_mid("No Matches", FACE_MEDIUM, TYPE(20), mid - 12, tok(TOK_PRIMARY));
         line_mid("Try fewer letters", FACE_REGULAR, TYPE(15), mid + 14, tok(TOK_SECONDARY));
     }
@@ -422,12 +423,12 @@ static void b_close(void) {
     se.list = 0, se.rows = se.songs = se.artists = se.albums = 0, se.text[0] = 0, se.answered = 0;
 }
 
-static const strip_body body = { "Search your music", b_changed, b_enter, b_event, b_step, b_draw, b_trace, b_close };
+static const entry_body body = { "Search your music", b_changed, b_enter, b_event, b_step, b_draw, b_trace, b_close };
 
 void search_push(void) {
     se.tab = TAB_ALL, se.focus = ON_TEXT, se.list = 0;
-    place(1);
-    strip_edit(&(strip_opts){ .ret = STRIP_GO, .body = &body });
+    place(entry_kb_top(ENTRY_SEARCH), BODY_Y); /* until the entry's first step says where */
+    entry_open(&(entry_opts){ .mode = ENTRY_SEARCH, .ret = ENTRY_GO, .body = &body });
 }
 
 /* Play/Pause held (ui/sidekeys.c, through list_song_hold): the selected result, when it is a song's, held */

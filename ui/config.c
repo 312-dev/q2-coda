@@ -36,6 +36,8 @@ int config_song_artist(void) { return song_artist_setting; }
 int config_song_length(void) { return song_length_setting; }
 static int wheel_pct = WHEEL_PCT_DEFAULT;
 int config_wheel_pct(void) { return wheel_pct; }
+static int keyboard = KB_KIND_DEFAULT;
+int config_keyboard(void) { return keyboard; }
 static int np_total, battery_pct, smart_awake = 1, cf_position;
 int config_cf_position(void) { return cf_position; }
 int config_np_total(void) { return np_total; }
@@ -116,6 +118,8 @@ void config_read(void) {
      * the payload takes only its canonical digits ("100x" is 100 here, 50 there); q2gate writes only those */
     int w = config_int("Q2POD", "WHEELSENSITIVITY", WHEEL_PCT_DEFAULT);
     wheel_pct = w >= WHEEL_PCT_MIN && w <= WHEEL_PCT_MAX && !(w % WHEEL_PCT_STEP) ? w : WHEEL_PCT_DEFAULT;
+    int kb = config_int("Q2POD", "KEYBOARD", KB_KIND_DEFAULT); /* a text entry's keyboard (kb.c) */
+    keyboard = kb >= 0 && kb < KB_KINDS ? kb : KB_KIND_DEFAULT;
     int total = config_int("IPOD", "NPTIME", 0) == 1; /* Track Time, theme.xml's Remaining (0) or Total (1) */
     if (total != np_total) np_total = total, ui_mark_all();
     int pct = config_int("IPOD", "BATTERY", 0) == 1; /* the battery's look, theme.xml's Icon (0) or Percent (1) */

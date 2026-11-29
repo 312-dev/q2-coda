@@ -16,7 +16,7 @@
  * selected; on, Pair a Phone in the accent and a row a phone (its name, its state at the right:
  * "Connected · Wi-Fi", "Last seen Friday", "Not connected"), each opening the phone's page; on with
  * none paired, a note saying so and Pair a Phone, selected as the page opens.
- * - A phone's page: Status, Paired, Last Connected, Rename (its name; the letter strip, `carrename
+ * - A phone's page: Status, Paired, Last Connected, Rename (its name; a text entry, `carrename
  * ID NAME`, NAME its edge spaces gone and at most 31 bytes, its `\` and newline escaped by
  * player_line; "Name can't be empty" and "Could not rename the phone" as cr_rename_done) and Forget Phone,
  * which asks on the danger card, Cancel first, and sends `carforget ID` at its Forget. It opens on
@@ -450,11 +450,11 @@ static void phone_chosen(void *ctx, int i) {
     const struct phone *q = picked_phone();
     if (!q) return;
     if (i == P_RENAME) {
-        strip_opts o = {
-            .text = q->name, .max = NAME_BYTES, .label = "Rename", .ret = STRIP_GO, .done = renamed
+        entry_opts o = {
+            .mode = ENTRY_NAME, .text = q->name, .max = NAME_BYTES, .label = "Rename", .ret = ENTRY_GO, .done = renamed
         };
         o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
-        strip_edit(&o);
+        entry_open(&o);
     } else if (i == P_FORGET) {
         snprintf(title, sizeof title, "Forget %.60s?", q->name);
         snprintf(forgetting, sizeof forgetting, "%s", q->id);

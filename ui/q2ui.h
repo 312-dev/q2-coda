@@ -211,7 +211,17 @@ extern struct text_stats text_stats;
 /* ---- input.c ---- */
 /* IN_TOUCH_*: a finger on the screen (hyn_ts), at x, y on the upright screen. IN_KEY_LET: a key let go after its
  * IN_KEY_HOLD, which is no IN_KEY_UP (a press), for what times a hold itself (a side key's scan, sidekeys.c) */
-enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP };
+enum { IN_NONE, IN_TICK, IN_TUG, IN_KEY_DOWN, IN_KEY_UP, IN_KEY_HOLD, IN_KEY_LET, IN_TOUCH_DOWN, IN_TOUCH_MOVE, IN_TOUCH_UP,
+       /* The wheel raw, sent only while the top page asks for it (ui_page.ring, ui_ring_ask), beside the ticks and
+        * tugs every page gets: one for each report of the ring that moved the thumb, one as the thumb lands and one
+        * as it leaves. value: 1 a thumb is on the ring, 0 it left. x: its place round the ring, 1 to WHEEL_TURN,
+        * falling as the thumb goes clockwise (hyn_sliderbar's own ABS_X; the last place, leaving). y: the travel
+        * since the report before in the ring's units (WHEEL_TURN a turn), CLOCKWISE POSITIVE, which is a tick's sign
+        * (down a list is more): less the place's change, taken the short way round, so within WHEEL_TURN / 2 either
+        * way; 0 landing and leaving; never scaled by Wheel Sensitivity, which is the ticks' alone. ms: when the
+        * report happened. */
+       IN_RING };
+#define WHEEL_TURN 200 /* the ring's places a turn */
 enum {
     KEY_UI_CENTRE = 116,
     KEY_UI_RETURN = 103,
@@ -225,7 +235,8 @@ typedef struct {
     int value;   /* IN_TICK: +1 down the list, -1 up; a key: its code */
     float share; /* IN_TUG: the share of the next tick turned, -1 to 1 (0: the finger left) */
     unsigned ms;
-    int x, y; /* IN_TOUCH_*: where the finger is, 0 to SCREEN_W - 1 and SCREEN_H - 1 (the last place, lifting) */
+    int x, y; /* IN_TOUCH_*: where the finger is, 0 to SCREEN_W - 1 and SCREEN_H - 1 (the last place, lifting);
+               * IN_RING: the thumb's place round the ring and its travel */
     int speed; /* IN_TICK: the wheel's speed as it came, degrees a second (demo's wheel_speed) */
 } input_t;
 int input_open(const char *dir);
@@ -258,11 +269,22 @@ typedef struct ui_page {
     /* 1: e is the page's alone, before the toolkit acts on it: a press makes no click of the toolkit's, a held key
      * is no hold of ui_on_hold's (Control Center) and a finger from the top edge pulls nothing down (a game running) */
     int (*own)(void *st, const input_t *e);
+    int ring; /* 1: the page opens asking for the wheel raw (IN_RING), sent to its event while it is on top */
+    /* The library read again (lib.c lib_reload): phase 0 before the swap, while the song and group numbers the page
+     * holds still name their items, to keep their stable keys (ids, an album's first song); phase 1 after it, to find
+     * them again, and with an item gone to drop to its list's top. 0: the page holds no such numbers. */
+    void (*relib)(void *st, int phase);
 } ui_page;
 /* The stack as "name:sel/name:sel", bottom first, as far as its pages say where they are. */
 void ui_route(char *out, size_t room);
 void ui_select_top(int sel);
+int ui_ring_wanted(void); /* the top page asks for IN_RING (input.c's question as it reads the wheel) */
+/* The top page asks for IN_RING from here on (1), or no longer (0: a game held, its menu up), at once: a report read
+ * after this is made, or not, by it. A page under another is sent none whatever it asked, nor is any while the screen
+ * is dark (the loop drops a dark screen's wheel). */
+void ui_ring_ask(int on);
 void ui_push(const ui_page *p, void *arg);
+void ui_relib(int phase); /* every page on the stack's relib, bottom first (lib.c's swap) */
 void ui_pop(void); /* the top page closes; the last page's pop ends the program */
 void ui_push_still(const ui_page *p, void *arg); /* with no slide: the page moves in itself (a sheet) */
 void ui_pop_still(void);
@@ -299,7 +321,7 @@ void ui_on_pull(void (*fn)(const input_t *e)); /* a finger pulled down from the 
  * demo's click, down its pipe (ui/player.c player_click). */
 void ui_click(int button);
 extern void (*ui_clicker)(int button);
-void ui_watch(int fd, void (*fn)(void)); /* fn when fd is readable (a daemon's message); sixteen at most */
+void ui_watch(int fd, void (*fn)(void)); /* fn when fd is readable (a daemon's message); WATCHES (ui.c) at most */
 void ui_unwatch(int fd);                 /* fd is no longer waited on (a connection that ended) */
 extern const char *ui_backlight;         /* the folder of backlights whose state says the screen is dark */
 int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, demo's dark=, else the backlight's */
@@ -496,6 +518,12 @@ typedef struct ui_source {
     /* Row i's song, its id as demo's now file names it (ui_now.id), else 0; given, the playing song's row is
      * marked (ROW_PLAYING) and Centre on it opens Now Playing, the song playing on */
     int (*song)(void *ctx, int i);
+    /* The library read again (ui_page.relib, list.c's list page): key, before the swap, row i's key that outlives it
+     * (0: song's id); relib, after it, the rows made again from what the source holds; find, the row now holding
+     * a key (0: the row whose key is it, asked of each). A source with neither song nor key keeps its selection. */
+    int (*key)(void *ctx, int i);
+    void (*relib)(void *ctx);
+    int (*find)(void *ctx, int key);
     void *ctx;
     const char *name; /* the page's name in a route; 0: not kept */
     int pinned; /* rows at the top that stay put while the rest scroll under them (Songs' Shuffle) */
@@ -587,6 +615,9 @@ void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card ap
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */
 /* a card app's name (its q2app's name=, else the id) for a valid id (a-z, 0-9 and -, 27 bytes at most): 1, else 0 */
 int card_app_name(const char *id, char *out, size_t room);
+/* whether card app id serves pages q2ui draws (an API 0 app with a run script, hidden or not, or an API 1 app of
+ * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
+int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
@@ -665,6 +696,14 @@ const char *lib_group_name(int kind, int g);
 const char *lib_group_artist(int g);                  /* an album's artist (its first song's) */
 const int *lib_group_songs(int kind, int g, int *n);  /* the group's songs, as numbers for lib_title */
 int lib_group_of(int kind, int song);                 /* the group a song is in, -1 with none */
+int lib_group_first(int kind, int g);   /* a group's key that outlives a reload: its first song's id (0 none) */
+int lib_group_by_first(int kind, int id); /* ... the group that key names now, -1 when the song is gone */
+/* Read the library again (Q2LIB/1's `changed library`, ui/api.c): on a thread of its own, swapped in between two
+ * frames, the pages finding their songs and albums again (ui_relib); docs/ui-rewrite.md#reading-it-again */
+void lib_reload(void);
+void lib_reload_wait(unsigned ms); /* a script's wait for a read under way, and its swap */
+unsigned lib_generation(void);     /* swaps made since the start: a page's numbers are this generation's */
+void lib_reload_stats(unsigned *reloads, unsigned *load_ms, unsigned *swap_us);
 int lib_song_of(int id); /* the song with row id id, as a number for lib_title; -1 when the library has none */
 int lib_playlists(int *ids, char (*names)[64], int room); /* the playlists, On-The-Go (100) first while it has songs */
 int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs in its order, as numbers for lib_title */
@@ -728,6 +767,7 @@ int api_play_live(void);                              /* connected to Q2PLAY/1 *
 unsigned api_play_nows(void); /* moves with every now line Q2PLAY/1 sends, the same or not (Up Next lists again) */
 int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 normal to 3 2x), -1 none yet */
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
+void api_lib_wait(unsigned ms); /* ... and for Q2LIB/1's watch lines and the library's read again they ask (lib.c) */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_sys_history(void);            /* `battery history` asked, its rows to page_battery.c; 0 asked */
@@ -752,6 +792,9 @@ void api_pct(const char *s, char *out, size_t room); /* free text percent-encode
 const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
+int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
+int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
+int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
@@ -898,12 +941,13 @@ void guest_set_push(void);
 void guest_connect_push(void);     /* Let a Guest Connect: sends open */
 void guest_hotspot_push(void);
 int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
-void guest_name_edit(void);        /* Guest Play's Name on the letter strip, over the settings' selected row */
+void guest_name_edit(void);        /* Guest Play's Name in a text entry, over the settings' selected row */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
 void settings_push(void);         /* Settings, its list (page_settings.c) */
 extern const ui_page page_depth; /* the panel's colour depth test card */
+extern const ui_page page_ring;  /* the wheel's raw reading, a test card (IN_RING) */
 void gallery_push(void);         /* every kind of row, as a list to try them on */
 extern const ui_page page_card;  /* a card of layers the wheel pushes */
 void home_edit_push(void);       /* Edit Home, as Centre held on Home opens it (page_home.c) */
@@ -925,45 +969,57 @@ void radio_pane_enter(int in); /* the pane became Radio's: 1 sliding in over the
 int radio_pane_moving(void);   /* 2 its way in, 1 its rings while Radio plays, 0 still */
 void radio_pane_draw(rect_t part, rectf_t pane, const image_t *cover); /* part of it, the cover under its way in */
 
-/* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
-#define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
-enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
-/* Search's form (strip_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
- * results, which their own code keeps (ui/page_search.c). The strip types the text and hands the wheel to the results:
+/* ---- entry.c: text entry, one page for every text typed (docs/ui-rewrite.md#text-entry) ---- */
+#define ENTRY_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
+enum { ENTRY_GO, ENTRY_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+/* What is typed: a text of any kind; a name (a device's, a preset's, a playlist's: words, the keyboard may guess by
+ * them); a password (dots, the character just typed shown a second, and nothing guessed or kept); a number (an EQ
+ * band's Frequency or Q: digits and a point alone, the text selected as it opens so the first key typed replaces
+ * it, as the payload's T9 "123" page, peq_ui.c numbers); Search's query, each change told to its results (.body). */
+enum { ENTRY_TEXT, ENTRY_NAME, ENTRY_PASSWORD, ENTRY_NUMBER, ENTRY_SEARCH };
+/* Search's form (entry_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
+ * results, which their own code keeps (ui/page_search.c). The entry types the text and hands the wheel to the results:
  * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
-enum { STRIP_KEEP, STRIP_TO_FIELD, STRIP_TO_STRIP }; /* the results keep the wheel; it goes to the query line; the strip opens */
+enum { ENTRY_KEEP, ENTRY_TO_FIELD, ENTRY_TO_KEYS }; /* the results keep the wheel; it goes to the query line; the keyboard opens */
 typedef struct {
     const char *hint;                     /* the empty text's placeholder */
     void (*changed)(const char *text);    /* the text typed or erased */
     int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
-    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): STRIP_* */
-    void (*step)(int open);               /* each frame, open: the strip shows (the results end above it) */
-    void (*draw)(rect_t r, int open);     /* the results, under the query line */
-    int (*trace)(char *out, size_t room); /* their part of the trace line, after the strip's */
+    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): ENTRY_* */
+    /* each frame, and the results drawn under the query line: kb_top is the keyboard's top on the screen while it
+     * shows (the results end above it), 0 while it is shut (they run to the screen's foot); y0 is where they start
+     * while it shows (under the query line, which a tall keyboard moves up) */
+    void (*step)(int kb_top, int y0);
+    void (*draw)(rect_t r, int kb_top, int y0);
+    int (*trace)(char *out, size_t room); /* their part of the trace line, after the entry's */
     void (*close)(void);
-} strip_body;
+} entry_body;
 typedef struct {
+    int mode;          /* ENTRY_TEXT, _NAME, _PASSWORD, _NUMBER or _SEARCH */
     const char *text; /* the text it opens with, the cursor after it (copied) */
-    int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
-    const char *label; /* shown before the text in its row (a cell), or over its field; a password's field says "Password" */
+    int max;           /* bytes at most; 0 or more than ENTRY_MAX: ENTRY_MAX */
+    const char *label; /* its title: shown before the text in its row (a cell), or over its field; a password's field says "Password" */
     const char *note;  /* who sees the text, under it; 0 none */
-    int secret;        /* a password: dots, the character just typed shown a second */
-    int ret;           /* STRIP_GO or STRIP_SAVE */
+    int ret;           /* ENTRY_GO or ENTRY_SAVE */
     int row_y, row_h;  /* the row it was opened from, on the screen (list_selected_y), typed in its place; row_h 0: a field of its own */
-    /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
-     * the strip staying open */
+    /* committed (the keyboard's return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown
+     * as a toast, the keyboard staying open */
     const char *(*done)(const char *text);
-    const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
-    /* 1: a number (an EQ band's Frequency or Q): the 123 set alone, its digits and a point, no space and no switch,
-     * and the text selected as it opens, so the first key typed replaces it (the payload's T9 "123" page, peq_ui.c
-     * numbers) */
-    int numbers;
-} strip_opts;
-void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+    void (*cancel)(void); /* the page closed with nothing committed (Return, Return held); 0: nobody to tell */
+    const entry_body *body; /* ENTRY_SEARCH's form: the page is "search", done is not called, row_y and label unused */
+} entry_opts;
+void entry_open(const entry_opts *o); /* the entry opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
-int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
-int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
+int entry_hold(void); /* Return held on any page: 1 when the hold is a text entry's (its card closes it), not Control Center's */
+int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
+/* ---- kb.c: which keyboard a text entry opens (ui/kb.h), by the Keyboard setting's number ---- */
+enum { KB_KIND_QWERTY, KB_KIND_GROUPS, KB_KIND_RING, KB_KIND_STRIP, KB_KINDS };
+#define KB_KIND_DEFAULT KB_KIND_STRIP
+int config_keyboard(void); /* [Q2POD] KEYBOARD: a KB_KIND_*, else KB_KIND_DEFAULT (config.c) */
+int entry_kb_top(int mode); /* where the keyboard a text entry of `mode` would open now has its top, on the screen */
+extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
+int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting; 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);
@@ -1021,6 +1077,13 @@ void q2spot_wait(unsigned ms);   /* a script's wait for every answer, up to ms *
 extern const ui_page page_app;
 int app_push(const char *id, const char *op, const char *tail, const char *title); /* its first level asked: 1 */
 int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `menu`, titled by its name */
+/* A card app's page opened as Streaming's row opens it on Vamp OS (docs/ui-rewrite.md#card-app-pages, the open): the
+ * link waited for, the app put in front, then its page; 0 when an open is under way already */
+int app_open(const char *id, const char *name);
+void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
+void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
+void app_net_changed(void);                          /* Q2NET/1 said a new status */
+void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */
 /* ---- wait.c: the loading wait over the top page (docs/oled-design.md#loading) and the empty note
  * (docs/oled-design.md#empty-and-offline, feedback_empty's) ---- */
 void wait_begin(const char *caption, void (*cancel)(void)); /* caption 0: the spinner alone */
@@ -1046,7 +1109,7 @@ int eng_host_live(void);    /* running, and stepping now or at its clock's next 
 void *eng_host_state(void); /* the open game's state, 0 with none */
 int eng_host_key(int key, int down); /* KEY_UI_* pressed or let go; 1: one the game takes */
 void eng_host_tick(int dir, int speed);
-void eng_host_wheel(int units); /* an ENG_RAW game's travel: nothing calls it until input.c has a raw wheel event */
+void eng_host_wheel(int units); /* an ENG_RAW game's travel, summed over a frame's IN_RING events (page_games.c) */
 void eng_host_touch(int type, int x, int y);
 int eng_host_step(void);    /* the frame's steps at ui_time; 1 when the game asked to end */
 void eng_host_draw(rect_t r);
@@ -1054,6 +1117,10 @@ void eng_host_draw(rect_t r);
 extern const char *games_icons; /* the rows' icons, /usr/share/q2games/icons (--games-icons) */
 void games_push(void);
 int games_game_push(int k); /* the chooser's game k opened over the page on top: 1, 0 when it cannot be */
+int games_raw_push(void);   /* the test stand-in ENG_RAW game (game_rawtest.c) opened likewise (--page rawgame) */
+struct eng_game;
+extern const struct eng_game eng_rawtest;
+int rawtest_trace(char *out, size_t room);
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {

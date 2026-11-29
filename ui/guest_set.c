@@ -14,7 +14,7 @@
  * runs, else a line saying when it does.
  *
  * Name (on the settings and Hotspot), a Trusted Guest's Rename and the hotspot's Password are typed on
- * the letter strip (ui/strip.c) and sent as `name TEXT`, `rename MAC TEXT` and `hotspot pass TEXT`.
+ * a text entry (ui/entry.c) and sent as `name TEXT`, `rename MAC TEXT` and `hotspot pass TEXT`.
  *
  * Each row shows what the service's last line says (ui/guest.c guest_field, guest_trusted) and is
  * asked again at every line (guest_set_changed): a choice's check moves when the service has it,
@@ -67,7 +67,7 @@ static const char *play_name(char *out, size_t room) {
 
 const char *guest_set_value(void) { return !enabled() ? "Off" : is("allow", "trusted") ? "Trusted" : "Ask"; }
 
-/* ---- Name, Password and Rename, typed on the letter strip (ui/strip.c) ---- */
+/* ---- Name, Password and Rename, typed in a text entry (ui/entry.c) ---- */
 
 /* A byte the shell and dbus-send would take as other than itself (patch/bt_name.c bt_name_valid's) */
 static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' || c == '\\' || c == '`'; }
@@ -124,21 +124,21 @@ static const char *renamed(const char *text) {
 }
 enum { EDIT_NAME, EDIT_PASS, EDIT_RENAME };
 static const guest_trust_t *picked_guest(void);
-/* The strip over the row the wheel is on (the top page is this file's list), as patch/guest_ui.c's
+/* The entry over the row the wheel is on (the top page is this file's list), as patch/guest_ui.c's
  * set_click, hot_click and trust_click open it: the name in its row after the label, with who sees it
  * under; the password in a field of its own, dots, its return key the arrow */
 static void edit_text(int what) {
     static char text[NAME_MAX];
     const guest_trust_t *g = picked_guest();
-    strip_opts o = { .ret = STRIP_SAVE, .max = BT_NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
+    entry_opts o = { .mode = ENTRY_NAME, .ret = ENTRY_SAVE, .max = BT_NAME_CHARS, .label = "Name", .note = "Guests and AirPlay see this name", .done = name_done };
     if (what == EDIT_PASS)
-        o = (strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = "Guests type it to join the Q2's Wi-Fi", .done = pass_done };
+        o = (entry_opts){ .mode = ENTRY_PASSWORD, .ret = ENTRY_GO, .max = PASS_MAX, .note = "Guests type it to join the Q2's Wi-Fi", .done = pass_done };
     else if (what == EDIT_RENAME)
-        o = (strip_opts){ .ret = STRIP_SAVE, .max = BT_NAME_CHARS, .label = "Rename", .done = renamed };
+        o = (entry_opts){ .mode = ENTRY_NAME, .ret = ENTRY_SAVE, .max = BT_NAME_CHARS, .label = "Rename", .done = renamed };
     if (what == EDIT_RENAME && !g) return;
     o.text = what == EDIT_RENAME ? g->name : what == EDIT_PASS ? field("hotspot_pass", text, sizeof text) : play_name(text, sizeof text);
     if (what != EDIT_PASS) o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
-    strip_edit(&o);
+    entry_open(&o);
 }
 void guest_name_edit(void) { edit_text(EDIT_NAME); }
 

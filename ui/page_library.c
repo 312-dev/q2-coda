@@ -46,6 +46,38 @@ static void s_chosen(void *ctx, int i) {
 }
 static void s_held(void *ctx, int i) { song_menu(((struct songs_st *)ctx)->songs[i]); }
 static int s_song(void *ctx, int i) { return ((struct songs_st *)ctx)->ids[i]; }
+/* The library read again (docs/ui-rewrite.md#reading-it-again): the songs found again from the ids held. A group's
+ * by its first song (an album's Q2LIB/1 `first`), else by the first of its songs still there, all its songs then the
+ * group's as the new library has it; a group wholly gone, no rows. Recently Added's every song again, and a playlist's
+ * songs each by its id, a song gone left out. */
+static void s_relib(void *ctx) {
+    struct songs_st *s = ctx;
+    if (s->kind == RECENT) {
+        s->n = lib_songs(), s->songs = lib_recent();
+    } else if (s->kind == PLAYLIST) {
+        int *songs = (int *)s->songs, n = 0;
+        for (int i = 0; i < s->n; ++i) {
+            int song = lib_song_of(s->ids[i]);
+            if (song >= 0) songs[n] = song, s->ids[n++] = s->ids[i];
+        }
+        s->n = n;
+        return;
+    } else {
+        int g = -1;
+        for (int i = 0; i < s->n && g < 0; ++i) g = lib_group_by_first(s->kind, s->ids[i]);
+        s->group = g;
+        if (g >= 0) s->songs = lib_group_songs(s->kind, g, &s->n);
+        else s->songs = 0, s->n = 0;
+        snprintf(s->name, sizeof s->name, "group.%d.%d", s->kind, g);
+    }
+    int *ids = realloc(s->ids, (size_t)(s->n ? s->n : 1) * sizeof *ids);
+    if (!ids) {
+        s->n = 0;
+        return;
+    }
+    s->ids = ids;
+    for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
+}
 void group_songs_push(int kind, int group) {
     /* the page keeps its source's context for as long as the program runs: a list is opened a
      * few times a session and each is a few words and its ids */
@@ -55,7 +87,7 @@ void group_songs_push(int kind, int group) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
     snprintf(s->name, sizeof s->name, "group.%d.%d", kind, group);
-    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
 
@@ -67,7 +99,7 @@ static void recent_push(void) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
     snprintf(s->name, sizeof s->name, "recent");
-    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
 
@@ -83,7 +115,7 @@ static void playlist_push(int list) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[songs[i]];
     snprintf(s->name, sizeof s->name, "playlist.%d", list);
-    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
 /* On Vamp OS the Q2's own playlists (today's firmware's, ui/q2lists.c) follow the card's, as Q2LIB/1's `playlists`
@@ -117,7 +149,7 @@ static int q2_songs(void *ctx, const char *l) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
     snprintf(s->name, sizeof s->name, "q2list.%d", -1 - q2open.list);
-    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .ctx = s, .name = s->name };
+    ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
     return 1;
 }
@@ -190,6 +222,9 @@ static void g_row(void *ctx, int i, ui_row *out) {
     out->flags = ROW_CHEVRON;
 }
 static void g_chosen(void *ctx, int i) { group_songs_push((int)(long)ctx, i); }
+/* a group's row by its first song's id, which a reload keeps (list.c lp_relib), and the row that id names now */
+static int g_key(void *ctx, int i) { return lib_group_first((int)(long)ctx, i); }
+static int g_find(void *ctx, int key) { return lib_group_by_first((int)(long)ctx, key); }
 
 /* ---- a song's hold menu (docs/oled-design.md#menus): Centre held on a song's row ---- */
 /* On Vamp OS a card song's menu ends with Get Lyrics and, when it has an album, Get Album Lyrics: LRCLIB's lyrics
@@ -207,40 +242,44 @@ static const menu_row song_rows[] = { { "Play Next", "menu_arrow-bend-down-right
                                       { "Go to Artist", "menu_microphone-stage" },
                                       { "Get Lyrics", "menu_download-simple" },
                                       { "Get Album Lyrics", "menu_cloud-arrow-down" } };
+/* The song is held by its id and its words copied, so the sheet outlives a reload of the library under it
+ * (docs/ui-rewrite.md#reading-it-again): a row picked looks the song up again, and one gone since opens nothing */
 static struct {
-    int song;
-    char line[330];
+    int id;
+    char title[256], album[256], line[330];
     menu_t m;
 } sm;
 /* Play Next and Play Last go to demo's queue (player_enqueue) and say so, as demo's do; Go to Album and Go to Artist
  * open q2ui's own page of the song's album or artist, over the list it was held on */
 static void sm_picked(void *ctx, int i) {
     (void)ctx;
-    int id = lib_ids()[sm.song];
+    int id = sm.id, song = lib_song_of(id);
     if (i == SM_NEXT || i == SM_LAST) {
         if (!player_enqueue(&id, 1, i == SM_NEXT)) notice_toast(i == SM_NEXT ? "Playing Next" : "Playing Last");
         return;
     }
     if (i == SM_LYRICS || i == SM_ALBUM_LYRICS) {
         if (i == SM_LYRICS) lyrics_fetch(id);
-        else lyrics_fetch_album(lib_album(sm.song));
+        else lyrics_fetch_album(sm.album);
         return;
     }
-    int kind = i == SM_ALBUM ? LIB_ALBUM : LIB_ARTIST, g = lib_group_of(kind, sm.song);
+    int kind = i == SM_ALBUM ? LIB_ALBUM : LIB_ARTIST, g = song >= 0 ? lib_group_of(kind, song) : -1;
     if (g >= 0) group_songs_push(kind, g);
 }
 void song_menu(int song) {
     if (song < 0 || song >= lib_songs()) return;
     int g = lib_group_of(LIB_ALBUM, song);
-    sm.song = song;
+    sm.id = lib_ids()[song];
+    snprintf(sm.title, sizeof sm.title, "%s", lib_title(song));
+    snprintf(sm.album, sizeof sm.album, "%s", lib_album(song));
     snprintf(sm.line, sizeof sm.line, "%s \xc2\xb7 %s", lib_artist(song), lib_album(song));
-    int card = api_vamp && lib_ids()[song] > 0 && lib_ids()[song] < LIB_SERVER_ID;
+    int card = api_vamp && sm.id > 0 && sm.id < LIB_SERVER_ID;
     int rows = card ? (*lib_album(song) ? 6 : 5) : 4;
-    sm.m = (menu_t){ lib_title(song), sm.line, g >= 0 ? album_cover(g) : 0, song_rows, rows, sm_picked, 0, 0, 0 };
+    sm.m = (menu_t){ sm.title, sm.line, g >= 0 ? album_cover(g) : 0, song_rows, rows, sm_picked, 0, 0, 0 };
     menu_push(&sm.m);
 }
 static void groups_push(int kind) {
-    ui_source src = { .count = g_count, .row = g_row, .chosen = g_chosen, .ctx = (void *)(long)kind,
+    ui_source src = { .count = g_count, .row = g_row, .chosen = g_chosen, .key = g_key, .find = g_find, .ctx = (void *)(long)kind,
                       .name = kind == LIB_ARTIST ? "artists" : kind == LIB_GENRE ? "genres" : "albums", .letters = 1,
                       .row_h = kind == LIB_ALBUM ? 52 : 0 };
     ui_push(&list_page, &src);
