@@ -1389,11 +1389,11 @@ def display_keys(binary, work):
     good = True
     held = []
 
-    def svc(config, sys_lines=None):
+    def svc(config, now=PLAY_NOW):
         def before(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text(config)
-            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [now]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
                                                                 'screen': ['screen on'], 'watch': ['ok']}))
         return before
@@ -1468,6 +1468,25 @@ def display_keys(binary, work):
                           f"{'percentage' if stored == '1' else 'slim battery'} at the status row's right", ok, f'{grey} {white} {green}')
         except (RuntimeError, KeyError) as e:
             good &= check(f'On Vamp OS BATTERY {stored} sets the battery\'s look', False, str(e))
+    # Smart Awake (patch/nav/now_playing.c keep_lit_poll): a song playing with its lyrics in front (or Now Playing's About,
+    # ui/awake.c, not run here: it needs Q2LIB/1's about to open) is a use once a second, Q2SYS/1 `awake` (docs/platform/system.md), so the screen stays on; KEEPLIT 0 (on unless
+    # chosen), a song paused or Now Playing itself in front sends none
+    paused = PLAY_NOW.replace('state=1', 'state=2')
+    for stored, page, now, want in ((None, 'lyrics', PLAY_NOW, True), ('1', 'lyrics', PLAY_NOW, True), ('5', 'lyrics', PLAY_NOW, True),
+                                    ('0', 'lyrics', PLAY_NOW, False), (None, 'lyrics', paused, False), (None, 'now', PLAY_NOW, False)):
+        held.clear()
+        try:
+            _, _, stats, _ = script(binary, work, 5, ['api', 'rest', 'run 3500'], '--page', page, '--api-dir', '@vamp', '--api', 'auto', queue=True,
+                   before=svc('[IPOD]\n' + (f'KEEPLIT={stored}\n' if stored else ''), now))
+            awake = held[1].lines.count('awake')
+            what = f"KEEPLIT {stored}, {'paused' if now is paused else 'playing'}, {page} in front"
+            good &= check(f"On Vamp OS {what}: {'awake once a second' if want else 'no awake'}",
+                          awake >= 3 if want else awake == 0, f"{awake} {stats.get('top')} {stats.get('playing')}")
+        except RuntimeError as e:
+            good &= check(f'On Vamp OS Smart Awake on {page}', False, str(e))
+        finally:
+            for s in held:
+                s.close()
     return good
 
 
