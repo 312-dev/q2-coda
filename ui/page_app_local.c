@@ -73,8 +73,9 @@ static int reserved_name(const char *seg, size_t k) {
         if (strlen(reserved[i]) == k && !strncmp(reserved[i], seg, k)) return 1;
     return 0;
 }
-/* whether id may be a card app's: 1 to 15 of a-z 0-9 -, not one the firmware keeps (q2playd.c app_id_ok) */
-static int app_id_ok(const char *id) {
+/* whether id may be a card app's: 1 to 15 of a-z 0-9 -, not one the firmware keeps (q2playd.c app_id_ok); Storage's
+ * app's folder is held to it too (page_storage.c) */
+int app_id_ok(const char *id) {
     size_t k = strlen(id);
     return k && k <= 15 && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == k && !reserved_name(id, k);
 }

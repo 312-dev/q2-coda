@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > General > Storage works as on today's Vamp: how full the card is, a bar and its legend (Your Music, Downloads, Stream Cache, Free), Update Library with when it last ran, and Downloads with its limit and items. Holding Play/Pause on an item asks the app to remove it at its next Sync.
   - New UI (preview): typing has a QWERTY keyboard you tap, and it's the default. Nothing is typed until you lift your finger: a bubble shows the key you're on, and you can slide to the right one first. Right after a tap, one tick of the wheel changes the letter to the key beside it. It also guesses the key you meant from your library when you search and from English when you type a name (never for passwords). Settings > General > Keyboard switches back to the letter strip.
   - New UI (preview): a second keyboard, Groups, types like an old phone's keypad: eight big keys, tap one again for its next letter, and it settles after a moment. It works by touch or by the wheel alone (turn to a key, press the centre), and hold a press for a capital. Pick it in Settings > General > Keyboard.
   - New UI (preview): a third keyboard, Ring, puts the alphabet round the edge of the screen: wherever your thumb rests on the wheel is the letter lit, and the centre types it. Lifting your thumb types nothing. Pick it in Settings > General > Keyboard. It is new and untried on a real Q2.

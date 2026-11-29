@@ -3,8 +3,8 @@
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
  * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
  * page is today's rows in their order but Software Update, which no VampOS service serves, with Keyboard after Date &
- * Time: USB (page_usb.c), Date & Time (page_datetime.c), Keyboard, Network (page_network.c) and Reset Settings
- * (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
+ * Time: Storage (page_storage.c), USB (page_usb.c), Date & Time (page_datetime.c), Keyboard, Network (page_network.c)
+ * and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
  *
  * Restart and Shut Down are Q2SYS/1's `reboot` and `power off` (VampOS's docs/platform/system.md,
  * docs/sysd.md#restart-and-shut-down), each asked first as today's (patch/power_rows.c power_ask, the card
@@ -201,6 +201,8 @@ static void chosen(void *ctx, int i) {
         network_push();
     else if (i == G_USB)
         usb_push();
+    else if (i == G_STORAGE)
+        storage_push();
     else if (i == G_RESTART || i == G_SHUTDOWN)
         power_ask(i);
     else

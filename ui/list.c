@@ -48,6 +48,9 @@
 #define RIGHT_COL (SCREEN_W - 28)
 #define ICON_PX 20
 #define ICON_TEXT_X 52 /* a row's text after its leading glyph */
+#define DOT_PX 10      /* a legend dot (ui_row.dot) at the text column, */
+#define DOT_TEXT_X 44  /* and the text after it (patch/storage.c ST_DOT, ST_DOT_TEXT) */
+#define OPENS_GAP 21   /* ROW_OPENS: the value ends this far before the right column (patch/navigation.h VALUE_CHEVRON_GAP) */
 #define LEAD_END 41    /* a track number ends here, */
 #define LEAD_TEXT_X 48 /* and its title starts here */
 #define ART_PX 40
@@ -610,7 +613,8 @@ static struct rowc *row_text(ui_list *l, int i) {
     if (how == SONG_ARTIST_SELECTED && !c->sel) r->detail = 0;
     int two = l->row_h > ROW_H && r->sub;
     float x = (float)(l->box.x + TEXT_X + TEXT_MARGIN);
-    if (r->icon || r->flags & ROW_CIRCLE) x = (float)(l->box.x + ICON_TEXT_X + TEXT_MARGIN);
+    if (r->icon || r->mark || r->flags & ROW_CIRCLE) x = (float)(l->box.x + ICON_TEXT_X + TEXT_MARGIN);
+    if (r->dot) x = (float)(l->box.x + DOT_TEXT_X + TEXT_MARGIN);
     if (r->lead) x = (float)(l->box.x + LEAD_TEXT_X + TEXT_MARGIN);
     if (r->art) x = (float)(l->box.x + ART_TEXT_X + TEXT_MARGIN);
     float end = (float)(l->box.x + l->box.w - (SCREEN_W - RIGHT_COL) - l->az_in) - TEXT_MARGIN;
@@ -669,6 +673,7 @@ static struct rowc *row_text(ui_list *l, int i) {
         end = (float)(l->box.x + SLIDER_X) - VALUE_GAP;
     } else if (r->value && *r->value) {
         if (r->flags & ROW_PLAYING) end -= PLAYING_W; /* the bars on the right column, the value left of them */
+        if (r->flags & ROW_OPENS) end -= OPENS_GAP;   /* the chevron there, the value left of it */
         run_make(&c->value, FACE_REGULAR, two ? META_PX : TITLE_PX, r->value, (int)((end - x) / 2));
         end -= c->value.w + VALUE_GAP;
     } else if (r->flags & ROW_SWITCH)
@@ -817,6 +822,11 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
     if (r->icon)
         image_draw(r->icon, (rectf_t){ (float)(l->box.x + TEXT_X), cy - ICON_PX / 2 + iy, ICON_PX, ICON_PX }, 0, 0,
                    256, focused ? (long)on : accent ? (long)RGB_ACCENT : (long)tok(TOK_SECONDARY));
+    if (r->mark) /* at its own size, tinted, white on the platter */
+        image_draw(r->mark, (rectf_t){ (float)(l->box.x + TEXT_X), cy - (float)r->mark->h / 2 + iy, (float)r->mark->w, (float)r->mark->h },
+                   0, 0, 256, focused ? (long)on : (long)r->mark_rgb);
+    if (r->dot) /* its own colour on the platter too, as patch/storage.c st_dot paints it raw */
+        fill_disc((float)(l->box.x + TEXT_X) + DOT_PX / 2.0f, cy + iy, DOT_PX / 2.0f, r->dot & 0xffffffu, 1);
     if (r->art)
         image_draw(r->art, (rectf_t){ (float)(l->box.x + TEXT_X), y + 6 + iy, ART_PX, ART_PX }, 4, 0, 256, -1);
     if (r->flags & ROW_CIRCLE) circle((float)(l->box.x + CIRCLE_X), cy + iy, r->flags, focused);
@@ -852,8 +862,10 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
         if (c->value.n) run_draw(&c->value, right - c->value.w, ty + (h - (float)META_PX) / 2, val, 256);
     } else if (c->value.n) {
         float vr = r->flags & ROW_PLAYING ? right - PLAYING_W : right; /* a playlist's artist left of the bars, as a length */
+        if (r->flags & ROW_OPENS) vr = right - OPENS_GAP;
         run_draw(&c->value, vr - c->value.w, two ? ty + 5 + 3 : ty + (h - (float)TITLE_PX) / 2, val, 256);
         if (r->flags & ROW_PLAYING) level_bars(right, cy + iy, focused ? on : RGB_ACCENT);
+        if (r->flags & ROW_OPENS) chevron(right - 5, cy + iy, focused ? on : grey ? tok(TOK_TERTIARY) : tok(TOK_CHEVRON));
     } else if (r->flags & ROW_SWITCH)
         toggle(right, cy + iy, i == l->sel ? (float)l->knob.x : r->flags & ROW_ON ? 1.0f : 0.0f, focused);
     else if (r->flags & ROW_PLAYING)
@@ -1556,10 +1568,12 @@ struct list_page_st {
 };
 
 /* The top page's selected row, when it is a list's and that row a song's with a hold (ui_source.song, .held): with go,
- * held as Centre held holds it (a song's hold menu). 1 when it is (and with go, was held). */
+ * held as Centre held holds it (a song's hold menu). 1 when it is (and with go, was held). Search's, Up Next's and
+ * Storage's Downloads' rows are their pages' own. */
 int list_song_hold(int go) {
     if (!strcmp(ui_top_name(), "search")) return search_song_hold(go); /* its results' list (page_search.c) */
     if (!strcmp(ui_top_name(), "upnext")) return upnext_hold(go); /* its bump (page_upnext.c) */
+    if (!strcmp(ui_top_name(), "downloads")) return storage_hold(go); /* an item's remove (page_storage.c) */
     if (strcmp(ui_top_name(), "list")) return 0;
     struct list_page_st *p = ui_top();
     ui_list *l = p ? p->list : 0;

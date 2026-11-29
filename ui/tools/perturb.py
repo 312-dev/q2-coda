@@ -16,6 +16,13 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 KEEP = pathlib.Path(tempfile.mkdtemp(prefix='q2ui-perturb-'))
 CASES = {
+ 'storage-size-cap': ('ui/page_storage.c', '        if (n > max) free(p), p = 0;', '        if (0) free(p), p = 0;', 'storage', 'over 32 KB is read as none'),
+ 'storage-item-cap': ('ui/page_storage.c', "!strcmp(f[0], \"i\") && so.n < ST_ITEMS) {", "!strcmp(f[0], \"i\") && so.n < 100) {", 'storage', '64 kept'),
+ 'storage-any-id': ('ui/page_storage.c', '    if (!app_id_ok(id)) return -1;\n    char name[24];', '    char name[24];', 'storage', 'is no storage app'),
+ 'storage-folder-follows': ('ui/page_storage.c', 'openat(card, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)', 'openat(card, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC)', 'storage', 'symlinked app folder'),
+ 'storage-tsv-follows': ('ui/page_storage.c', 'openat(dir, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)', 'openat(dir, file, O_RDONLY | O_NONBLOCK | O_CLOEXEC)', 'storage', 'symlinked storage.tsv'),
+ 'storage-out-follows': ('ui/page_storage.c', 'O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC', 'O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC', 'storage', 'symlinked storage.out'),
+ 'storage-key-any': ('ui/page_storage.c', 'if (strpbrk(key, "\\t\\r\\n") || strlen(key) > ST_KEY_MAX)', 'if (strlen(key) > ST_KEY_MAX)', 'storage', 'remove key holding a'),
  'snap': ('ui/list.c', '    kick(l);\n}\n\nvoid list_select', '    spring_set(&l->scroll, l->scroll.to);\n    kick(l);\n}\n\nvoid list_select', 'scripts', 'the list glides a row'),
  'retarget-jump': ('ui/list.c', '    l->scroll.to = (float)((l->top - p) * l->row_h);', '    l->scroll.x = l->scroll.to;\n    l->scroll.to = (float)((l->top - p) * l->row_h);', 'scripts', 'never back and never by a jump'),
  'two-rows': ('ui/list.c', '        l->sel = sel;\n        /* a tick throws', '        l->sel = sel + (sel > 6 && sel < l->n - 1);\n        /* a tick throws', 'scripts', 'moves the selection one row'),
