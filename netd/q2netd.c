@@ -721,8 +721,8 @@ int main(int argc, char **argv) {
     if (sun(&a, path("/run/vamp/net.sock.new"))) return say("--root too long"), 2;
     unlink(a.sun_path);
     api = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (api < 0 || bind(api, (struct sockaddr *)&a, sizeof a) || listen(api, CLIENTS)) say("%s: %s", a.sun_path, strerror(errno));
-    q2perm_socket(a.sun_path, path("/etc/group"), "network-hold"); /* 0660, the network-hold group's */
+    if (api < 0 || q2perm_bind(api, a.sun_path, path("/etc/group"), "network-hold") || listen(api, CLIENTS)) /* 0660, the network-hold group's */
+        say("%s: %s", a.sun_path, strerror(errno));
     if (rename(a.sun_path, sock)) say("%s: %s", sock, strerror(errno));
     snprintf(st.state, sizeof st.state, "off");
     started_at = now_ms();

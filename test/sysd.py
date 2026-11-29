@@ -385,6 +385,33 @@ def test_q2sys1(run):
     assert b.line() == 'err version'
 
 
+def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(binary, tree, tools):
+    """perm/q2perm.h q2perm_bind: q2sysd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    sys.sock already owner-only there, then 0660"""
+    pause = conformance.BindPause()
+    p = subprocess.Popen([str(binary), '--root', str(tree)], stderr=subprocess.DEVNULL, env={**os.environ, **pause.env}, **pause.popen)
+    try:
+        (where, mode), = pause.seen()
+        sock = tree/'run/vamp/sys.sock'
+        assert where == str(sock)
+        end = time.monotonic() + 10
+        while True:  # listened on just after the chmod: its hello answered, past it
+            try:
+                a = Api(tree)
+                break
+            except ConnectionRefusedError:
+                assert time.monotonic() < end, 'sys.sock never listened on'
+                time.sleep(0.02)
+        assert a.line() == 'Q2SYS/1 ok'
+        if not conformance.socket_mode_kept(sock.parent):
+            pytest.skip(conformance.MODE_NOT_KEPT)
+        assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
+        assert sock.stat().st_mode & 0o777 == 0o660
+    finally:
+        p.terminate()
+        p.wait(5)
+
+
 def test_charge_limit_holds_at_80_and_allows_at_75(binary, tree, tools):
     put(tree, '/mnt/data/config.ini', '[Q2POD]\nCHARGELIMIT=1\n')
     put(tree, '/sys/class/gpio/export', '')

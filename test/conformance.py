@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import socket
+import threading
 
 PERM = pathlib.Path(os.environ.get('Q2PERM_DIR') or pathlib.Path(__file__).resolve().parents[1]/'perm')  # q2perm.h's folder; another, to show a gap fails
 DOCS = pathlib.Path(os.environ.get('Q2API_DOCS') or pathlib.Path(__file__).resolve().parents[1]/'docs/platform')  # another copy, to show a gap fails
@@ -47,6 +48,30 @@ def socket_mode_kept(folder):
         s.close()
         if os.path.lexists(probe):
             os.unlink(probe)
+
+
+class BindPause:
+    """perm/q2perm.h q2perm_bind's Q2PERM_BIND_PAUSE from a suite's end. A service started with popen's keywords and
+    env's variable runs under umask 0 and holds after its bind; a thread here reads the node's mode while it holds,
+    then lets it go, so the suite's own wait for the socket goes on as ever. seen() is [(PATH, mode)], one per bind,
+    once the first has come"""
+    def __init__(self):
+        self.ours, theirs = socket.socketpair()
+        self.popen = {'umask': 0, 'pass_fds': (theirs.fileno(),)}
+        self.env = {'Q2PERM_BIND_PAUSE': str(theirs.fileno())}
+        self._theirs, self._seen, self._first = theirs, [], threading.Event()
+        threading.Thread(target=self._answer, daemon=True).start()
+
+    def _answer(self):
+        for line in self.ours.makefile('rb'):
+            p = line.decode().rstrip('\n').split(' ', 1)[1]
+            self._seen.append((p, os.stat(p).st_mode & 0o777))
+            self._first.set()
+            self.ours.send(b'k')
+
+    def seen(self, timeout=20):
+        assert self._first.wait(timeout), 'no "bound" from the service: it does not hold at Q2PERM_BIND_PAUSE'
+        return list(self._seen)
 
 
 MODE_NOT_KEPT = ('NOT CHECKED: this file system does not keep a socket\'s mode (conformance.socket_mode_kept\'s probe '

@@ -25,7 +25,7 @@ Every API 1 socket is the same ([roadmap: Process model](../vamp-os.md#process-m
 - **An answer to every command**: `ok`, `err WHY` (the command, or a word naming what failed), or the command's own line (`now ...`, `status ...`). A command with several lines of answer ends them with `ok`.
 - **Subscriptions, not polling.** `watch` answers `ok`; from then on the service writes its event lines as things change, between answers to commands.
 - **Fields.** An answer's values are `key=value` words separated by single spaces. Free text (titles, SSIDs, the kernel's battery text) is percent-encoded: every byte below `0x21`, `%`, `"`, `=` and `0x7f` is `%` and two upper-case hex digits, every other byte (UTF-8 included) as it is. A client splits on spaces, each field at its first `=`, and URL-decodes the value. Numbers are plain decimal. Where a command carries free text (Q2NET/1's SSIDs and passphrases) it is encoded the same way.
-- **Permissions.** A service whose socket a permission guards answers the hello of a caller without it `err permission` and closes the connection; each such socket is mode 0660 and its permission's group's ([Packages: Users and groups](packages.md#users-and-groups)).
+- **Permissions.** A service whose socket a permission guards answers the hello of a caller without it `err permission` and closes the connection; each such socket is mode 0660 and its permission's group's ([Packages: Users and groups](packages.md#users-and-groups)), and from its bind on never open to all: it is bound under umask 077, then given the group and 0660 (`perm/q2perm.h` `q2perm_bind`).
 
 ## Capabilities
 

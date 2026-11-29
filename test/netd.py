@@ -124,7 +124,7 @@ def compile_q2netd(out):
     return out/'q2netd'
 
 
-def start(binary, root, *extra, conf=CONF):
+def start(binary, root, *extra, conf=CONF, pause=None):
     for d in ('mnt/data', 'tmp', 'run'):
         (root/d).mkdir(parents=True, exist_ok=True)
     if not (root/'etc/group').exists():
@@ -134,7 +134,7 @@ def start(binary, root, *extra, conf=CONF):
     cmd = [str(binary/'q2netd'), '--root', str(root), '--wpa', f'exec python3 {binary}/fake_wpa.py {root} -iwlan0',
            '--dhcp', f'touch {root}/dhcp-ran; exec sleep 1000', '--up', f'echo up >> {root}/ifconfig',
            '--down', f'echo down >> {root}/ifconfig', '--ntp', f'exec sh {binary}/fake_ntp.sh {root}', '--idle', '3', *extra]
-    p = subprocess.Popen(cmd, stderr=subprocess.PIPE)
+    p = subprocess.Popen(cmd, stderr=subprocess.PIPE, **({'env': {**os.environ, **pause.env}, **pause.popen} if pause else {}))
     end = time.monotonic() + 5
     while not (root/'run/vamp/net.sock').exists() and time.monotonic() < end:
         time.sleep(0.05)
@@ -436,6 +436,19 @@ def test_another_version_is_refused(run):
     root = run(conf=None)
     a = Api(root, 'Q2NET/2')
     assert a.line() == 'err version'
+
+
+def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(run):
+    """perm/q2perm.h q2perm_bind: q2netd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    net.sock.new already owner-only there, then net.sock 0660"""
+    pause = conformance.BindPause()
+    root = run(conf=None, pause=pause)
+    (where, mode), = pause.seen()
+    assert where == str(root/'run/vamp/net.sock.new')
+    if not conformance.socket_mode_kept(root/'run/vamp'):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
+    assert (root/'run/vamp/net.sock').stat().st_mode & 0o777 == 0o660
 
 
 # ---- network time (docs/netd.md#network-time) ----

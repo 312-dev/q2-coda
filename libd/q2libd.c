@@ -3638,14 +3638,10 @@ static void lib_start(void) {
     snprintf(lib_webca, sizeof lib_webca, "%s", path("/etc/ssl/certs/ca-certificates.crt"));
     snprintf(lib_net, sizeof lib_net, "%s", path("/run/vamp/net.sock"));
     mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    if (strlen(lib_sock) >= sizeof a.sun_path) return say("Q2LIB/1: %s too long", lib_sock);
-    memcpy(a.sun_path, lib_sock, strlen(lib_sock) + 1);
     unlink(lib_sock);
     lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *)&a, sizeof a) || listen(lfd, LIB_CLIENTS))
+    if (lfd < 0 || q2perm_bind(lfd, lib_sock, lib_group, "library") || listen(lfd, LIB_CLIENTS)) /* 0660, the library group's */
         return say("Q2LIB/1: %s: %s", lib_sock, strerror(errno));
-    q2perm_socket(lib_sock, lib_group, "library");
     sigset_t all, old;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, &old);

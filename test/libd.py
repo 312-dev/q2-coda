@@ -435,7 +435,7 @@ class Served:
     """q2libd running (not --once) on the conformance page's stand-in card, its socket up and its first scan written;
     with certs, the app signed in to a stand-in Subsonic server (self.server) over HTTPS with the run's CA as the
     image's CA file"""
-    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None, no_stock=False, env=None):
+    def __init__(self, binary, root, perms=conformance.PERMISSIONS, args=(), certs=None, no_stock=False, env=None, popen=None):
         m = root/'mnt/mmc'
         picture(m/'Music/Ann/First/cover.jpg', 'blue')
         d = m/'_explaylist_data'
@@ -460,7 +460,7 @@ class Served:
         conformance.accounts(root, perms)
         self.sock = root/'run/vamp/lib.sock'
         self.p = subprocess.Popen([str(binary), '--root', str(root), *args], stderr=subprocess.PIPE, text=True,
-                                  env=None if env is None else {**os.environ, **env})
+                                  env=None if env is None else {**os.environ, **env}, **(popen or {}))
         end = time.monotonic() + 30
         while time.monotonic() < end and not (self.sock.exists() and (root/'mnt/mmc/.vamp/catalogue.db').exists()):
             time.sleep(0.1)
@@ -862,6 +862,22 @@ def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):
         assert lines(s.sock, 'Q2LIB/1') == ['err permission']
         if not conformance.socket_mode_kept(s.sock.parent):
             pytest.skip(conformance.MODE_NOT_KEPT)
+        assert oct(s.sock.stat().st_mode & 0o777) == '0o660'
+    finally:
+        s.stop()
+
+
+def test_q2lib_s_socket_is_never_open_to_all_between_its_bind_and_its_chmod(binary, card):
+    """perm/q2perm.h q2perm_bind: q2libd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    lib.sock already owner-only there, then 0660"""
+    pause = conformance.BindPause()
+    s = Served(binary, card, env=pause.env, popen=pause.popen)
+    try:
+        (where, mode), = pause.seen()
+        assert where == str(s.sock) and lines(s.sock, 'Q2LIB/1', 'caps', want=2)[1].startswith('caps '), 'listened on, past the chmod'
+        if not conformance.socket_mode_kept(s.sock.parent):
+            pytest.skip(conformance.MODE_NOT_KEPT)
+        assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
         assert oct(s.sock.stat().st_mode & 0o777) == '0o660'
     finally:
         s.stop()
