@@ -1,6 +1,7 @@
 """Vamp API 1's conformance transcripts (docs/platform/README.md#conformance): the `conformance` blocks of a protocol
 page, replayed against the real service. `> line` is sent; `< line` must be the next answer byte for byte, `< ~ regex`
-must match it whole; `<* ~ regex` passes over any answers that match. Each suite (test/playd.py, test/sysd.py,
+must match it whole; `<* ~ regex` passes over any answers that match. A block fenced `conformance not-replayed` is
+documentation the replay skips, allowed only for the commands NOT_REPLAYED names (check_held). Each suite (test/playd.py, test/sysd.py,
 test/netd.py, test/launch.py) calls blocks() and replay() from its own test_conformance with its stand-in Q2; test/api.py runs
 the three."""
 import os
@@ -28,14 +29,21 @@ def accounts(root, perms=PERMISSIONS, uid=None, name='tester'):
                                   ''.join(f'{p}:x:{g}:{name if p in perms else ""}\n' for p, g in gids.items()))
 
 
-def blocks(page):
-    """the page's conformance blocks, each a list of (kind, text): kind '>', '<', '<~' or '<*'"""
-    out, cur = [], None
+# Commands whose transcript is not replayed, a block each: each ends the service under test (test/os_image.py's image
+# among them), so test/sysd.py runs them against stand-in commands instead. Nothing else may be held back.
+NOT_REPLAYED = {'system.md': ['power off', 'reboot']}
+HELD = '```conformance not-replayed'
+
+
+def blocks(page, held=False):
+    """the page's conformance blocks, each a list of (kind, text): kind '>', '<', '<~' or '<*'; with held, the
+    not-replayed ones instead"""
+    out, kept, cur = [], [], None
     for line in (DOCS/page).read_text().splitlines():
-        if line.strip() == '```conformance':
-            cur = []
+        if line.strip() in ('```conformance', HELD):
+            cur, into = [], kept if line.strip() == HELD else out
         elif line.strip() == '```' and cur is not None:
-            out.append(cur)
+            into.append(cur)
             cur = None
         elif cur is not None and line:
             if line.startswith('> '):
@@ -49,7 +57,19 @@ def blocks(page):
             else:
                 raise ValueError(f'{page}: not a transcript line: {line!r}')
     assert out, f'{page} has no conformance block'
-    return out
+    return kept if held else out
+
+
+def held_commands(block):
+    """a not-replayed block's commands, its greeting left out"""
+    return [t for i, (k, t) in enumerate(block) if k == '>' and not (i == 0 and re.fullmatch(r'Q2[A-Z]+/\d+', t))]
+
+
+def check_held(page):
+    """each not-replayed block is one command NOT_REPLAYED names for the page, and each named command has one"""
+    got = [held_commands(b) for b in blocks(page, held=True)]
+    want = NOT_REPLAYED.get(page, [])
+    assert sorted(got) == sorted([w] for w in want), f'{page}: not-replayed blocks {got}, only {want} may be, one each'
 
 
 def caps_words(page):
@@ -63,8 +83,9 @@ def caps_words(page):
 
 def check_coverage(page):
     """every capability word is sent as a command by some block, so no command is served undocumented; a word with a
-    dash names a command's first words (usb-dac: `usb dac`)"""
-    sent = [t for b in blocks(page) for k, t in b if k == '>']
+    dash names a command's first words (usb-dac: `usb dac`); NOT_REPLAYED's commands count by their held block"""
+    check_held(page)
+    sent = [t for b in blocks(page) for k, t in b if k == '>'] + NOT_REPLAYED.get(page, [])
     missing = [w for w in caps_words(page) if not any(f'{t} '.startswith(w.replace('-', ' ') + ' ') for t in sent)]
     assert not missing, f'{page}: caps words never sent by a transcript: {missing}'
 

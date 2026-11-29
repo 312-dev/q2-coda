@@ -1333,7 +1333,7 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby sleep heat jack battery battery-history time find click hold about reset watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();

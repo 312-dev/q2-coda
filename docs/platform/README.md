@@ -37,7 +37,7 @@ The roadmap's sketch named protocols `VAMP/1 playback`; the services already spe
 
 ## Conformance
 
-Each protocol page holds `conformance` blocks: `> line` is what the client sends, `< line` the answer expected byte for byte, `< ~ regex` an answer that must match the regular expression whole. Each service's suite replays its page's blocks against the real service, built for the laptop, on a fresh stand-in Q2 for each block, and checks that every word `caps` names is sent as a command by some block, so a command cannot be added without its page:
+Each protocol page holds `conformance` blocks: `> line` is what the client sends, `< line` the answer expected byte for byte, `< ~ regex` an answer that must match the regular expression whole. Each service's suite replays its page's blocks against the real service, built for the laptop, on a fresh stand-in Q2 for each block, and checks that every word `caps` names is sent as a command by some block, so a command cannot be added without its page. A block fenced `conformance not-replayed` is shown and not replayed, for a command that would end the service under test; only Q2SYS/1's `power off` and `reboot` may have one (`test/conformance.py` `NOT_REPLAYED`, checked by `test/unit/test_docs.py`), and their capability words count by it:
 
 ```
 python3 test/api.py          # every protocol page against its service
