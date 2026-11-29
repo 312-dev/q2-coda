@@ -33,7 +33,8 @@
  *    words it), so it alone shows one. ponytail: the other four's keys and values are in demo's setters
  *    (playd.md names each one's address); read under VampOS's study rules, their values could be shown too.
  *  - Mono Audio and Swap L/R ([Q2POD] MONO, SWAPLR, "set mono|swaplr 0|1"), switches.
- *  - USB Audio is hidden: its word (set usbpick) has not landed.
+ *  - USB Audio is hidden: stock's row (config_usbvolmode), which q2gate has no word for and which shows no value
+ *    VampOS's docs name. q2gate's `set usbpick` is General > USB's picker, another row.
  *  - Headphones Required is hidden, as today's: always on.
  * ponytail: today's Volume row (the slider page on the volume) is not here; Now Playing's wheel sets the volume.
  *
