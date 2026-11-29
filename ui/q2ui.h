@@ -504,6 +504,10 @@ enum {
     /* with ROW_SLIDER: a range about a middle (Balance), its track a 12 px mark at the centre and no fill, as
      * patch/inline_slider.c track draws it; level still places the knob */
     ROW_CENTRE = 1 << 18,
+    /* Up Next's (patch/upnext.c upnext_paint): a Playing Next song's bump arrow at the right column, Text Tertiary and
+     * white on the selection, the title ending clear of it; and the accent edge a bumped row shows a moment */
+    ROW_BUMP = 1 << 19,
+    ROW_EDGE = 1 << 20,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -867,7 +871,9 @@ const char *q2lists_name(int i);
 int q2lists_add(int i, int id); /* song id added to the i-th, or a new one (i -1); the outcome a toast; 0 asked */
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
-int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
+/* the list, starting at its song `at`; kind and name say where it came from, for Up Next's "From NAME" (Q2PLAY/1's
+ * from=KIND:NAME: kind 1 to 15 letters a-z, name free text; kind 0 names nothing); 0 sent */
+int player_play(const int *ids, int n, int at, int shuffle, const char *kind, const char *name);
 int player_send(const char *verb);                           /* toggle, next, previous, ...; 0 sent */
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */

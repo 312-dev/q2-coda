@@ -8194,8 +8194,9 @@ def api_checks(runs, sent, mode):
                   and stats.get('hearts') == 3 and stats.get('liked') == 1, {k: stats.get(k) for k in ('api_play', 'title', 'hearts', 'liked')})
     plays = [i for i, line in enumerate(sock) if line.startswith('play ')]
     demo_play = [f for f in demo_fifo if f.startswith('play ')]
-    good &= check("A song chosen is Q2PLAY/1's play with the ids demo's list file got, and nothing down the FIFO",
-                  len(plays) == 1 and demo_play and sock[plays[0]] == demo_play[0]
+    good &= check("A song chosen is Q2PLAY/1's play with the ids demo's list file got, naming Songs as its source "
+                  "(from=page:Songs, for Up Next's From), and nothing down the FIFO",
+                  len(plays) == 1 and demo_play and sock[plays[0]] == demo_play[0] + ' from=page:Songs'
                   and sock[plays[0] + 1:plays[0] + 1 + len(demo_ids)] == demo_ids and not [f for f in fifo if f.startswith('play')],
                   (sock[plays[0]] if plays else None, demo_play, fifo))
     vols, demo_vols = [x for x in sock if x.startswith('volume ')], [f for f in demo_fifo if f.startswith('volume ')]
@@ -8237,7 +8238,7 @@ def api_window(binary, work, caps):
     sock = out['vamp'][2]
     i = next((k for k, x in enumerate(sock) if x.startswith('play ')), None)
     return check("A list of 1500 is Q2PLAY/1's play of all 1500 from the song chosen, as demo's queue had it",
-                 demo_play and i is not None and sock[i] == demo_play[0] and demo_play[0].endswith(' 1500')
+                 demo_play and i is not None and sock[i] == demo_play[0] + ' from=page:Songs' and demo_play[0].endswith(' 1500')
                  and sock[i + 1:i + 1501] == out['demo'][1], (demo_play, sock[i] if i is not None else None))
 
 
@@ -11203,8 +11204,10 @@ def folders_vamp(binary, work):
                   and [lay[k][-1] for k in ('0', '1')] == ['3:20', '1:02:05'], f"{titles(out)} {out['lib'][-1:]} {out['layout']}")
     out = lib_walk(binary, work, ['Folders', 'Alpha Band', 'Second Song'], lib)
     at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
-    good &= check("Centre on a song plays the folder's songs from it (Q2PLAY/1 play 1 0 2 with their ids) and opens Now Playing",
-                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '1', '2'] and out['stats'].get('top') == 'now',
+    good &= check("Centre on a song plays the folder's songs from it (Q2PLAY/1 play 1 0 2 with their ids, from=folder: the "
+                  "folder's name for Up Next's From) and opens Now Playing",
+                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2 from=folder:Alpha%20Band', '1', '2']
+                  and out['stats'].get('top') == 'now',
                   f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
     out = lib_walk(binary, work, ['Folders', 'Alpha Band'], lib, then=['key return', 'rest'])
     back = titles(out)
@@ -11244,8 +11247,9 @@ def folders_vamp(binary, work):
                   and 'm3u /mnt/mmc/Road%20Trip.m3u from=0 count=200' in out['lib'], f"{titles(out)} {out['lib'][-1:]}")
     out = lib_walk(binary, work, ['Folders', 'Road Trip.m3u', 'Opening'], lib)
     at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
-    good &= check("... and Centre on one of them plays the playlist from it (play 1 0 2 with its ids in its order)",
-                  len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2', '2', '1'] and out['stats'].get('top') == 'now',
+    good &= check("... and Centre on one of them plays the playlist from it (play 1 0 2 with its ids in its order, from= the "
+                  "file's name)", len(at) == 1 and out['play'][at[0]:at[0] + 3] == ['play 1 0 2 from=folder:Road%20Trip.m3u', '2', '1']
+                  and out['stats'].get('top') == 'now',
                   f"{out['play'][at[0]:at[0] + 3] if at else None} {out['stats'].get('top')}")
     no_m3u = dict(lib, caps=[LIB_CAPS.replace(' m3u', '')])
     for row, toast, over in (('etc', "Can't open the folder", lib), ('Gone.m3u', "Can't open the playlist", lib),
@@ -11489,9 +11493,11 @@ def most_played_vamp(binary, work):
                   stats.get('toast_text') == 'Not available offline' and not any(x.startswith('play ') for x in said)
                   and trace[-1]['sel'] == 1, f"{stats.get('toast_text')!r} {said} {trace[-1]['sel'] if trace else None}")
     trace, stats, d, said, _ = run(lead + ['tick 2', 'rest', 'key centre', 'run 200'], counted)
-    played = said[said.index('play 2 0 3'):][:4] if 'play 2 0 3' in said else said
-    good &= check('Centre on a song plays the list from it (play 2 0 3, the ids in its order) and opens Now Playing',
-                  played == ['play 2 0 3', '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
+    head = 'play 2 0 3 from=page:Most%20Played'
+    played = said[said.index(head):][:4] if head in said else said
+    good &= check('Centre on a song plays the whole list from it, the away server song too, as q2playd drops what cannot '
+                  'play (play 2 0 3, the ids in its order, from=page:Most Played) and opens Now Playing',
+                  played == [head, '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
     _, stats, d, said, _ = run(lead + ['rows @rows.txt', 'subs @subs.txt'], ['ok'])
     good &= check('Nothing counted: one greyed row, No Plays Yet, "Your most played songs show up here" under it',
                   dumped(d, 'rows.txt') == ['No Plays Yet'] and dumped(d, 'subs.txt') == ['Your most played songs show up here'],
@@ -11665,6 +11671,70 @@ def up_next_doc(work):
                  and words <= set(NP_CAPS.split()), f'{len(blocks)} {failed}')
 
 
+def bump_arrows(pic):
+    """The bump arrows in a picture of Up Next: the middle rows of each run of grey ink (Text Tertiary, unselected)
+    where the arrow stands, 8 px left of the right column (patch/upnext.c upnext_paint: x 331 to 346)"""
+    ys = [y for y in range(BAR_H, H) if pic and sum(1 for x in range(331, 347) if len(set(pic.at(x, y))) == 1 and pic.at(x, y)[0] >= 60) >= 4]
+    runs = []
+    for y in ys:
+        if runs and y == runs[-1][-1] + 1:
+            runs[-1].append(y)
+        else:
+            runs.append([y])
+    return [(r[0] + r[-1]) // 2 for r in runs]
+
+
+def up_next_source(run, into, t, shots):
+    """Up Next's From heading, Repeat All's lap and the bump mark (playback.md's queue list head, from= and wrap=, and
+    queue move at the pin; patch/upnext.c upnext_paint and un_bump for the look)"""
+    good = True
+    model = PlayQueue(nxt=2)
+    model.src = 'album:First%20Light'
+    _, _, rows, _, _ = run(model, into + ['rows @un.txt'])
+    good &= check('A queue whose play said from=album:First%20Light heads its rest "From First Light", as today\'s "From '
+                  '<source>"', rows('un.txt') == [t[0], 'Playing Next\tClear', t[1], t[2], 'From First Light'] + t[3:],
+                  str(rows('un.txt')))
+    model = PlayQueue(nxt=2)
+    model.src = 'page:'
+    _, _, rows, _, _ = run(model, into + ['rows @un.txt'])
+    good &= check('... and one whose from= names no NAME (from=page:) heads it "Next in Queue", as a queue no play named',
+                  rows('un.txt')[4:5] == ['Next in Queue'], str(rows('un.txt')))
+    model = PlayQueue(at=2)
+    model.repeat = 2  # Repeat All in order: wrap=1, places 0 to 2 listed again (again=1) past the queue's end
+    _, _, rows, asked, _ = run(model, into + ['rows @un.txt'])
+    good &= check("Under Repeat All the rows go on past the queue's end with its first places to the playing song's, "
+                  "as today's plain_upcoming", rows('un.txt') == [t[2], 'Next in Queue'] + t[3:] + t[:3], str(rows('un.txt')))
+    model = PlayQueue(at=2)
+    model.repeat = 2
+    _, stats, _, asked, _ = run(model, into + ['tick 6', 'rest', 'key centre', 'rest', 'api', 'rest'])
+    good &= check("... and Centre on the lap's second row plays its place in the queue (queue play 1)",
+                  [a for a in asked if not a.startswith('queue list')] == ['queue play 1'], str(asked))
+    # the bump mark: an arrow on each Playing Next song past the first, none on the first nor on the rest
+    trace, _, _, _, _ = run(PlayQueue(nxt=3), into + ['run 600', 'shot @arrows.ppm'])
+    arrows = bump_arrows(shots.get('arrows'))
+    good &= check("Playing Next's songs past the first have the bump arrow, Text Tertiary at the right column (today's "
+                  'upnext_paint): rows 3 and 4, not row 2 (its first) nor the rest', bool(trace) and trace[-1].get('bump') == 0b11000
+                  and len(arrows) == 2, f"{trace[-1:] and trace[-1].get('bump')} {arrows}")
+    # a tap on an arrow bumps that song (queue move K 0) and does not play it; its ok edges Playing Next's first row
+    # in the accent a moment (UN_FRESH_MS 700). The first arrow's: the second's row runs past the list's foot (y 282),
+    # where a finger lands on no row
+    if len(arrows) == 2:
+        trace, stats, rows, asked, _ = run(PlayQueue(nxt=3), into + ['run 600', f'touch 339 {arrows[0]}', 'run 50', 'lift', 'rest', 'api',
+                                                                     'rest', 'api', 'run 100', 'shot @edge.ppm', 'rows @un.txt',
+                                                                     'run 1000', 'shot @after.ppm'])
+        edge, after = shots.get('edge'), shots.get('after')
+        lit = lambda pic: [y for y in range(BAR_H, H) if pic and all(pic.platter(x, y) for x in (16, 17, 18))  # noqa: E731
+                           and not pic.platter(22, y)]
+        moved = [a for a in asked if not a.startswith('queue list')]
+        good &= check('A tap on the first arrow sends queue move 1 0 once, nothing played, and the rows list again with '
+                      'that song first in Playing Next', moved == ['queue move 1 0'] and stats.get('top') == 'upnext'
+                      and rows('un.txt')[2:5] == [t[2], t[1], t[3]], f"{moved} {stats.get('top')} {rows('un.txt')}")
+        good &= check("... its ok edges Playing Next's first row in the accent, 3 px at x 16, a moment (gone a second "
+                      'later), as un_bump', 30 <= len(lit(edge)) <= 42 and not lit(after) and trace[-1].get('edge') == -1,
+                      f'{len(lit(edge))} lit rows, after {len(lit(after))}, {trace[-1:]}')
+    return good
+
+
 def up_next(binary, work):
     """Up Next on Vamp OS (ui/page_upnext.c, today's patch/upnext.c) over Q2PLAY/1's queue words (playback.md's Up
     Next at the pin), against the PlayQueue stand-in: More's Queue row, first, while caps name queue-list; its rows the
@@ -11700,6 +11770,7 @@ def up_next(binary, work):
             model.titles = names
             if not model.q:
                 model.q = sorted(names)[:8]
+            png(d/'oled_bump_w.png', 16, 16, (255, 255, 255))  # the bump arrow's glyph (tools/art.py BUMP_PX), inked as drawn
             box['play'] = model.service(d/'vamp/play.sock', caps)
             box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], 'about': about, 'playlists': LIB_PLAYLISTS},
                                  threads=True)
@@ -11770,6 +11841,7 @@ def up_next(binary, work):
     good &= check('Under Shuffle the songs it played stand above the playing song, most recent last, and the list opens on '
                   'the first row after it', rows('un.txt') == t[:4] + ['Next in Queue'] + t[4:] and asked == ['queue list 0 100']
                   and bool(trace) and trace[-1]['sel'] == 5, f"{rows('un.txt')} {asked} {trace[-1:]}")
+    good &= up_next_source(run, into, t, shots)
     stop = lambda label: [r.split('\t')[0] for r in want].index(label)  # noqa: E731
     # the playing song is the first row, never a stop: from the opening selection (row 1) each tick is one row on,
     # Next in Queue's heading passed over
@@ -12019,9 +12091,11 @@ def ratings_vamp(binary, work):
                   stats.get('toast_text') == 'Not available offline' and not any(x.startswith('play ') for x in said),
                   f"{stats.get('toast_text')!r} {said}")
     _, _, stats, d, said = run(into('Top Rated') + ['tick 2', 'rest', 'key centre', 'run 200'])
-    played = said[said.index('play 2 0 3'):][:4] if 'play 2 0 3' in said else said
-    good &= check('Centre on a song plays the list from it (play 2 0 3, the ids in its order) and opens Now Playing',
-                  played == ['play 2 0 3', '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
+    head = 'play 2 0 3 from=page:Top%20Rated'
+    played = said[said.index(head):][:4] if head in said else said
+    good &= check('Centre on a song plays the whole list from it, the away server song too, as q2playd drops what cannot '
+                  'play (play 2 0 3, the ids in its order, from=page:Top Rated) and opens Now Playing',
+                  played == [head, '3', str(server), '7'] and stats.get('top') == 'now', f"{played} {stats.get('top')}")
     trace, _, _, d, said = run(into('Loved') + ['rows @rows.txt'])
     stars = [t.get('stars') for t in trace if 'stars' in t]
     good &= check('Loved asks rated liked=1: a liked song with no stars has none drawn',
@@ -12150,15 +12224,16 @@ def years_vamp(binary, work):
         at = [i for i, x in enumerate(out['play']) if x.startswith('play ')]
         ids = out['play'][at[0] + 1:at[0] + 4] if at else []
         good &= check(f"{row} asks Q2LIB/1 songs decade=1990 (500 at most) and plays its songs from the first (play 0 "
-                      f"{shuffle} 3) in its order, the server song away=1 left out" + (', shuffled by the player' if shuffle else ''),
-                      'songs decade=1990 from=0 count=500' in out['lib'] and len(at) == 1 and out['play'][at[0]] == f'play 0 {shuffle} 3'
+                      f"{shuffle} 3, from=page:90s) in its order, the server song away=1 left out" + (', shuffled by the player' if shuffle else ''),
+                      'songs decade=1990 from=0 count=500' in out['lib'] and len(at) == 1
+                      and out['play'][at[0]] == f'play 0 {shuffle} 3 from=page:90s'
                       and ids == want and out['stats'].get('top') == 'now',
                       f"{out['lib'][-1:]} {out['play'][at[0]:at[0] + 4] if at else None} {out['stats'].get('top')}")
     out = lib_walk(binary, work, ['Library', 'Years', '2000s', 'Play All'], lib)
     asked = [x for x in out['lib'] if x.startswith('songs decade=2000')]
     at = [x for x in out['play'] if x.startswith('play ')]
     good &= check("A decade of 1200 songs is read 500 at a time, each next part asked once a whole one has come, then played whole",
-                  asked == [f'songs decade=2000 from={k} count=500' for k in (0, 500, 1000)] and at[:1] == ['play 0 0 1200']
+                  asked == [f'songs decade=2000 from={k} count=500' for k in (0, 500, 1000)] and at[:1] == ['play 0 0 1200 from=page:2000s']
                   and out['stats'].get('top') == 'now', f"{asked} {at[:1]}")
     out = lib_walk(binary, work, ['Library', 'Years', '60s', 'Play All'], lib)
     good &= check('A decade whose songs are all away toasts "Not available offline", plays nothing and stays',
@@ -12746,7 +12821,8 @@ def search_page(binary, work):
     ids = [str(r[2]) for r in search_expected(lib0(d), 'ar') if r[0] == 'song' and r[2] not in gone]
     at = [i for i, x in enumerate(plays) if x.startswith('play ')]
     good &= check('Centre on the second song plays the song results less the dimmed ones, from it (play 0 0 N)',
-                  len(at) == 1 and plays[at[0]] == f'play 0 0 {len(ids)}' and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
+                  len(at) == 1 and plays[at[0]] == f'play 0 0 {len(ids)} from=search:Search'
+                  and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
                   and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
 
     # a tab its whole list: 600 songs, a page of 500 and the rest asked for, the Songs tab all of them

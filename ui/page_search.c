@@ -161,7 +161,7 @@ static void r_chosen(void *ctx, int i) {
             if (k == i) at = n;
             if (!se.hit[K_SONG].at[k].away) se.ids[n++] = se.hit[K_SONG].at[k].id;
         }
-        if (!player_play(se.ids, n, at, 0)) ui_push(&page_now, 0);
+        if (!player_play(se.ids, n, at, 0, "search", "Search")) ui_push(&page_now, 0);
         return;
     }
     int kind = r->kind == K_ARTIST ? LIB_ARTIST : LIB_ALBUM, g = group_named(kind, hit_of(r)->name);

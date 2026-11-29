@@ -86,7 +86,7 @@ static void l_chosen(void *ctx, int i) {
         notice_toast("Not available offline");
         return;
     }
-    if (!player_play(rt.id, rt.n, i, 0)) ui_push(&page_now, 0);
+    if (!player_play(rt.id, rt.n, i, 0, "page", r_names[rt.list])) ui_push(&page_now, 0);
 }
 
 /* The library read again (docs/ui-rewrite.md#reading-it-again): each row's song found again by its id, a song gone
