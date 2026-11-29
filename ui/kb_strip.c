@@ -300,7 +300,7 @@ static int strip_trace(const void *k, const kb_host *h, char *out, size_t room) 
     const strip_st *s = k;
     return snprintf(out, room, "stop=%d set=%d off=%d pop=%d", s->stop, s->set, s->off, popping(s, h));
 }
-const kb_kind kb_strip = { .name = "strip",
+const kb_kind kb_strip = { .word = "strip",
                            .id = KB_KIND_STRIP,
                            .top = STRIP_Y,
                            .edge_swipe = 1,

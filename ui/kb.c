@@ -14,7 +14,7 @@ static int forced = -1; /* --keyboard's, over the setting */
 
 int kb_force(const char *name) {
     for (int i = 0; i < KB_KINDS; ++i)
-        if (kinds[i] && !strcmp(name, kinds[i]->name)) return forced = i, 1;
+        if (kinds[i] && !strcmp(name, kinds[i]->word)) return forced = i, 1;
     return 0;
 }
 const kb_kind *kb_current(void) {

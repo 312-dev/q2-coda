@@ -26,7 +26,7 @@ void kb_changed(kb_host *h);        /* the keyboard changed what shows from its 
 
 enum { KB_IGNORED, KB_TOOK, KB_CLOSED }; /* an event's answer: nothing changed; something did; the page closed */
 typedef struct kb_kind {
-    const char *name; /* --keyboard's */
+    const char *word; /* --keyboard's word for it */
     int id;           /* its KB_KIND_*, the Keyboard setting's number and a trace's kb= */
     int top;          /* its top on the screen: the text's forms and Search's results end above it, a finger from it down is its */
     int edge_swipe;   /* 1: it keeps clear of the left edge, so the edge swipe that shuts it may start over it */
