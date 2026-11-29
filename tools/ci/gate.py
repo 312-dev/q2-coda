@@ -225,6 +225,7 @@ SCRIPTS: dict[str, list[str] | str] = {
     'test/api.py': [],  # Vamp API 1's transcripts, the conformance tests of the suites below
     'test/apps.py': [],
     'test/btd.py': [],
+    'test/card_flash.py': [],  # an idle card boot's rcS, q2libd and q2playd: nothing of VampOS's own on the flash (bwrap)
     'test/carrd.py': [],
     'test/dacloop.py': [],
     'test/dlnad.py': [],

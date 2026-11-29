@@ -11,7 +11,7 @@ namespace), so rcS's folder of VampOS's own on the card is the one the programs 
 
 The checks: an idle card boot leaves /mnt/data with no new, changed or removed file (the hand-off's own log,
 today's Vamp's, is there before and is left alone); VampOS's library, likes and boot log are on the card instead,
-in .vamp/os/data; and a boot from flash binds nothing of the card's. Needs Linux, bwrap with user namespaces, cc,
+in .vamp/os/data; and a boot from flash keeps them on the flash, binding nothing of the card's. Needs Linux, bwrap with user namespaces, cc,
 FFmpeg's and SQLite's headers (tools/mac/q2env has them). Run it as python3 test/card_flash.py (pytest).
 Q2_CARDFLASH_RCS names another copy of rcS, to show a broken one fails here."""
 import hashlib
@@ -33,12 +33,14 @@ IDLE_S = 6
 pytestmark = pytest.mark.skipif(not sys.platform.startswith('linux') or not shutil.which('bwrap'),
                                 reason='needs Linux and bwrap (tools/mac/q2env)')
 
-# Each stand-in appends "NAME ARGS" to /rec. mount also mounts a bind or a tmpfs whose target is /mnt/data or below.
+# Each stand-in appends "NAME ARGS" to /rec. mount also mounts a bind or a tmpfs whose target is /mnt/data or below,
+# and the UBIFS volume as the flash's stand-in folder, /flash, bound at /mnt/data.
 STUB = '#!/bin/sh\necho "${0##*/} $*" >> /rec\n'
 MOUNT = STUB + '''eval "dst=\\${$#}"
 case "$dst" in
 /mnt/data | /mnt/data/*)
     case " $* " in
+    *' -t ubifs '*) exec /usr/bin/mount --bind /flash /mnt/data ;;
     *' bind '* | *' -o bind '* | *' --bind '* | *' -t tmpfs '*) exec /usr/bin/mount "$@" ;;
     esac ;;
 esac
@@ -98,6 +100,9 @@ def boot(tmp, programs, card=True, rcs=RCS):
         d.mkdir(parents=True, exist_ok=True)
     shutil.copytree(OVERLAY/'etc', root/'etc', dirs_exist_ok=True)
     shutil.copy(rcs, root/'etc/init.d/rcS')
+    if not card:  # this kernel has no MTD and a file cannot be made in /proc: the copy reads its stand-in, /mtd
+        (root/'etc/init.d/rcS').write_text((root/'etc/init.d/rcS').read_text().replace(' /proc/mtd ', ' /mtd '))
+    (root/'etc/init.d/rcS').chmod(0o755)  # a broken copy made with sed comes without its mode
     shutil.copy('/etc/ld.so.cache', root/'etc/ld.so.cache')  # this machine's programs find their libraries by it
     shutil.copytree(OVERLAY/'usr/libexec/vamp', root/'usr/libexec/vamp')
     for name in STUBS:
@@ -112,9 +117,12 @@ def boot(tmp, programs, card=True, rcs=RCS):
     (tmp/'fb0').write_bytes(b'')
     host = [a for d in ('bin', 'lib', 'lib32', 'lib64') if pathlib.Path('/'+d).exists()
             for a in (('--symlink', os.readlink('/'+d), '/'+d) if pathlib.Path('/'+d).is_symlink() else ('--ro-bind', '/'+d, '/'+d))]
-    # a card boot: today's Vamp mounted both before rcS (q2vampos's binds); a boot from flash: neither /mnt/data
-    # (rcS finds no "userdata" partition here and makes it a tmpfs) nor anything VampOS's own on the card
-    binds = ['--bind', str(data), '/mnt/data'] if card else ['--dir', '/mnt/data']
+    # a card boot: today's Vamp mounted both before rcS (q2vampos's binds); a boot from flash: /mnt/data not mounted,
+    # the "userdata" partition in /proc/mtd and its UBI volume there for rcS to attach and mount (the stand-ins)
+    (tmp/'mtd').write_text('dev:    size   erasesize  name\nmtd9: 0b400000 00020000 "userdata"\n')
+    binds = (['--bind', str(data), '/mnt/data'] if card else
+             ['--dir', '/mnt/data', '--bind', str(data), '/flash', '--ro-bind', str(tmp/'mtd'), '/mtd',
+              '--bind', str(tmp/'fb0'), '/dev/ubi_ctrl', '--bind', str(tmp/'fb0'), '/dev/ubi1_0'])
     script = ('/etc/init.d/rcS; /opt/q2libd & l=$!; /opt/q2playd --db /mnt/data/vamp/library.db & p=$!; '
               f'sleep {IDLE_S}; kill $l $p; wait')
     cmd = ['bwrap', '--unshare-user', '--uid', '0', '--gid', '0', '--cap-add', 'ALL', '--unshare-pid', '--unshare-uts',
@@ -141,9 +149,13 @@ def test_an_idle_card_boot_writes_nothing_of_its_own_to_flash(tmp_path, programs
     assert not (own/'handoff.log').exists(), "the hand-off's log is today's Vamp's, left where it is"
 
 
-def test_a_boot_from_flash_binds_nothing_of_the_card_s(tmp_path, programs):
+def test_a_boot_from_flash_keeps_its_own_on_flash(tmp_path, programs):
+    (tmp_path/'data').mkdir()
     rec, out = boot(tmp_path, programs, card=False)
-    assert 'mount -t tmpfs -o mode=0755 tmpfs /mnt/data' in rec, f'rcS: no userdata here, so /mnt/data a tmpfs\n{rec}\n{out[-2000:]}'
+    assert 'mount -t ubifs -o sync /dev/ubi1_0 /mnt/data' in rec, f'rcS mounts the flash\n{rec}\n{out[-2000:]}'
+    own = tmp_path/'data/vamp'
+    assert (own/'library.db').exists() and (own/'likes.db').exists(), f"the library and likes on the flash ({sorted(p.name for p in own.glob('*'))})"
+    assert 'rcS: done' in (own/'boot.log').read_text() and len((own/'random-seed').read_bytes()) == 512, 'its boot log and a seed saved'
     assert '.vamp/os/data' not in rec and not (tmp_path/'mmc/.vamp/os/data').exists(), f'nothing of the card bound\n{rec}'
 
 

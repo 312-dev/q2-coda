@@ -10,6 +10,8 @@ VampOS's library service ([roadmap: Who owns what](vamp-os.md#who-owns-what)), i
 
 ## The two databases
 
+`/mnt/data/vamp` is VampOS's own folder: on the internal flash on a boot from flash, and on a card boot the card's `/mnt/mmc/.vamp/os/data`, which `rcS` binds over it, so the library and `library-updated` never reach the flash there ([What a card boot writes](vamp-os-base.md#what-a-card-boot-writes)).
+
 | File | What | Shape | Read by |
 | --- | --- | --- | --- |
 | `/mnt/data/vamp/library.db` | The card's songs | Stock's `songtable`, every column (`id`, `filename`, `fileurl`, `album`, `songer`, `style`, `name`, `composer`, `albumsonger`, `year`, `track`, `cd_num`, `time`, `time_end`, `time_create`, `Initial`, `bitdepth`, `samprate`), `time` and `time_end` stock's CUE start and end in seconds (a whole file 0 and its length, which is how `q2ui` reads a length); `vamp_files` (`fileurl`, or a CUE track's `fileurl#N`, `size`, `mtime`, `id`), what the next scan compares with; `vamp_cover` (`id`, `file`), each song's cover ([Covers](#covers)); and stock's `playlist` ([Playlists](#playlists)) | `q2ui --db`, `q2playd --db` |
