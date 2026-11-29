@@ -48,7 +48,9 @@
  *
  * The places are asked UN_ASK at a time (playback.md caps N at 500): from P (under Shuffle up to UN_PAST places
  * before it), asked again from there when the answer's P says the guess missed; as the selection comes within
- * UN_NEAR rows of the last one listed, the next UN_ASK are asked and joined on, up to UN_ROWS, today's limit.
+ * UN_NEAR rows of the last one listed, the next UN_ASK are asked and joined on, up to UN_ROWS, today's limit. A list
+ * that cannot be asked (play.sock unreachable a moment) leaves the `now` it was for unanswered, and is asked again
+ * UN_RETRY_MS later, "Up Next unavailable" toasted once while no rows are shown.
  *
  * The page's draw reads only what its open and step asked. Off Vamp OS (or without queue-list in Q2PLAY/1's caps) More
  * has no Queue row; the page opened anyway (a route, the engine's walk) asks nothing it cannot and lists nothing.
@@ -67,6 +69,7 @@
 #define UN_PAST 50  /* played songs listed above the playing one under Shuffle */
 #define UN_NAME 64  /* bytes of a path song's file name kept */
 #define UN_FROM 160 /* bytes of from='s NAME kept */
+#define UN_RETRY_MS 1000  /* a list that could not be asked is asked again this long after */
 #define UN_FRESH_MS 700   /* a bumped row's accent edge (upnext.c UN_FRESH_MS) */
 #define UN_BUMP_ZONE 64   /* a tap this near the screen's right edge is on a row's arrow (upnext.c UN_BUMP_ZONE) */
 
@@ -89,6 +92,8 @@ static struct {
     char name[UN_ROWS][UN_NAME]; /* a place whose id is 0 (a song queued by its path): its file name, no extension */
     int ask_from;
     unsigned nows;                           /* api_play_nows when last asked */
+    uint64_t retry_at;                       /* an ask that could not be sent: the next not before then */
+    int failed;                              /* ... and it toasted once already */
     int rows, kind[UN_ROWS + 4], place[UN_ROWS + 4];
     int lifted, lift_from, lift_ids[UN_ROWS]; /* the carried row's Playing Next place when lifted; the ids then */
     int menu_place, menu_id, menu_liked;      /* the place the hold menu was opened on, its song, rating's liked= */
@@ -239,12 +244,17 @@ static void ask(int from, int n, int append) {
     if (from < 0) from = 0;
     snprintf(cmd, sizeof cmd, "queue list %d %d", from, n);
     got.n = 0, got.from = from, got.at = got.total = got.next = got.wrap = 0, *got.src = 0;
-    un.append = append, un.ask_from = from, un.nows = api_play_nows();
+    unsigned nows = api_play_nows();
+    un.append = append, un.ask_from = from;
     if (!api_play_has("queue-list") || play_ask(cmd, listed, 0)) {
-        if (!un.rows) notice_toast("Up Next unavailable");
+        /* not sent (play.sock unreachable a moment): the `now` it was for stays unanswered, so a step asks again
+         * UN_RETRY_MS on, the toast once */
+        un.retry_at = ui_time() + (uint64_t)UN_RETRY_MS * 1000u;
+        if (!un.rows && !un.failed) notice_toast("Up Next unavailable");
+        un.failed = 1;
         return;
     }
-    un.asking = 1;
+    un.nows = nows, un.asking = 1, un.failed = 0;
 }
 static void relist(void) { ask(first_place(), un.n > UN_ASK ? un.n : UN_ASK, 0); }
 
@@ -535,7 +545,7 @@ int upnext_hold(int go) {
 static void *u_open(void *arg) {
     (void)arg;
     un.open = 1, un.rows = un.n = un.lo = un.total = un.at = un.next = un.wrap = 0, *un.source = 0;
-    un.tap_x = -1, un.fresh_until = 0;
+    un.tap_x = -1, un.fresh_until = 0, un.retry_at = 0, un.failed = 0;
     un.asking = un.again = un.guessed = un.lifted = un.menu_asking = 0;
     ui_source src = { .count = u_count, .row = u_row, .chosen = u_chosen, .held = u_held, .row_h = 52 };
     un.list = list_new(&src);
@@ -568,7 +578,10 @@ static void u_event(void *st, const input_t *e) {
 }
 static void u_step(void *st) {
     (void)st;
-    if (!un.lifted && api_play_nows() != un.nows && api_play_has("queue-list")) relist(); /* a watch's `now`: they moved */
+    if (!un.lifted && api_play_nows() != un.nows && api_play_has("queue-list")) { /* a watch's `now`: they moved */
+        if (ui_time() >= un.retry_at) relist();
+        else ui_wake_ms((unsigned)((un.retry_at - ui_time()) / 1000u) + 1); /* a failed ask's retry, due then */
+    }
     if (un.fresh_until && ui_time() >= un.fresh_until) un.fresh_until = 0, list_rows_changed(); /* the edge's moment over */
     else if (un.fresh_until) ui_wake_ms((unsigned)((un.fresh_until - ui_time()) / 1000u) + 1);
     int sel = list_selected(un.list);

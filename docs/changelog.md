@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Up Next no longer stays on the song before when the player could not be reached for a moment as the next song started; it catches up a second later.
   - New UI (preview): on VampOS, Up Next's song menu adds a song to On-The-Go, and a server song's Sync Offline or Stop Syncing Offline works, each saying how it went as on today's Vamp.
   - New UI (preview): on VampOS, Settings > General > About shows the Wi-Fi Address, where it said "Unknown".
   - New UI (preview): on VampOS, a card app's local song whose file name has a space, a percent sign or an accented letter now plays, where it said "Not on VampOS yet".

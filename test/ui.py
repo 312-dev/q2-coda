@@ -12076,14 +12076,19 @@ class PlayQueue:
     and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
     refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
-    sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
+    sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played).
+    slow: the first queue list's answer held that many seconds, as a stand-in stopped a moment under load. away: with
+    advance, play.sock's name is gone as the now goes (a connect then fails, as to a service restarting or with its
+    backlog full) until the file away names appears in the run's folder."""
 
-    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=(), paths=None):
+    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=(), paths=None,
+                 slow=0.0, away=None):
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
         self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
         self.paths = paths or {}  # place -> card path: a song queued by its path (`id=0 path=PATH` in queue list, now's id=0)
+        self.slow, self.away, self.path = slow, away, None
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -12132,6 +12137,8 @@ class PlayQueue:
             self.changed()
             return ['ok']
         if op == 'list':
+            if self.slow and not self.lists:
+                time.sleep(self.slow)
             frm, n = int(w[2]), int(w[3])
             if n < 1 or n > 500 or frm < 0:
                 return [f'err {line}']
@@ -12145,6 +12152,8 @@ class PlayQueue:
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
+                if self.away and self.path:
+                    self.gone()
                 self.changed()
             return out
         if op == 'move':
@@ -12187,8 +12196,23 @@ class PlayQueue:
             return ['ok']
         return ['ok']
 
+    def gone(self):
+        """play.sock's name away until the file self.away names is in its run's folder (two levels up)"""
+        sock = str(self.path)
+        os.rename(sock, sock + '.away')
+        back = self.path.parent.parent/self.away
+
+        def wait():
+            for _ in range(1000):
+                if back.exists():
+                    break
+                time.sleep(0.01)
+            os.rename(sock + '.away', sock)
+        threading.Thread(target=wait, daemon=True).start()
+
     def service(self, path, caps=None):
         """The stand-in on path: the hello, caps, now, rating and like, and the queue's words through answer"""
+        self.path = path
         self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
                                               'rating 0': ['err none'], 'rating': self.rating, 'like': self.like,
                                               'play': self.answer, 'queue': self.answer, 'mode': self.answer},
@@ -12566,10 +12590,25 @@ def up_next(binary, work):
                                                                                'rows @un.txt'])
     good &= check('... and Centre then puts it down where it was: no queue word', not [a for a in asked if not a.startswith('queue list')]
                   and rows('un.txt') == want and stats.get('top') == 'upnext', f"{asked} {rows('un.txt')}")
-    _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True), into + ['api', 'rest', 'rows @un.txt'])
+    # A now line the watch brings lists again. The stand-in sends it before the list's answer, on q2ui's other
+    # connection: once that answer is in (an `api`), the next `api` has the line read, frames then let the page act on
+    # it, and the last `api` waits for the new list's answer. Held half a second on its first answer (as under load),
+    # the line is read one `api` later than unheld: a script with no frames after that `api` never shows the relist.
+    after_now = ['api', 'run 50', 'api', 'rest', 'rows @un.txt']
+    for slow, how in ((0.0, ''), (0.5, ', the stand-in held 0.5 s on its first answer')):
+        _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True, slow=slow), into + after_now)
+        lists = [a for a in asked if a.startswith('queue list')]
+        good &= check('A now line the watch brings (the next song playing) lists again: the rows from the new playing song'
+                      + how, len(lists) >= 2 and rows('un.txt')[:1] == [t[1]] and rows('un.txt')[2:3] == [t[2]],
+                      f"{lists} {rows('un.txt')[:3]}")
+    # ... and when that list cannot be asked (play.sock unreachable a moment: a service restarting, or its backlog full),
+    # the now is not lost: the page asks again a second later, once the socket is back
+    gone = ['api', 'run 50', 'shot @back.ppm', 'sleep 200', 'run 1100', 'api', 'rest', 'rows @un.txt']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True, away='back.ppm'), into + gone)
     lists = [a for a in asked if a.startswith('queue list')]
-    good &= check('A now line the watch brings (the next song playing) lists again: the rows from the new playing song',
-                  len(lists) >= 2 and rows('un.txt')[:1] == [t[1]], f"{lists} {rows('un.txt')[:3]}")
+    good &= check('A now line whose list could not be asked (play.sock gone a moment) is asked again a second later, and the '
+                  'rows are from the new playing song', len(lists) >= 2 and rows('un.txt')[2:3] == [t[2]],
+                  f"{lists} {rows('un.txt')[:3]}")
     long = PlayQueue(ids=[sorted(names)[k % len(names)] for k in range(300)])
     _, stats, rows, asked, said = run(long, into + ['tick 100', 'rest', 'api', 'rest', 'rows @un.txt'])
     good &= check('A queue of 300: queue list 0 100 first, then queue list 100 100 as the selection nears the last row, '
