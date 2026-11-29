@@ -16,7 +16,7 @@
  * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
  * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
  * while none is mounted (0 and 0). The songs are the Library's and the Wi-Fi address Q2NET/1 status's ip=. Stock's
- * Serial Number row is not shown: `about` serves no serial, and the row stays off until it is released. */
+ * Serial Number row is not shown: `about` serves `serial=`, but the row stays off until it is released. */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>

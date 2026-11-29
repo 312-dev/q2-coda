@@ -1976,7 +1976,7 @@ def datetime_vamp(binary, work):
 
 # Q2SYS/1 `about`'s answer as docs/platform/system.md shapes it: a beta's version, a commit, a card and /mnt/data
 SYS_ABOUT = ('about product=Vamp version=9.8.7%20beta%202 firmware=V1.36 commit=0123456789abcdef0123456789abcdef01234567 '
-             'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600')
+             'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600 serial=FIXTURE0001')
 ABOUT_VAMP = ['Vamp\t9.8.7 beta 2', 'Firmware\tV1.36', 'Build\t0123456789ab', 'Songs\t60', 'Capacity\t64.00 GB',
               'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', 'Wi-Fi Address\t10.0.0.2']
 
@@ -1997,7 +1997,7 @@ def about_vamp(binary, work):
                   "(/mnt/data), Wi-Fi Address from Q2NET/1; nothing else sent, no toast",
                   dumped(d, 'rows.txt') == ABOUT_VAMP and sys_lines.count('about') == 1 and not said
                   and not stats.get('toast_text'), f"{dumped(d, 'rows.txt')} {sys_lines.count('about')} {said}")
-    good &= check('No Serial Number row (held off: `about` serves no serial)',
+    good &= check('No Serial Number row, though `about` serves its serial (held off until it is released)',
                   not any(r.lower().startswith('serial') for r in dumped(d, 'rows.txt')), str(dumped(d, 'rows.txt')))
     plain = SYS_ABOUT.replace('version=9.8.7%20beta%202', 'version=none') \
         .replace('commit=0123456789abcdef0123456789abcdef01234567', 'commit=none') \
@@ -2012,10 +2012,9 @@ def about_vamp(binary, work):
     page = vamp_page('system')
     if page:
         shape = re.search(r'^< ~ (about .*)$', page, re.M)
-        good &= check("The stand-in's answer has system.md's shape (its example's pattern), `about` among SYS_CAPS, and no "
-                      'serial field in the word', shape is not None and re.fullmatch(shape.group(1), SYS_ABOUT) is not None
-                      and re.fullmatch(shape.group(1), plain) is not None and ' about ' in SYS_CAPS + ' '
-                      and 'serial=' not in page.split('| `about` |', 1)[1].split('\n', 1)[0], '')
+        good &= check("The stand-in's answer has system.md's shape (its example's pattern, serial= at its end) and `about` "
+                      'is among SYS_CAPS', shape is not None and re.fullmatch(shape.group(1), SYS_ABOUT) is not None
+                      and re.fullmatch(shape.group(1), plain) is not None and ' about ' in SYS_CAPS + ' ', '')
     return good
 
 
