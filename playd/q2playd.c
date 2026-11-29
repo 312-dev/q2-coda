@@ -457,6 +457,11 @@ static void ab_clear(void) {
 #define PEND_LIMIT 64
 #define UPNEXT_MAX 500 /* songs one queue list answers (upnext.c lists UN_ROWS at most) */
 static int pn;
+/* Where the queue came from, for Up Next's "From <source>" (upnext.c un_source_take): play's from=KIND:NAME, KIND a
+ * lowercase word the UI chose and NAME decoded; empty for a queue no play named. A new queue clears it (play_ids, Play
+ * Next into nothing); a source leaves it to the queue it puts aside. Not kept across a restart, so a kept queue brought
+ * back at the start has none, as today's has none. */
+static struct { char kind[16], name[256]; } qsrc;
 
 static int start_from(int at, int ss) {
     ab_clear();
@@ -1588,7 +1593,7 @@ static int play_ids(const int *ids, int n, int at, int shuffle) {
     if (n > QUEUE_MAX) n = QUEUE_MAX;
     shuffle = shuffle || pm_shuffle(); /* under Shuffle every play is shuffled, as stock's mode plays it */
     memcpy(q.ids, ids, (size_t)n * sizeof *ids);
-    q.n = n, q.shuffle = shuffle, q.errors = 0, pn = 0, ++q.list;
+    q.n = n, q.shuffle = shuffle, q.errors = 0, pn = 0, ++q.list, *qsrc.kind = *qsrc.name = 0;
     for (int i = 0; i < n; ++i) q.order[i] = i;
     if (shuffle) {
         rnd ^= (unsigned)now_ms();
@@ -3682,7 +3687,7 @@ static int enqueue_ids(int next, const int *ids, int n) {
     memcpy(q.ids + q.n, ids, (size_t)n * sizeof *q.ids);
     if (!q.n) { /* nothing queued: loaded, stopped at its first song */
         for (int i = 0; i < n; ++i) q.order[i] = i;
-        q.n = n, q.at = 0, q.shuffle = 0, q.errors = 0, ++q.list, ++q.seq;
+        q.n = n, q.at = 0, q.shuffle = 0, q.errors = 0, ++q.list, ++q.seq, *qsrc.kind = *qsrc.name = 0;
         return 0;
     }
     /* Play Last after Playing Next's songs, as today's (playback.c: the list's end); with the list full, the queue's */
@@ -4029,7 +4034,13 @@ static void now_write(void) {
 }
 
 /* want_ids: the ids still to come after a play (queue 0) or a queue next (1) or last (2) */
-static struct client { int fd, hello, watch; char in[LINE]; size_t n; int want_ids, got_ids, a, b, queue; } cl[CLIENTS];
+static struct client {
+    int fd, hello, watch;
+    char in[LINE];
+    size_t n;
+    int want_ids, got_ids, a, b, queue;
+    char kind[sizeof qsrc.kind], name[sizeof qsrc.name]; /* a play's from=, while its ids are read (play_fields) */
+} cl[CLIENTS];
 #define SAY_MAX 2700 /* a line out: three encoded fields at most 3 x 255 x 3 bytes, and the rest */
 static void client_say(struct client *c, const char *fmt, ...);
 
@@ -4711,11 +4722,39 @@ static void plays_say(struct client *c, int want, unsigned min) { /* want at mos
     if (c->fd >= 0) client_say(c, "ok");
 }
 
-/* queue list FROM N: the places FROM to FROM+N-1 in play order (a shuffle's: the songs it played before the cursor) */
+/* queue list FROM N: the places FROM to FROM+N-1 in play order (a shuffle's: the songs it played before the cursor).
+ * Where the queue's end starts it again in order (ended_inner: Repeat All, or stock's Shuffle over a queue loaded in
+ * order), the list goes on past the last place with the first to the one playing, again=1, as today's Up Next lists
+ * them under Repeat All (playback.c plain_upcoming); a shuffle's next pass is drawn only at the end, so none. */
 static void upnext_list(struct client *c, int from, int n) {
-    client_say(c, "queue at=%d total=%d next=%d", q.n ? q.at : 0, q.n, pn_now());
-    for (int i = from; i < from + n && i < q.n; ++i) client_say(c, "song pos=%d id=%d", i, q.ids[q.order[i]]);
+    int lap = (pm.mode == 3 || pm.mode == 2) && !q.shuffle && q.n ? q.at + 1 : 0;
+    char name[800];
+    field(name, sizeof name, qsrc.name, 1);
+    client_say(c, "queue at=%d total=%d next=%d wrap=%d from=%s%s%s", q.n ? q.at : 0, q.n, pn_now(), lap > 0, qsrc.kind,
+               *qsrc.kind ? ":" : "", name);
+    for (int i = from; i < from + n && i < q.n + lap; ++i)
+        if (i < q.n) client_say(c, "song pos=%d id=%d", i, q.ids[q.order[i]]);
+        else client_say(c, "song pos=%d id=%d again=1", i - q.n, q.ids[q.order[i - q.n]]);
     client_say(c, "ok");
+}
+
+/* play's fields after N: from=KIND:NAME into the client's, until its ids are read (KIND 1 to 15 of a-z, NAME
+ * percent-encoded, possibly empty; a bare from= names none); a field this service does not know passed over. -1 for a
+ * from= of another shape. */
+static int play_fields(struct client *c, const char *s) {
+    *c->kind = *c->name = 0;
+    while (*s) {
+        while (*s == ' ') ++s;
+        size_t len = strcspn(s, " ");
+        if (len > 5 && !strncmp(s, "from=", 5)) {
+            size_t k = strspn(s + 5, "abcdefghijklmnopqrstuvwxyz");
+            if (!k || k >= sizeof c->kind || k + 5 >= len || s[5 + k] != ':') return -1;
+            memcpy(c->kind, s + 5, k), c->kind[k] = 0;
+            unfield(c->name, sizeof c->name, s + 6 + k, len - 6 - k);
+        }
+        s += len;
+    }
+    return 0;
 }
 
 /* One Q2PLAY/1 line (docs/platform/playback.md). */
@@ -4740,14 +4779,16 @@ static void client_line(struct client *c, char *line) {
             snprintf(verb, sizeof verb, "play %d %d %d", c->a, c->b, c->want_ids);
             int r = c->queue ? enqueue_ids(c->queue == 1, pending_ids, c->want_ids) : command(verb, pending_ids, c->want_ids);
             c->want_ids = 0;
+            if (!r && !c->queue) memcpy(qsrc.kind, c->kind, sizeof qsrc.kind), memcpy(qsrc.name, c->name, sizeof qsrc.name);
             client_say(c, !r ? "ok" : c->queue ? "err queue" : r == NO_OUTPUT ? "err nooutput" : "err play");
         }
         return;
     }
     int a, b, n;
     char where[8];
-    if (sscanf(line, "play %d %d %d", &a, &b, &n) == 3) {
-        if (n <= 0 || n > QUEUE_MAX || a < 0 || a >= n) { client_say(c, "err play"); return; }
+    int end = 0;
+    if (sscanf(line, "play %d %d %d%n", &a, &b, &n, &end) == 3) {
+        if (n <= 0 || n > QUEUE_MAX || a < 0 || a >= n || play_fields(c, line + end)) { client_say(c, "err play"); return; }
         c->want_ids = n, c->got_ids = 0, c->a = a, c->b = b, c->queue = 0;
         return;
     }
