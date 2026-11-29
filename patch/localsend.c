@@ -27,8 +27,13 @@
 #include "localsend.h"
 
 #define ASK_MS 60000      /* an incoming request not answered by then is declined */
+#ifndef REPLY_MS          /* test/localsend_send.py builds with shorter ones */
 #define REPLY_MS 600000   /* the most a send waits for the other device's user */
+#endif
+#ifndef IO_S
 #define IO_S 30           /* a connection silent this long is dropped */
+#endif
+#define SLICE_MS 200      /* while an answer is awaited, a read gives up this often to look at the cancel */
 #define MAX_CONNS 8
 #define BUF 65536
 #define MARGIN (16LL << 20) /* free space left on the card after a receive */
@@ -722,14 +727,26 @@ static int request(conn *c, const char *path_q, const char *ctype, long long len
     return n < (int)sizeof h ? tls_write(c, h, n) : -1;
 }
 
-/* The answer's status and, into body, its text (cap bytes at most); waits up to ms, giving up early when
- * *cancel is set. */
+/* The answer's status and, into body, its text (cap bytes at most); waits up to ms for its head, giving up early
+ * when *cancel is set. Bytes on the socket are not yet the answer: a TLS 1.3 server sends its session tickets
+ * after the handshake, which SSL_read takes and returns nothing for. So until the head is whole each read
+ * waits at most SLICE_MS (the socket's receive timeout, put back to IO_S after), and a read that ends wanting
+ * more is a wait, not an error (docs/localsend.md#sending). */
 static int answer(conn *c, char *body, int cap, uint32_t ms, int *cancel) {
     uint32_t until = now_ms() + ms;
-    struct pollfd p = {c->fd, POLLIN, 0};
-    while (!c->have && poll(&p, 1, 200) == 0)
-        if ((cancel && *cancel) || g.stop || (int32_t)(now_ms() - until) > 0) return -1;
+    struct timeval slice = {0, SLICE_MS * 1000};
     ls_http h;
+    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &slice, sizeof slice);
+    for (;;) {
+        c->buf[c->have] = 0;
+        int n = c->have ? ls_http_head((char *)c->buf, c->have, &h, 1) : 0;
+        if (n) break; /* whole, or not HTTP: read_head says which */
+        if ((cancel && *cancel) || g.stop || (int32_t)(now_ms() - until) > 0 || c->have >= BUF - 1) return -1;
+        int k = SSL_read(c->ssl, c->buf + c->have, BUF - 1 - c->have);
+        if (k > 0) c->have += k;
+        else if (k == 0 || SSL_get_error(c->ssl, k) != SSL_ERROR_WANT_READ) return -1;
+    }
+    timeouts(c->fd, IO_S);
     if (read_head(c, &h, 1)) return -1;
     mem m = {body, 0, cap};
     if (body) body[0] = 0;
