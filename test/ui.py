@@ -3644,10 +3644,10 @@ class OpenRig:
     trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
 
     def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
-                 ops=None, listen=True, page='home', app='navi', hold_front=False):
+                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False):
         self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
         self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
-        self.listen, self.page, self.app, self.hold_front = listen, page, app, hold_front
+        self.listen, self.page, self.app, self.hold_front, self.hold_stop = listen, page, app, hold_front, hold_stop
 
     def run(self, lines):
         held, log = {}, []
@@ -3675,8 +3675,10 @@ class OpenRig:
                 log.append(('pkg', line))
                 return ['ok'] if line == 'front -' else [self.front]
             held['pkg'] = Service(d/'vamp/pkg.sock', 'Q2PKG/1', {'caps': [self.caps], 'front': front,
-                                                                 'start': lambda line: log.append(('pkg', line)) or ['ok']},
-                                  hold={f'front {self.app}': str(d/'gofront')} if self.hold_front else None)
+                                                                 'start': lambda line: log.append(('pkg', line)) or ['ok'],
+                                                                 'stop': lambda line: log.append(('pkg', line)) or ['ok']},
+                                  hold=({f'front {self.app}': str(d/'gofront')} if self.hold_front else {})
+                                  | ({f'stop {self.app}': str(d/'gostop')} if self.hold_stop else {}))
             ops = dict(self.ops or app_ops(menu=lambda rid, args: spot_reply(rid, APP_SUB)))
             for op in list(ops):
                 ops[op] = (lambda f, op: lambda rid, args: log.append(('app', op)) or f(rid, args))(ops[op], op)
@@ -3786,6 +3788,21 @@ def card_open(binary, work):
                                            'rows @page.txt'])
     good &= check('A socket that comes while the app starts is found at the next look, and the page opens',
                   open_ok(trace, d, sub) and ('app', 'menu') in log, f"{dumped(d, 'page.txt')} {log}")
+
+    # Retry on a running app whose socket is gone (today's addon.c l_chosen: app_stop(restart), launch once its loop is gone)
+    good &= check("packages.md at the pin has `stop ID` and caps the rig serves", '`stop ID`' in page, '')
+    held = OpenRig(binary, work, card, lead, connected=True, listen=False, hold_stop=True)
+    _, _, d, log, _ = held.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'key centre', 'api', 'run 400', 'rows @a.txt',
+                                       'told @go', 'sleep 300', 'told @gostop', 'api', 'sleep 300', 'run 1200', 'api', 'rest', 'rows @page.txt'])
+    pkg = [w[1] for w in log if w[0] == 'pkg']
+    good &= check('Retry on an app that was put in front and has no socket: `stop navi` first, `front navi` only once the stop '
+                  'is answered (the loading wait over the error page meanwhile), then the page when the socket is there',
+                  pkg == ['front navi', 'stop navi', 'front navi'] and dumped(d, 'a.txt') == ['Retry', 'Cancel']
+                  and dumped(d, 'page.txt') == sub, f"{pkg} {dumped(d, 'a.txt')[:2]} {dumped(d, 'page.txt')[:2]}")
+    between = OpenRig(binary, work, card, lead, connected=True, listen=False, hold_stop=True)
+    _, _, d, log, _ = between.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'key centre', 'api', 'run 1500'])
+    good &= check('... and no second `front navi` while the stop is unanswered, however long (the held stop is logged once '
+                  'it answers)', [w[1] for w in log if w[0] == 'pkg'] == ['front navi'], str(log))
 
     # Now Playing More's AirPlay row (today's patch/airplay.c air_open): the sender's page when it serves one
     more = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
