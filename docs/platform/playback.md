@@ -4,10 +4,10 @@
 
 | Command | Answer |
 | --- | --- |
-| `play AT SHUFFLE N`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000 or an AT outside the list). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once |
+| `play AT SHUFFLE N [from=KIND:NAME]`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000, an AT outside the list or a `from=` of another shape, and then no ids are read). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once. `from=` says where the queue came from, for Up Next's "From NAME" heading (`queue list`'s `from=`): KIND a word of 1 to 15 lowercase letters the client chooses (`album`, `playlist`, `artist`, `genre`, `folder`, `search`, `page`, ...), NAME free text, percent-encoded, which may be empty; a bare `from=`, or none, names nothing. A field this service does not know is passed over |
 | `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after Playing Next's songs (after the last once 64 are queued), as today's Vamp; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
 | `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): the place playing, which must be song ID's, out of the queue (its other places stay), and the song then at that place started, playing even from a pause, or with the last place deleted the new last; with no song left nothing plays. `err queue drop ID` when ID is not the song playing, while a source or an app's list plays |
-| `queue list FROM N` | Up Next's rows ([q2playd: Up Next](../playd.md#up-next)): `queue at=P total=T next=K`, then a `song pos=I id=ID` line for each place FROM to FROM+N-1 there is, in play order (a shuffle's: the places before P are the songs it played, most recent last), then `ok`. P is the place playing (or paused, or where a stopped queue stands), T the queue's length, K how many places after P are Playing Next (the songs `queue next` and `queue last` put there, at most 64). `err queue list FROM N` for N outside 1 to 500, a FROM below 0, while a source or an app's list plays. Nothing queued: `queue at=0 total=0 next=0`, `ok`. The listing moves with every `now` a `watch` delivers; Up Next asks again then, as today's takes its rows again once a second |
+| `queue list FROM N` | Up Next's rows ([q2playd: Up Next](../playd.md#up-next)): `queue at=P total=T next=K wrap=W from=KIND:NAME`, then a `song pos=I id=ID` line for each place FROM to FROM+N-1 there is, in play order (a shuffle's: the places before P are the songs it played, most recent last), then `ok`. P is the place playing (or paused, or where a stopped queue stands), T the queue's length, K how many places after P are Playing Next (the songs `queue next` and `queue last` put there, at most 64): places P+1 to P+K, the ones past P+1 with today's bump arrow. W is 1 when the queue's end starts it again in order (Repeat All): the listing then goes on past T-1 with places 0 to P once more, list places T to T+P, each `song pos=I id=ID again=1` with I its real place (the one `queue play` takes); 0 otherwise, a shuffle's next pass included, which is drawn only at its end. `from=` is the last `play`'s, as it named it (KIND, `:`, NAME percent-encoded), or empty (`from=`) for a queue no `play` named: a play without it, Play Next into nothing, a command-queue play, the queue kept at the start; Up Next then heads the rows "Next in Queue", as today's does without a source. An older service's head lacks `wrap=` and `from=` (fields, not commands, so no `caps` word): no lap and no source. `err queue list FROM N` for N outside 1 to 500, a FROM below 0, while a source or an app's list plays. Nothing queued: `queue at=0 total=0 next=0 wrap=0 from=`, `ok`. The listing moves with every `now` a `watch` delivers; Up Next asks again then, as today's takes its rows again once a second |
 | `queue move FROM TO` | `ok`: Playing Next's place FROM (0 its first) to TO, the rest of the order as it was: Up Next's bump (TO 0) and its lift. `err queue move FROM TO` for a place not in Playing Next |
 | `queue remove POS` | `ok`: the song at place POS leaves the queue, the one playing never (`err queue remove POS`, as for a place there is not) |
 | `queue clear` | `ok`: Playing Next's songs leave the queue; the song playing plays on |
@@ -40,7 +40,7 @@
 | `click wheel`, `click button`, `click beep` | `ok`: the Clicker's click mixed into what the player plays ([q2playd: Key Tone](../playd.md#key-tone)); whoever holds the player (the queue or a source); `err click` with no player |
 | `eq` | `eq on=O mode=M`: O 1 while an EQ plays; M `off`, `3eq` (the three-band EQ) or `peq` (the parametric EQ) |
 | `eq on`, `eq off` | `ok`: the EQ switch, Control Center's EQ circle ([q2playd: The EQ switch](../playd.md#the-eq-switch)). `on` plays the parametric EQ, or keeps an EQ already playing; `off` plays none. `err eq on` or `err eq off` when the state cannot be saved |
-| `eq state` | The EQ page's state ([q2playd: EQ bands and presets](../playd.md#eq-bands-and-presets)): `eq on=O mode=M preamp=P auto=A balance=B bands=N name=NAME` (the parametric EQ's preamp in dB, A 1 on Auto, its balance in dB, above 0 the left quieter, N its bands in use, NAME the preset last loaded while it is still what is saved, else empty), then `band i=I on=E type=T freq=F gain=G q=Q` for each band in use (E 0 off, 1 both channels, 2 left, 3 right; T 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 all pass), then `eq3 low=L mid=M high=H preamp=P` (the three-band EQ's gains and its cut), then `ok`. Numbers in the fewest digits that read back exactly |
+| `eq state` | The EQ page's state ([q2playd: EQ bands and presets](../playd.md#eq-bands-and-presets)): `eq on=O mode=M preamp=P auto=A balance=B bands=N name=NAME` (the parametric EQ's preamp in dB, with A 1 Auto's cut, the one its bands need at every rate, worked out again at each change and at the start; A 1 on Auto, its balance in dB, above 0 the left quieter, N its bands in use, NAME the preset last loaded while it is still what is saved, else empty), then `band i=I on=E type=T freq=F gain=G q=Q` for each band in use (E 0 off, 1 both channels, 2 left, 3 right; T 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 all pass), then `eq3 low=L mid=M high=H preamp=P` (the three-band EQ's gains and its cut), then `ok`. Numbers in the fewest digits that read back exactly |
 | `eq band I [on=E] [type=T] [freq=F] [gain=G] [q=Q]` | `ok`: band I (0 to 29; past the tenth only one past the last in use, which it then counts) changed and applied: G a 0.5 dB step from -24 to 24 on a peaking or shelf band, which turns an off band on; F clamped to 20 to 20000 Hz and Q to 0.1 to 10 (a notch's 30). `err eq band ...` for anything else, nothing changed |
 | `eq preamp P`, `eq preamp auto`, `eq balance B` | `ok`: the parametric EQ's preamp (12 to -24 dB in 0.5 dB steps, or Auto, the cut for every rate) or balance (-12 to 12 in 0.5 dB steps); a preamp is also kept in the card's preset last loaded. `err ...` for another value |
 | `eq 3eq L M H` | `ok`: the three-band EQ's gains, each -6 to 6 dB in 0.5 dB steps; over a parametric EQ playing the three-band EQ takes over. `err eq 3eq ...` for another value |
@@ -217,9 +217,9 @@ The queue from the song playing, as today's Up Next shows it and changes it ([q2
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > queue list 0 5
-< queue at=0 total=0 next=0
+< queue at=0 total=0 next=0 wrap=0 from=
 < ok
-> play 0 0 3
+> play 0 0 3 from=album:First%20Light
 > 1
 > 2
 > 3
@@ -231,7 +231,7 @@ The queue from the song playing, as today's Up Next shows it and changes it ([q2
 > 6
 < ok
 > queue list 0 10
-< queue at=0 total=5 next=2
+< queue at=0 total=5 next=2 wrap=0 from=album:First%20Light
 < song pos=0 id=1
 < song pos=1 id=5
 < song pos=2 id=6
@@ -241,7 +241,7 @@ The queue from the song playing, as today's Up Next shows it and changes it ([q2
 > queue move 1 0
 < ok
 > queue list 1 2
-< queue at=0 total=5 next=2
+< queue at=0 total=5 next=2 wrap=0 from=album:First%20Light
 < song pos=1 id=6
 < song pos=2 id=5
 < ok
@@ -254,7 +254,7 @@ The queue from the song playing, as today's Up Next shows it and changes it ([q2
 > queue play 2
 < ok
 > queue list 0 10
-< queue at=1 total=4 next=1
+< queue at=1 total=4 next=1 wrap=0 from=album:First%20Light
 < song pos=0 id=1
 < song pos=1 id=5
 < song pos=2 id=6
@@ -263,10 +263,20 @@ The queue from the song playing, as today's Up Next shows it and changes it ([q2
 > queue clear
 < ok
 > queue list 0 10
-< queue at=1 total=3 next=0
+< queue at=1 total=3 next=0 wrap=0 from=album:First%20Light
 < song pos=0 id=1
 < song pos=1 id=5
 < song pos=2 id=2
+< ok
+> mode 0 2
+< ok
+> queue list 2 5
+< queue at=1 total=3 next=0 wrap=1 from=album:First%20Light
+< song pos=2 id=2
+< song pos=0 id=1 again=1
+< song pos=1 id=5 again=1
+< ok
+> mode 0 0
 < ok
 > queue list 0 501
 < err queue list 0 501

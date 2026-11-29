@@ -2167,6 +2167,82 @@ def test_up_next_refuses_with_a_source_and_nothing_to_play_to(run):
         assert a.line() == f'err {verb}', verb
 
 
+def rows(a, frm=0, n=500):
+    """queue list's head fields, and each row's fields"""
+    a.say(f'queue list {frm} {n}')
+    head = a.line()
+    assert head.startswith('queue at='), head
+    got = dict(w.split('=', 1) for w in head.split()[1:])
+    songs = []
+    while (line := a.line()) != 'ok':
+        assert line.startswith('song '), line
+        songs.append(dict(w.split('=', 1) for w in line.split()[1:]))
+    return got, songs
+
+
+def test_up_next_head_says_where_the_queue_came_from_as_the_play_named_it(run):
+    """un_source_take's "From <source>": play's from=KIND:NAME, the name percent-encoded, comes back in queue list's
+    head until another queue; a play that named none, a refused play's, Play Next into nothing and a source given back"""
+    root, pl = run
+    a = api(root)
+    a.say('play 0 0 2 from=album:Abbey%20Road%3D1'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['from'] == 'album:Abbey%20Road%3D1'
+    a.say('queue next 1'), a.say('3')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['from'] == 'album:Abbey%20Road%3D1', 'Play Next keeps the source'
+    jack(root, 0)
+    a.say('play 0 0 1 from=playlist:Gym'), a.say('5')
+    assert a.line() == 'err nooutput'
+    jack(root, 1)
+    assert rows(a)[0]['from'] == 'album:Abbey%20Road%3D1', 'a refused play changes nothing'
+    a.say('source http://192.0.2.1/a.flac')
+    assert a.line() == 'ok'
+    a.say('focus release')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['from'] == 'album:Abbey%20Road%3D1', 'the queue given back with its source'
+    a.say('play 0 0 1'), a.say('5')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['from'] == '', 'a play naming none'
+    a.say('play 0 0 1 from=search:'), a.say('6')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['from'] == 'search:'
+    for bad in ('from=Album:x', 'from=album', 'from=:x', 'from=abcdefghijklmnop:x'):
+        a.say(f'play 0 0 1 {bad}')
+        assert a.line() == 'err play', bad
+    assert rows(a)[0]['from'] == 'search:'
+    play_list(root, [1, 2], 0)
+    assert wait_for_value(lambda: rows(a)[0]['total'], '2')
+    assert rows(a)[0]['from'] == '', 'a command-queue play names none'
+
+
+def test_up_next_lists_the_queue_s_start_again_after_its_end_under_repeat_all(run):
+    """plain_upcoming under Repeat All: after the last place the places from the first to the one playing again, each
+    with its real place and again=1; in order only (a shuffle's next pass is drawn at the end), not under Off"""
+    root, pl = run
+    a = api(root)
+    a.say('mode 0 2'), a.line()
+    a.say('play 1 0 4'), [a.say(str(i)) for i in (1, 2, 3, 5)]
+    assert a.line() == 'ok'
+    head, songs = rows(a)
+    assert (head['at'], head['total'], head['wrap']) == ('1', '4', '1')
+    assert [(s['pos'], s['id'], s.get('again')) for s in songs] == [
+        ('0', '1', None), ('1', '2', None), ('2', '3', None), ('3', '5', None), ('0', '1', '1'), ('1', '2', '1')]
+    assert [(s['pos'], s.get('again')) for s in rows(a, 3, 2)[1]] == [('3', None), ('0', '1')]
+    assert rows(a, 6, 5)[1] == [], 'one lap'
+    a.say('queue play 0')
+    assert a.line() == 'ok'
+    assert rows(a)[0]['at'] == '0', 'a wrapped row plays its place'
+    a.say('mode 0 0'), a.line()
+    head, songs = rows(a)
+    assert head['wrap'] == '0' and len(songs) == 4 and not any('again' in s for s in songs)
+    a.say('mode 0 2'), a.line()
+    a.say('play 0 1 4'), [a.say(str(i)) for i in (1, 2, 3, 5)]
+    assert a.line() == 'ok'
+    head, songs = rows(a)
+    assert head['wrap'] == '0' and len(songs) == 4, 'a shuffle lists no lap'
+
+
 def test_q2play_mode_is_the_fifo_s_and_now_has_shuffle_and_repeat_after_the_id(run):
     """Q2PLAY/1 mode SHUFFLE REPEAT as the FIFO's (-1 leaves either), and now's shuffle= and repeat= as the now file's"""
     root, pl = run
