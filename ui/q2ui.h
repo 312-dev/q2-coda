@@ -805,7 +805,8 @@ extern const char *player_queue, *player_list;               /* the FIFO and the
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
 int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
-int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
+int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent,
+                                                    * -1 not (a line too long toasts "Too long to send") */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
 extern int player_q2list;
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */

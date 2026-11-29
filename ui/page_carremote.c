@@ -430,8 +430,8 @@ static const char *renamed(const char *text) {
     if (!*name) return "Name can't be empty";
     for (const char *c = name; *c; ++c) esc += *c == '\\' || *c == '\n' ? 2 : 1;
     snprintf(verb, sizeof verb, "carrename %s", picked);
-    /* a name of many backslashes escapes past the pipe's line (player_line cuts it there): not sent, as a rename the
-     * payload could not write */
+    /* a name of many backslashes escapes past the pipe's line: not sent, as a rename the payload could not write, with
+     * the payload's words rather than player_line's own "Too long to send" */
     if (strlen(verb) + 1 + esc > 76 || player_line(verb, name)) return "Could not rename the phone";
     return 0;
 }
