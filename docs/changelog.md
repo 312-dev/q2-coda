@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Home > Games opens the new UI's own Games with the Evening Puzzle, the same game as today's Vamp: a puzzle in progress carries over, its saves are the same files, Return pauses it under Continue, Restart and Quit, and holding Return goes Home. The other games are not on VampOS yet.
   - New UI (preview): on VampOS, Control Center has no AirPlay circle, as VampOS has no AirPlay receiver: Car, Smart Wi-Fi and EQ move up a place.
   - New UI (preview): on VampOS, Settings > Playback > EQ looks as the old page does: Simple and Advanced are tabs at its top, reached by turning up past a tab's first row, Previous and Next or a tap switching between them, and Simple's Low, Mid and High are the old page's upright sliders: turn to one, press Center to hold it and turn to set it, or drag it with a finger. Advanced shows the old page's graph of the EQ's sound over its rows, and on a band's page you can hold Center on Frequency or Q to type it in.
   - New UI (preview): on VampOS, Settings > General > USB is the new UI's own, as is Control Center's USB row: Automatic, Transfer Files, USB Audio, Charge Only, Ask Every Time and USB Debugging, with a note on the one picked. With a cable in, the pick takes effect at once, and leaving Transfer Files while a computer has the card asks first so a copy is not cut off.

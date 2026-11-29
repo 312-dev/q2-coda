@@ -33,6 +33,8 @@ static int open_search(const char *n) { return (void)n, search_push(), 1; }
 static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 static int open_battery_history(const char *n) { return (void)n, battery_history_push(), 1; }
 static int open_upnext(const char *n) { return (void)n, upnext_push(), 1; }
+static int open_games(const char *n) { return (void)n, games_push(), 1; }
+static int open_game(const char *n) { return (void)n, games_game_push(0); }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -96,6 +98,8 @@ const ui_named ui_pages[] = {
     { "radiolist", open_radio_list, 0, "radio" },
     { "search", open_search, 0, "home" },
     { "coverflow", open_coverflow, 1, 0 },
+    { "games", open_games, 0, "home" }, /* Games' chooser on Vamp OS (page_games.c) */
+    { "game", open_game, 0, "games" },  /* ... and a game's page, its first game (the Evening Puzzle) */
     /* the EQ on Vamp OS (page_eq.c): not reopened by a route, as each opens over Q2PLAY/1's answer */
     { "eq", eq_open, 0, 0 },
     { "eqadvanced", eq_open, 0, 0 },
@@ -115,7 +119,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * that becomes q2ui's own on Vamp OS moves to ui_demo_today while today's Vamp still opens demo's, and leaves both
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
-    "coverflow_page", "games_page",
+    "coverflow_page",
     "playermore_page", "searchstrip_page",
     "tuner_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
@@ -140,6 +144,7 @@ const char *const ui_demo_today[] = {
     "usbpick_page", /* General's USB and Control Center's USB stop: page_usb.c */
     "carremote_page", /* Settings' Car Remote and Control Center's Car held: page_carremote.c over q2gate's car words */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
+    "games_page", /* Home's Games: page_games.c, the engine's games compiled in */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 
