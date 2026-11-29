@@ -4098,6 +4098,13 @@ class Service:
             self.conn.sendall((line + '\n').encode())
 
     def close(self):
+        """Linux leaves a thread in accept() parked on a socket closed under it, so shutdown wakes serve() first: a
+        full run left two such threads a script, and about a thousand of them ran it out of descriptors (EMFILE with
+        ten open)."""
+        try:
+            self.s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.s.close()
 
 
