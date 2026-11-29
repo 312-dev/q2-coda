@@ -73,6 +73,9 @@
  *               runit service of its own, /run/vamp/sv/<id>, its run "q2pkgd app-run DIR" and its runsv started here;
  *               a service kind is kept up, any other runs once. An API 0 app's start writes /tmp/q2-addon.caps first.
  *               start's popup= (root's, the theme's pop-up) goes into the run file as Q2_POPUP, for a card game.
+ *               Root's alone: streaming stop (Stop Streaming Services: every API 0 app but a card game and every API 1
+ *               browse app stopped at once) and front (the app in front, as q2ui says; one leaving the front stopped
+ *               unless it may run in the background).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -93,6 +96,7 @@
 #include <unistd.h>
 
 #include <ctype.h>
+#include <dirent.h>
 #include <grp.h>
 #include <netdb.h>
 #include <strings.h>
@@ -1169,7 +1173,7 @@ static int sv_up(const char *sv) {
 }
 
 /* popup: start's popup=, the theme's pop-up a card game is given as Q2_POPUP (games.c popup_env), empty for none */
-struct launch { char id[64], dir[700], sv[700], popup[POPUP_MAX]; struct manifest m; struct app *a; };
+struct launch { char id[64], dir[700], sv[700], popup[POPUP_MAX]; struct manifest m; struct app *a; int logged; };
 
 /* id's app on the card, as start, stop and status take it: 0, or the err word */
 static const char *launch_find(const char *id, struct launch *l) {
@@ -1183,7 +1187,7 @@ static const char *launch_find(const char *id, struct launch *l) {
     snprintf(l->sv, sizeof l->sv, "%s", rp(p));
     if (manifest(l->dir, &l->m)) return "app";
     if (!l->m.new_keys) { /* its run script, or a card game's binary */
-        char run[720];
+        char run[sizeof l->dir + sizeof l->id + 4];
         struct stat st;
         if (word_one(l->m.game)) snprintf(run, sizeof run, "%s/q2-%s", l->dir, l->id);
         else snprintf(run, sizeof run, "%s/run", l->dir);
@@ -1211,18 +1215,99 @@ static const char *launch_start(struct launch *l) {
     return 0;
 }
 
-static const char *launch_stop(struct launch *l) {
+/* the app in front, as q2ui last asked (front ID), "" for none; this process's alone, so a restart forgets it */
+static char front_id[64];
+
+/* l asked to end: its runsv told down, and a loop started elsewhere TERMed (today's Stop) */
+static void launch_stop_ask(const struct launch *l) {
     if (sv_alive(l->sv)) sv_control(l->sv, 'd');
     long pid = l->m.new_keys ? 0 : api0_pid(l->id);
-    if (pid && !sv_running(l->sv)) kill((pid_t)pid, SIGTERM); /* a loop started elsewhere: today's Stop, a TERM */
-    for (int t = 0; t < STOP_MS; t += 50) {
-        if (!launch_running(l)) return logf_("stopped %s", l->id), (const char *)0;
-        sleep_ms(50);
-    }
-    return logf_("%s: still running %d s after its stop", l->id, STOP_MS / 1000), "stop";
+    if (pid && !sv_running(l->sv)) kill((pid_t)pid, SIGTERM);
 }
 
-/* the caller's uid may run cmd on id: root any; a package's own uid its own status and stop */
+/* the n apps in l, asked to end together: 0 once all have ended, within STOP_MS in all; else the err word. Each
+ * marked logged is logged stopped. */
+static const char *launch_stop_all(struct launch *l, int n) {
+    for (int i = 0; i < n; ++i) launch_stop_ask(&l[i]);
+    for (int t = 0;; t += 50) {
+        int left = 0;
+        for (int i = 0; i < n; ++i) left |= launch_running(&l[i]);
+        if (!left) break;
+        if (t >= STOP_MS) {
+            for (int i = 0; i < n; ++i)
+                if (launch_running(&l[i])) logf_("%s: still running %d s after its stop", l[i].id, STOP_MS / 1000);
+            return "stop";
+        }
+        sleep_ms(50);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (l[i].logged) logf_("stopped %s", l[i].id);
+        if (!strcmp(front_id, l[i].id)) front_id[0] = 0;
+    }
+    return 0;
+}
+
+static const char *launch_stop(struct launch *l) { return l->logged = 1, launch_stop_all(l, 1); }
+
+/* Stop Streaming Services (patch/stream_config.c sc_click, patch/addon.c addon_stop): each streaming app asked to end
+ * at once, as addon_stop TERMs every card app's loop (the app saves its downloads or its queue on the TERM). Those
+ * are every API 0 app but a card game (a game has no loop's pid file, so today's leaves it playing) and every API 1
+ * browse app (Streaming's rows); a service is no streaming app's (AirPlay, a scrobbler: today's leaves them). n:
+ * how many of them were running. The queue is the UI's to stop over Q2PLAY/1, as sc_click's player_stop is. */
+static const char *streaming_stop(int *n) {
+    DIR *d = opendir(rp("/mnt/mmc"));
+    struct launch *l = calloc(APPS_MAX, sizeof *l);
+    int k = 0;
+    *n = 0;
+    for (struct dirent *e; d && l && k < APPS_MAX && (e = readdir(d));) {
+        char q[400];
+        snprintf(q, sizeof q, "/mnt/mmc/%s/q2app", e->d_name); /* a folder with none is no app: nothing logged */
+        if (e->d_name[0] != '.' || !valid_id(e->d_name + 1) || access(rp(q), F_OK) || launch_find(e->d_name + 1, &l[k])) continue;
+        if (!l[k].m.new_keys ? word_one(l[k].m.game) : strcmp(l[k].m.kind, "browse")) continue;
+        *n += l[k].logged = launch_running(&l[k]);
+        ++k;
+    }
+    if (d) closedir(d);
+    if (!l) return "stop";
+    const char *err = launch_stop_all(l, k);
+    free(l);
+    return err;
+}
+
+/* whether l may run when it is not in front (docs/platform/packages.md#the-app-in-front): an API 1 app with
+ * background among the permissions approved at app-add; an API 0 app as today's, which run on in the background,
+ * but a card game, which today runs only while it has the screen */
+static int launch_background(const struct launch *l) {
+    return l->m.new_keys ? l->a && has_perm(l->a, "background") : !word_one(l->m.game);
+}
+
+/* front ID, or "-" for none: the app in front before it leaves the front, stopped unless it may run in the
+ * background, then ID started as start does. A refused ID changes nothing; with any other err the front is none. */
+static const char *front_set(const char *id, const char *popup) {
+    struct launch l, old;
+    int none = !strcmp(id, "-");
+    const char *err = none ? 0 : launch_find(id, &l);
+    if (err) return err;
+    if (*front_id && strcmp(front_id, id)) {
+        if (!launch_find(front_id, &old) && !launch_background(&old)) err = launch_stop(&old);
+        front_id[0] = 0;
+        if (err) return err;
+    }
+    if (none) return 0;
+    snprintf(l.popup, sizeof l.popup, "%s", popup);
+    if ((err = launch_start(&l))) return err;
+    snprintf(front_id, sizeof front_id, "%.63s", id); /* launch_find took it: valid_id's 63 bytes at most */
+    return 0;
+}
+
+/* front's answer: the app in front while it runs, else "-" */
+static const char *front_now(void) {
+    struct launch l;
+    return *front_id && !launch_find(front_id, &l) && launch_running(&l) ? front_id : "-";
+}
+
+/* The caller's uid may run cmd on id: root any; a package's own uid its own status and stop, and nothing else
+ * (streaming stop and front are the system's). */
 static int launch_allowed(int fd, const char *cmd, const char *id) {
     long uid = q2perm_peer_uid(fd);
     if (uid == 0) return 1;
@@ -1230,11 +1315,11 @@ static int launch_allowed(int fd, const char *cmd, const char *id) {
     const struct app *own = 0;
     for (int i = 0; i < n_apps; ++i)
         if (apps[i].uid == uid && strcmp(apps[i].perms, "-")) own = &apps[i];
-    if (own && strcmp(cmd, "start") && !strcmp(own->id, id)) return 1;
+    if (own && (!strcmp(cmd, "status") || !strcmp(cmd, "stop")) && !strcmp(own->id, id)) return 1;
     char who[100];
     if (own) snprintf(who, sizeof who, "app-%s", own->id);
     else snprintf(who, sizeof who, "no package");
-    logf_("refused uid %ld (%s): %s %s", uid, who, cmd, id);
+    logf_("refused uid %ld (%s): %s%s%s", uid, who, cmd, *id ? " " : "", id);
     return 0;
 }
 
@@ -1278,14 +1363,26 @@ static int pkg_line(struct pkg_client *c, char *line) {
         c->hello = 1;
         return say(c, "Q2PKG/1 ok"), 0;
     }
-    if (!strcmp(line, "caps")) return say(c, "caps start stop status"), 0;
-    char cmd[16], id[PKG_LINE], opt[PKG_LINE] = "", extra[4], popup[POPUP_MAX] = "";
-    int words = sscanf(line, "%15s %511s %511s %3s", cmd, id, opt, extra);
-    if (words < 2 || (strcmp(cmd, "start") && strcmp(cmd, "stop") && strcmp(cmd, "status")) ||
-        (words > 2 && (words > 3 || strcmp(cmd, "start") || strncmp(opt, "popup=", 6))))
+    if (!strcmp(line, "caps")) return say(c, "caps start stop status streaming front"), 0;
+    if (!strcmp(line, "streaming stop") || !strcmp(line, "front")) {
+        int n;
+        const char *err;
+        if (!launch_allowed(c->fd, line[0] == 's' ? "streaming" : "front", line[0] == 's' ? "stop" : ""))
+            return say(c, "err permission"), 0;
+        if (line[0] == 'f') return say(c, "front %s", front_now()), 0;
+        return (err = streaming_stop(&n)) ? say(c, "err %s", err) : say(c, "ok %d", n), 0;
+    }
+    char cmd[16] = "", id[PKG_LINE], opt[PKG_LINE] = "", extra[4], popup[POPUP_MAX] = "";
+    int words = sscanf(line, "%15s %511s %511s %3s", cmd, id, opt, extra), front = !strcmp(cmd, "front");
+    if (words < 2 || (strcmp(cmd, "start") && strcmp(cmd, "stop") && strcmp(cmd, "status") && !front) ||
+        (words > 2 && (words > 3 || (strcmp(cmd, "start") && !front) || strncmp(opt, "popup=", 6) || !strcmp(id, "-"))))
         return say(c, "err command"), 0;
     if (!launch_allowed(c->fd, cmd, id)) return say(c, "err permission"), 0;
     if (words == 3 && !popup_word(opt + 6, popup, sizeof popup)) return say(c, "err popup"), 0;
+    if (front) {
+        const char *err = front_set(id, popup);
+        return err ? say(c, "err %s", err) : say(c, "ok"), 0;
+    }
     struct launch l;
     const char *err = launch_find(id, &l);
     snprintf(l.popup, sizeof l.popup, "%s", popup);

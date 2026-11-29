@@ -19,7 +19,8 @@
  *
  * Configuration (stream_config_push), today's two levels made one (patch/stream_config.c) with what VampOS has words
  * for (VampOS's docs/gate.md, The pipe):
- *  - Stop Streaming Services: no word; Centre toasts NOT_YET and sends nothing.
+ *  - Stop Streaming Services: Centre toasts NOT_YET and sends nothing; its word is q2pkgd's Q2PKG/1 `streaming stop`
+ *    (docs/platform/packages.md#starting-and-stopping-q2pkg1), which q2ui does not send yet.
  *  - Download Ahead, [Q2POD] AHEAD (0 Off, 1 to 3 songs, 2 when absent or not one of those, as patch/stream_state.c
  *    ahead_n), Centre stepping Off, 1, 2, 3 and sending `set ahead N`, which q2playd reads again.
  *  - TIDAL's and Spotify's rows and pages are not there (out of scope), nor the Services header over them.

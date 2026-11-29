@@ -2,8 +2,9 @@
 """q2pkgd, the launcher (docs/platform/packages.md#starting-and-stopping-q2pkg1): `q2pkgd serve` built for this
 machine, starting apps under BusyBox 1.37.0's own runsv (the image's applet, built for this machine from the tarball
 Buildroot fetched), with a stand-in for q2-subsonic on the card. Q2PKG/1's transcripts replayed as root, the API 0
-capability line, stops, an API 1 app through app-run, a service kept up, the peer checks, and q2playd starting a
-stopped app for a server play through it. Run it as python3 test/launch.py (pytest). Q2PKGD_SOURCE and
+capability line, stops, an API 1 app through app-run, a service kept up, the peer checks, Stop Streaming Services'
+`streaming stop`, the app in front (`front`) and the background rule, and q2playd starting a stopped app for a
+server play through it. Run it as python3 test/launch.py (pytest). Q2PKGD_SOURCE and
 Q2PLAYD_SOURCE build other copies, Q2_BUSYBOX_TAR names another BusyBox tarball."""
 import os
 import pathlib
@@ -351,6 +352,105 @@ def test_a_uid_with_no_package_is_refused(pkgd, tmp_path):
     p = pkgd(uid=10005)
     assert p.say('status navi') == ['err permission']
     assert 'refused uid 10005 (no package): status navi' in p.stop()
+
+
+def test_streaming_stop_and_front_are_root_s_alone(bins, pkgd, tmp_path):
+    card(tmp_path)
+    (tmp_path/'mnt/data/vamp/apps').write_text('radio 10000 playback,network-hold\n')
+    p = pkgd(uid=10000)
+    assert p.say('streaming stop', 'front', 'front radio', 'front -') == ['err permission'] * 4
+    log = p.stop()
+    assert 'refused uid 10000 (app-radio): streaming stop' in log and 'refused uid 10000 (app-radio): front radio' in log
+    assert not (tmp_path/'run/vamp/sv/radio').exists()
+
+
+# ---- Stop Streaming Services: streaming stop (patch/stream_config.c sc_click, patch/addon.c addon_stop) ----
+
+def pid_of(path):
+    return int(path.read_text())
+
+
+def test_streaming_stop_ends_the_card_apps_and_leaves_a_card_game(pkgd, tmp_path):
+    """addon_stop TERMs each card app's loop (the app saves its downloads or queue on it); a card game has no pid
+    file there (demo forks it), so Stop Streaming Services leaves one playing"""
+    p = pkgd()
+    card_game(tmp_path)
+    assert p.say('streaming stop') == ['ok 0']
+    assert p.say('start navi', 'start fidget popup=modern') == ['ok', 'ok']
+    assert until(lambda: (tmp_path/'tmp/q2-navi').exists() and (tmp_path/'fidget.pid').exists())
+    loop, game = pid_of(tmp_path/'tmp/q2-navi'), pid_of(tmp_path/'fidget.pid')
+    assert p.say('streaming stop') == ['ok 1']
+    assert not (tmp_path/'tmp/q2-navi').exists() and not os.path.exists(f'/proc/{loop}'), 'the loop TERMed and gone'
+    assert p.say('status navi', 'status fidget') == ['status navi stopped', 'status fidget running']
+    assert os.path.exists(f'/proc/{game}'), 'the game plays on'
+    assert p.say('stop fidget') == ['ok']
+
+
+def test_streaming_stop_ends_a_loop_started_elsewhere(pkgd, tmp_path):
+    """addon_stop's other case: an app whose pid file is there though this UI did not launch it"""
+    p = pkgd()
+    subprocess.run(['/bin/sh', str(tmp_path/'mnt/mmc/.navi/run')], check=True)
+    assert until(lambda: (tmp_path/'tmp/q2-navi').exists())
+    loop = pid_of(tmp_path/'tmp/q2-navi')
+    assert p.say('streaming stop', 'status navi') == ['ok 1', 'status navi stopped']
+    assert not os.path.exists(f'/proc/{loop}')
+
+
+def test_streaming_stop_leaves_a_service(bins, pkgd, tmp_path):
+    """Stop Streaming Services stops no background service (AirPlay, a scrobbler): chime is kept up by runsv"""
+    p = pkgd()
+    subprocess.run([str(bins['pkgd']), 'app-add', str(tmp_path/'mnt/mmc/.chime'), '--root', str(tmp_path)], check=True, capture_output=True)
+    assert p.say('start chime') == ['ok']
+    assert p.say('streaming stop') == ['ok 0']
+    n = p.log.read_text().count('cannot become app-chime')
+    assert until(lambda: p.log.read_text().count('cannot become app-chime') >= n + 2, 6), 'runsv starts it again still'
+    assert 'stopped chime' not in p.log.read_text()
+    assert p.say('stop chime') == ['ok']
+
+
+# ---- the app in front: front (docs/platform/packages.md#the-app-in-front) ----
+
+def test_a_card_game_leaving_the_front_ends_and_an_api_0_app_runs_on(pkgd, tmp_path):
+    """an API 0 app runs in the background as today's do; a card game runs only while it has the screen, as today's
+    (it ends when it is left)"""
+    p = pkgd()
+    card_game(tmp_path)
+    assert p.say('front', 'front navi', 'front') == ['front -', 'ok', 'front navi']
+    assert until(lambda: (tmp_path/'tmp/q2-navi').exists())
+    loop = pid_of(tmp_path/'tmp/q2-navi')
+    assert p.say('front fidget popup=modern', 'front') == ['ok', 'front fidget']
+    assert p.say('status navi') == ['status navi running'] and os.path.exists(f'/proc/{loop}'), 'navi left the front and runs on'
+    assert until(lambda: (tmp_path/'fidget.ran').exists() and (tmp_path/'fidget.ran').read_text().count('|') == 2)
+    assert (tmp_path/'fidget.ran').read_text() == 'modern|0|0', "front's popup= as start's"
+    game = pid_of(tmp_path/'fidget.pid')
+    assert p.say('front navi', 'front') == ['ok', 'front navi']
+    assert not os.path.exists(f'/proc/{game}') and p.say('status fidget') == ['status fidget stopped'], 'the game ended as it left'
+    assert p.say('front nobody', 'front') == ['err app', 'front navi'], 'a front refused changes nothing'
+    assert p.say('front -', 'front', 'status navi') == ['ok', 'front -', 'status navi running']
+
+
+def test_the_app_in_front_stopped_is_in_front_no_longer(pkgd, tmp_path):
+    p = pkgd()
+    assert p.say('front navi', 'stop navi', 'front') == ['ok', 'ok', 'front -']
+    assert p.say('start navi', 'front') == ['ok', 'front -'], 'a start is not a front'
+
+
+def test_an_api_1_app_without_background_is_stopped_as_it_leaves_the_front(bins, pkgd, tmp_path):
+    """radio's permissions are playback and network-hold: it leaves the front stopped. chime has background: runsv
+    keeps it up after it left. (Here neither can become its user, so each run is app-run's refusal; the stop is
+    q2pkgd's log line, the keeping up runsv's starts.)"""
+    p = pkgd()
+    for app in ('radio', 'chime'):
+        subprocess.run([str(bins['pkgd']), 'app-add', str(tmp_path/f'mnt/mmc/.{app}'), '--root', str(tmp_path)], check=True, capture_output=True)
+    assert p.say('front radio') == ['ok']
+    assert 'stopped radio' not in p.log.read_text()
+    assert p.say('front chime') == ['ok']
+    assert 'stopped radio' in p.log.read_text(), 'radio stopped before the front answered'
+    assert p.say('front -') == ['ok']
+    n = p.log.read_text().count('cannot become app-chime')
+    assert until(lambda: p.log.read_text().count('cannot become app-chime') >= n + 2, 6), 'chime kept up out of the front'
+    assert 'stopped chime' not in p.log.read_text()
+    assert p.say('stop chime') == ['ok']
 
 
 # ---- q2playd's server play of a stopped app (docs/playd.md#server-songs) ----
