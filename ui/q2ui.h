@@ -413,7 +413,7 @@ int notice_ask_timed(const char *from, const char *title, const char *body, cons
 void notice_withdraw_local(int serial); /* that question taken back: off the card, its done told -1 */
 int notice_up(void);                /* a question is on the card */
 int notice_trace(char *out, size_t room); /* "notice card=ID lit=N level=X toast=on|leaving|- waiting=N"; 0 with none up */
-void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text" */
+void notice_stats(char *out, size_t room); /* the stats file's "card", "card_from", "toast", "toasts_waiting", "toast_text", "toast_glyph" */
 /* ---- status.c: the status row, an overlay drawn over every page ---- */
 void status_draw(rect_t r);
 #define HOME_PANE_X 196   /* Home's art from here to the right edge, from the top (page_home.c) */
@@ -557,12 +557,20 @@ void eq_push(void);              /* ... its EQ, on Vamp OS once Q2PLAY/1's `eq s
 int eq_open(const char *name);   /* ... an EQ page by its name, over the state last read: 1 opened */
 int eq_on_tabs(void);            /* ... it is on top, the wheel on its tabs (Previous and Next its) */
 void memory_play_push(void);
+void replay_gain_push(void);     /* ... its ReplayGain, Digital Filters and DSD Output pages, on Vamp OS */
+void filters_push(void);
+void dsd_output_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (api.c) */
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void sleep_push(void);           /* the Sleep Timer on Vamp OS (page_sleep.c) */
+void sleep_row(void);            /* ... as Playback's and Battery's row opens it: the toast without `sleep` in caps */
+void sleep_answered(const char *line); /* ... Q2SYS/1's ok or err to its `sleep SECONDS` or `sleep off` (api.c) */
+void sleep_changed(void);        /* ... Q2SYS/1 said the time left again (an answer to `sleep`, a watch's event) */
+long api_sys_sleep_left(void);   /* the Sleep Timer's seconds left as Q2SYS/1 last said it: 0 none, -1 not said */
 const char *api_sys_usb(void); /* Q2SYS/1's USB mode as last said: adb (none said), storage, dac or car */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
@@ -800,7 +808,8 @@ extern const char *player_queue, *player_list;               /* the FIFO and the
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
 int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
-int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
+int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent,
+                                                    * -1 not (a line too long toasts "Too long to send") */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
 extern int player_q2list;
 extern int player_ctl;                       /* that pipe's write end (--ctl FD), or -1 */

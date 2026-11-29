@@ -722,8 +722,8 @@ def vamp_missing(binary, work):
     """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
     says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
     (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed. Each gap
-    the owner meets is opened by its name and its rows' labels (Home > Games; Sleep Timer from Settings > Playback and
-    from Settings > Battery) and seen to toast; what Vamp OS leaves out is seen to be absent (General's Software
+    the owner meets is opened by its name and its rows' labels (Home > Games) and seen to toast, and the Sleep Timer, q2ui's
+    own on Vamp OS, from Settings > Playback and from Settings > Battery seen to open; what Vamp OS leaves out is seen to be absent (General's Software
     Update, Control Center's AirPlay circle)."""
     good = True
     named = set()
@@ -741,9 +741,9 @@ def vamp_missing(binary, work):
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
                  'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page',
-                 'carremote_page'}  # their Vamp OS runs are their groups' (playset_page's is playset's, sysset_page's
-                 # General's datetime, equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's,
-                 # carremote_page's carvamp's)
+                 'carremote_page', 'systemset/sleepshutdown_page'}  # their Vamp OS runs are their groups' (playset_page's
+                 # is playset's, sysset_page's General's datetime, equalizer_page's eq's, stream_page's streaming's,
+                 # usbpick_page's usbvamp's, carremote_page's carvamp's, sleepshutdown_page's below and battery's sleep_vamp)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -757,6 +757,7 @@ def vamp_missing(binary, work):
     # the owner's gaps on Vamp OS, each by the name the owner sees and the rows that lead to it, every row found by its
     # label: opened, each says it is not there yet and stays, sending nothing and asking demo for nothing
     for path in (['Games'], ['Settings', 'Playback', 'Sleep Timer'], ['Settings', 'Battery', 'Sleep Timer']):
+        opens_own = path[-1] == 'Sleep Timer'  # q2ui's page over Q2SYS/1's sleep words (ui/page_sleep.c)
         try:
             page = VampGeneral(binary, work, lead=['api', 'rest'])
             for label in path[:-1]:
@@ -764,6 +765,12 @@ def vamp_missing(binary, work):
             _, _, d, _, _, _ = page.run(['rows @rows.txt'])
             rows = dumped(d, 'rows.txt')
             trace, stats, d, said, _, _ = page.run(row_ticks(rows, path[-1]) + ['key centre', 'run 100', 'rows @after.txt'])
+            if opens_own:
+                good &= check(f'On Vamp OS {" > ".join(path)} opens q2ui\'s page: no toast, its switch row, nothing sent '
+                              'down the pipe, nothing asked of demo', not stats.get('toast_text')
+                              and dumped(d, 'after.txt') == ['Sleep Timer'] and not said and not (d/'ask').exists(),
+                              f"{stats.get('toast_text')!r} {dumped(d, 'after.txt')} {said}")
+                continue
             good &= check(f'On Vamp OS {" > ".join(path)} toasts "{NOT_YET}" and stays on its page, sends nothing, asks '
                           'demo for nothing', stats.get('toast_text') == NOT_YET and dumped(d, 'after.txt') == rows
                           and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
@@ -861,6 +868,111 @@ BH_UNSET = ['row at=600 level=100', 'row at=4500 level=97']
 NOT_YET = 'Not on VampOS yet'
 
 
+class SleepStandIn:
+    """Q2SYS/1's Sleep Timer as docs/platform/system.md (at test/vamp_docs.pin) gives it, as a Service answer for the
+    word `sleep`: `sleep` the time left, rounded up, or `sleep off`; `sleep SECONDS` a whole number of minutes from 60
+    to 86340, digits only, else `err sleep`; `sleep off` ok. left, given, is a timer running as the stand-in starts."""
+
+    def __init__(self, left=0):
+        self.until = time.monotonic() + left if left else None
+
+    def __call__(self, line):
+        arg = line[6:]
+        if line == 'sleep':
+            left = self.until and self.until - time.monotonic()
+            return [f'sleep left={math.ceil(left)}' if left and left > 0 else 'sleep off']
+        if arg == 'off':
+            self.until = None
+            return ['ok']
+        if not arg.isdigit() or int(arg) % 60 or not 60 <= int(arg) <= 86340:
+            return ['err sleep']
+        self.until = time.monotonic() + int(arg)
+        return ['ok']
+
+
+def sleep_vamp(binary, work):
+    """The Sleep Timer on Vamp OS, q2ui's own (ui/page_sleep.c) over Q2SYS/1's sleep words, against SleepStandIn (held
+    to system.md's sleep transcript at the pin): opened from Settings > Playback and from Settings > Battery, no toast;
+    the switch alone while no timer runs, nothing sent but `sleep`; turned on, Hours and Minutes at 0 and OK, nothing
+    sent; a running timer's time left in its fields, rounded up to the minute, from `sleep`'s answer or a watch's
+    `sleep left=S` alone, and a watch's `sleep end` turning it off; the fields set by the wheel and OK sending
+    `sleep SECONDS` and closing the page; 0:00's OK and the switch turned off `sleep off`; `err sleep` toasting; a
+    Q2SYS/1 whose caps lack sleep toasting "Not on VampOS yet" with no page and nothing sent."""
+    good = True
+    page = vamp_page('system')
+    steps = [('>', 'Q2SYS/1'), ('<', 'Q2SYS/1 ok')]
+    for b in transcripts(page) if page else []:  # the page's sleep commands, each with the answer after it
+        for sent, answer in zip(b, b[1:]):
+            if sent[0] == '>' and sent[1].split(' ')[0] == 'sleep' and answer[0] != '>':
+                steps += [sent, answer]
+    blocks = [steps] if page else []
+    if not blocks or len(blocks[0]) < 4:
+        print('  (no pinned Vamp OS docs here: the Sleep Timer stand-in is not checked against system.md)')
+    for block in blocks:
+        path = pathlib.Path(tempfile.mkdtemp(dir=work))/'sys.sock'
+        svc = Service(path, 'Q2SYS/1', {'sleep': SleepStandIn()})
+        try:
+            said = replay(path, block)
+        finally:
+            svc.close()
+        good &= check("The Sleep Timer stand-in holds system.md's sleep transcript at the pin", not said, said)
+    sleeps = lambda lines: [x for x in lines if x.startswith('sleep')]  # noqa: E731
+    try:
+        home = VampGeneral(binary, work, lead=['api', 'rest']).into('Settings')
+        places = {'Playback': home.into('Playback'), 'Battery': home.into('Battery')}
+    except (RuntimeError, ValueError) as e:
+        return check('On Vamp OS Settings > Playback and Battery are reached by their rows\' labels', False, str(e))
+    for name, at in list(places.items()):
+        _, _, d, _, _, _ = at.run(['rows @rows.txt'])
+        to = row_ticks(dumped(d, 'rows.txt'), 'Sleep Timer') + ['key centre', 'api', 'rest']
+        _, stats, d, said, lines, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': SleepStandIn()})
+        good &= check(f"{name}'s Sleep Timer opens q2ui's page with no timer running: the switch alone, off; no toast, "
+                      'only `sleep` asked', dumped(d, 'rows.txt') == ['Sleep Timer']
+                      and not stats.get('toast_text') and sleeps(lines) == ['sleep'] and not said,
+                      f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {sleeps(lines)}")
+        if name == 'Playback':
+            places['into'] = (at, to, dumped(at.run(['rows @rows.txt'])[2], 'rows.txt'))
+    at, to, playback = places['into']
+    fields = ['Sleep Timer', 'Hours\t0', 'Minutes\t0', 'OK']
+    run = lambda lines, **sys: at.run(to + lines, sys={'sleep': SleepStandIn(), **sys})  # noqa: E731
+    _, stats, d, _, lines, _ = run(['key centre', 'run 100', 'rows @rows.txt'])
+    good &= check('Turned on, Hours and Minutes at 0 and OK under it, nothing sent but the first `sleep`',
+                  dumped(d, 'rows.txt') == fields and sleeps(lines) == ['sleep'], f"{dumped(d, 'rows.txt')} {sleeps(lines)}")
+    _, stats, d, _, lines, _ = run(['key centre', 'run 100', 'tick 1', 'rest', 'key centre', 'run 50', 'tick 1', 'run 250',
+                                    'key centre', 'run 50', 'tick 1', 'rest', 'key centre', 'run 50', 'tick 1', 'run 250',
+                                    'tick 1', 'run 250', 'key centre', 'run 50', 'tick 1', 'rest', 'key centre', 'api', 'rest',
+                                    'rows @rows.txt'])
+    good &= check('Hours set to 1 and Minutes to 2 by the wheel, OK sends `sleep 3720` and the page closes onto Playback',
+                  sleeps(lines)[:2] == ['sleep', 'sleep 3720'] and dumped(d, 'rows.txt') == playback and not stats.get('toast_text'),
+                  f"{sleeps(lines)} {dumped(d, 'rows.txt')[:3]} {stats.get('toast_text')!r}")
+    _, stats, d, _, lines, _ = run(['key centre', 'run 100', 'tick 3', 'rest', 'key centre', 'api', 'rest'])
+    good &= check("0:00's OK sends `sleep off` (stock's 0:00 never ends)", sleeps(lines)[:2] == ['sleep', 'sleep off'], str(sleeps(lines)))
+    # a timer running: its time left from `sleep`'s answer, or from the watch's line alone
+    _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': SleepStandIn(5390)})
+    good &= check("A timer with 5390 s left opens on, its fields 1 and 30 (the minutes rounded up)",
+                  dumped(d, 'rows.txt') == ['Sleep Timer', 'Hours\t1', 'Minutes\t30', 'OK'], str(dumped(d, 'rows.txt')))
+    _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': [], 'watch': ['ok', 'sleep left=600']})
+    good &= check("With `sleep` answering nothing, the watch's `sleep left=600` alone shows the switch on at 0:10",
+                  dumped(d, 'rows.txt') == ['Sleep Timer', 'Hours\t0', 'Minutes\t10', 'OK'], str(dumped(d, 'rows.txt')))
+    _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': [], 'watch': ['ok', 'sleep left=600', 'sleep end']})
+    good &= check("... and a watch's `sleep end` after it turns the switch off", dumped(d, 'rows.txt') == ['Sleep Timer'],
+                  str(dumped(d, 'rows.txt')))
+    _, _, d, _, lines, _ = at.run(to + ['key centre', 'api', 'rest', 'rows @rows.txt'], sys={'sleep': SleepStandIn(600)})
+    good &= check('The switch turned off on a running timer sends `sleep off` and leaves the switch alone',
+                  sleeps(lines)[:2] == ['sleep', 'sleep off'] and dumped(d, 'rows.txt') == ['Sleep Timer'],
+                  f"{sleeps(lines)} {dumped(d, 'rows.txt')}")
+    _, stats, _, _, lines, _ = run(['key centre', 'run 100', 'tick 1', 'rest', 'key centre', 'run 50', 'tick 1', 'run 250',
+                                    'key centre', 'run 50', 'tick 2', 'rest', 'key centre', 'api', 'rest'],
+                                   sleep=lambda line: ['err sleep'] if line != 'sleep' else ['sleep off'])
+    good &= check('An `err sleep` toasts "Couldn\'t set the Sleep Timer"', stats.get('toast_text') == "Couldn't set the Sleep Timer",
+                  f"{stats.get('toast_text')!r} {sleeps(lines)}")
+    _, stats, d, said, lines, _ = at.run(to + ['rows @rows.txt'], sys={'caps': [SYS_CAPS.replace(' sleep', '')]})
+    good &= check(f'A Q2SYS/1 without sleep in caps toasts "{NOT_YET}", opens nothing and sends no sleep word',
+                  stats.get('toast_text') == NOT_YET and dumped(d, 'rows.txt') == playback and not sleeps(lines),
+                  f"{stats.get('toast_text')!r} {dumped(d, 'rows.txt')[:3]} {sleeps(lines)}")
+    return good
+
+
 def bh_readout(at, level, h24=True):
     """Battery History's readout of a row, as patch/battery.c bh_readout words it: "Nov 16, 15:10 · 51%" (the status
     row's 24-hour form, or "3:10 PM" in 12), "+1:15 · 97%" since the first row on a clock never set"""
@@ -875,7 +987,7 @@ def battery_vamp(binary, work):
     """Settings > Battery on Vamp OS, q2ui's own (ui/page_battery.c), matching today's Power page: its rows and values
     from config.ini, the landed settings down q2ui's pipe to q2gate as VampOS's docs/gate.md (The pipe) words them
     (`set standbylimit`, `set chargelimit`, `set dacharge`, `set smart`, `set carmode`, `set standby`, `set autooff`),
-    Sleep Timer (stock's page, no word for it) toasting and sending nothing; the Standby page's Auto-standby and
+    Sleep Timer opening its page (sleep_vamp); the Standby page's Auto-standby and
     Auto-shutdown, either-or as stock's; Battery History from Q2SYS/1 `battery history` and the watch's `history`
     lines: its readout, the wheel along the readings, a clock never set, an empty history and a new one begun; and
     In-Vehicle Mode's countdown from the watch's `carmode off left=N`, its Cancel and `carmode cancelled`."""
@@ -956,13 +1068,7 @@ def battery_vamp(binary, work):
     good &= check("USB DAC Charging is On while stock's USBDAC_CHARGE=0 is not the owner's (no DACCHARGEOWN), so its Centre "
                   "sends `set dacharge 0`; the owner's 0 is Off, its Centre `set dacharge 1`",
                   on == ['set dacharge 0'] and said == ['set dacharge 1'], f'{on} {said}')
-    # Sleep Timer: stock's page, which Vamp OS has no word for: a toast, nothing sent
-    for label in ('Sleep Timer',):
-        trace, stats, d, said, sys_lines = run([to(label), 'rest', 'key centre', 'run 50', 'rows @rows.txt'])
-        good &= check(f'{label} on Vamp OS toasts "{NOT_YET}" and sends nothing (no setting, nothing to Q2SYS/1, '
-                      'nothing asked of demo), its value unchanged', stats.get('toast_text') == NOT_YET and said == []
-                      and not (d/'ask').exists() and dumped(d, 'rows.txt') == BATTERY_ROWS
-                      and not any(x.startswith('set ') for x in sys_lines), f'{stats.get("toast_text")!r} {said}')
+    # Sleep Timer: q2ui's page over Q2SYS/1's sleep words, its own run (sleep_vamp)
 
     # Standby: Auto-standby and Auto-shutdown's times, either-or (docs/manual/guide.html), each as gate.md words it
     into = [to('Standby'), 'rest', 'key centre', 'rest']
@@ -1534,8 +1640,8 @@ def display_vamp(binary, work):
 # playset_order) with no demo behind it, as a config.ini with none of its keys shows it; USB Audio, Volume and
 # Headphones Required not there
 PLAYSET_VAMP = ['EQ', 'Library', 'Play Mode\tIn Order', 'Gapless', 'Smart Crossfade', 'Memory Playback\tOff',
-                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain', 'ReplayGain',
-                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters', 'DSD Output']
+                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain\tLow', 'ReplayGain\tOff',
+                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters\tFast Roll-off', 'DSD Output\tD2P']
 PLAY_MODES = ['In Order', 'Repeat One', 'Shuffle', 'Repeat All']  # [PLAYSET] PLAYMODE 0 to 3 (VampOS's docs/gate.md)
 
 
@@ -1544,9 +1650,11 @@ def playset_vamp(binary, work):
     on pages of their choices, Gapless and Smart Crossfade, Resume Songs, Max Volume and Default Volume's Level as
     inline sliders, Default Volume, Mono Audio and Swap L/R as switches, each value from config.ini where VampOS keeps
     it and each choice down q2ui's pipe in VampOS's docs/gate.md words (The pipe: set playmode, memplay, resumemin,
-    maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; Gain, ReplayGain, Balance, Digital
-    Filters and DSD Output (no word yet) showing their value and toasting on Centre, sending nothing; the Sleep Timer
-    (demo's page) and EQ with no eq-state in caps toasting (eq runs EQ's page); no USB Audio row. Now Playing's volume stops at Max Volume there too."""
+    maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; the DAC's five (set gain, replaygain,
+    balance, filter, dsdmode): ReplayGain, Digital Filters and DSD Output on pages of their choices, Balance an inline
+    slider, Gain High or Low flipped on Centre only while Q2BT/1 says output=dac (on Bluetooth nothing sent, no
+    toast, the value kept); EQ with no eq-state in caps toasting (eq runs EQ's page; sleep_vamp the Sleep Timer's);
+    no USB Audio row. Now Playing's volume stops at Max Volume there too."""
     good = True
     held = []
     base = '[IPOD]\nLIGHT=0\n'
@@ -1556,22 +1664,26 @@ def playset_vamp(binary, work):
                       '`set playmode` (0 to 3), `memplay` (0 to 2), `resumemin` (0, or 20 to 120 in fives), `mono`, `swaplr` '
                       '(0, 1), `maxvol` (0 to 100), `bootvol` (0, 1), `bootlevel` (0 to 100)' in gate
                       and '`xfade 1` with Gapless off writes `GAPLESS=1` too' in gate and '`xfade 0` leaves Gapless' in gate
-                      and 'Balance, Gain, ReplayGain, Digital Filters, DSD Output and USB Audio' in gate, '')
+                      and '`set replaygain` (0 to 2), `dsdmode` (0 to 2)' in gate
+                      and '`set balance` (-10 to 10), `gain` (0, 1), `filter` (0 to 3)' in gate
+                      and "Playback's USB Audio (a USB DAC output's volume mode" in gate, '')
 
-    def services(config, now=PLAY_NOW):
+    def services(config, now=PLAY_NOW, bt=None):
         def svc(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text(config)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [now]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
                                                                 'screen': ['screen on'], 'watch': ['ok']}))
+            if bt:
+                held.append(Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [bt], 'watch': ['ok']}))
         return svc
 
-    def run(lines, config=base, page='home', now=PLAY_NOW):
+    def run(lines, config=base, page='home', now=PLAY_NOW, bt=None):
         held.clear()
         try:
             trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', page, '--api-dir', '@vamp', queue=True,
-                                                      ctl=True, before=services(config, now))
+                                                      ctl=True, before=services(config, now, bt))
             return trace, stats, d, said, [x for x in held[0].lines if x.startswith('volume ')]
         finally:
             for s in held:
@@ -1598,13 +1710,20 @@ def playset_vamp(binary, work):
                   dumped(d, 'rows.txt') == PLAYSET_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
                   f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
     set_ini = base + ('[PLAYSET]\nPLAYMODE=2\nMEMORYPLAY=2\nMAXVOLUME=60\nBOOTVOLFLAG=1\nBOOTVOLUME=25\nBALANCE=-3\n'
+                      'GAIN=1\nREPLAYGAIN=2\nFILTER=3\nDSDMODE=1\n'
                       '[Q2POD]\nRESUMEMIN=45\n')
     _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=set_ini)
     shown = dumped(d, 'rows.txt')
     good &= check("config.ini's values shown: Shuffle, Location, 45 min, Max Volume 60, Default Volume's Level 25 under it, "
-                  'Balance L 30%', all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
-                                                           'Max Volume\t60', 'Balance\tL 30%'))
+                  'Balance L 30%, Gain High, ReplayGain Album, Low Delay Slow, DoP',
+                  all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
+                                           'Max Volume\t60', 'Balance\tL 30%', 'Gain\tHigh', 'ReplayGain\tAlbum',
+                                           'Digital Filters\tLow Delay Slow', 'DSD Output\tDoP'))
                   and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t25'], str(shown))
+    _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + '[PLAYSET]\nGAIN=2\nREPLAYGAIN=7\nFILTER=-1\nDSDMODE=3\n')
+    good &= check('A DAC value outside its page\'s rows reads as 0, as q2playd reads it: Low, Off, Fast Roll-off, D2P',
+                  all(r in dumped(d, 'rows.txt') for r in ('Gain\tLow', 'ReplayGain\tOff', 'Digital Filters\tFast Roll-off',
+                                                           'DSD Output\tD2P')), str(dumped(d, 'rows.txt')))
     for ini, want in (('[Q2POD]\nRESUMEMIN=0\n', 'Off'), ('[Q2POD]\nRESUMEMIN=47\n', '30 min'), ('[Q2POD]\nRESUMEMIN=125\n', '30 min')):
         _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + ini)
         good &= check(f"RESUMEMIN {ini.split('=')[1].strip()} reads {want}, as patch/crossfade.c resume_min",
@@ -1612,7 +1731,13 @@ def playset_vamp(binary, work):
 
     # Play Mode's and Memory Playback's pages: their choices, the file's ticked; a pick down the pipe, ticked at once
     for label, choices, ini, was, pick, word in (('Play Mode', PLAY_MODES, '[PLAYSET]\nPLAYMODE=1\n', 1, 'Repeat All', 'set playmode 3'),
-                                                 ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1')):
+                                                 ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1'),
+                                                 ('ReplayGain', ['Off', 'Song', 'Album'], '[PLAYSET]\nREPLAYGAIN=1\n', 1, 'Album',
+                                                  'set replaygain 2'),
+                                                 ('Digital Filters', ['Fast Roll-off', 'Slow Roll-off', 'Low Delay Fast', 'Low Delay Slow'],
+                                                  '', 0, 'Low Delay Fast', 'set filter 2'),
+                                                 ('DSD Output', ['D2P', 'DoP', 'Native'], '[PLAYSET]\nDSDMODE=1\n', 1, 'Native',
+                                                  'set dsdmode 2')):
         trace, _, d, said, _ = run(lead + to(label) + ['key centre', 'rest', 'rows @a.txt'], config=base + ini)
         marks = [t['checked'] for t in trace if 'checked' in t]
         good &= check(f"{label} opens its page of {', '.join(choices)}, the file's ({choices[was]}) ticked and selected, nothing said",
@@ -1629,7 +1754,11 @@ def playset_vamp(binary, work):
             ('Resume Songs', '', [2, -1], ['set resumemin 35', 'set resumemin 40', 'set resumemin 35'], 'Resume Songs\t35 min'),
             ('Resume Songs', '[Q2POD]\nRESUMEMIN=20\n', [-1, 1], ['set resumemin 0', 'set resumemin 20'], 'Resume Songs\t20 min'),
             ('Resume Songs', '[Q2POD]\nRESUMEMIN=115\n', [3], ['set resumemin 120'], 'Resume Songs\t120 min'),
-            ('Max Volume', '', [1, -2], ['set maxvol 99', 'set maxvol 98'], 'Max Volume\t98')):
+            ('Max Volume', '', [1, -2], ['set maxvol 99', 'set maxvol 98'], 'Max Volume\t98'),
+            ('Balance', '[PLAYSET]\nBALANCE=-3\n', [-1, 3], ['set balance -4', 'set balance -3', 'set balance -2', 'set balance -1'],
+             'Balance\tL 10%'),
+            ('Balance', '[PLAYSET]\nBALANCE=9\n', [2], ['set balance 10'], 'Balance\tR 100%'),
+            ('Balance', '[PLAYSET]\nBALANCE=-10\n', [-1], [], 'Balance\tL 100%')):
         lines = lead + to(label) + ['key centre', 'run 50']
         for t in ticks:
             lines += [f'tick {t}', 'run 50']
@@ -1659,9 +1788,19 @@ def playset_vamp(binary, work):
     good &= check('Smart Crossfade on (set xfade 1) shows Gapless on with it, as q2gate writes it: Gapless then says set gapless 0',
                   said == ['set xfade 1', 'set gapless 0'], str(said))
 
-    # stock's rows with no word yet, demo's Sleep Timer, and EQ under caps with no eq-state (SIDE_CAPS; the eq group
-    # runs its page): a toast, nothing sent or asked
-    for label in ('Gain', 'ReplayGain', 'Balance', 'Digital Filters', 'DSD Output', 'EQ', 'Sleep Timer'):
+    # Gain: on the DAC Centre flips it down the pipe, shown at once; on Bluetooth stock's row changes nothing and q2gate
+    # refuses the word, so nothing is sent, no toast, Low kept
+    for bt, words, shown in ((None, ['set gain 1'], 'Gain\tHigh'), (BT_OFF, ['set gain 1'], 'Gain\tHigh'),
+                             (BT_BUDS, [], 'Gain\tLow')):
+        _, stats, d, said, _ = run(lead + to('Gain') + ['key centre', 'run 100', 'rows @rows.txt'], bt=bt)
+        where = 'no Q2BT/1' if not bt else 'output=' + bt.split('output=')[1].split()[0]
+        good &= check(f"Gain's Centre with {where} says {words or 'nothing'}, showing {shown.split(chr(9))[1]}, no toast",
+                      said == words and shown in dumped(d, 'rows.txt') and not stats.get('toast_text'),
+                      f"{said} {dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+
+    # EQ under caps with no eq-state (SIDE_CAPS; the eq group runs its page): a toast, nothing sent or asked; the Sleep
+    # Timer's page is battery's sleep_vamp
+    for label in ('EQ',):
         _, stats, d, said, _ = run(lead + to(label) + ['key centre', 'run 100'])
         good &= check(f"{label}'s Centre toasts \"{NOT_YET}\", sends nothing and asks demo for nothing",
                       stats.get('toast_text') == NOT_YET and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
@@ -2571,20 +2710,16 @@ def car_vamp(binary, engine, work):
     good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
                   'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
     # a phone paired while Pair a Phone is up (a new id, or a phone's paired time changed: paired again): the page
-    # closes and a toast names it, the Positive check-circle before its words (patch/carremote_page.c carremote_paired)
-    green = (0, 250, 0)
+    # closes; the toast naming it is q2carrd's (`toast icon=positive NAME%20paired` on Q2UI/1), not q2ui's
     waiting = car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE)
     again = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED + 60, 0, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
     left = car_text(phones=((CAR_ONE, 0, 0, CAR_PAIRED, now, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
-    for what, later, toast in (('A phone added', two, 'Back\\slash paired'), ('A phone paired again', again, 'Test Phone paired')):
-        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800', 'shot @toast.ppm'], waiting,
-                                          files={'paired': later}, glyphs={'usbtoast_ejected': green})
-        near = lambda c: all(abs(a - b) <= 3 for a, b in zip(c, green))  # noqa: E731 (the picture's dither)
-        glyph = pics.get('toast') and sum(near(pics['toast'].at(x, y)) for y in range(236, 268) for x in range(20, 355)) == 15 * 15
-        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend and '
-                      f'toasts "{toast}", the check-circle in its pill', said == ['carpair', 'carpairend']
-                      and trace[-1].get('cpage') == 1 and stats.get('toast_text') == toast and glyph and secret_free(d),
-                      f"{said} {trace[-1:]} {stats.get('toast_text')!r} {glyph}")
+    for what, later in (('A phone added', two), ('A phone paired again', again)):
+        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800'], waiting, files={'paired': later})
+        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend, and q2ui '
+                      "toasts nothing of its own (the pairing's toast is q2carrd's)", said == ['carpair', 'carpairend']
+                      and trace[-1].get('cpage') == 1 and not stats.get('toast_text') and secret_free(d),
+                      f"{said} {trace[-1:]} {stats.get('toast_text')!r}")
     trace, stats, d, said, _ = run(pair + ['carfile @left', 'run 800'], waiting, files={'left': left})
     good &= check('A phone leaving (connected 1 to 0) while Pair a Phone is up has not paired: the page stays, no toast',
                   said == ['carpair'] and trace[-1].get('cpage') == 3 and not stats.get('toast_text'),
@@ -2840,6 +2975,48 @@ def reset_vamp(binary, work):
         good &= check("system.md has the three words, `err reset card` and the `reset` capability the page uses",
                       '`reset settings`, `reset database`, `reset all`' in sysp and '`err reset card`' in sysp
                       and 'capability word `reset`' in sysp and ' reset ' in SYS_CAPS + ' ', '')
+    return good
+
+
+def general_vamp(binary, work):
+    """General's Restart and Shut Down on Vamp OS (ui/page_general.c), against a stand-in Q2SYS/1 alone: no check here
+    or anywhere sends `reboot` or `power off` to a Q2. Each asks first as today's (patch/power_rows.c, feedback.c
+    asks[]: the consequential card, Cancel then the verb), opening on Cancel lit in the accent, so Centre at once sends
+    nothing and the card goes; the verb sends `reboot` or `power off` once, nothing down the pipe, no toast; a Q2SYS/1
+    whose caps lack `reboot` or `power-off` toasts "Not on VampOS yet", asks nothing and sends nothing."""
+    good = True
+    try:
+        page = VampGeneral(binary, work)
+        _, _, d, _, _, _ = page.run(['rows @rows.txt'])
+        rows = dumped(d, 'rows.txt')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General is reached by its rows' titles", False, str(e))
+    power = lambda lines: [x for x in lines if x in ('reboot', 'power off')]  # noqa: E731
+    for label, word, cap in (('Restart', 'reboot', 'reboot'), ('Shut Down', 'power off', 'power-off')):
+        to = row_ticks(rows, label) + ['key centre', 'rest']
+        _, stats, _, said, sys_lines, _ = page.run(to)
+        good &= check(f'{label}: Centre opens the card, nothing sent yet', bool(stats.get('card')) and not power(sys_lines)
+                      and not said and not stats.get('toast_text'), f"{stats.get('card')!r} {sys_lines}")
+        _, stats, _, said, sys_lines, pics = page.run(row_ticks(rows, label) + ['shot @before.ppm', 'key centre', 'rest',
+                                                                                 'shot @ask.ppm', 'key centre', 'rest'])
+        lit = {k: [y for y in range(44, 302) if p.at(55, y) == ACCENT] for k, p in pics.items()}
+        # the accent's platter moved off the row onto the card's Cancel
+        accent = bool(lit.get('ask')) and lit.get('ask') != lit.get('before')
+        good &= check(f'{label}: the card opens on Cancel lit in the accent (the consequential kind, no danger gray), so '
+                      'Centre at once sends nothing and the card goes', accent and not power(sys_lines) and not stats.get('card')
+                      and not said, f'accent {accent} {sys_lines}')
+        _, stats, _, said, sys_lines, _ = page.run(to + ['tick 1', 'rest', 'key centre', 'api', 'rest'])
+        good &= check(f'{label}: the verb chosen sends Q2SYS/1 `{word}` once, nothing down the pipe, no toast',
+                      power(sys_lines) == [word] and not said and not stats.get('toast_text'), f"{sys_lines} {stats.get('toast_text')!r}")
+        _, stats, _, said, sys_lines, _ = page.run(row_ticks(rows, label) + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest'],
+                                                   sys={'caps': [SYS_CAPS.replace(' ' + cap, '')]})
+        good &= check(f'{label} with a Q2SYS/1 without `{cap}` in its caps toasts "{NOT_YET}", asks nothing, sends nothing',
+                      stats.get('toast_text') == NOT_YET and not power(sys_lines) and not said, f"{stats.get('toast_text')!r} {sys_lines}")
+    sysp = vamp_page('system')
+    if sysp:
+        good &= check("system.md has `power off` and `reboot` with their capability words `power-off` and `reboot`",
+                      'Capability word `power-off`' in sysp and 'Capability word `reboot`' in sysp
+                      and ' power-off ' in SYS_CAPS + ' ' and ' reboot ' in SYS_CAPS + ' ', '')
     return good
 
 
@@ -7474,7 +7651,7 @@ BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
 NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
-SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch'
+SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
 
@@ -7919,6 +8096,7 @@ def notices(binary, work):
     card and the toast as the owner sees and answers them."""
     good = True
     d = lit_folder(work, 20)
+    png(d/'oled_usbtoast_ejected.png', 15, 15, (0, 250, 0))  # the Positive check-circle `toast icon=positive` shows
     pipe = os.pipe()
     os.set_blocking(pipe[0], False)
     r = Run(binary, work, 20, '--ctl', str(pipe[1]), at=d, fds=pipe[1:])
@@ -7939,6 +8117,18 @@ def notices(binary, work):
     good &= check(f'the conformance transcripts hold against q2ui ({len(blocks)} blocks, the protocol page\'s '
                   f'{"among them" if spec else "not in this repository"})', len(blocks) >= 2 and not failed, '; '.join(failed))
     r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)  # the last of the transcripts' toasts leaving
+    # a toast with an icon (`toast icon=NAME TEXT`): a name the set has, its glyph before the words for the glyph
+    # toast's time; one it has not, the words alone and no error; a plain text starting "icon" with no "=", the text
+    c = Client(sock)
+    for line, text, glyph in (('toast icon=positive Pixel%20paired', 'Pixel paired', 1), ('toast icon=sparkle Saved', 'Saved', 0),
+                              ('toast iconic', 'iconic', 0)):
+        said = c.ask(line)
+        st = r.settle(lambda st, text=text: st['toast'] and st['toast_text'] == text, 10)
+        good &= check(f'`{line}` is answered ok and shows "{text}" ' + ('with the Positive check-circle' if glyph else 'with no glyph'),
+                      said == 'ok' and st['toast_text'] == text and st.get('toast_glyph') == glyph,
+                      f"{said!r} {st['toast_text']!r} glyph {st.get('toast_glyph')}")
+        r.settle(lambda st: not st['toast'] and not st['toasts_waiting'], 30)
+    c.close()
     # a loaded machine, made to happen: q2ui held stopped from the last toast's leaving for longer than rest() looks
     # (the complete run's "page back False" on the card check below, which compared the page under the card with a
     # picture that still had the toast's pill); so the picture is taken once q2ui says it rests (nothing due, the
@@ -8694,7 +8884,7 @@ def np_more(binary, work):
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
            'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear '
-           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset')
+           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song')
 
 
 def np_now(**over):
@@ -11227,6 +11417,7 @@ def main():
             good &= vamp_set(binary, work)
         if not only or 'battery' in only:  # Settings > Battery on Vamp OS
             good &= battery_vamp(binary, work)
+            good &= sleep_vamp(binary, work)
         if not only or 'controls' in only:  # Settings > Controls on Vamp OS
             good &= controls(binary, work)
         if not only or 'displayvamp' in only:  # Settings > Display on Vamp OS
@@ -11245,6 +11436,8 @@ def main():
             good &= car_vamp(binary, engine, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
+        if not only or 'general' in only:  # General's Restart and Shut Down on Vamp OS (stand-in only)
+            good &= general_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
             good &= reset_vamp(binary, work)
         if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS

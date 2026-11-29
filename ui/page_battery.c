@@ -1,6 +1,6 @@
 /* Settings > Battery on Vamp OS, q2ui's own (docs/ui-rewrite.md, step 4): today's Power page
  * (patch/nav/rows_settings.c ringnav_powermanager) in its order. Stock's two rows first, Sleep Timer
- * (stock's timer page, which Vamp OS has no word for: ui_demo_page's toast) and Standby (stock's
+ * (stock's timer page as q2ui's over Q2SYS/1's sleep words, page_sleep.c) and Standby (stock's
  * standby_page, below), then the payload's Standby Limit, Charge Limit, USB DAC Charging, Smart
  * Wi-Fi, In-Vehicle Mode and Battery History. Boot to is left out: Vamp OS has no word for the dual
  * boot's choice. Off Vamp OS the Settings row opens demo's own page (page_settings.c).
@@ -64,7 +64,7 @@ static void row(void *ctx, int i, ui_row *out) {
 static void chosen(void *ctx, int i) {
     (void)ctx;
     if (i == B_SLEEP || i == B_STANDBY || i == B_HISTORY) {
-        if (i == B_SLEEP) ui_demo_page("systemset/sleepshutdown_page");
+        if (i == B_SLEEP) sleep_row();
         else if (i == B_STANDBY) standby_push();
         else if (api_sys_has("battery-history")) battery_history_push();
         else notice_toast(NOT_YET);

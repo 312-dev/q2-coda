@@ -9,6 +9,8 @@
  *
  *     caps                                  caps toast ask watch
  *     toast TEXT                            ok; the pill for TOAST_MS, queued behind one showing
+ *     toast icon=NAME TEXT                  the same with NAME's glyph before the words (toast_icon: positive),
+ *                                           for GLYPH_TOAST_MS as the payload's toast_icon; an unknown NAME the words alone
  *     ask ID TITLE BODY C1 [C2 [C3]]        ok, or err busy with ASKS waiting; later "answer ID N"
  *                                           (the choice from 1), "answer ID 0" (Return, the screen
  *                                           going off, TIMEOUT_S), or "answer ID gone" (withdrawn)
@@ -382,6 +384,18 @@ void notice_toast_glyph(const char *glyph, const char *text) {
 
 /* ---- commands ---- */
 
+/* `toast icon=NAME TEXT`'s glyph by NAME, the theme's art for it: a name not here is the words alone, no error */
+static const image_t *toast_icon(const char *name) {
+    static const struct {
+        const char *name, *art;
+    } icons[] = {
+        { "positive", "usbtoast_ejected." }, /* the Positive check-circle (tools/art.py USB_TOASTS), Car Remote's paired */
+    };
+    for (unsigned i = 0; i < sizeof icons / sizeof *icons; ++i)
+        if (!strcmp(name, icons[i].name)) return icon(icons[i].art);
+    return 0;
+}
+
 static void command(int c, char *line) {
     char *w[8];
     int n = 0;
@@ -390,10 +404,11 @@ static void command(int c, char *line) {
     if (!strcmp(w[0], "caps") && n == 1) REPLY(c, "caps toast ask watch");
     if (!strcmp(w[0], "toast")) {
         char text[TOAST_MAX + 1];
-        if (n != 2) REPLY(c, "err toast");
-        if (decode(w[1], text, sizeof text)) REPLY(c, "err text");
+        int icon_form = n == 3 && !strncmp(w[1], "icon=", 5); /* plain text is one word, so the two cannot meet */
+        if (n != 2 && !icon_form) REPLY(c, "err toast");
+        if (decode(w[n - 1], text, sizeof text)) REPLY(c, "err text");
         if (n_toasts == TOASTS - (toast.on ? 1 : 0)) REPLY(c, "err busy");
-        toast_glyphs[n_toasts] = 0;
+        toast_glyphs[n_toasts] = icon_form ? toast_icon(w[1] + 5) : 0;
         snprintf(toasts[n_toasts++], TOAST_MAX + 1, "%s", text);
         if (!toast.on && !card.on) /* a toast waits while a question is on the card */
             toast_show();
@@ -805,8 +820,9 @@ void notice_stats(char *out, size_t room) {
     json_text(said, sizeof said, toast.text);
     snprintf(out, room,
              "\"card\": \"%s\", \"card_from\": \"%s\", \"card_drawn\": %d, \"toast\": %d, \"toasts_waiting\": %d, "
-             "\"toast_text\": \"%s\"",
-             card.on && !card.leaving ? card.a.id : "", from, card.on, toast.on && !toast.leaving, n_toasts, said);
+             "\"toast_text\": \"%s\", \"toast_glyph\": %d",
+             card.on && !card.leaving ? card.a.id : "", from, card.on, toast.on && !toast.leaving, n_toasts, said,
+             toast.on && toast.glyph != 0);
 }
 
 int notice_trace(char *out, size_t room) {
