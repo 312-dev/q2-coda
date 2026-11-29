@@ -587,6 +587,9 @@ void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card ap
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */
 /* a card app's name (its q2app's name=, else the id) for a valid id (a-z, 0-9 and -, 27 bytes at most): 1, else 0 */
 int card_app_name(const char *id, char *out, size_t room);
+/* whether card app id serves pages q2ui draws (an API 0 app with a run script, hidden or not, or an API 1 app of
+ * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
+int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
@@ -752,6 +755,8 @@ void api_pct(const char *s, char *out, size_t room); /* free text percent-encode
 const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
+int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
+int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
 /* ---- lyrics.c: a song's lyrics, Q2LIB/1's `lyrics ID`, and LRCLIB's fetched by `lyrics fetch` ---- */
@@ -1021,6 +1026,12 @@ void q2spot_wait(unsigned ms);   /* a script's wait for every answer, up to ms *
 extern const ui_page page_app;
 int app_push(const char *id, const char *op, const char *tail, const char *title); /* its first level asked: 1 */
 int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `menu`, titled by its name */
+/* A card app's page opened as Streaming's row opens it on Vamp OS (docs/ui-rewrite.md#card-app-pages, the open): the
+ * link waited for, the app put in front, then its page; 0 when an open is under way already */
+int app_open(const char *id, const char *name);
+void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
+void app_net_changed(void);                          /* Q2NET/1 said a new status */
+void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */
 /* ---- wait.c: the loading wait over the top page (docs/oled-design.md#loading) and the empty note
  * (docs/oled-design.md#empty-and-offline, feedback_empty's) ---- */
 void wait_begin(const char *caption, void (*cancel)(void)); /* caption 0: the spinner alone */

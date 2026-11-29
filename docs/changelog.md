@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, a card app in Settings > Streaming opens its page again, as on today's Vamp: it waits for Wi-Fi first ("Connecting to Wi-Fi…"), starts the app and shows its menu, with the list, action and info rows, More… and an error page with Retry. Search, sign-in fields, live pages, progress bars, covers and the QR page are not there yet. On Now Playing's More, the AirPlay row opens the AirPlay app's page when it has one.
   - New UI (preview): on VampOS, the toast after pairing a phone with Car Remote comes from Car Remote itself, so it also shows when pairing fails.
   - New UI (preview): a choice whose words are too long to pass on (a very long name) now says "Too long to send" instead of sending part of it.
   - New UI (preview): on VampOS, Settings > General's Restart and Shut Down work, each asking first as on today's Vamp.

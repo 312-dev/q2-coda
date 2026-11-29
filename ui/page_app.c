@@ -53,6 +53,13 @@
 #define NOT_YET "Not on VampOS yet"
 #define WORKING "Working\xe2\x80\xa6"
 #define MORE "More\xe2\x80\xa6"
+/* the open (app_open): today's waits (patch/smart_wifi.c SMART_CONNECT_MS, patch/addon.c ADDON_START_MS and its 500 ms
+ * look again) and the link held while the page is open, a minute at a time (docs/ui-rewrite.md#card-app-pages) */
+#define NET_WAIT_MS 15000
+#define START_MS 10000
+#define START_POLL_MS 500
+#define HOLD_S 60
+#define CONNECTING "Connecting to Wi-Fi\xe2\x80\xa6"
 
 enum { A_NONE, A_PUSH, A_RELOAD, A_QUIET, A_ACTION };
 enum { L_READY, L_ERROR, L_EMPTY };
@@ -70,13 +77,18 @@ struct app {
     char op[APP_OP], title[APP_TITLE]; /* A_PUSH: the level to open */
     char *tail;
     size_t base;
+    /* opened by app_open: put in front (`front -` as it goes); no socket before start_until is looked for again at
+     * retry_at (its ask's kind and level kept meanwhile); the link held again at hold_at */
+    int fronted;
+    uint64_t start_until, retry_at, hold_at;
 };
+static struct app *live; /* the app app_open opened, while it has a level or its first is being asked for */
 struct level {
     struct app *app;
     char op[APP_OP], title[APP_TITLE], note[APP_NOTE];
     char *tail; /* its arguments, q2spot_put's, TAIL_MAX; base: those before a More…'s cursor */
     size_t base;
-    int state;
+    int state, nosock; /* nosock: its error is no socket */
     q2spot_reply rep; /* L_READY's and L_EMPTY's; rep.buf owned */
     uint32_t hash;
     int empty_row;    /* L_EMPTY: the info row whose words are the note */
@@ -86,6 +98,8 @@ struct level {
 static void ask(struct app *a, int kind, struct level *at, const char *op, const char *tail);
 
 static void app_free(struct app *a) {
+    if (a == live) live = 0;
+    if (a->fronted) api_pkg_front("-"); /* none in front: q2pkgd stops the app unless it may run on (packages.md) */
     free(a->tail);
     free(a);
 }
@@ -175,7 +189,7 @@ static void l_take(struct level *l, int how, q2spot_reply *r) {
         l->state = l->empty_row >= 0 ? L_EMPTY : L_READY;
         return;
     }
-    l->state = L_ERROR, l->hash = 0;
+    l->state = L_ERROR, l->hash = 0, l->nosock = how == Q2SPOT_NOSOCK;
     if (how == Q2SPOT_OK && *r->message)
         snprintf(l->note, sizeof l->note, "%s", r->message);
     else
@@ -204,6 +218,11 @@ static void done(void *ctx, int how, q2spot_reply *r) {
     int kind = a->kind;
     struct level *l = a->at;
     a->ask = 0, a->kind = A_NONE, a->at = 0;
+    /* no socket while the app starts: the same ask again in START_POLL_MS, the wait kept (addon.c got's K_WAIT) */
+    if (how == Q2SPOT_NOSOCK && ui_time() < a->start_until && ((kind == A_PUSH && !a->levels) || kind == A_RELOAD)) {
+        a->kind = kind, a->at = l, a->retry_at = ui_time() + START_POLL_MS * 1000ull;
+        return;
+    }
     wait_done(a);
     if (kind == A_PUSH) {
         struct opening o = { a, how, r };
@@ -253,12 +272,12 @@ static void push_cancel(void) { /* the wait given up: what it asked for is dropp
     waiting = 0;
     if (!a) return;
     q2spot_cancel(a->ask);
-    a->ask = 0, a->kind = A_NONE, a->at = 0;
+    a->ask = 0, a->kind = A_NONE, a->at = 0, a->retry_at = 0;
     if (!a->levels) app_free(a);
 }
 /* a level op with tail asked over the top page, titled title once it opens */
 static void ask_level(struct app *a, struct level *from, const char *op, const char *tail, size_t base, const char *title) {
-    if (a->ask) return;
+    if (a->kind != A_NONE) return;
     if (!a->tail && !(a->tail = calloc(1, TAIL_MAX))) return;
     snprintf(a->op, sizeof a->op, "%s", op);
     snprintf(a->title, sizeof a->title, "%s", title);
@@ -274,7 +293,10 @@ static void l_chosen(void *ctx, int i) {
     if (l->state == L_ERROR) {
         if (i == 1) {
             ui_pop(); /* Cancel, as Return */
-        } else if (!a->ask) {
+        } else if (a->kind == A_NONE) {
+            /* an app opened in front whose first level found no socket: put in front again (q2pkgd starts it if it
+             * has stopped) and looked for as at the open */
+            if (a->fronted && l->nosock && a->levels == 1) api_pkg_front(a->id), a->start_until = ui_time() + START_MS * 1000ull;
             wait_for(a);
             ask(a, A_RELOAD, l, l->op, l->tail);
         }
@@ -292,7 +314,7 @@ static void l_chosen(void *ctx, int i) {
     if (!strcmp(r->kind, "list") || !strcmp(r->kind, "sort")) {
         if (!*r->context || q2spot_put(tail, sizeof tail, r->context)) ask_level(a, l, r->uri, tail, strlen(tail), r->title);
     } else if (!strcmp(r->kind, "action") || !strcmp(r->kind, "needslib")) {
-        if (a->ask || (*r->context && !q2spot_put(tail, sizeof tail, r->context))) return;
+        if (a->kind != A_NONE || (*r->context && !q2spot_put(tail, sizeof tail, r->context))) return;
         snprintf(a->aop, sizeof a->aop, "%s", r->uri);
         a->row = i, a->busy = 0;
         ask(a, A_ACTION, l, r->uri, tail);
@@ -328,14 +350,14 @@ static void l_close(void *st) {
     struct level *l = st;
     if (!l) return;
     struct app *a = l->app;
-    if (a->ask && a->at == l) {
+    if (a->kind != A_NONE && a->at == l) { /* its ask, or one waiting to be asked again */
         q2spot_cancel(a->ask);
         wait_done(a);
-        a->ask = 0, a->kind = A_NONE, a->at = 0;
+        a->ask = 0, a->kind = A_NONE, a->at = 0, a->retry_at = 0;
     }
     if (l->list) list_free(l->list);
     free(l->rep.buf), free(l->tail), free(l);
-    if (!--a->levels && !a->ask) app_free(a);
+    if (!--a->levels && a->kind == A_NONE) app_free(a);
 }
 static void l_event(void *st, const input_t *e) {
     struct level *l = st;
@@ -377,7 +399,7 @@ static void l_draw(void *st, rect_t r) {
 static void l_shown(void *st) { /* back on top: shown as left, and asked again behind the scenes */
     struct level *l = st;
     ui_mark_all();
-    if (l && !l->app->ask) ask(l->app, A_QUIET, l, l->op, l->tail);
+    if (l && l->app->kind == A_NONE) ask(l->app, A_QUIET, l, l->op, l->tail);
 }
 static int l_trace(void *st, char *out, size_t room) {
     struct level *l = st;
@@ -411,4 +433,116 @@ int app_open_named(const char *name) {
     char app[48];
     if (strncmp(name, "app.", 4) || !card_app_name(name + 4, app, sizeof app)) return 0;
     return app_push(name + 4, "menu", "", app);
+}
+
+/* ---- the open from Streaming (docs/ui-rewrite.md#card-app-pages, the open; patch/addon.c addon_open, page_at) ----
+ * Q2NET/1 `wake` (the radio up, held 30 minutes), and while its status is not connected the toast "Connecting to
+ * Wi-Fi…" and a wait for a status line saying so, NET_WAIT_MS at most, then on anyway so the app's own error shows
+ * (today's smart_hold); then Q2PKG/1 `front ID`, which starts the app as `start` does; once it answers ok, the page's
+ * first level asked, a missing socket looked for again every START_POLL_MS for START_MS (the app starting) before
+ * "NAME isn't running". The loading wait is over the page pressed throughout, and Return there gives the open up (an
+ * app put in front then leaves it again, `front -`). An err from `front` is today's start toast. While the page is
+ * open the link is held a minute more each minute (`hold 60`); as its last level closes, `front -`. */
+enum { O_NONE, O_NET, O_FRONT, O_GONE };
+static struct {
+    int stage;
+    char id[28], name[48];
+    uint64_t until;
+} op;
+
+static int net_connected(void) {
+    char state[24];
+    return api_field(api_net_status(), "state", state, sizeof state) && !strcmp(state, "connected");
+}
+static void open_end(void) {
+    op.stage = O_NONE;
+    wait_end();
+}
+static void open_front(void) {
+    op.stage = O_FRONT;
+    if (api_pkg_front(op.id)) {
+        char text[80];
+        snprintf(text, sizeof text, "Couldn't start %s", op.name);
+        open_end();
+        notice_toast(text);
+    }
+}
+static void open_cancel(void) { /* Return on the wait: a front still out is taken back once it answers */
+    op.stage = op.stage == O_FRONT ? O_GONE : O_NONE;
+}
+int app_open(const char *id, const char *name) {
+    if (op.stage == O_NET || op.stage == O_FRONT || live) return 0;
+    op.stage = O_NET;
+    snprintf(op.id, sizeof op.id, "%s", id);
+    snprintf(op.name, sizeof op.name, "%s", name);
+    wait_begin(0, open_cancel);
+    if (!api_net_send("wake") && !net_connected()) {
+        op.until = ui_time() + NET_WAIT_MS * 1000ull;
+        notice_toast(CONNECTING);
+    } else
+        open_front();
+    return 1;
+}
+void app_net_changed(void) {
+    if (op.stage == O_NET && net_connected()) open_front();
+}
+void app_fronted(const char *id, const char *answer) {
+    int ok = !strcmp(answer, "ok");
+    if (op.stage == O_GONE && !strcmp(id, op.id)) {
+        if (ok) api_pkg_front("-");
+        op.stage = O_NONE;
+        return;
+    }
+    if (op.stage != O_FRONT || strcmp(id, op.id)) return;
+    op.stage = O_NONE;
+    if (!ok) {
+        char text[80];
+        snprintf(text, sizeof text, !strcmp(answer, "err not-added") ? "%s is not installed" : "Couldn't start %s", op.name);
+        wait_end();
+        notice_toast(text);
+        return;
+    }
+    struct app *a = calloc(1, sizeof *a);
+    char *room = a ? calloc(1, TAIL_MAX) : 0;
+    if (!room) {
+        free(room), free(a);
+        wait_end();
+        api_pkg_front("-");
+        return;
+    }
+    snprintf(a->id, sizeof a->id, "%s", op.id);
+    snprintf(a->name, sizeof a->name, "%s", op.name);
+    a->tail = room, a->fronted = 1, live = a;
+    a->start_until = ui_time() + START_MS * 1000ull;
+    a->hold_at = ui_time() + HOLD_S * 1000000ull;
+    ask_level(a, 0, "menu", "", 0, op.name); /* the wait goes on, now the ask's */
+}
+void app_step(void) {
+    uint64_t now = ui_time(), next = 0;
+    if (op.stage == O_NET) {
+        if (now >= op.until)
+            open_front();
+        else
+            next = op.until;
+    }
+    struct app *a = live;
+    if (a && a->retry_at) {
+        if (now >= a->retry_at) {
+            int kind = a->kind;
+            struct level *l = a->at;
+            a->retry_at = 0, a->kind = A_NONE, a->at = 0;
+            ask(a, kind, l, kind == A_PUSH ? a->op : l->op, kind == A_PUSH ? a->tail : l->tail);
+        } else if (!next || a->retry_at < next)
+            next = a->retry_at;
+    }
+    if (a && a->levels) {
+        if (now >= a->hold_at) {
+            char cmd[16];
+            snprintf(cmd, sizeof cmd, "hold %d", HOLD_S);
+            api_net_send(cmd);
+            a->hold_at = now + HOLD_S * 1000000ull;
+        }
+        if (!next || a->hold_at < next) next = a->hold_at;
+    }
+    if (next) ui_wake_ms((unsigned)((next - now) / 1000u) + 1);
 }

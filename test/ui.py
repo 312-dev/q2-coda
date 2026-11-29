@@ -3139,7 +3139,6 @@ def network_vamp(binary, work):
 STREAM_KEYS = ('TIDAL', 'SPOTIFY', 'DOWNLOADS', 'RADIO', 'AIRPLAY')
 STREAM_GONE = ('TIDAL', 'Spotify', 'Tidal Downloads', 'Internet Radio', 'AirPlay')
 STREAM_APPS = ['Navi', 'Radio', 'Subsonic']
-STREAM_CAPTION = 'Starts the app. Its pages are not on VampOS yet'
 AHEAD_WORDS = ['Off', '1 Song', '2 Songs', '3 Songs']  # Download Ahead's values, [Q2POD] AHEAD 0 to 3
 
 
@@ -3276,11 +3275,12 @@ def streaming_vamp_os(binary, work, card, pkg):
                   and not stats.get('toast_text') and not (d/'ask').exists(), f'{rows} {said} {stats.get("toast_text")!r}')
     good &= check('Q2PKG/1 is not connected to until an app is started: two seconds on Home and Streaming, nothing heard',
                   heard == [], str(heard))
-    good &= check("Each app's row says what Centre does on VampOS: it starts the app, whose pages are not served yet",
-                  dumped(d, 'caps.txt') == [STREAM_CAPTION] * 3 + [''], str(dumped(d, 'caps.txt')))
+    good &= check("The app rows have no caption: Centre opens the app's page (card_open), as today's",
+                  dumped(d, 'caps.txt') == [''] * 4, str(dumped(d, 'caps.txt')))
+    old = VampStream(binary, work, card, dict(pkg, caps=['caps start stop status']), st.lead)  # a q2pkgd before `front`
     for label, toast, word in (('Navi', 'Navi started', 'start navi'), ('Radio', 'Radio is not installed', 'start radio')):
-        _, stats, d, said, heard = st.run(row_ticks(rows, label) + ['key centre', 'api', 'run 30'])
-        good &= check(f'Centre on {label} asks Q2PKG/1 `{word}` and toasts its answer, {toast!r}; nothing down the pipe',
+        _, stats, d, said, heard = old.run(row_ticks(rows, label) + ['key centre', 'api', 'run 30'])
+        good &= check(f'With no `front` in its caps, Centre on {label} asks Q2PKG/1 `{word}` and toasts its answer, {toast!r}; nothing down the pipe',
                       heard[-1:] == [word] and stats.get('toast_text') == toast and not said, f'{heard} {stats.get("toast_text")!r}')
     _, stats, _, _, _ = VampStream(binary, work, card, None, st.lead).run(row_ticks(rows, 'Navi') + ['key centre', 'api', 'run 30'])
     good &= check("With no Q2PKG/1 to ask, Centre on Navi toasts \"Couldn't start Navi\"", stats.get('toast_text') == "Couldn't start Navi",
@@ -3352,10 +3352,15 @@ class SpotApp:
     reply's bytes, None (closed with nothing), or a function of the connection and the stop event that misbehaves on
     it (a reply that never ends). An op it has no answer for is an error reply."""
 
-    def __init__(self, path, ops):
+    def __init__(self, path, ops, listen=True):
+        """listen False: the socket is there but refuses (ECONNREFUSED, an app still starting) until listen()"""
         self.ops, self.requests, self.stop = ops, [], threading.Event()
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(str(path))
+        if listen:
+            self.listen()
+
+    def listen(self):
         self.s.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -3519,7 +3524,7 @@ def today_requests(work, calls):
            f'static void none(void) {{ putchar(2), putchar(1); }}\nint main(void) {{ {" ".join(body)} return 0; }}\n')
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     (d/'today.c').write_text(src)
-    subprocess.run(['cc', '-o', d/'today', d/'today.c'], check=True)
+    subprocess.run(['cc', '-w', '-o', d/'today', d/'today.c'], check=True)  # -w: today's own op cut warns as it cuts
     out = subprocess.run([d/'today'], capture_output=True, check=True).stdout.split(b'\1')[:-1]
     return [None if o == b'\2' else o for o in out]
 
@@ -3575,6 +3580,191 @@ def card_app_wire(binary, work):
     good &= check("A reply today's parser takes is taken: fields past librespot.md's lengths (a 2000-byte uri, 300-byte "
                   'title and subtitle, 1500-byte context and cursor, a 200-byte message, 20-byte kind and position)',
                   rows[:1] == ['T' * 300] and rows[1:2] == ['Odd Kind'] and rows[2:] == ['More…'], str([r[:12] for r in rows]))
+    return good
+
+
+# The open of a card app's page on Vamp OS (ui/page_app.c app_open): Q2NET/1's link, Q2PKG/1's front, then Q2SPOT/1
+OPEN_NET_DOWN = 'status state=searching ssid= ip= smart=1 held=0'
+OPEN_NET_UP = 'status state=connected ssid=Home ip=10.0.0.9 smart=1 held=1800'
+OPEN_PKG_CAPS = 'caps start stop status streaming front'  # packages.md's at the pin
+
+
+class OpenRig:
+    """q2ui on Vamp OS with stand-ins for Q2PLAY/1 (now: its now line), Q2NET/1 (connected: its status as the run
+    starts; connects: whether `wake` brings a connected status to its watch), Q2PKG/1 (front: `front ID`'s answer; caps)
+    and the card app navi's own socket (ops; listen False: refusing until the script makes @go). run(lines) gives the
+    trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
+
+    def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
+                 ops=None, listen=True, page='home', app='navi', hold_front=False):
+        self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
+        self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
+        self.listen, self.page, self.app, self.hold_front = listen, page, app, hold_front
+
+    def run(self, lines):
+        held, log = {}, []
+        net_state = [OPEN_NET_UP if self.connected else OPEN_NET_DOWN]
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'socks').mkdir()
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NS_CAPS], 'now': [self.now or PLAY_NOW]})
+
+            def wake(line):
+                log.append(('net', line))
+                if self.connects:
+                    net_state[0] = OPEN_NET_UP
+                    held['net'].watch(OPEN_NET_UP)
+                return ['ok']
+
+            def hold(line):
+                log.append(('net', line))
+                return ['ok']
+            held['net'] = Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': lambda line: [net_state[0]],
+                                                                 'wake': wake, 'hold': hold, 'networks': ['ok']}, threads=True)
+
+            def front(line):
+                log.append(('pkg', line))
+                return ['ok'] if line == 'front -' else [self.front]
+            held['pkg'] = Service(d/'vamp/pkg.sock', 'Q2PKG/1', {'caps': [self.caps], 'front': front,
+                                                                 'start': lambda line: log.append(('pkg', line)) or ['ok']},
+                                  hold={f'front {self.app}': str(d/'gofront')} if self.hold_front else None)
+            ops = dict(self.ops or app_ops(menu=lambda rid, args: spot_reply(rid, APP_SUB)))
+            for op in list(ops):
+                ops[op] = (lambda f, op: lambda rid, args: log.append(('app', op)) or f(rid, args))(ops[op], op)
+            held['app'] = SpotApp(d/'socks'/f'q2-{self.app}.browse.sock', ops, listen=self.listen)
+            if not self.listen:
+                def later():
+                    for _ in range(3000):
+                        if (d/'go').exists():
+                            held['app'].listen()
+                            return
+                        time.sleep(0.01)
+                threading.Thread(target=later, daemon=True).start()
+        try:
+            trace, _, stats, (_, _, d) = script(self.binary, self.work, 60, self.lead + lines, '--page', self.page,
+                                                '--api-dir', '@vamp', '--app-card', self.card, '--app-socks', '@socks',
+                                                queue=True, before=svc, code=None)
+            return trace, stats, d, log, held['app']
+        finally:
+            for s in held.values():
+                s.close()
+
+
+def open_ok(trace, d, rows):
+    return dumped(d, 'page.txt') == rows and trace[-1].get('app_state') == 'ready'
+
+
+def card_open(binary, work):
+    """A card app's page opened as Streaming's row opens it on Vamp OS (ui/page_app.c app_open, today's addon_open):
+    Q2NET/1 `wake` and, with the link down, "Connecting to Wi-Fi…" and a wait for a connected status (15 s at most,
+    then on), Q2PKG/1 `front ID`, the spinner over Streaming throughout, then the page over Q2SPOT/1; a socket not
+    there yet looked for again for 10 s; `front -` as the page closes or the open is given up; `hold 60` each minute
+    while it is open; an err from `front` today's start toast. And Now Playing More's AirPlay row opening the sender's
+    page when its manifest serves one, else saying why."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    sub = [r[2] for r in APP_SUB]
+    good &= check("packages.md at the pin has `front ID`, `front -` and the caps line the rig serves",
+                  '`front ID [popup=P]`' in page and '`front -`' in page and OPEN_PKG_CAPS in page, '')
+
+    trace, stats, d, log, _ = OpenRig(binary, work, card, lead).run(navi + ['api', 'run 50', 'api', 'rest', 'rows @page.txt'])
+    good &= check("Centre on an app: Q2NET/1 `wake`, the link's connected status waited for, Q2PKG/1 `front navi`, then "
+                  "`menu` to the app and its page open; \"Connecting to Wi-Fi…\" while the link was down",
+                  log[:3] == [('net', 'wake'), ('pkg', 'front navi'), ('app', 'menu')] and open_ok(trace, d, sub)
+                  and stats.get('toast_text') == 'Connecting to Wi-Fi…', f"{log} {dumped(d, 'page.txt')} {stats.get('toast_text')!r}")
+
+    trace, stats, d, log, _ = OpenRig(binary, work, card, lead, connected=True).run(navi + ['api', 'run 50', 'api', 'rest',
+                                                                                             'rows @page.txt'])
+    first = sorted(log[:2])  # sent one after the other with nothing to wait for: two peers, heard in either order
+    good &= check('With the link up already: `wake` still (its 30 minutes held), no toast, the page at once',
+                  first == [('net', 'wake'), ('pkg', 'front navi')] and log[2:3] == [('app', 'menu')] and open_ok(trace, d, sub)
+                  and not stats.get('toast_text'), f"{log} {stats.get('toast_text')!r}")
+
+    rig = OpenRig(binary, work, card, lead, connects=False)
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 14500', 'rows @a.txt'])
+    trace, _, d2, log2, _ = rig.run(navi + ['api', 'run 15200', 'api', 'run 50', 'api', 'rest', 'rows @page.txt'])
+    good &= check('A link that never comes: nothing put in front for 15 s (today\'s SMART_CONNECT_MS), Streaming shown, '
+                  'then on anyway: `front navi` and the page', [w for w in log if w[0] != 'net'] == []
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'] and ('pkg', 'front navi') in log2
+                  and open_ok(trace, d2, sub), f'{log} {log2}')
+
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 300', 'key return', 'run 16000', 'rows @a.txt'])
+    good &= check('Return while the link is waited for gives the open up: nothing put in front, Streaming as it was',
+                  [w for w in log if w[0] != 'net'] == [] and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    for answer, toast in (('err not-added', 'Navi is not installed'), ('err app', "Couldn't start Navi")):
+        _, stats, d, log, _ = OpenRig(binary, work, card, lead, connected=True, front=answer).run(
+            navi + ['api', 'run 50', 'rest', 'rows @a.txt'])
+        good &= check(f'`front navi` answered {answer}: the toast {toast!r}, no page, nothing asked of the app',
+                      stats.get('toast_text') == toast and not [w for w in log if w[0] == 'app']
+                      and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], f"{log} {stats.get('toast_text')!r}")
+
+    up = OpenRig(binary, work, card, lead, connected=True)
+    trace, _, d, log, _ = up.run(navi + ['api', 'run 50', 'api', 'rest', 'key return', 'api', 'rest', 'rows @a.txt'])
+    good &= check('Return from the page puts none in front (`front -`) and Streaming is back',
+                  log[-1:] == [('pkg', 'front -')] and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    _, _, _, log, _ = up.run(navi + ['api', 'run 50', 'api', 'run 300', 'run 61000'])
+    good &= check('While the page is open the link is held a minute more each minute (`hold 60`)',
+                  ('net', 'hold 60') in log, str(log))
+
+    slow = OpenRig(binary, work, card, lead, connected=True,
+                   ops=app_ops(menu=lambda rid, args: late(3.0, spot_reply(rid, APP_SUB))))  # past `api`'s 2 s
+    _, _, d, log, _ = slow.run(navi + ['api', 'run 50', 'run 400', 'shot @spin.ppm', 'key return', 'api', 'run 2000', 'rows @a.txt'])
+    spin = Picture(d/'spin.ppm').at(165, 140)
+    good &= check('A slow app: the spinner over Streaming (the Raised square centred), and Return there gives the open up, '
+                  '`front -` after `front navi`, Streaming as it was', spin == (0x1c, 0x1c, 0x1e)
+                  and [w for w in log if w[0] == 'pkg'] == [('pkg', 'front navi'), ('pkg', 'front -')]
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], f"{spin} {log}")
+
+    held = OpenRig(binary, work, card, lead, connected=True, hold_front=True)
+    _, _, d, log, _ = held.run(navi + ['run 200', 'key return', 'run 100', 'told @gofront', 'api', 'run 100', 'api',
+                                       'run 500', 'rows @a.txt'])
+    good &= check('Return while `front navi` is unanswered gives the open up: once it answers ok, `front -`; no page, '
+                  'nothing asked of the app', [w for w in log if w[0] != 'net'] == [('pkg', 'front navi'), ('pkg', 'front -')]
+                  and dumped(d, 'a.txt') == STREAM_APPS + ['Configuration'], str(log))
+
+    gone = OpenRig(binary, work, card, lead, connected=True, listen=False)
+    trace, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 9500', 'rows @a.txt', 'run 700', 'rest', 'rows @b.txt'])
+    good &= check('No socket after `front`: looked for again for 10 s (today\'s ADDON_START_MS) under the spinner, then '
+                  '"Navi isn\'t running"', dumped(d, 'a.txt') == STREAM_APPS + ['Configuration']
+                  and dumped(d, 'b.txt') == ['Retry', 'Cancel'] and trace[-1].get('app_note') == 'Navi%20isn%27t%20running',
+                  f"{dumped(d, 'a.txt')[:1]} {dumped(d, 'b.txt')} {trace[-1].get('app_note')}")
+    trace, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 1200', 'told @go', 'sleep 300', 'run 600', 'api', 'rest',
+                                           'rows @page.txt'])
+    good &= check('A socket that comes while the app starts is found at the next look, and the page opens',
+                  open_ok(trace, d, sub) and ('app', 'menu') in log, f"{dumped(d, 'page.txt')} {log}")
+
+    # Now Playing More's AirPlay row (today's patch/airplay.c air_open): the sender's page when it serves one
+    more = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    speaking = np_now(speaker='Kitchen')
+    for manifest, files, want in ((None, (), 'install'), ('name=AirPlay\napi=1\nkind=service\nentry=q2-airplay\n', (), 'none'),
+                                  ('name=AirPlay\nhidden=1\n', ('run', 'q2-airplay'), 'page')):
+        air = pathlib.Path(tempfile.mkdtemp(dir=work))/'card'
+        air.mkdir()
+        if manifest is not None:
+            (air/'.airplay').mkdir()
+            (air/'.airplay/q2app').write_text(manifest)
+            for f in files:
+                (air/'.airplay'/f).write_text('#!/bin/sh\n')
+        rig = OpenRig(binary, work, air, [], now=speaking, connected=True, page='now', app='airplay')
+        trace, stats, d, log, _ = rig.run(more + ['rows @more.txt', 'key centre', 'run 600', 'api', 'run 50', 'api', 'run 50', 'api',
+                                                  'rest', 'rows @page.txt'])  # the sheet away first, then the open
+        first = dumped(d, 'more.txt')[:1]
+        if want == 'install':
+            ok = stats.get('toast_text') == 'Install AirPlay in System settings → App Store' and not log[1:]
+        elif want == 'none':
+            ok = stats.get('toast_text') == 'AirPlay has no page here' and not [w for w in log if w[0] != 'net']
+        else:
+            ok = [w for w in log if w[0] != 'net'][:2] == [('pkg', 'front airplay'), ('app', 'menu')] and open_ok(trace, d, sub)
+        good &= check(f"More's AirPlay row ({want}: {'none on the card' if manifest is None else manifest.split(chr(10))[1]}) "
+                      + {'install': "says today's install toast", 'none': 'says it has no page, nothing put in front',
+                         'page': "opens the sender's page as Streaming's row does"}[want],
+                      first[:1] and first[0].startswith('AirPlay') and ok, f"{first} {log} {stats.get('toast_text')!r}")
     return good
 
 
@@ -11530,7 +11720,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

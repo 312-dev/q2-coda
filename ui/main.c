@@ -552,6 +552,7 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
+ * sleep MS (MS of real time, the script's clock stopped: a stand-in acting on its own time) |
  * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
@@ -643,6 +644,8 @@ static int script(const char *path) {
             search_wait(2000);
             lib_ask_wait(2000);
             q2spot_wait(2000); /* a card app's (ui/q2spot.c) */
+        } else if (sscanf(line, "sleep %319s", arg) == 1) {
+            usleep((useconds_t)atoi(arg) * 1000u); /* real time passes, the clock stopped: a peer's own time to act */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);
