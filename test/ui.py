@@ -2272,10 +2272,9 @@ def display_keys(binary, work):
 
 
 # Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
-# then power_rows' Restart, Shut Down and Reset Settings), with no demo page behind them
-GENERAL_VAMP = ['About', 'Software Update', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down',
-                'Reset Settings']
-GENERAL_NOT_YET = ['Software Update', 'Storage', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
+# then power_rows' Restart, Shut Down and Reset Settings) but Software Update, with no demo page behind them
+GENERAL_VAMP = ['About', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down', 'Reset Settings']
+GENERAL_NOT_YET = ['Storage', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
 # General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
 DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
 
@@ -2570,8 +2569,8 @@ def car_vamp(binary, engine, work):
 
 
 def datetime_vamp(binary, work):
-    """Settings > General on Vamp OS, today's rows in their order with no demo page behind them, each VampOS has no word
-    for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
+    """Settings > General on Vamp OS, today's rows in their order but Software Update, with no demo page behind them,
+    each VampOS has no word for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
     24-Hour Time down q2ui's pipe as VampOS's docs/gate.md (The pipe) words them (`set autotime`, `set clock24`), the
     second the same setting the status row's clock follows; Automatic Time Zone shown and toasting, as nothing on
     VampOS honours it; Time Zone, today's zone page (`set timezone N`, the index into today's table), a pick turning
