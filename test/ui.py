@@ -3277,8 +3277,9 @@ class VampStream:
     page before, with the stand-in card's apps (--app-card) and, given pkg (its answers), a Q2PKG/1 stand-in. run(lines)
     gives (trace, stats, folder, what went down q2ui's pipe to q2gate, the lines Q2PKG/1 heard)."""
 
-    def __init__(self, binary, work, card, pkg, lead=None, config=''):
+    def __init__(self, binary, work, card, pkg, lead=None, config='', now=None):
         self.binary, self.work, self.card, self.pkg, self.config = binary, work, card, pkg, config
+        self.now, self.play_heard = now or PLAY_NOW, []  # Q2PLAY/1's now line; what it heard in the last run
         self.lead = list(lead) if lead is not None else None
         if self.lead is None:
             self.lead = ['api', 'rest']
@@ -3289,7 +3290,7 @@ class VampStream:
         """the same, one page further: the row of that title on the page this one is at"""
         d = self.run(['rows @walk.txt'])[2]
         return VampStream(self.binary, self.work, self.card, self.pkg,
-                          self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'], self.config)
+                          self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'], self.config, self.now)
 
     def run(self, lines, code=0):
         held = []
@@ -3297,7 +3298,7 @@ class VampStream:
         def svc(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + self.config)
-            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [self.now]}))
             if self.pkg is not None:
                 held.append(Service(d/'vamp/pkg.sock', 'Q2PKG/1', dict(self.pkg)))
         try:
@@ -3306,6 +3307,7 @@ class VampStream:
                                                       ctl=True, before=svc)
             return trace, stats, d, said, list(held[1].lines) if self.pkg is not None else []
         finally:
+            self.play_heard = list(held[0].lines) if held else []
             for s in held:
                 s.close()
 
@@ -3317,12 +3319,49 @@ def conf_ticks(rows, label):
     return [f'tick {n}', 'rest']
 
 
+def stop_streaming(binary, work, card, pkg, conf, crows):
+    """Configuration's Stop Streaming Services on Vamp OS (packages.md's `streaming stop` at the pin; today's
+    stream_config.c sc_click): a stream's queue (now's source=url) playing or paused stopped first on Q2PLAY/1, then
+    Q2PKG/1 `streaming stop`, whose ok N toasts "Streaming stopped"; without `streaming` in caps, today's NOT_YET."""
+    good = True
+    press = conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'api', 'run 300', 'api', 'run 300']
+    extra = lambda lines: [x for x in lines if x not in ('Q2PLAY/1', 'caps', 'now', 'rating 0', 'watch')]  # noqa: E731
+    for state, stops in ((1, True), (2, True), (0, False)):
+        st = VampStream(binary, work, card, dict(pkg, **{'streaming stop': ['ok 1']}), conf.lead)
+        st.now = np_now(source='url', state=state)
+        if not state:  # nothing playing: Home has no Now Playing row, so the walk to Configuration is its own
+            st = VampStream(binary, work, card, st.pkg, now=st.now).into('Configuration')
+        _, stats, _, said, heard = st.run(press)
+        good &= check(f'Stop Streaming Services with a source=url queue in state {state}: '
+                      + ('Q2PLAY/1 `stop` first, then' if stops else 'no Q2PLAY/1 stop, and')
+                      + ' Q2PKG/1 `streaming stop`, its ok 1 toasting "Streaming stopped"; nothing down the pipe',
+                      extra(st.play_heard) == (['stop'] if stops else []) and heard[4:] == ['streaming stop']
+                      and stats.get('toast_text') == 'Streaming stopped' and not said,
+                      f'{st.play_heard} {heard} {stats.get("toast_text")!r} {said}')
+    st = VampStream(binary, work, card, dict(pkg, **{'streaming stop': ['ok 0']}), conf.lead)
+    _, stats, _, _, heard = st.run(press)
+    good &= check('... a card song playing (no source=) is not stopped: only `streaming stop`, ok 0 still "Streaming stopped"',
+                  extra(st.play_heard) == [] and heard[4:] == ['streaming stop'] and stats.get('toast_text') == 'Streaming stopped',
+                  f'{st.play_heard} {heard} {stats.get("toast_text")!r}')
+    st = VampStream(binary, work, card, dict(pkg, **{'streaming stop': ['err stop']}), conf.lead)
+    _, stats, _, _, heard = st.run(press)
+    good &= check('... an err stop toasts nothing', heard[4:] == ['streaming stop'] and not stats.get('toast_text'),
+                  f'{heard} {stats.get("toast_text")!r}')
+    st = VampStream(binary, work, card, dict(pkg, caps=['caps start stop status front uicaps watch']), conf.lead)
+    st.now = np_now(source='url', state=1)
+    _, stats, _, said, heard = st.run(press)
+    good &= check(f'A q2pkgd whose caps lack `streaming`: Centre toasts "{NOT_YET}" and sends nothing anywhere',
+                  stats.get('toast_text') == NOT_YET and not said and heard[4:] == [] and extra(st.play_heard) == [],
+                  f'{stats.get("toast_text")!r} {said} {heard} {st.play_heard}')
+    return good
+
+
 def streaming_vamp(binary, work):
     """Settings > Streaming on Vamp OS, q2ui's own (ui/page_stream.c): the card apps VampOS's packages page (docs/platform/
     packages.md at the pin) says an app is, a folder .<id> with a q2app manifest, those today's Streaming lists (an API 0
     app with a run script, not hidden, not a game) and API 1's browse apps, by name; Centre on one asks Q2PKG/1 `start ID`
     and toasts its answer. TIDAL, Spotify, Tidal Downloads, Internet Radio and AirPlay are hidden, not toasted (out of
-    VampOS's scope). Configuration: Stop Streaming Services (no word: a toast), Download Ahead ([Q2POD] AHEAD, `set ahead
+    VampOS's scope). Configuration: Stop Streaming Services (Q2PKG/1 `streaming stop`), Download Ahead ([Q2POD] AHEAD, `set ahead
     N`) and a Show in Streaming switch per card app (`streamhide KEY 0|1`, [Q2POD] STREAMHIDE), as gate.md words them.
     Today's Vamp still opens demo's Streaming page; Home on Vamp OS has no Rockbox row."""
     good = True
@@ -3411,9 +3450,7 @@ def streaming_vamp_os(binary, work, card, pkg):
     good &= check('Download Ahead steps 2 Songs to 3, then Off, each `set ahead N` down the pipe and shown at once, no toast',
                   said == ['set ahead 3', 'set ahead 0'] and dumped(d, 'a.txt')[1:2] == ['Download Ahead\t3 Songs']
                   and dumped(d, 'b.txt')[1:2] == ['Download Ahead\tOff'] and not stats.get('toast_text'), f'{said}')
-    _, stats, _, said, heard = conf.run(conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'run 30'])
-    good &= check(f'Stop Streaming Services (no word on VampOS) toasts "{NOT_YET}" and sends nothing',
-                  stats.get('toast_text') == NOT_YET and not said and heard[4:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
+    good &= stop_streaming(binary, work, card, pkg, conf, crows)
     _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Navi') + ['key centre', 'run 30', 'key centre', 'run 30', 'key centre',
                                                                 'run 30', 'key return', 'rest', 'rows @back.txt'])
     good &= check("Navi's switch hides it (`streamhide navi 1`), shows it, hides it again, each at once; back on Streaming "

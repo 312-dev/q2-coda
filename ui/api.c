@@ -208,8 +208,8 @@ static char radio_paid(void) {
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
 /* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, 'x'
- * `stop ID`, '-' `front -`, 'u' `uicaps`, 'w' `watch`): their answers come in that order, a start's to ui/page_stream.c,
- * a front's and a stop's to ui/page_app.c, the other two's nowhere */
+ * `stop ID`, '-' `front -`, 'u' `uicaps`, 'w' `watch`, 'z' `streaming stop`): their answers come in that order, a
+ * start's and a streaming stop's to ui/page_stream.c, a front's and a stop's to ui/page_app.c, the other two's nowhere */
 #define PKG_PENDING 8
 static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
@@ -223,6 +223,8 @@ static void pkg_answered(const char *answer) {
         app_fronted(id + 1, answer);
     else if (*id == 'x')
         app_stopped(id + 1, answer);
+    else if (*id == 'z')
+        streaming_stopped(answer);
 }
 /* whether a Q2PKG/1 line answers a command: not a watch's `status ID ...` or `front ID` line */
 static int pkg_answers(const char *line) {
@@ -243,7 +245,7 @@ static uint64_t sys_sleep_at;
 static struct {
     int live, rated;
     char title[256], artist[256], album[256], reason[16], speaker[64];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream, have, total, ab_a, ab_b;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream, url, have, total, ab_a, ab_b;
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
@@ -429,6 +431,7 @@ static void play_line(char *line) {
         if (ab != pl.ab_a * 100003 + pl.ab_b) list_rows_changed(); /* More's A-B Repeat row shows the points */
         char src[8];
         pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
+        pl.url = pl.stream && !strcmp(src, "url");                      /* a stream's queue (Stop Streaming Services) */
         pl.at_us = mono_us(), pl.live = 1, ++pl_nows;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
@@ -758,7 +761,8 @@ void api_lib_wait(unsigned ms) {
     }
     lib_reload_wait(ms);
 }
-/* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
+/* A command's ok (`streaming stop`'s `ok N` too) or err, handed on in the order the commands went (pkg_answered); any
+ * other line is common()'s */
 static void pkg_line(char *line) {
     if (!strncmp(line, "status ", 7)) { /* watch: `status ID running` or `status ID stopped` */
         char id[sizeof *pkg_ids], state[16];
@@ -766,7 +770,7 @@ static void pkg_line(char *line) {
         return;
     }
     if (!strncmp(line, "front ", 6)) return; /* watch: `front ID` or `front -`: nothing of q2ui's follows the front yet */
-    if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
+    if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "ok ", 3) || !strncmp(line, "err ", 4)))
         pkg_answered(line);
     else
         common(&pkg, line);
@@ -817,6 +821,11 @@ int api_pkg_has(const char *w) {
 int api_pkg_start(const char *id) { return pkg_send('s', id, "start"); }
 /* Q2PKG/1 `stop ID` (docs/platform/packages.md), its answer to ui/page_app.c app_stopped; 0 sent */
 int api_pkg_stop(const char *id) { return pkg_send('x', id, "stop"); }
+/* Q2PKG/1 `streaming stop` (packages.md: Stop Streaming Services), its answer to ui/page_stream.c streaming_stopped;
+ * 0 sent */
+int api_pkg_streaming_stop(void) { return pkg_send('z', "stop", "streaming"); }
+/* a stream's queue (now's source=url) playing or paused: the one Stop Streaming Services stops (packages.md) */
+int api_play_url(void) { return pl.live && pl.url && (pl.state == 1 || pl.state == 2); }
 /* Q2PKG/1 `front ID` (docs/platform/packages.md#the-app-in-front), its answer to ui/page_app.c app_fronted; "-" none
  * in front, its answer unheard; 0 sent */
 int api_pkg_front(const char *id) { return pkg_send(*id == '-' ? '-' : 'f', id, "front"); }

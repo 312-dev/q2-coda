@@ -641,6 +641,7 @@ int card_app_name(const char *id, char *out, size_t room);
  * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
 int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
+void streaming_stopped(const char *answer); /* Q2PKG/1's answer to `streaming stop`: `ok N` toasts "Streaming stopped" */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
@@ -815,6 +816,8 @@ const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with n
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
 int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
+int api_pkg_streaming_stop(void);     /* Q2PKG/1 `streaming stop` (its answer to streaming_stopped); 0 sent */
+int api_play_url(void);               /* Q2PLAY/1's now: a source=url queue playing or paused */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
 void api_pkg_poll(void);              /* Q2PKG/1's lines taken, or it connected if it is not (once a second) */
 int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
