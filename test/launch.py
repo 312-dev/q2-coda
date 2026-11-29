@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
 import pytest
@@ -250,14 +251,17 @@ def test_an_api_0_app_started_elsewhere_counts_as_running(pkgd, tmp_path):
 POPUP = 'modern 1c1c1c 3a3a3a ffffff aaaaaa ff8800 ffffff'  # games.c popup_env's shape
 
 
-def card_game(root, manifest='name=Buddy\ngame=1\n', stubborn=False):
+def card_game(root, manifest='name=Buddy\ngame=1\n', stubborn=False, quits=False):
     """.fidget, a card game as q2-fidget is: no run, its binary q2-fidget, which records its pid, its Q2_POPUP, its
-    arguments and its uid, then plays until it is ended (a stubborn one ignores TERM)"""
+    arguments and its uid, then plays until it is ended (a stubborn one ignores TERM), or, quits, until a line comes
+    down the FIFO root/fidget.quit, when it ends itself as a game's own Quit does"""
     d = root/'mnt/mmc/.fidget'
     d.mkdir(parents=True, exist_ok=True)
     (d/'q2app').write_text(manifest)
     hold = ("exec python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(1000)'"
-            if stubborn else 'exec sleep 1000')
+            if stubborn else f'read line < {root}/fidget.quit; exit 0' if quits else 'exec sleep 1000')
+    if quits:
+        os.mkfifo(root/'fidget.quit')
     (d/'q2-fidget').write_text(f'#!/bin/sh\necho $$ > {root}/fidget.pid\n'
                                f'printf "%s|%s|%s" "${{Q2_POPUP-none}}" "$#" "$(id -u)" > {root}/fidget.ran\n{hold}\n')
     (d/'q2-fidget').chmod(0o755)
@@ -594,6 +598,24 @@ def test_watch_tells_an_app_lost(pkgd, tmp_path):
         assert w.lines(2) == ['status fidget stopped', 'front -']
     finally:
         os.kill(pid_of(tmp_path/'fidget.pid'), 9)
+
+
+def test_watch_tells_a_card_game_that_ends_itself(pkgd, tmp_path):
+    """a game's own Quit (q2-fidget's menu): its program exits by itself, which q2ui hears as status stopped and
+    front -, its cue to take the screen back with no polling; runsv, told to run it once, does not start it again"""
+    p = pkgd()
+    card_game(tmp_path, quits=True)
+    w = Watcher(tmp_path)
+    assert p.say('front fidget popup=modern') == ['ok'] and w.lines(2) == ['status fidget running', 'front fidget']
+    told = threading.Thread(target=lambda: (tmp_path/'fidget.quit').write_text('quit\n'), daemon=True)  # opens once the game reads
+    told.start()
+    told.join(10)
+    assert not told.is_alive(), 'the game never read its quit'
+    assert w.lines(2) == ['status fidget stopped', 'front -']
+    assert p.say('front', 'status fidget') == ['front -', 'status fidget stopped']
+    # runsv's own record (BusyBox's svstatus_t: its 18th byte is what it wants, 'u' or 'd'): an up would start it again
+    status = (tmp_path/'run/vamp/sv/fidget/supervise/status').read_bytes()
+    assert len(status) == 20 and status[17:18] == b'd', f'runsv would start it again: {status!r}'
 
 
 def test_watch_tells_each_watcher_and_no_one_else(pkgd, tmp_path):
