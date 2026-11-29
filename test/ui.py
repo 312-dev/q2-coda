@@ -3805,6 +3805,18 @@ def streaming_vamp_os(binary, work, card, pkg):
 
 
 # A card app's page on Vamp OS (ui/q2spot.c, ui/page_app.c; docs/ui-rewrite.md#card-app-pages), against a stand-in app
+def path_word_ok(line):
+    """Whether `play folder SONG [order=name] [app=ID] [from=..]`'s SONG is one of playback.md's Path words (at the pin):
+    one word, each `%` followed by two hex digits, decoding to no control byte; any other line passes"""
+    w = line.split(' ')
+    if w[:2] != ['play', 'folder']:
+        return True
+    songs = [x for x in w[2:] if not x.startswith(('order=', 'app=', 'from='))]
+    if len(songs) != 1 or re.search(r'%(?![0-9A-Fa-f]{2})', songs[0]):
+        return False
+    return not any(b < 0x20 or b == 0x7f for b in urllib.parse.unquote_to_bytes(songs[0]))
+
+
 def spot_field(s):
     """A Q2SPOT/1 field escaped (docs/librespot.md, Framing)"""
     return s.replace('%', '%25').replace('\t', '%09').replace('\n', '%0A').replace('\r', '%0D')
@@ -4089,7 +4101,7 @@ class OpenRig:
             (d/'socks').mkdir()
             def play(line):
                 log.append(('play', line))
-                return [self.play_says]
+                return [self.play_says if path_word_ok(line) else 'err play']
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [self.play_caps], 'now': [self.now or PLAY_NOW],
                                                                     'play': play}, threads=True)
 
@@ -4177,12 +4189,17 @@ def card_local(binary, work):
         (card/folder).mkdir(exist_ok=True)
         (card/folder/name).write_text('x')
     os.symlink('../.other', card/'.navi/Other')  # a symlink on the card into another app's folder
+    odd = card/'.navi/Odd'  # names a path word must encode (playback.md's Path words): a space, a percent sign, UTF-8
+    odd.mkdir()
+    for name in ('a b.flac', '50%.flac', 'caf\u00e9.flac'):
+        (odd/name).write_text('x')
     (card/'.navi/Many').mkdir()
     for k in range(2100):  # past the 2000 rows a listing keeps
         (card/'.navi/Many'/f'm{k:04d}.flac').write_text('')
     base = '/mnt/mmc/.navi/Downloads/'
     rows = [('local', base, 'Downloads'), ('local', base, 'Album', '', 'album'), ('local', base + 'a.flac', 'One'),
-            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', base + 'a b.flac', 'Spaced'),
+            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', '/mnt/mmc/.navi/Odd/a b.flac', 'Spaced'),
+            ('local', '/mnt/mmc/.navi/Odd/50%.flac', 'Percent'), ('local', '/mnt/mmc/.navi/Odd/caf\u00e9.flac', 'Accent'),
             ('local', base + './a.flac', 'DotSong'), ('local', base + './', 'DotFolder'), ('local', '/mnt/mmc/.navi/Link/', 'Link'),
             ('local', '/mnt/mmc/.navi/Other/', 'OtherLink'), ('local', '/mnt/mmc/.other/', 'OtherFolder'),
             ('local', '/mnt/mmc/tidal/', 'Reserved'), ('local', '/mnt/mmc/.q2pod/', 'ReservedDot'), ('local', base + 'a.flac/', 'NotDir'),
@@ -4205,9 +4222,11 @@ def card_local(binary, work):
     stats, d, play = run(*pick('One'), play_says='err play')
     good &= check('An err play (the song gone from the card): the toast "It isn\'t on the card any more", the page stays',
                   stats.get('toast_text') == "It isn't on the card any more" and stats.get('top') == 'app', f"{stats.get('toast_text')!r} {stats.get('top')}")
-    stats, d, play = run(*pick('Spaced'))
-    good &= check('A path with a space (q2playd reads the song up to one) is not sent: the toast "Not on VampOS yet"',
-                  play == [] and stats.get('toast_text') == NOT_YET, f"{play} {stats.get('toast_text')!r}")
+    for title, word in (('Spaced', 'a%20b.flac'), ('Percent', '50%25.flac'), ('Accent', 'caf%C3%A9.flac')):
+        stats, d, play = run(*pick(title))
+        good &= check(f'A song path with {title.lower()} name goes as one percent-encoded word (playback.md\'s Path words: '
+                      f'{word}), no toast, then Now Playing', play == [f'play folder /mnt/mmc/.navi/Odd/{word} app=navi']
+                      and not stats.get('toast_text') and stats.get('top') == 'now', f"{play} {stats.get('toast_text')!r}")
     stats, d, play = run(*pick('One'), play_caps=NS_CAPS)
     good &= check('Without `play-folder` in Q2PLAY/1\'s caps: the toast, nothing sent', play == [] and stats.get('toast_text') == NOT_YET, f'{play}')
     # what an app may name is held to q2playd's rule (playd.md's An app's queue, at the pin): a hostile reply names each way off

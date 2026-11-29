@@ -5,9 +5,10 @@
  * A song plays through Q2PLAY/1 `play folder PATH [order=name] app=ID` (docs/platform/playback.md at test/vamp_docs.pin):
  * the songs directly in PATH's folder, newest first, or by name when the row's context is "album" (today's track order),
  * played from PATH, and Now Playing opens on ok. q2playd refuses a PATH off the card's music, so an err play is the toast
- * "It isn't on the card any more" (today's own); err nooutput is q2playd's toast alone. The line carries PATH as it is,
- * which q2playd reads up to the first space, so a path with a space in it cannot be named and is the toast "Not on VampOS
- * yet" (ponytail: playback.md does not say PATH is percent-encoded; lifting it needs that said).
+ * "It isn't on the card any more" (today's own); err nooutput is q2playd's toast alone. PATH goes as one word,
+ * percent-encoded as playback.md's Path words say (path_word: %XX a byte, UTF-8 as its bytes, `/`, letters, digits and
+ * `-._~` as they are), so a path with a space, a `%` or a non-ASCII name plays; the guard below is put to the path as
+ * the app named it, the decoded one.
  *
  * The folder's page lists the files itself, as today's songs_page lists the folder's songs: the folder's own regular files
  * of a kind the player plays, newest first (or by name, "album"), each row its file name without the extension, as Up
@@ -109,6 +110,18 @@ static int card_resolve(const char *path, const char *app, int isdir, char *real
     return 1;
 }
 
+/* path as one word of playback.md's Path words into out; 0 when it does not fit */
+static int path_word(const char *path, char *out, size_t room) {
+    size_t n = 0;
+    for (const unsigned char *s = (const unsigned char *)path; *s; ++s) {
+        int keep = (*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || strchr("-._~/", *s);
+        if (n + (keep ? 1 : 3) >= room) return 0;
+        if (keep) out[n++] = (char)*s;
+        else n += (size_t)snprintf(out + n, room - n, "%%%02X", *s);
+    }
+    out[n] = 0;
+    return 1;
+}
 static int played(void *ctx, const char *l) {
     (void)ctx;
     if (l && !strcmp(l, "ok")) ui_push(&page_now, 0);
@@ -117,10 +130,10 @@ static int played(void *ctx, const char *l) {
     return 1;
 }
 void app_local_play(const char *app, const char *path, int by_name) {
-    char cmd[512];
+    char cmd[4400], word[4300];
     char real[PATH_MAX];
-    if (!api_play_has("play-folder") || strpbrk(path, " \t\r\n") ||
-        snprintf(cmd, sizeof cmd, "play folder %s%s app=%s", path, by_name ? " order=name" : "", app) >= (int)sizeof cmd) {
+    if (!api_play_has("play-folder") || !path_word(path, word, sizeof word) ||
+        snprintf(cmd, sizeof cmd, "play folder %s%s app=%s", word, by_name ? " order=name" : "", app) >= (int)sizeof cmd) {
         notice_toast(NOT_YET);
         return;
     }
