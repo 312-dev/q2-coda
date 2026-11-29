@@ -84,6 +84,7 @@ typedef struct {
     kd_model model;
     float logp[KD_KEYS]; /* each key's prior, for the text as it is */
     int prior;           /* ... there is one */
+    unsigned pgen;       /* kb_prior_gen when it was made */
     char ptext[ENTRY_MAX + 1]; /* the text and cursor the prior was made for */
     int pcaret, pmade;
     /* a finger: the key it reads as (-1 none: off the keyboard), where it came down, whether it has slid, and the
@@ -190,13 +191,14 @@ int kb_qwerty_prior(int mode, const char *text, int caret, const char *chars, in
     return 1;
 }
 
-/* the prior made again when the text or its cursor is not what it was made for (the entry moves the cursor too) */
+/* the prior made again when the text or its cursor is not what it was made for (the entry moves the cursor too), or
+ * an answer of q2libd's has landed since (kb_prior_gen) */
 static void prior_step(qw_st *s, const kb_host *h) {
     int caret;
     const char *text = kb_text(h, &caret);
-    if (s->pmade && caret == s->pcaret && !strcmp(text, s->ptext)) return;
+    if (s->pmade && caret == s->pcaret && !strcmp(text, s->ptext) && s->pgen == kb_prior_gen()) return;
     snprintf(s->ptext, sizeof s->ptext, "%s", text);
-    s->pcaret = caret, s->pmade = 1, s->prior = 0;
+    s->pcaret = caret, s->pmade = 1, s->prior = 0, s->pgen = kb_prior_gen();
     if (s->layer != L_LETTERS) return;
     char chars[KD_KEYS];
     for (int k = 0; k < s->n; ++k) chars[k] = s->key[k].kind == K_CHAR || s->key[k].kind == K_SPACE ? (char)s->key[k].ch : 0;

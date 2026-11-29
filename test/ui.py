@@ -9796,6 +9796,121 @@ def kb_qwerty(binary, work):
     return good
 
 
+def next_answer(table):
+    """A stand-in Q2LIB/1's `search-next TEXT` (library.md): the `next c=CHAR n=COUNT` lines table gives for the decoded
+    text, then ok; `err argument` for more than one word"""
+    def answer(line):
+        words = line.split(' ')
+        if len(words) != 2:
+            return ['err argument']
+        return list(table.get(urllib.parse.unquote(words[1]), [])) + ['ok']
+    return answer
+
+
+def kb_next(binary, work, kind, lines, table, n=0, hung=False, options=(), **service):
+    """Search on Vamp OS under keyboard `kind` with a library of n songs of q2ui's own (none: it holds none, and Q2LIB/1's
+    search-next is asked), its stand-in answering search-next from table (a text to its lines), never answering when hung,
+    or what service says: (the search-next asked, the texts searched, the trace's lines)."""
+    held = {}
+    gone = None
+
+    def start(d):
+        nonlocal gone
+        (d/'vamp').mkdir()
+        held['d'] = d
+        gone = d/'never'
+        words = {'caps': [LIB_CAPS], 'search-next': next_answer(table), **service}
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', words, hold={} if not hung else {f'search-next {k}': gone for k in table},
+                              threads=True)
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+    script(binary, work, n, TO_SEARCH + lines, '--page', 'home', '--api-dir', '@vamp', '--keyboard', kind, *options, before=start, code=None)
+    said = held['lib'].lines
+    if gone:
+        gone.write_text('')  # the held answers go, and their threads end
+    for k in ('lib', 'play'):
+        held[k].close()
+    asked = [urllib.parse.unquote(x.split(' ')[1]) for x in said if x.startswith('search-next ')]
+    searched = [urllib.parse.unquote(x.split(' ')[1]) for x in said if x.startswith('search ')]
+    return asked, searched, (held['d']/'trace').read_text().splitlines()
+
+
+def kb_next_field(trace, key):
+    """The last value of key in the trace's keyboard lines, None where none has it"""
+    got = [dict(p.split('=', 1) for p in x.split() if '=' in p).get(key) for x in trace if f' {key}=' in x]
+    return got[-1] if got else None
+
+
+def search_next(binary, work):
+    """Search's prior and the strip's thinning from Q2LIB/1's `search-next TEXT` where q2ui holds no library (ui/kb_prior.c,
+    docs/ui-rewrite.md#text-entry): the stand-in's lines are library.md's; QWERTY's decoder reads a touch between y and u
+    by the answer (u after q when it says u, y when it says y, and by the touch alone, y, when it says nothing, errs or
+    never comes); each text is asked once, one ask at a time, and nothing is asked where q2ui holds a library; the strip,
+    with --strip-thin on, loses the letters that cannot follow (and with it off or no answer is whole); the text typed is
+    never in the trace."""
+    good = True
+    said = lib_doc_said()
+    doc = [x for x in said if x.startswith('next ')]
+    stand = next_answer({'b': doc})('search-next b')
+    good &= check("The search-next stand-in answers as library.md's: the doc's next lines for b, then ok; err argument for more than "
+                  'one word', not said or (doc == ['next c=- n=1', 'next c=e n=1', 'next c=o n=1'] and stand == doc + ['ok']
+                                           and next_answer({})('search-next b c') == ['err argument']
+                                           and next_answer({})('search-next bz') == ['ok'] and 'search-next' in LIB_CAPS.split()),
+                  str(doc))
+    top = {'top': 148}
+    (xy, row), (xu, _) = qw('y', **top).split(), qw('u', **top).split()
+    edge = f'{(int(xy) + int(xu)) // 2 - 4} {row}'  # 4 px on y's side of the line between y and u
+    typed = lambda table, **kw: kb_next(binary, work, 'qwerty', qw_tap('q', **top) + ['run 100', 'api', 'rest', f'touch {edge}', 'lift',  # noqa: E731
+                                                                                       'run 100', 'api', 'rest'], table, **kw)
+    asked, searched, trace = typed({'q': ['next c=u n=40', 'next c=y n=1']})
+    good &= check("QWERTY's Search with no library of its own: after q, a touch 4 px on y's side of the line to u types u when "
+                  "search-next says u follows, the prior made from its answer; each text asked once",
+                  searched[-1:] == ['qu'] and asked == ['q', 'qu'], f'{asked} {searched}')
+    asked, searched, trace = typed({'q': ['next c=y n=40', 'next c=u n=1']})
+    good &= check('... and y when it says y follows, the same touch', searched[-1:] == ['qy'], f'{asked} {searched}')
+    # without an answer the touch is read alone, as y's: an err, nothing (a q the service holds an answer to), and none at all
+    for what, kw in (('an err', {'search-next': ['err argument']}), ('no letters', {'search-next': ['ok']})):
+        asked, searched, trace = typed({'q': []}, **kw)
+        good &= check(f'... with {what} for an answer the touch alone says y (the scan of no songs gives no prior), and each text is '
+                      f'still asked once', searched[-1:] == ['qy'] and asked == ['q', 'qy'] and kb_next_field(trace, 'prior') == '0',
+                      f'{asked} {searched}')
+    asked, searched, trace = kb_next(binary, work, 'qwerty', qw_tap('q', **top) + ['run 100'] + qw_tap('y', 'a', **top) + ['run 100', 'rest'],
+                                     {'q': []}, hung=True)
+    good &= check('A search-next that never answers asks once, for the text it was asked first, and typing goes on by the touch '
+                  'alone', asked == ['q'] and searched[-1:] == ['qya'], f'{asked} {searched}')
+    # q2ui holds a library: the scan is the prior and search-next is never asked
+    asked, searched, trace = kb_next(binary, work, 'qwerty', qw_tap('h', 'a', **top) + ['run 100', 'api', 'rest'],
+                                     {'h': ['next c=z n=9'], 'ha': ['next c=z n=9']}, n=60)
+    good &= check('With a library of its own q2ui asks no search-next: the library scan is its prior', asked == []
+                  and searched[-2:] == ['h', 'ha'] and kb_next_field(trace, 'prior') == '1', f'{asked} {searched}')
+    # the strip: a run of the 26 letters and the space, thinned when --strip-thin on and an answer says what follows
+    q = ['tick 16', 'key centre', 'run 100', 'api', 'run 100', 'rest']
+    table = {'q': ['next c=u n=40', 'next c=a n=2']}
+    for flag, want in (('on', 2), ('off', 27), (None, 27)):  # the highlight on u, the next letter of those that follow q
+        opts = ('--strip-thin', flag) if flag else ()
+        asked, searched, trace = kb_next(binary, work, 'strip', q, table, options=opts)
+        run = kb_next_field(trace, 'run')
+        good &= check(f"The letter strip's run after q, --strip-thin {flag or 'unset'}: {want} stops "
+                      f"({'only the letters that can follow' if want == 2 else 'whole, all 26 letters and the space'}), the highlight on "
+                      f"{'the next that does, u' if want == 2 else 'the character it was on'}",
+                      run == str(want) and kb_next_field(trace, 'stop') == ('2' if want == 2 else '17'),
+                      f"{run} {kb_next_field(trace, 'stop')} {asked}")
+    asked, searched, trace = kb_next(binary, work, 'strip', q + ['key centre', 'run 50', 'api', 'rest'], table, options=('--strip-thin', 'on'))
+    good &= check('... the thinned strip types what is on it: Centre after q lands on u, and types it', searched[-1:] == ['qu'],
+                  f'{searched}')
+    asked, searched, trace = kb_next(binary, work, 'strip', q, {'q': []}, options=('--strip-thin', 'on'), **{'search-next': ['err argument']})
+    good &= check('--strip-thin on with an err for the answer leaves the run whole', kb_next_field(trace, 'run') == '27', str(asked))
+    asked, searched, trace = kb_next(binary, work, 'strip', q, table, n=60, options=('--strip-thin', 'on'))
+    good &= check('--strip-thin on with a library of q2ui\'s own is thinned by its scan, search-next never asked',
+                  asked == [] and kb_next_field(trace, 'run') not in (None, '27'), f'{asked} {kb_next_field(trace, "run")}')
+    done = subprocess.run([str(binary), '--strip-thin', 'maybe'], capture_output=True, text=True, timeout=20)
+    good &= check('--strip-thin with a word other than on and off is refused: exit 2', done.returncode == 2, str(done.returncode))
+    # nothing typed is logged: not in the trace, and not in what q2ui printed (the trace is its log)
+    asked, searched, trace = typed({'q': []})
+    good &= check('The text typed is not in the trace (its length is: len=2)', any('len=2' in x for x in trace)
+                  and not any('qy' in x or 'search=q' in x for x in trace), '')
+    return good
+
+
 # kbmatrix: every caller of text entry (ui/entry.c entry_open) under every kind of keyboard, by the wheel and keys alone
 # and by touch alone. An action typed is a character or one of these
 KM_ERASE, KM_RETURN, KM_SHOT = '<erase>', '<return>', '<shot>'
@@ -13976,6 +14091,8 @@ def main():
             good &= group(kb_decode, engine, work)
         if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
             good &= group(kb_types, binary, work)
+        if not only or 'searchnext' in only:  # Search's prior and the strip's thinning from Q2LIB/1's search-next
+            good &= group(search_next, binary, work)
         if not only or 'kbmatrix' in only:  # every caller of text entry under every kind of keyboard, by the wheel and by touch
             good &= group(kb_matrix, binary, work, engine)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks

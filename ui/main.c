@@ -54,6 +54,7 @@
  * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
  * --keyboard strip|qwerty|groups|ring|auto holds a text entry's keyboard on that kind whatever the Keyboard setting
  * says (auto: the setting's; ui/kb.c), --ring-top N says which of the wheel's places is at twelve o'clock (kb_ring.c),
+ * --strip-thin on|off (off) thins Search's letter strip to the letters that can follow the text (kb_strip.c),
  * and --kb-trace FILE appends each touch a keyboard commits, never a password's, for tuning its touch model
  * (ui/kb_qwerty.c).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
@@ -189,6 +190,10 @@ static void parse(int argc, char **argv) {
             ring_top = atoi(v), ++i;
         else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
             kb_trace_file = v, ++i;
+        else if (!strcmp(a, "--strip-thin")) { /* Search's letter strip without the letters that cannot follow the text (kb_strip.c) */
+            if (strcmp(v, "on") && strcmp(v, "off")) return fprintf(stderr, "q2ui: --strip-thin takes on or off\n"), 2;
+            kb_strip_thin = !strcmp(v, "on"), ++i;
+        }
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
             if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
             ++i;

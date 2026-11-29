@@ -1084,7 +1084,7 @@ static void page_close(void *st) {
     free(s);
 }
 /* "sel=0 strip=OPEN KEYBOARD cur=C len=L lit=B loupe=G nudge=D scroll=X mark=M held=H peek=P kb=KIND", KEYBOARD
- * the keyboard's own numbers (the letter strip's "stop=N set=S off=O pop=P"): numbers alone, the text never (a
+ * the keyboard's own numbers (the letter strip's "stop=N set=S off=O pop=P run=R"): numbers alone, the text never (a
  * password's would reach the stats' input log); a script reads the text from what done sent. strip is whether the
  * keyboard shows, whichever kind it is, and kb its kind (KB_KIND_*); loupe is its growth in percent, -1 while it is not up; mark the
  * selection's other end in characters, -1 with none; held the hold card's ring filled in percent, -1
