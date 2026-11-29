@@ -538,4 +538,5 @@ const kb_kind kb_qwerty = { .word = "qwerty",
                             .draw = qw_draw,
                             .rect = qw_rect,
                             .trace = qw_trace,
-                            .close = qw_close };
+                            .close = qw_close,
+                            .sounds = 1 };

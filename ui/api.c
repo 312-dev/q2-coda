@@ -571,6 +571,24 @@ static void radio_line(char *line) {
 /* The status row's and Control Center's states (ui/status.c read_told), in the file's form demo and q2gate write
  * (docs/gate.md, The files): from the services' last lines and config.ini, by q2gate's rules (gate/q2gate.c tick,
  * on feat/vamp-os-base). A slot no service knows yet says what q2gate says: none or 0. 1 when composed. */
+/* Whether q2gate takes "tick HZ MS" down the pipe (a keyboard's key sounds, ui/kb.c): it says so by the word `tick`
+ * in the file of its pipe's words (api_gate_words, /tmp/q2gate.words unless --gate-words: VampOS's docs/gate.md).
+ * Read when first asked, and again a second apart while the answer is no, for a gate started after q2ui. */
+const char *api_gate_words = "/tmp/q2gate.words";
+static int gate_ticks(void) {
+    static int has;
+    static uint64_t looked;
+    uint64_t now = mono_us();
+    if (has || (looked && now - looked < 1000000u)) return has;
+    looked = now ? now : 1;
+    FILE *f = fopen(api_gate_words, "r");
+    char word[32];
+    while (f && fscanf(f, "%31s", word) == 1)
+        if (!strcmp(word, "tick")) has = 1;
+    if (f) fclose(f);
+    return has;
+}
+
 int api_told(char *out, size_t room) {
     static const char *const picks[] = { "Automatic", "Charge Only", "Transfer Files", "USB Audio", "USB Debugging", "Ask Every Time" };
     char state[24] = "", kind[24] = "", output[24] = "", netstate[24] = "";
@@ -599,12 +617,12 @@ int api_told(char *out, size_t room) {
     int pick = config_int("Q2POD", "USBPICK", 0);
     snprintf(out, room,
              "out=%s\nbt=%s\nbtbatt=%d\nrelay=%s\nlock=0\nsync=0\nsyncpm=0\noffline=0\nnet=1\nclock24=%d\n"
-             "wifi=%d\nbton=%d\nbtbusy=0\nairplay=0\ncar=%d\nsmart=%d\neq=0\nusb=%s\ncable=%d\nbright=%d\nvol=%d\nvolmax=%d\n",
+             "wifi=%d\nbton=%d\nbtbusy=0\nairplay=0\ncar=%d\nsmart=%d\neq=0\nusb=%s\ncable=%d\nbright=%d\nvol=%d\nvolmax=%d\ntick=%d\n",
              wired ? "wire" : "other", slot, -1, relay,
              config_int("SYSSET", "TIME24H", 1) != 0, *netstate && strcmp(netstate, "off"), bton,
              config_int("Q2POD", "CARREMOTE", 0) == 1, config_int("Q2POD", "SMARTWIFI", 0) == 1,
              picks[pick >= 0 && pick < 6 ? pick : 0], num(sys_battery, "cable", 0) == 1, config_int("SYSSET", "LIGHTNESS", 50),
-             pl.live && pl.volume >= 0 ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100));
+             pl.live && pl.volume >= 0 ? pl.volume : 0, config_int("PLAYSET", "MAXVOLUME", 100), gate_ticks());
     return 1;
 }
 

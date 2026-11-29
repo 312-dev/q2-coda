@@ -1,6 +1,8 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): typing has a QWERTY keyboard you tap, and it's the default. Nothing is typed until you lift your finger: a bubble shows the key you're on, and you can slide to the right one first. Right after a tap, one tick of the wheel changes the letter to the key beside it. It also guesses the key you meant from your library when you search and from English when you type a name (never for passwords). Settings > General > Keyboard switches back to the letter strip.
+  - New UI (preview): keys make a short soft tick as you type, a slightly different pitch from key to key, with their own for space, delete and return. They follow the Clicker setting (Off is silent), and Settings > General > Keyboard > Key Sounds turns them off without turning off the wheel's click.
   - New UI (preview): on VampOS, the Library reads your songs again when they change (a scan, a song deleted, a server's catalogue), with no pause, and every open page stays on the song or album it was on; one that's gone takes you to the top of its list.
   - New UI (preview): on VampOS, a card app in Settings > Streaming opens its page again, as on today's Vamp: it waits for Wi-Fi first ("Connecting to Wi-Fi…"), starts the app and shows its menu, with the list, action and info rows, More… and an error page with Retry. Search, sign-in fields, live pages, progress bars, covers and the QR page are not there yet. On Now Playing's More, the AirPlay row opens the AirPlay app's page when it has one.
   - An App Store source can no longer take the name of the card's VampOS folder (`.vamp`), so removing such an app can never delete the VampOS image.

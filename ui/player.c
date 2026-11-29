@@ -54,6 +54,14 @@ void player_click(int button) {
     if (player_ctl >= 0) (void)!write(player_ctl, button ? "click 1\n" : "click 0\n", 8);
 }
 
+/* A keyboard's key tick (ui/kb.c ui_keytick): "tick HZ MS", a tick of that pitch and length on the buzzer by the
+ * Clicker's route, asked only of a pipe whose reader says it takes the word (the told file's tick=1). Never waits. */
+void player_tick(int hz, int ms) {
+    char line[32];
+    int n = snprintf(line, sizeof line, "tick %d %d\n", hz, ms);
+    if (player_ctl >= 0 && n > 0 && n < (int)sizeof line) (void)!write(player_ctl, line, (size_t)n);
+}
+
 /* A verb and its word down the same pipe (patch/q2ui_gate.c ctl), one write, whole: the Wi-Fi page's search ("scan")
  * and join of a network by its name ("join NAME", its backslashes and newlines as \\ and \n; patch/wifi_flows.c), the
  * Bluetooth page's scan ("btscan"), connect or disconnect ("btlink MAC") and forget ("btforget MAC"; patch/bt_ui.c), and

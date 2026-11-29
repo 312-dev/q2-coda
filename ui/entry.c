@@ -821,7 +821,7 @@ static void loupe_draw(const entry_st *s, rect_t r) {
     if (f0 > c0) c0 = f0;
     if (f1 < c1) c1 = f1;
     rect_t room = { (int)c0, (int)(box.y + 1), (int)(c1 - c0), (int)(lh - 2) }, on;
-    int a, b, selected = sel(s, &a, &b);
+    int a = 0, b = 0, selected = sel(s, &a, &b);
     if (s->n && c0 < c1 && rect_meet(r, room, &on)) {
         clip_set(on);
         if (selected) { /* the selection's highlight, as the text's, at 1.6 times */
@@ -1035,6 +1035,7 @@ static int on_entry_page(void) {
     return top && (!strcmp(top, "strip") || !strcmp(top, "search"));
 }
 int entry_typing(void) { return on_entry_page() && ((entry_st *)ui_top())->open; }
+int entry_key_sounds(void) { return entry_typing() && ((entry_st *)ui_top())->kb->sounds; }
 
 /* Return held on any page (main.c, before Control Center): 1 when the hold is the entry's. On its page
  * its own clock closes the page (entry_step); a hold whose press it never saw closes it at once. Just

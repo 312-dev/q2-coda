@@ -160,7 +160,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
         if pipe:
             os.close(pipe[1])
     settings = os.read(pipe[0], 4096).decode().splitlines() if pipe else []
-    settings = [s for s in settings if s.startswith('click ') == clicks]
+    settings = [s for s in settings if clicks is None or s.startswith('click ') == clicks]  # clicks None: every line
     if pipe:
         os.close(pipe[0])
     if code is not None and done.returncode != code:
@@ -2536,7 +2536,7 @@ def display_keys(binary, work):
 
 # Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
 # then power_rows' Restart, Shut Down and Reset Settings) but Software Update, with no demo page behind them
-GENERAL_VAMP = ['About', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down', 'Reset Settings']
+GENERAL_VAMP = ['About', 'Storage', 'USB', 'Date & Time', 'Keyboard', 'App Store', 'Network', 'Restart', 'Shut Down', 'Reset Settings']
 # no word on VampOS: toasts (Restart and Shut Down have theirs, Q2SYS/1 `reboot` and `power off`: general_vamp)
 GENERAL_NOT_YET = ['Storage', 'App Store']
 # General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
@@ -4434,7 +4434,7 @@ def comebacks(binary, work, home):
             ('Wi-Fi', settings + ['key centre', 'rest', 'tick 2'], ['Wi-Fi', 'Networks', 'No Networks', 'Search Again',
                                                                    'More Wi-Fi Settings']),
             ('Bluetooth', settings + ['tick 1', 'rest', 'key centre', 'rest', 'tick 2'], ['Bluetooth', 'My Devices', 'Other Devices', 'No Devices', 'Quality', 'Bluetooth Headset Volume Control', 'More Bluetooth Settings']),
-            ('General', settings + ['tick 2', 'rest', 'key centre', 'rest', 'tick 1'], ['About', 'More General Settings']),
+            ('General', settings + ['tick 2', 'rest', 'key centre', 'rest', 'tick 2'], ['About', 'Keyboard', 'More General Settings']),
             ('Playback', settings + ['tick 3', 'rest', 'key centre', 'rest'],
              ['EQ', 'Gapless', 'Smart Crossfade', 'Sleep Timer', 'More Playback Settings'])):
         state = d/f'state-{len(name)}'
@@ -4482,14 +4482,15 @@ def general(binary, work, home):
     _, _, _, (_, _, out) = script(binary, work, 60, to + ['rows @general.txt', 'key centre', 'rest', 'rows @about.txt'], *opts,
                                   queue=True)
     rows = (out/'general.txt').read_text().splitlines() if (out/'general.txt').exists() else []
-    good &= check("General's rows are About, then the rest of demo's page", rows == ['About', 'More General Settings'], str(rows))
+    good &= check("General's rows are About, q2ui's Keyboard, then the rest of demo's page",
+                  rows == ['About', 'Keyboard', 'More General Settings'], str(rows))
     about = [r.split('\t') for r in ((out/'about.txt').read_text().splitlines() if (out/'about.txt').exists() else [])]
     want = [['Vamp', '9.8.7 dev test'], ['Firmware', 'V1.36'], ['Songs', '60']]
     sized = [r for r in about[3:5] if len(r) == 2 and re.fullmatch(r'\d+\.\d\d GB', r[1])]
     good &= check('About: the product and both versions as demo says them, the songs, the card in GB and Wi-Fi off',
                   about[:3] == want and [r[0] for r in sized] == ['Capacity', 'Available'] and
                   about[5:] == [['Wi-Fi Address', 'Not connected']], str(about))
-    _, _, _, (_, _, out) = script(binary, work, 60, to + ['tick 1', 'rest', 'key centre', 'run 100'], *opts, code=3, queue=True)
+    _, _, _, (_, _, out) = script(binary, work, 60, to + ['tick 2', 'rest', 'key centre', 'run 100'], *opts, code=3, queue=True)
     asked = (out/'ask').read_text() if (out/'ask').exists() else ''
     good &= check("its last row opens demo's General page", asked == 'systemset/sysset_page\n', repr(asked))
     return good
@@ -7156,7 +7157,7 @@ TO_RENAME = GS_TO_BT + ['key centre', 'rest', 'tick 7', 'rest', 'key centre', 'r
 TO_PASS = GS_TO_BT + ['key centre', 'rest', 'tick 8', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'run 100']
 
 
-def strip_run(binary, work, name, lines, answers=None, options=()):
+def strip_run(binary, work, name, lines, answers=None, options=(), told=None):
     """A script on Guest Play's settings with its services answering (answers over the usual ones): the pictures (also
     to $Q2UI_PAGES/strip as NAME-PIC.png when set), the Q2GUEST/1 verbs sent, the strip's trace lines (each a dict,
     its frame's time t in microseconds among them) and the whole trace."""
@@ -7172,8 +7173,13 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
                                                                                       'kind= codec= battery=-1 output=dac']})
         held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
         held['d'] = d
-    _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
-                            code=None)[:3]
+        if told is not None:  # Vamp OS composes the status text itself: the gate's words are a file of q2gate's
+            (d/'words').write_text('tick\n' if 'tick=1' in told else '')
+    # with told (the status file's text), q2ui has its pipe too and what it wrote down it is kept (strip_run.said)
+    got = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', '--gate-words', '@words', *options, now=PLAY_FILE, before=start,
+                 code=None, queue=told is not None, ctl=told is not None, clicks=None)
+    _, pics, stats = got[:3]
+    strip_run.said = got[4] if told is not None else []
     strip_run.stats = stats  # the run's stats, for a check of its cost (kb_cost)
     strip_run.dir = held['d']  # ... and its folder
     for k in ('guest', 'bt', 'play'):
@@ -8564,6 +8570,8 @@ def kb_types(binary, work):
                   bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
     good &= kb_qwerty(binary, work)
     good &= kb_cost(binary, work)
+    good &= kb_sounds(binary, work)
+    good &= kb_settings(binary, work)
     return good
 
 
@@ -8585,6 +8593,100 @@ def kb_cost(binary, work):
         if kind != 'strip':
             good &= check(f"{kind}'s worst frame draws in at most {KB_COST_MOST} times the letter strip's worst",
                           0 < cost[kind][1] <= KB_COST_MOST * cost['strip'][1], f'{cost[kind][1]:.0f} us against {cost["strip"][1]:.0f}')
+    return good
+
+
+def kb_sounds(binary, work):
+    """A keyboard's key sounds (ui/kb.c ui_keytick; docs/ui-rewrite.md#text-entry, "Key sounds"): each key typed asks the
+    pipe for one tick, "tick HZ MS", where the pipe's reader says it has the word (the told file's tick=1): a
+    character's 4 ms and one of nine pitches from 1900 to 2100 Hz by its key, the space's, the erase key's and the
+    return key's each their own; the ordinary click where it has not the word; nothing with Key Sounds off, the
+    wheel's click going on. Centre on a keyboard that sounds its keys makes no click of the toolkit's as well."""
+    good = True
+    typing = TO_PASS + qw_tap('g', 'h', 'g', 'space', 'erase') + ['tick 1', 'run 30', 'key centre', 'run 30'] + qw_tap('return') + ['api', 'rest']
+
+    def said(told, config=None, clicks=False):
+        opts = ('--keyboard', 'qwerty') + (('--config', '@kb.ini') if config else ())
+
+        def run():
+            strip_run(binary, work, 'sounds', typing, options=opts, told=told)
+        if config:  # the settings file, written into the run's folder as it is made
+            orig = strip_run.__globals__['folder']
+
+            def with_config(w, n):
+                d = orig(w, n)
+                (d/'kb.ini').write_text(config)
+                return d
+            strip_run.__globals__['folder'] = with_config
+            try:
+                run()
+            finally:
+                strip_run.__globals__['folder'] = orig
+        else:
+            run()
+        return [x for x in strip_run.said if x.startswith('tick ') or x.startswith('click ')]
+    lines = said('tick=1\n')
+    nav = next((i for i, x in enumerate(lines) if x.startswith('tick ')), 0)  # the clicks of the way to the password
+    lines = lines[nav:]
+    ticks = [tuple(int(v) for v in x.split()[1:]) for x in lines if x.startswith('tick ')]
+    good &= check('each key typed asks for one tick: g, h and g at 4 ms, the same key the same pitch and its neighbour another, '
+                  'within 1900 to 2100 Hz; the space 2260 Hz for 6 ms, the erase key 1340 Hz for 7, Centre on the lit key '
+                  "a character's, the return key 2700 Hz for 6",
+                  len(ticks) == 7 and ticks[0] == ticks[2] and ticks[0] != ticks[1] and all(1900 <= t[0] <= 2100 and t[1] == 4 for t in ticks[:3])
+                  and ticks[3:5] == [(2260, 6), (1340, 7)] and ticks[5][1] == 4 and ticks[6] == (2700, 6), ticks)
+    good &= check("... and no click of a press's beside them: the wheel's tick clicks as the wheel does, Centre's press does not",
+                  [x for x in lines if x.startswith('click ')] == ['click 0'], lines)
+    plain = said('')[nav:]
+    good &= check('a pipe that does not say tick=1 is asked for no tick: each key typed is the ordinary click of a press',
+                  not [x for x in plain if x.startswith('tick ')] and plain.count('click 1') == 7 and plain.count('click 0') == 1, plain)
+    off = said('tick=1\n', '[IPOD]\nLIGHT=0\n[Q2POD]\nKEYSOUND=0\n')[nav:]
+    good &= check("with Key Sounds off no key sounds, by a tick or a click, and the wheel's click goes on", off == ['click 0'], off)
+    return good
+
+
+def kb_settings(binary, work):
+    """Settings > General > Keyboard (ui/page_keyboard.c): the kinds q2ui has, the one set ticked, and Key Sounds; a
+    choice goes down the pipe as "set keyboard N" and "set keysound 0|1" and holds at once; the setting is
+    [Q2POD] KEYBOARD and KEYSOUND in config.ini, QWERTY and on when the file has neither."""
+    good = True
+    to = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest']
+
+    def run(lines, config='[IPOD]\nLIGHT=0\n'):
+        def before(d):
+            (d/'config.ini').write_text(config)
+        _, pics, _, (_, _, d), said = script(binary, work, 20, to + lines, '--page', 'home', '--keyboard', 'auto', queue=True, ctl=True,
+                                             before=before)
+        return d, said, pics
+    d, said, pics = run(['rows @a.txt', 'shot @page.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @b.txt', 'tick 1', 'rest',
+                         'key centre', 'rest', 'rows @c.txt'])
+    rows = [dumped(d, f'{x}.txt') for x in 'abc']
+    names = [r.split('\t')[0] for r in rows[0]]
+    good &= check("Keyboard's rows are the kinds q2ui has, QWERTY first and Strip last, then Key Sounds",
+                  names[0] == 'QWERTY' and names[-2:] == ['Strip', 'Key Sounds'] and set(names[1:-2]) <= {'Groups', 'Ring'}, names)
+    good &= check('a kind picked is sent as set keyboard N (its KB_KIND number) and Key Sounds as set keysound 0|1',
+                  len(said) == 2 and said[0].startswith('set keyboard ') and int(said[0].split()[2]) in (1, 2, 3) and said[1].startswith('set keysound '),
+                  said)
+    keep = os.environ.get('Q2UI_PAGES')
+    if keep and 'page' in pics:
+        (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
+        save_png(pics['page'], pathlib.Path(keep)/'strip'/'settings-keyboard.png')
+    # the setting read: nothing in the file is QWERTY, KEYBOARD=3 the strip, a value out of range QWERTY again
+    kinds = []
+    for config in ('', '[Q2POD]\nKEYBOARD=3\n', '[Q2POD]\nKEYBOARD=9\n'):
+        orig = strip_run.__globals__['folder']
+
+        def with_config(w, n, config=config):
+            d = orig(w, n)
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            return d
+        strip_run.__globals__['folder'] = with_config
+        try:
+            _, _, frames, _ = strip_run(binary, work, 'setting', TO_NAME + ['run 50'], options=('--keyboard', 'auto'))
+        finally:
+            strip_run.__globals__['folder'] = orig
+        kinds.append(frames[-1]['kb'] if frames else None)
+    good &= check('the setting is [Q2POD] KEYBOARD: QWERTY (0) with no key, the strip at 3, QWERTY again for a value out of range',
+                  kinds == [0, 3, 0], kinds)
     return good
 
 

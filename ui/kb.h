@@ -51,6 +51,7 @@ typedef struct kb_kind {
     int (*trace)(const void *k, const kb_host *h, char *out, size_t room); /* its numbers in a script's trace */
     void (*close)(void *k);
     int ring; /* 1: it reads the wheel raw (IN_RING) */
+    int sounds; /* 1: it sounds its own keys (ui_keytick), Centre's among them: the toolkit's click at Centre's press is left out */
 } kb_kind;
 extern const kb_kind kb_strip;  /* the letter strip (kb_strip.c) */
 extern const kb_kind kb_qwerty; /* QWERTY (kb_qwerty.c) */

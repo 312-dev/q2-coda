@@ -362,8 +362,9 @@ int ui_frame(const input_t *in, int n) {
         if (in[i].type == IN_TICK) ++ui_stats.ticks;
         const ui_page *top = stack[depth - 1].page;
         int own = top->own && top->own(stack[depth - 1].st, &in[i]); /* a game's press: no click, hold or pull */
-        /* every press clicks as it goes down, as stock's keys do (on_wm_keydown) */
-        if (!own && in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_CENTRE || in[i].value == KEY_UI_RETURN))
+        /* every press clicks as it goes down, as stock's keys do (on_wm_keydown); Centre on a keyboard that sounds its
+         * own keys is one of them, sounded by the keyboard as it types (kb.c ui_keytick) */
+        if (!own && in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_RETURN || (in[i].value == KEY_UI_CENTRE && !entry_key_sounds())))
             ui_click(1);
         if (side_event(&in[i])) { /* Play/Pause, Previous and Next on Vamp OS, on every page, the card's too */
             input_logged(&in[i], 's');

@@ -179,6 +179,8 @@ static void parse(int argc, char **argv) {
             games_seed = (unsigned)strtoul(v, 0, 0), ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
+        else if (!strcmp(a, "--gate-words")) /* where q2gate says which pipe words it takes (api.c gate_ticks) */
+            api_gate_words = v, ++i;
         else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
             kb_trace_file = v, ++i;
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */

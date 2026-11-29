@@ -1014,11 +1014,19 @@ int entry_hold(void); /* Return held on any page: 1 when the hold is a text entr
 int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
 /* ---- kb.c: which keyboard a text entry opens (ui/kb.h), by the Keyboard setting's number ---- */
 enum { KB_KIND_QWERTY, KB_KIND_GROUPS, KB_KIND_RING, KB_KIND_STRIP, KB_KINDS };
-#define KB_KIND_DEFAULT KB_KIND_STRIP
+#define KB_KIND_DEFAULT KB_KIND_QWERTY
 int config_keyboard(void); /* [Q2POD] KEYBOARD: a KB_KIND_*, else KB_KIND_DEFAULT (config.c) */
+int config_keysound(void); /* [Q2POD] KEYSOUND: a keyboard's keys sound (1, and when unset) or not (0) */
+void config_keyboard_set(int kind); /* a choice made on the Keyboard page, at once, until the file is read again */
+void config_keysound_set(int on);
+void keyboard_push(void); /* Settings > General > Keyboard (page_keyboard.c) */
+int kb_built(int kind);   /* q2ui has a keyboard of this KB_KIND_* (kb.c) */
+int entry_key_sounds(void); /* a keyboard that sounds its own keys is typing: Centre's press makes no click of the toolkit's */
+extern const char *api_gate_words; /* the file of q2gate's pipe words (api.c gate_ticks) */
+void player_tick(int hz, int ms); /* a pitched tick asked of the pipe ("tick HZ MS", player.c) */
 int entry_kb_top(int mode); /* where the keyboard a text entry of `mode` would open now has its top, on the screen */
 extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
-int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting; 0 when there is none of the name */
+int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting (auto: the setting's again); 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);
