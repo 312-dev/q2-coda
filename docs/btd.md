@@ -7,7 +7,7 @@ VampOS's Bluetooth service ([roadmap: Who owns what](vamp-os.md#who-owns-what)),
 | Source | `btd/q2btd.c` (one file, one thread, one `poll` loop, libdbus with no main loop library), `btd/Makefile` |
 | In the image | `/usr/bin/q2btd`, the `q2btd` service (`os/package/q2btd`, `/etc/sv/q2btd`) |
 | Its socket | `/run/vamp/bt.sock`, [Q2BT/1](platform/bt.md) |
-| Its state | `/mnt/data/q2btd.state`: `power=`, `last=` (the last device), `codec=` (the codec chosen), a line each, written whole (a `.tmp`, then renamed) |
+| Its state | `/mnt/data/vamp/q2btd.state`, in VampOS's own folder (the card's on a card boot: [What a card boot writes](vamp-os-base.md#what-a-card-boot-writes)), read from `/mnt/data/q2btd.state`, where earlier images kept it, when there is none: `power=`, `last=` (the last device), `codec=` (the codec chosen), a line each, written whole (a `.tmp`, then renamed) |
 | Tests | `test/btd.py` (this machine, `test/btd_standin.c` standing in for both daemons), `test/os_bt.py` (the image's own daemons under QEMU) |
 
 ## What it talks to

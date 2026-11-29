@@ -153,7 +153,8 @@ def main(argv):
     record.mkdir(parents=True)
     (record / 'info').write_text(bluez_own.INFO)
     state = {'power-off': 'power=0\n', 'no-last': 'last=\n'}.get(perturb, '')
-    (data / 'q2btd.state').write_text(state + f'last={bluez_own.DEVICE}\n' * (perturb != 'no-last'))
+    (data / 'vamp').mkdir(exist_ok=True)
+    (data / 'vamp' / 'q2btd.state').write_text(state + f'last={bluez_own.DEVICE}\n' * (perturb != 'no-last'))
     if perturb == 'q2btd-off':
         (sv / 'q2btd/run').write_text('#!/bin/sh\nexec sleep 3600\n')
     env = bluez_own.thirdparty.Env({}, 0)

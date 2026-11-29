@@ -1178,14 +1178,25 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
           'rcS composes the accounts (q2pkgd accounts) once /mnt/data is there')
     zone_at, svc_at = first(f'clock: zone /usr/share/zoneinfo/{zone_want}, '), first('q2player: start')
     check(zone_at is not None and (svc_at is None or zone_at < svc_at), f"rcS sets the time zone (q2sysd zone, {zone_want}) before the services")
-    # the random seed (stock's S20urandom): the saved one mixed in before the services, a new one saved at once
+    # the random seed (stock's S20urandom): the saved one mixed in before the services, a new one saved at once; a card
+    # boot keeps none (its kernel's pool is today's Vamp's)
     seed = (emu/'data' if card else fs/'mnt/data')/'vamp/random-seed'
-    mixed, done_at = first('seed: none saved yet' if card else 'seed: 512 bytes mixed into the pool'), first('rcS: done')
-    new_seed = seed.read_bytes() if seed.exists() else b''
-    check(mixed is not None and done_at is not None and mixed < done_at and first('seed: a new one saved') is not None
-          and len(new_seed) == 512 and new_seed != old_seed and seed.stat().st_mode & 0o077 == 0,
-          'rcS mixes the saved random seed into the pool before the services and saves a new one, 512 bytes, owner-only'
-          + ('' if card else ' (a boot from flash, a seed saved)'))
+    done_at = first('rcS: done')
+    if card:
+        said = first('seed: a card boot')
+        check(said is not None and done_at is not None and said < done_at and not seed.exists() and first('seed: a new one saved') is None,
+              "rcS keeps no random seed on a card boot: the kernel's pool is the one today's Vamp's boot seeded")
+        # mount is a stand-in here, which records: the card's folder bound over VampOS's own, its app/ a tmpfs, before
+        # anything is written there (docs/vamp-os-base.md#card-boot; test/card_flash.py mounts them for real)
+        bound, app = first('mount -o bind /mnt/mmc/.vamp/os/data /mnt/data/vamp'), first('mount -t tmpfs -o mode=0755 tmpfs /mnt/data/vamp/app')
+        check(None not in (bound, app, done_at) and bound < app < done_at and bound < first('accounts: '),
+              "rcS binds the card's .vamp/os/data over /mnt/data/vamp on a card boot, and a tmpfs over its app/, before the accounts")
+    else:
+        mixed = first('seed: 512 bytes mixed into the pool')
+        new_seed = seed.read_bytes() if seed.exists() else b''
+        check(mixed is not None and done_at is not None and mixed < done_at and first('seed: a new one saved') is not None
+              and len(new_seed) == 512 and new_seed != old_seed and seed.stat().st_mode & 0o077 == 0,
+              'rcS mixes the saved random seed into the pool before the services and saves a new one, 512 bytes, owner-only')
     if not card:
         lo, lo_said = first('ifconfig lo 127.0.0.1 netmask 255.0.0.0 up'), first('net: lo up')
         check(lo is not None and lo_said is not None and done_at is not None and lo < done_at,

@@ -235,7 +235,7 @@ What stock's init scripts and `demo`'s start leave set up, which anything after 
 | The modules (Wi-Fi `8733bs`, touch, slider, DAC codec, PWM, MCU, watchdog) | `S11module_driver_default` | rcS runs the same script |
 | Wi-Fi up: `wpa_supplicant -B`, `udhcpc` | `demo` at start | `q2netd`; its control socket needs `/var/run` on the tmpfs ([where the services say things](vamp-os-base.md#where-the-services-say-things)) |
 | The loopback interface | `S40network`: `ifup -a` | rcS on a boot from flash (`ifconfig lo 127.0.0.1 netmask 255.0.0.0 up`); a card boot keeps today's Vamp's |
-| The random seed | `S20urandom`: `/var/lib/random-seed` mixed in at start, saved at stop | rcS mixes `/mnt/data/vamp/random-seed` (512 bytes, owner-only) into the pool before the services and saves a new one at once, so a boot cut off before rcK never repeats it; rcK saves one at shutdown. Mixed, not credited, as stock's |
+| The random seed | `S20urandom`: `/var/lib/random-seed` mixed in at start, saved at stop | On a boot from flash rcS mixes `/mnt/data/vamp/random-seed` (512 bytes, owner-only) into the pool before the services and saves a new one at once, so a boot cut off before rcK never repeats it; rcK saves one at shutdown. Mixed, not credited, as stock's. A card boot keeps none: its pool is the one today's Vamp's boot seeded |
 | The hostname | inittab: `hostname -F /etc/hostname` | rcS, the same |
 | The kernel's file systems, `/dev`, `/dev/pts`, `/dev/shm`, `/tmp`, `/run` | inittab's `mount -a` over `/etc/fstab` | rcS mounts each with stock's options |
 | Device nodes and hotplug | `S10mdev`: `mdev -df` | rcS: `mdev -s`, then `mdev -d`; the card through `/etc/mdev/card` |
