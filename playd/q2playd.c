@@ -484,9 +484,10 @@ static int start_from(int at, int ss) {
 static int start_at(int at) { return start_from(at, 0); }
 
 /* A source (docs/playd.md#sources-and-audio-focus): one URL a Q2PLAY/1 client plays with audio focus, the queue put
- * aside meanwhile, as it was, and given back when the source ends. holder is the client's slot in cl[]. */
+ * aside meanwhile, as it was, and given back when the source ends. holder is the client's slot in cl[]; song 1 while
+ * the source is a library song's clip (source song ID, docs/playd.md#a-songs-clip). */
 static struct {
-    int on, holder;
+    int on, holder, song;
     int ids[QUEUE_MAX], order[QUEUE_MAX], n, at, shuffle, offline, state, pos_ms, len_s;
     char **paths;
     int np;
@@ -3886,8 +3887,9 @@ static void now_text(char *out, size_t room, const char *sep, int encode) {
     if (encode && k > 0 && (size_t)k < room) {
         int wait = mq.on && mq.waiting && !src.on;
         /* source: what holds the player instead of the queue (docs/playd.md#sources-and-audio-focus): url, pcm (the PCM FIFO,
-         * q2tuner's radio), empty while the Library's own queue plays; a held key scans only then (seek.c seek_allowed) */
-        const char *kind = !src.on ? "" : !strcmp(q.file, path(pcm_rel)) ? "pcm" : "url";
+         * q2tuner's radio), song (a library song's clip), empty while the Library's own queue plays; a held key scans
+         * only then (seek.c seek_allowed) */
+        const char *kind = !src.on ? "" : src.song ? "song" : !strcmp(q.file, path(pcm_rel)) ? "pcm" : "url";
         long long have = 0, total = 0;
         char wp[1100] = "", why[24] = "";
         if (wait) stream_bytes(mq.want, &have, &total);
@@ -4430,17 +4432,41 @@ static void source_drop(void) {
     free(src.paths), src.paths = 0, src.np = 0;
 }
 
+/* source song ID [at=S]'s file into out: a card song's, or a server song's offline copy; 0 for no such song, a server
+ * song with no copy, or a CUE track, whose span is not its file's (song_lookup's cue_start and cue_end). The queue's
+ * fields, which song_lookup fills, are kept as they were. */
+static int clip_file(int id, char *out, size_t room) {
+    static __typeof__(q) keep;
+    keep = q;
+    q.offline = 1;
+    int ok = id > 0 && song_lookup(id) && !q.cue_start && !q.cue_end && ((unsigned)id < CAT_ID_BASE || *q.row_url);
+    if (ok) snprintf(out, room, "%s", q.file);
+    q = keep;
+    return ok;
+}
+
 /* source URL [title=T] [artist=A] [album=B]: 0 played, -1 refused (not http:// or https://, or a byte the player's
- * message cannot carry). URL `pcm` is this service's PCM FIFO (docs/playd.md#a-pcm-source), which the holder writes. */
+ * message cannot carry). URL `pcm` is this service's PCM FIFO (docs/playd.md#a-pcm-source), which the holder writes.
+ * source song ID [at=S] is a library song from S seconds (docs/playd.md#a-songs-clip): no title, artist or album shown,
+ * no play counted (rated_path has no song with the queue put aside), Caller Ten's clips. */
 static int source_take(int slot, const char *args) {
     char url[sizeof q.file], t[256] = "", a[256] = "", b[256] = "";
+    int song = 0, at = 0, n = 0;
     const char *sp = strchr(args, ' ');
     size_t ul = sp ? (size_t)(sp - args) : strlen(args);
     unfield(url, sizeof url, args, ul);
-    if (!strcmp(url, "pcm")) snprintf(url, sizeof url, "%s", path(pcm_rel));
+    if (!strcmp(url, "song")) { /* song ID, then at=S or nothing */
+        const char *w = sp ? sp + 1 : "";
+        if (!isdigit((unsigned char)*w) || sscanf(w, "%d%n", &song, &n) != 1) return -1;
+        w += n;
+        if (*w && (strncmp(w, " at=", 4) || !isdigit((unsigned char)w[4]) || sscanf(w + 4, "%d%n", &at, &n) != 1 || w[4 + n]))
+            return -1;
+        if (!clip_file(song, url, sizeof url)) return -1;
+        sp = 0; /* no fields */
+    } else if (!strcmp(url, "pcm")) snprintf(url, sizeof url, "%s", path(pcm_rel));
     else if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
-    for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
-        if (*p < 0x21 || *p == '|' || *p == 0x7f) return -1;
+    for (const unsigned char *p = (const unsigned char *)url; *p; ++p) /* a song's path goes as the queue's do, spaces and all */
+        if ((!song && (*p < 0x21 || *p == 0x7f)) || *p == '|') return -1;
     if (out_gate("source")) return NO_OUTPUT; /* today's Radio and Internet Radio ask the gate (radio.c, radio_tuner.c) */
     for (const char *w = sp; w && *w; w = strchr(w, ' ')) { /* the fields; a key this service does not know is passed over */
         const char *k = ++w, *eq = strchr(k, '='), *end = strchr(k, ' ');
@@ -4454,20 +4480,20 @@ static int source_take(int slot, const char *args) {
         src.n = q.n, src.at = q.at, src.shuffle = q.shuffle, src.offline = q.offline, src.state = q.state, src.pos_ms = q.pos_ms, src.len_s = q.len_s;
         src.paths = q.paths, src.np = q.np, q.paths = 0, q.np = 0;
     } else if (src.holder != slot) tell_holder("taken");
-    src.on = 1, src.holder = slot, cp.on = 0, pn = 0;
+    src.on = 1, src.holder = slot, src.song = song > 0, cp.on = 0, pn = 0;
     ab_clear(); /* the points were the song's put aside */
     q.n = 0, q.at = 0, ++q.list;
     snprintf(q.file, sizeof q.file, "%s", url);
     const char *base = strrchr(url, '/');
-    snprintf(q.title, sizeof q.title, "%s", *t ? t : base + 1);
+    snprintf(q.title, sizeof q.title, "%s", song ? "" : *t ? t : base + 1);
     snprintf(q.artist, sizeof q.artist, "%s", a), snprintf(q.album, sizeof q.album, "%s", b);
     int cut = q.loaded;
     gapless_forget();
     dac_ready();
-    send_song(cut ? "set-nexturl" : "set-songurl", url, 0);
+    send_song(cut ? "set-nexturl" : "set-songurl", url, at);
     set_cover(-1, "");
     q.expect_cut = cut;
-    q.loaded = 1, q.state = PLAYING, q.pos_ms = 0, q.len_s = 0;
+    q.loaded = 1, q.state = PLAYING, q.pos_ms = at * 1000, q.len_s = 0;
     ++q.seq;
     return 0;
 }
@@ -4622,7 +4648,9 @@ static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
 /* plays [count=N]: today's Most Played (patch/library_lists.c most_played, mp_rank, docs/playd.md#most-played): the
  * library's music, card and server songs (an offline copy is counted as its server row), the PLAYS_TOP most played,
  * most plays first and among equal counts the most recently counted first, which is the table's order: a slot's score
- * plays * PLAYS_SLOTS + PLAYS_SLOTS - slot. Podcasts, Audiobooks and M4B files are not music (MUSIC_WHERE). */
+ * plays * PLAYS_SLOTS + PLAYS_SLOTS - slot. Podcasts, Audiobooks and M4B files are not music (MUSIC_WHERE).
+ * plays min N: the same order, every song with N plays or more and no cap (a slot each at most): Caller Ten's Deep cuts
+ * (patch/game_callerten.c) leaves the songs played twice or more out of its contest. */
 #define PLAYS_TOP 100
 /* the catalogue online, as q2libd's song lines judge a server song away (docs/libd.md#songs-that-cannot-play, today's
  * catalogue.c path_unavailable): an app of servermeta's whose server is not down, and a link (link_state 1 or 2) */
@@ -4637,10 +4665,11 @@ static int plays_online(void) {
     sqlite3_close(db);
     return up && link_state() != 0;
 }
-static void plays_say(struct client *c, int want) {
+static void plays_say(struct client *c, int want, unsigned min) { /* want at most PLAYS_SLOTS; min 0 for any count */
     static unsigned short ix[2 * PLAYS_SLOTS]; /* the table's keys by hash, each its slot + 1 (library_lists.c plays_index) */
-    int idv[PLAYS_TOP], top = 0;
-    unsigned score[PLAYS_TOP];
+    static int idv[PLAYS_SLOTS];
+    static unsigned score[PLAYS_SLOTS];
+    int top = 0;
     plays_load();
     memset(ix, 0, sizeof ix);
     for (int j = 0; j < PLAYS_SLOTS; ++j) {
@@ -4662,7 +4691,7 @@ static void plays_say(struct client *c, int want) {
                 unsigned key = listen_key_at(p, sqlite3_column_int(st, 2)), s = 0;
                 for (unsigned h = key; ix[h & (2 * PLAYS_SLOTS - 1)]; ++h) {
                     int j = ix[h & (2 * PLAYS_SLOTS - 1)] - 1;
-                    if (plays[j].key == key) { s = plays[j].n * PLAYS_SLOTS + PLAYS_SLOTS - (unsigned)j; break; }
+                    if (plays[j].key == key) { s = plays[j].n >= min ? plays[j].n * PLAYS_SLOTS + PLAYS_SLOTS - (unsigned)j : 0; break; }
                 }
                 if (!s || (top == want && score[top - 1] >= s)) continue;
                 int at = top < want ? top++ : want - 1;
@@ -4754,7 +4783,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -4770,7 +4799,11 @@ static void client_line(struct client *c, char *line) {
         client_say(c, "now %s", text);
     } else if (!strcmp(line, "plays") || (sscanf(line, "plays count=%d%n", &a, &n) == 1 && !line[n] && isdigit((unsigned char)line[12]))) {
         if (line[5] && (a < 1 || a > PLAYS_TOP)) client_say(c, "err %s", line);
-        else plays_say(c, line[5] ? a : PLAYS_TOP);
+        else plays_say(c, line[5] ? a : PLAYS_TOP, 0);
+    } else if (!strncmp(line, "plays min ", 10)) { /* every song played at least N times */
+        if (sscanf(line, "plays min %d%n", &a, &n) == 1 && !line[n] && isdigit((unsigned char)line[10]) && a >= 1)
+            plays_say(c, PLAYS_SLOTS, (unsigned)a);
+        else client_say(c, "err %s", line);
     } else if (!strncmp(line, "rated ", 6)) { /* the Ratings lists */
         if (!strcmp(line + 6, "albums")) rated_say(c, 0, 0, 0, 1);
         else if (!strcmp(line + 6, "liked=1")) rated_say(c, 0, 5, 1, 0);

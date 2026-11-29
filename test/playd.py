@@ -1537,6 +1537,67 @@ def test_source_pcm_plays_the_fifo_the_holder_writes(run):
     assert a.line() == 'err source', 'pcm alone names the FIFO'
 
 
+def test_source_song_plays_a_library_song_s_clip_counting_and_showing_nothing(run):
+    """Caller Ten's clip (patch/game_callerten.c clip_start: {mcl-stop}{set-songurl\\PATH|ss=S|...}, never through
+    the queue): source song ID at=S plays the library's song from S seconds with audio focus, the queue put aside and
+    given back as for a URL; now names no title, artist or album (the contest's answer, and nothing for a scrobble or
+    a car), source=song; no play count however long it is heard"""
+    root, pl = run
+    card_in(root)
+    queue_at_42(root, pl)
+    a = api(root)
+    a.say('source song 3 at=33')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1] == ('set-nexturl', '/mnt/mmc/Music/c%0x7dd.flac|ss=33|1024|20|1|17|90'), 'its file from 33 s, a cut'
+    pl.say('player-nextstatus', 'exit')
+    a.say('now')
+    got = fields(a.line())
+    assert (got['title'], got['artist'], got['album'], got['state'], got['id'], got['source']) == ('', '', '', '1', '0', 'song'), got
+    heard(root, pl, 62, range(33, 62))
+    assert not (root/'mnt/mmc/.q2pod/ringnav-plays').exists(), 'a clip is no play'
+    a.say('focus')
+    assert a.line() == 'focus source=1 held=1'
+    a.say('focus release')
+    assert a.line() == 'ok'
+    n = now(root)
+    assert (n['title'], n['state'], n['pos']) == ('Beta', '2', '42000'), 'the queue back, paused where it was'
+    a.say('source song 1')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1][1].startswith('/mnt/mmc/Music/a.flac|ss=0|'), 'at= left out: from its start'
+
+
+@pytest.mark.parametrize('prepare', [cue_rows])
+def test_source_song_refuses_what_it_cannot_play_as_a_clip(run):
+    """no such song, a server song with no offline copy, a CUE track (its span is not its file's) and a malformed line
+    are err source with nothing taken; a server song's offline copy and a whole file with its length in time_end play"""
+    root, pl = run
+    catalogue(root, listening=False, copies={SERVER + 2: '/mnt/mmc/.navi/off/s2.flac'})
+    a = api(root)
+    for cmd in ('source song 99', f'source song {SERVER + 1}', 'source song 51', 'source song x', 'source song',
+                'source song 1 at=-1', 'source song 1 at=x'):
+        a.say(cmd)
+        assert a.line() == 'err source', cmd
+    a.say('focus')
+    assert a.line() == 'focus source=0 held=0'
+    a.say(f'source song {SERVER + 2} at=5')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1][1].startswith('/mnt/mmc/.navi/off/s2.flac|ss=5|'), 'the offline copy'
+    a.say('source song 53 at=4')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1][1].startswith('/mnt/mmc/whole.flac|ss=4|'), 'a whole file'
+    db = sqlite3.connect(root/'mnt/data/database.db')
+    db.execute("insert into songtable values (60, '/mnt/mmc/Music/my song.flac', 'Mine', 'Me', 'M', 0, 0, 0)")
+    db.commit()
+    a.say('source song 60')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.got[-1][1].startswith('/mnt/mmc/Music/my song.flac|ss=0|'), "a path's space, as the queue sends one"
+
+
 @pytest.mark.parametrize('url', ['ftp://h/a.mp3', '/mnt/mmc/Music/a.flac', 'http://h/a%20b.mp3', 'http://h/a%7Cb.mp3', 'http://h/a%0Ab'])
 def test_a_source_the_player_cannot_take_is_refused(run, url):
     root, pl = run
@@ -2371,6 +2432,31 @@ def test_q2play1_plays_is_today_s_most_played_from_the_same_counts(run):
         got += [a.line() for _ in range(n)]
     assert got == ['played id=1 plays=5', 'played id=2 plays=2', 'played id=3 plays=2', f'played id={SERVER + 2} plays=1', 'ok',
                    'played id=1 plays=5', 'played id=2 plays=2', 'ok', 'err plays count=0', 'err plays count=101', 'err plays x'], got
+
+
+def test_q2play1_plays_min_lists_every_song_played_that_often_past_the_hundred(run):
+    """Caller Ten's Deep cuts (patch/game_callerten.c start: every slot of the counts with 2 plays or more left out of
+    its songs): plays min N, each counted song of the library's music with N plays or more, in plays' order, with no
+    cap of 100; one played fewer times left out"""
+    root, pl = run
+    card_in(root)
+    db = sqlite3.connect(root/'mnt/data/database.db')
+    db.executemany('insert into songtable values (?, ?, ?, ?, ?, 0)',
+                   [(100 + i, f'/mnt/mmc/Music/x{i}.mp3', f'X{i}', 'Xan', 'X') for i in range(120)])
+    db.commit()
+    table = ([(listen_key('/mnt/mmc/Music/a.flac'), 5)] + [(listen_key(f'/mnt/mmc/Music/x{i}.mp3'), 2) for i in range(120)] +
+             [(listen_key('/mnt/mmc/Music/b.mp3'), 1)])
+    (root/'mnt/mmc/.q2pod').mkdir()
+    (root/'mnt/mmc/.q2pod/ringnav-plays').write_bytes(
+        b''.join(struct.pack('<II', k, n) for k, n in table + [(0, 0)] * (512 - len(table))))
+    a = Api(root)
+    assert a.line() == 'Q2PLAY/1 ok'
+    a.say('plays min 2')
+    got = [a.line() for _ in range(122)]
+    assert got == ['played id=1 plays=5'] + [f'played id={100 + i} plays=2' for i in range(120)] + ['ok'], got[:3] + got[-3:]
+    for cmd in ('plays min 0', 'plays min x', 'plays min 2 count=3'):
+        a.say(cmd)
+        assert a.line() == f'err {cmd}'
 
 
 @pytest.mark.parametrize('state, copy, link, away', [
