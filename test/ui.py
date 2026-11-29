@@ -3234,7 +3234,7 @@ def streaming_vamp(binary, work):
             if k1 == '>' and k2 == '<' and t1.startswith('start '):
                 starts[t1] = [t2]
     good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
-                  caps == 'caps start stop status' and starts.get('start navi') == ['ok']
+                  caps == 'caps start stop status streaming front' and starts.get('start navi') == ['ok']
                   and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
     good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
                   "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
@@ -6125,7 +6125,7 @@ class Service:
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
     has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
-    are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
+    are taken after `play AT SHUFFLE N [from=KIND:NAME]`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
     answer that is a function; watch() pushes to the connection that last sent `watch`.
     A Q2LIB/1 stand-in is always threaded: q2ui's ui/api.c holds a connection to it open for the library's watch
     (hello, caps, watch, then only listening), and lines leaves that connection's three out, so a test of what q2ui
@@ -6176,7 +6176,7 @@ class Service:
                 word = line.split(' ')[0]
                 self.ids = []
                 if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
-                    for _ in range(int(line.split()[-1])):
+                    for _ in range(int(line.split()[3 if word == 'play' else -1])):  # play AT SHUFFLE N [from=...]
                         self.ids.append(f.readline().decode().rstrip('\n'))
                         self.said.append((me, self.ids[-1]))
                 if line == 'watch':
@@ -9852,8 +9852,9 @@ def most_played_vamp(binary, work):
 class PlayQueue:
     """A Q2PLAY/1 stand-in's queue, as docs/platform/playback.md's queue rows and its Up Next transcript (at
     test/vamp_docs.pin) have it: play AT 0 N and queue next|last N load and fill it, queue list FROM N lists places
-    FROM to FROM+N-1 under its queue at= total= next= head, queue move, remove, play and clear edit it with that page's
-    errs, and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
+    FROM to FROM+N-1 under its queue at= total= next= wrap= from= head (the last play's from=, and with mode's Repeat All
+    in order one lap more, places 0 to at= again=1), queue move, remove, play and clear edit it with that page's errs,
+    and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
     refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
     sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
@@ -9862,6 +9863,7 @@ class PlayQueue:
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
+        self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -9890,7 +9892,14 @@ class PlayQueue:
             return [f'err {line}']
         if w[0] == 'play':
             self.q, self.at, self.next = ids, int(w[1]), 0
+            self.src = w[4][5:] if len(w) > 4 and w[4].startswith('from=') else ''
             self.changed()
+            return ['ok']
+        if w[0] == 'mode':  # mode SHUFFLE REPEAT, -1 leaving either
+            if w[1] != '-1':
+                self.shuffle = int(w[1])
+            if w[2] != '-1':
+                self.repeat = int(w[2])
             return ['ok']
         op = w[1] if len(w) > 1 else ''
         if op in ('next', 'last'):
@@ -9906,8 +9915,12 @@ class PlayQueue:
             frm, n = int(w[2]), int(w[3])
             if n < 1 or n > 500 or frm < 0:
                 return [f'err {line}']
-            out = [f'queue at={self.at} total={len(self.q)} next={self.next}' if self.q else 'queue at=0 total=0 next=0']
-            out += [f'song pos={p} id={self.q[p]}' for p in range(frm, min(frm + n, len(self.q)))] + ['ok']
+            wrap = int(bool(self.q) and self.repeat == 2 and not self.shuffle)
+            out = [f'queue at={self.at} total={len(self.q)} next={self.next} wrap={wrap} from={self.src}' if self.q
+                   else 'queue at=0 total=0 next=0 wrap=0 from=']
+            places = len(self.q) + (self.at + 1 if wrap else 0)  # the lap: places 0 to at= once more, past the end
+            out += [f'song pos={p % len(self.q)} id={self.q[p % len(self.q)]}' + (' again=1' if p >= len(self.q) else '')
+                    for p in range(frm, min(frm + n, places))] + ['ok']
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
@@ -9957,7 +9970,7 @@ class PlayQueue:
         """The stand-in on path: the hello, caps, now, rating and like, and the queue's words through answer"""
         self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
                                               'rating 0': ['err none'], 'rating': self.rating, 'like': self.like,
-                                              'play': self.answer, 'queue': self.answer},
+                                              'play': self.answer, 'queue': self.answer, 'mode': self.answer},
                            threads=True)
         return self.svc
 
@@ -10837,7 +10850,7 @@ def radio_follow(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
