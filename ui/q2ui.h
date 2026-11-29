@@ -329,6 +329,7 @@ int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, 
  * the frame. Returns whether a frame went out. */
 int ui_frame(const input_t *in, int n);
 struct ui_stats {
+    unsigned shown; /* frames shown since the start: ui_stats_reset leaves it, so "the first turns" stay the start's and notice.c's count of frames holds */
     unsigned frames, ticks, px, dropped, late;
     unsigned drawn_px; /* the frames' own damage, summed: what they drew, the page flip's catch-up of the frame before left out */
     uint64_t draw_ns, show_ns, draw_max_ns; /* CPU time */
@@ -365,7 +366,19 @@ struct ui_frame_rec {
     uint32_t faults;       /* major page faults since the frame before (a mapped font's pages read from flash) */
     uint32_t pan_us;       /* its pan ioctl's time, the refresh wait included: work_us less this is the frame's own */
     uint32_t loop_us;      /* the loop's own work since the frame before: the watches' readers and the second's hook */
+    uint32_t slow;         /* SLOW_*: the phase that took longest when the frame's own cost was over a refresh, else 0 */
+    uint32_t minflt;       /* minor page faults since the frame before (what faults counts, major) */
 };
+/* The phases of a pass of the loop, for a slow frame's cause (the frame log's slow): the loop's own work before the frame
+ * (loop_us), the inputs, the steps, the draw, and the swap (fb_present less its pan, which waits for the refresh) */
+#define SLOW_LOOP 1
+#define SLOW_INPUT 2
+#define SLOW_STEP 3
+#define SLOW_DRAW 4
+#define SLOW_SWAP 5
+extern int ui_stall_phase;       /* --stall PHASE MS: a host test's way to make that phase of every pass take ui_stall_us longer */
+extern unsigned ui_stall_us;
+void ui_stats_reset(void); /* the stats' counters, maxima, histograms and the frame log start again (SIGUSR2, the script's `stats reset`) */
 #define FRAME_MOVING 1  /* the frame asked for the next */
 #define FRAME_OVERLAP 2 /* the panel said the page this frame was turned onto was the one shown */
 #define FRAME_DEFER 4   /* glyphs were left for the next frame */
@@ -394,7 +407,6 @@ struct ui_input_rec {
 };
 extern struct ui_input_rec ui_input_log[UI_INPUT_LOG];
 extern unsigned ui_input_log_at;
-void ui_stats_reset(void);
 
 /* ---- theme.c ---- */
 #include "../patch/tokens.h"
@@ -492,6 +504,13 @@ enum {
     /* with ROW_SLIDER: a range about a middle (Balance), its track a 12 px mark at the centre and no fill, as
      * patch/inline_slider.c track draws it; level still places the knob */
     ROW_CENTRE = 1 << 18,
+    /* with a value: the chevron too, the value VALUE_CHEVRON_GAP before it (a setting that opens a page of its own:
+     * Storage's Downloads and Stream Cache, patch/storage.c st_value) */
+    ROW_OPENS = 1 << 19,
+    /* Up Next's (patch/upnext.c upnext_paint): a Playing Next song's bump arrow at the right column, Text Tertiary and
+     * white on the selection, the title ending clear of it; and the accent edge a bumped row shows a moment */
+    ROW_BUMP = 1 << 20,
+    ROW_EDGE = 1 << 21,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -511,6 +530,13 @@ typedef struct {
     /* 20 px glyphs at the right column, from it leftwards (a network's signal, then its lock), by the
      * theme's dark-half names ("wifi_3", "lock": oled_<name>_d.png), inked as a value is */
     const char *marks[3];
+    /* a legend dot leading the row, 10 px at the text column, in this colour (0xffRRGGBB; 0 none) off the platter and
+     * on it alike, the title after it at DOT_TEXT_X (Storage's rows, patch/storage.c st_dot) */
+    uint32_t dot;
+    /* a glyph leading the row at its own size from the text column, tinted mark_rgb (0xRRGGBB), white on the platter;
+     * the title at the glyph's column (Storage's downloads, patch/storage.c storage_paint) */
+    const image_t *mark;
+    uint32_t mark_rgb;
 } ui_row;
 typedef struct ui_source {
     int (*count)(void *ctx);
@@ -625,6 +651,8 @@ int card_app_name(const char *id, char *out, size_t room);
  * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
 int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
+void offline_told(const char *line); /* Q2LIB/1's watch `offline id=... state=...`: its toast (page_upnext.c) */
+void streaming_stopped(const char *answer); /* Q2PKG/1's answer to `streaming stop`: `ok N` toasts "Streaming stopped" */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
@@ -798,7 +826,10 @@ void api_pct(const char *s, char *out, size_t room); /* free text percent-encode
 const char *api_radio_status(void);   /* Q2RADIO/1's last status line, "" with none */
 int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
+int api_pkg_wake(const char *id);     /* Q2PKG/1 `start ID` for Storage, its answer unheard (today's addon_wake); 0 sent */
 int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
+int api_pkg_streaming_stop(void);     /* Q2PKG/1 `streaming stop` (its answer to streaming_stopped); 0 sent */
+int api_play_url(void);               /* Q2PLAY/1's now: a source=url queue playing or paused */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
 void api_pkg_poll(void);              /* Q2PKG/1's lines taken, or it connected if it is not (once a second) */
 int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
@@ -855,7 +886,9 @@ const char *q2lists_name(int i);
 int q2lists_add(int i, int id); /* song id added to the i-th, or a new one (i -1); the outcome a toast; 0 asked */
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
-int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
+/* the list, starting at its song `at`; kind and name say where it came from, for Up Next's "From NAME" (Q2PLAY/1's
+ * from=KIND:NAME: kind 1 to 15 letters a-z, name free text; kind 0 names nothing); 0 sent */
+int player_play(const int *ids, int n, int at, int shuffle, const char *kind, const char *name);
 int player_send(const char *verb);                           /* toggle, next, previous, ...; 0 sent */
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */
@@ -1022,6 +1055,7 @@ typedef struct {
 } entry_opts;
 void entry_open(const entry_opts *o); /* the entry opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
+const char *bt_name_refusal(const char *s); /* why not, as a toast says it (guest_set.c), 0 when it can be */
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int entry_hold(void); /* Return held on any page: 1 when the hold is a text entry's (its card closes it), not Control Center's */
 int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
@@ -1042,6 +1076,7 @@ void entry_search_room(entry_room *room); /* the room Search's results will have
 extern int ring_top; /* --ring-top N: the wheel's place (1 to 200) at twelve o'clock, for the Ring keyboard (kb_ring.c) */
 extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
 int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting (auto: the setting's again); 0 when there is none of the name */
+extern int kb_strip_thin; /* --strip-thin on: Search's letter strip leaves off the letters that cannot follow the text (kb_strip.c) */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);
@@ -1102,11 +1137,22 @@ int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `
 /* A card app's page opened as Streaming's row opens it on Vamp OS (docs/ui-rewrite.md#card-app-pages, the open): the
  * link waited for, the app put in front, then its page; 0 when an open is under way already */
 int app_open(const char *id, const char *name);
+/* ... at the level first with arg its argument ("" none), titled title (0 or "": the app's name), as today's
+ * addon_open_at; 0 when an open is under way already or arg does not fit a level's arguments */
+int app_open_at(const char *id, const char *name, const char *first, const char *arg, const char *title);
 void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
 const char *app_uicaps(void);                        /* the words of the card-app rows drawn, for Q2PKG/1 `uicaps` */
 void app_status(const char *id, int running);        /* Q2PKG/1's watch: the app ID is running or has stopped */
 void app_local_play(const char *app, const char *path, int by_name); /* a `local` song row: Q2PLAY/1 `play folder PATH [order=name] app=ID` */
 void app_local_open(const char *app, const char *dir, int by_name);  /* a `local` folder row (dir ends in "/"): a page of its songs */
+int app_id_ok(const char *id); /* id may be a card app's: 1 to 15 of a-z 0-9 -, none of the firmware's own folders (page_app_local.c) */
+/* ---- page_storage.c: Settings > General > Storage and its Downloads on Vamp OS ---- */
+extern const ui_page page_storage, page_downloads;
+void storage_push(void);
+void downloads_push(void);
+void storage_about(const char *line);     /* Q2SYS/1's `about` answer: the card's size and room */
+void storage_scan_line(const char *line); /* Q2LIB/1's watch: a card scan started or ended (`scan state=...`) */
+int storage_hold(int go); /* Play/Pause held on Downloads: 1 when the selection is an item (with go, its remove asked) */
 void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
 void app_net_changed(void);                          /* Q2NET/1 said a new status */
 void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */

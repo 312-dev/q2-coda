@@ -24,7 +24,7 @@ static void row(void *ctx, int i, ui_row *out) {
  * Playing opens over the list, as demo's does when a song is chosen; Return there gives the list back. */
 static void chosen(void *ctx, int i) {
     (void)ctx;
-    if (lib_songs() && !player_play(lib_ids(), lib_songs(), i ? i - 1 : 0, !i)) ui_push(&page_now, 0);
+    if (lib_songs() && !player_play(lib_ids(), lib_songs(), i ? i - 1 : 0, !i, "page", "Songs")) ui_push(&page_now, 0);
 }
 
 /* row i's song by its id, for the playing song's row (list.c); the Shuffle row none */

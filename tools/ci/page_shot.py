@@ -10,10 +10,12 @@ only inside q2env on the Mac (docs/building.md#building-on-macos), so this is on
 
 A fixture is the emulator's state when the picture is taken: the pool's card (~/.cache/q2-emu-pool/card) and
 settings (~/.cache/q2-emu-pool/data, a clean config.ini) at each lease, plus what this adds to config.ini
-(--light: [IPOD] LIGHT, 0 dark or 1 light; unset it is Auto, light 7:00 to 19:00 by the clock). The EQ pages show
+(--light: [IPOD] LIGHT, 0 dark or 1 light, at any hour, with THEME=3 so OLED's first-boot preset leaves it; unset it is Auto, light 7:00 to 19:00 by the clock). The EQ pages show
 the defaults: EQ off, flat. The config.ini written is put back after. card-app also puts a stand-in app on the
 copy's card (tools/ci/spot_standin.c, built for the Q2 here) and shows today's page of it over its menu's reply; it
-starts from Home, so asked for alone it walks no page before it.
+starts from Home, so asked for alone it walks no page before it. storage (Settings > General > Storage) and downloads
+(its Downloads) put a stand-in storage app's manifest and storage.tsv on the card the same way; storage starts from
+Home too, and a walk starts at the last such page at or before the first one asked (walk).
 
 Pictures show Shanling's UI: keep them out of the repository (~/.cache/q2-xfer/pages-ref/ holds the references).
 docs/ui-rewrite.md#rendering-a-payload-page.
@@ -130,22 +132,93 @@ def to_card_app(e):
     e.settle(most_s=3)
 
 
+# storage's stand-in app: a manifest saying storage=1 (patch/storage.c st_app) and its storage.tsv
+# (docs/internals.md#storage): 12.3 GB downloaded under a 16 GB limit, 2.1 GB of Stream Cache, and three items, one
+# picked with a page, one the app keeps with none, one picked with a page. The card's own size and room are the host
+# folder's under the emulator (a statfs of state/mmc), so q2ui's side takes them from the picture.
+STORE_APP = 'storetest'
+STORE_TSV = ('#Q2STORE/1\tlimit=16000\tdownloads=12300000000\tcache=2100000000\n'
+             'i\tpick\tal-1\t3221225472\talbum\tal-1\tBlue Train\n'
+             'i\tauto\tpl-2\t1073741824\t\t\tDaily Mix\n'
+             'i\tpick\tar-3\t524288000\tartist\tar-3\tMiles Davis\n')
+
+
+def storage_files(card):
+    """The storage stand-in on the copy's card (its state/mmc): .storetest with its q2app and storage.tsv."""
+    d = card/f'.{STORE_APP}'
+    d.mkdir(parents=True, exist_ok=True)
+    (d/'q2app').write_text('name=Store Test\nstorage=1\n')
+    (d/'storage.tsv').write_text(STORE_TSV)
+
+
+def to_storage(e):
+    """Home > Settings > General (its row, smoke.SETTINGS) > Storage: General's rows differ by build (Software Update's
+    row comes and goes), so each is tried from the top until Storage's window opens (patch/storage.c storage_open)."""
+    e.home()
+    e.row(smoke.HOME_FROM_END['settings'], from_end=True)
+    e.do('key', 'centre')
+    e.settle(smoke.HOME_LIST)
+    label, n, page = next(s for s in smoke.SETTINGS if s[0] == 'General')
+    e.row(n)
+    e.do('key', 'centre')
+    e.expect(page, 'Settings > General')
+    for n in range(8):
+        e.row(n)
+        e.do('key', 'centre')
+        time.sleep(1)
+        if smoke.top(e.stack()) == 'storage_page':
+            break
+        e.do('key', 'return')
+        e.expect(page, 'back to General')
+    e.expect('storage_page', 'General > Storage')
+    e.settle(most_s=3)
+
+
+def to_downloads(e):
+    """Storage's second row, Downloads (patch/storage.c st_open_dl): the Limit row and the stand-in's items."""
+    e.row(1)
+    e.do('key', 'centre')
+    e.expect('downloads_page', 'Storage > Downloads')
+    e.settle(most_s=3)
+
+
 # The pages in the order they are reached, each step from the page before it: the walk goes on from where it is
-# (a page is one step on from the last), so asking for a later page takes the earlier ones' steps too.
+# (a page is one step on from the last), so asking for a later page takes the earlier ones' steps too, back to the
+# last page at or before the first asked that starts from Home (STANDALONE).
 PAGES = (('eq-simple', to_eq), ('eq-advanced', eq_advanced), ('games', to_games), ('evening-puzzle', evening_puzzle),
-         ('evening-puzzle-menu', evening_puzzle_menu), ('card-app', to_card_app))
-STANDALONE = {'card-app'}  # pages whose step starts from Home
+         ('evening-puzzle-menu', evening_puzzle_menu), ('card-app', to_card_app), ('storage', to_storage),
+         ('downloads', to_downloads))
+STANDALONE = {'card-app', 'storage'}  # pages whose step starts from Home
+FILES = {'card-app': card_app_files, 'storage': storage_files}  # what a page's walk puts on the copy's card first
+
+
+def walk(asked):
+    """The pages walked for those asked (all with none): from the last STANDALONE page at or before the first asked,
+    up to the last asked."""
+    names = [n for n, _ in PAGES]
+    if not asked:
+        return list(PAGES)
+    first, last = min(names.index(p) for p in asked), max(names.index(p) for p in asked)
+    start = max((i for i, n in enumerate(names) if n in STANDALONE and i <= first), default=0)
+    return list(PAGES[start:last + 1])
+
+
+def ipod_key(ini, key, value):
+    """config.ini's text with [IPOD] key=value (a section is added when there is none)."""
+    text, n = re.subn(rf'(?m)^{key}=.*$', f'{key}={value}', ini)
+    if n:
+        return text
+    text, n = re.subn(r'(?m)^\[IPOD\]\s*$', f'[IPOD]\n{key}={value}', ini, count=1)
+    return text if n else ini.rstrip('\n') + f'\n[IPOD]\n{key}={value}\n'
 
 
 def light_config(ini, light):
-    """config.ini's text with [IPOD] LIGHT=light (a section is added when there is none)."""
+    """config.ini's text with [IPOD] LIGHT=light and THEME=3 (OLED, patch/nav/theme_titles_paint.c theme_boot). A
+    copy with no THEME is a unit an older build left on another theme, so demo's first boot applies OLED's preset,
+    which writes LIGHT=0 over any stored value but Auto's 2: LIGHT=1 alone would boot dark."""
     if light is None:
         return ini
-    text, n = re.subn(r'(?m)^LIGHT=.*$', f'LIGHT={light}', ini)
-    if n:
-        return text
-    text, n = re.subn(r'(?m)^\[IPOD\]\s*$', f'[IPOD]\nLIGHT={light}', ini, count=1)
-    return text if n else ini.rstrip('\n') + f'\n[IPOD]\nLIGHT={light}\n'
+    return ipod_key(ipod_key(ini, 'LIGHT', light), 'THEME', 3)
 
 
 def main(argv=None):
@@ -163,10 +236,12 @@ def main(argv=None):
     os.environ.pop('LD_PRELOAD', None)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     saved = {}
+    todo = walk(args.page)
 
     def prepare(k):
-        if args.page and 'card-app' in args.page:
-            card_app_files(emu_pool.copy_dir(k)/'state/mmc')
+        for name, _ in todo:
+            if name in FILES:
+                FILES[name](emu_pool.copy_dir(k)/'state/mmc')
         ini = emu_pool.copy_dir(k)/'state/data/config.ini'
         if ini.exists():
             saved[k] = ini.read_bytes()
@@ -177,11 +252,6 @@ def main(argv=None):
         slot = smoke.lease(args.build, args.wait, prepare, print)
         e = smoke.Emulator(slot)
         e.boot()
-        names = [n for n, _ in PAGES]
-        last = max(names.index(p) for p in args.page) if args.page else len(names) - 1
-        todo = PAGES[:last + 1]
-        if args.page and all(p in STANDALONE for p in args.page):  # each from Home: none of the walk before it
-            todo = [p for p in PAGES if p[0] in args.page]
         for name, step in todo:
             step(e)
             e.q2emu('shot', args.outdir/f'{name}.png')

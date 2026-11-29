@@ -11,7 +11,8 @@
  *
  * Q2SYS/1's Battery History (`battery history`'s rows and the watch's `history` lines) and In-Vehicle Mode's countdown
  * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c, `about`'s answer to General's About
- * (ui/page_general.c general_about) and a `reset`'s ok or err to Reset Settings (ui/page_reset.c).
+ * (ui/page_general.c general_about) and to Storage (ui/page_storage.c storage_about), and a `reset`'s ok or err to Reset
+ * Settings (ui/page_reset.c).
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
@@ -42,7 +43,8 @@
  * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens, `stop ID` for
  * its Retry on a running app whose socket is gone, and `front -` as it closes (api_pkg_front, api_pkg_stop,
  * ui/page_app.c); each answer, `ok` or an err, goes to stream_started, app_fronted or app_stopped in the order the
- * commands went; one connection dropped with commands out answers each with "". It is connected at the start and again
+ * commands went; one connection dropped with commands out answers each with "". Storage's `start ID` (api_pkg_wake,
+ * ui/page_storage.c: the app woken to read what was written to its storage.out) is answered to nobody. It is connected at the start and again
  * whenever it is gone, as the other services are: with `uicaps` in its caps it is sent the words of the card-app rows
  * q2ui draws (app_uicaps, ui/page_app.c) at each connect, so a q2pkgd started again is told again, and with `watch` it
  * is watched: its `status ID running|stopped` lines go to app_status (ui/page_app.c) and its `front ID|-` lines are
@@ -51,7 +53,8 @@
  * Q2LIB/1 (q2libd, lib.sock: docs/platform/library.md on feat/vamp-os-base) is watched here for the library's changes
  * alone: its hello and caps, then `watch`; a `changed library` or `changed catalogue` line has ui/lib.c read the
  * library again (lib_reload, docs/ui-rewrite.md#reading-it-again), and so does a connection made again after one
- * lost, as a write may have come between. The watch's lyrics lines are ui/lyrics.c's, on its own connections, and
+ * lost, as a write may have come between. A `scan state=...` line (a card scan starting or ending) goes to Storage's
+ * Update Library (ui/page_storage.c storage_scan_line). The watch's lyrics lines are ui/lyrics.c's, on its own connections, and
  * passed over here; every other ask of Q2LIB/1 is ui/libask.c's, page_search.c's or lyrics.c's.
  *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
@@ -207,9 +210,10 @@ static char radio_paid(void) {
 }
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
-/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, 'x'
- * `stop ID`, '-' `front -`, 'u' `uicaps`, 'w' `watch`): their answers come in that order, a start's to ui/page_stream.c,
- * a front's and a stop's to ui/page_app.c, the other two's nowhere */
+/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'k' Storage's `start
+ * ID`, 'f' `front ID`, 'x' `stop ID`, '-' `front -`, 'u' `uicaps`, 'w' `watch`, 'z' `streaming stop`): their answers come
+ * in that order, a start's and a streaming stop's to ui/page_stream.c, a front's and a stop's to ui/page_app.c, the
+ * other four's nowhere */
 #define PKG_PENDING 8
 static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
@@ -223,6 +227,8 @@ static void pkg_answered(const char *answer) {
         app_fronted(id + 1, answer);
     else if (*id == 'x')
         app_stopped(id + 1, answer);
+    else if (*id == 'z')
+        streaming_stopped(answer);
 }
 /* whether a Q2PKG/1 line answers a command: not a watch's `status ID ...` or `front ID` line */
 static int pkg_answers(const char *line) {
@@ -243,7 +249,7 @@ static uint64_t sys_sleep_at;
 static struct {
     int live, rated;
     char title[256], artist[256], album[256], reason[16], speaker[64];
-    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream, have, total, ab_a, ab_b;
+    int state, pos, len, volume, id, shuffle, repeat, stars, liked, wait, down, stream, url, have, total, ab_a, ab_b;
     uint64_t at_us;
 } pl;
 static int pl_speed = -1;
@@ -429,6 +435,7 @@ static void play_line(char *line) {
         if (ab != pl.ab_a * 100003 + pl.ab_b) list_rows_changed(); /* More's A-B Repeat row shows the points */
         char src[8];
         pl.stream = api_field(line, "source", src, sizeof src) && *src; /* a URL or the tuner: no scan */
+        pl.url = pl.stream && !strcmp(src, "url");                      /* a stream's queue (Stop Streaming Services) */
         pl.at_us = mono_us(), pl.live = 1, ++pl_nows;
         if (pl.id != was) pl.rated = 0, command(&play, "rating 0");
         now_read();
@@ -470,8 +477,9 @@ static void sys_line(char *line) {
     } else if (!strcmp(line, "carmode cancelled")) {
         battery_carmode(-1);
         return;
-    } else if (!strncmp(line, "about ", 6)) { /* `about`'s answer: About's system values */
+    } else if (!strncmp(line, "about ", 6)) { /* `about`'s answer: About's system values, and Storage's card */
         general_about(line);
+        storage_about(line);
         return;
     }
     if (common(&sys, line)) return;
@@ -740,10 +748,12 @@ int api_radio_send(const char *verb) {
     return command(&radio, verb);
 }
 
-/* Q2LIB/1's watch: either file written again reads the library again; the rest (watch's ok, the lyrics lines) passed
- * over */
+/* Q2LIB/1's watch: either file written again reads the library again, a scan starting or ending is Storage's; the rest
+ * (watch's ok, the lyrics lines) passed over */
 static void lib_line(char *line) {
     if (!strcmp(line, "changed library") || !strcmp(line, "changed catalogue")) lib_reload();
+    else if (!strncmp(line, "scan state=", 11)) storage_scan_line(line);
+    else if (!strncmp(line, "offline ", 8)) offline_told(line); /* a Sync Offline request's outcome (page_upnext.c) */
     else common(&lib, line);
 }
 /* the Q2LIB/1 watch connected, and every line it has sent taken, for a script's wait (main.c's `library N`): its
@@ -758,7 +768,8 @@ void api_lib_wait(unsigned ms) {
     }
     lib_reload_wait(ms);
 }
-/* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
+/* A command's ok (`streaming stop`'s `ok N` too) or err, handed on in the order the commands went (pkg_answered); any
+ * other line is common()'s */
 static void pkg_line(char *line) {
     if (!strncmp(line, "status ", 7)) { /* watch: `status ID running` or `status ID stopped` */
         char id[sizeof *pkg_ids], state[16];
@@ -766,7 +777,7 @@ static void pkg_line(char *line) {
         return;
     }
     if (!strncmp(line, "front ", 6)) return; /* watch: `front ID` or `front -`: nothing of q2ui's follows the front yet */
-    if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
+    if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "ok ", 3) || !strncmp(line, "err ", 4)))
         pkg_answered(line);
     else
         common(&pkg, line);
@@ -786,7 +797,7 @@ static void pkg_hello(void) {
     }
     if (strstr(pkg.caps, " watch ")) pkg_cmd('w', "", "watch");
 }
-/* A Q2PKG/1 command of kind ('s', 'f' or '-', pkg_answered's) about id, connected first if it is not and only if its
+/* A Q2PKG/1 command of kind ('s', 'k', 'f', 'x' or '-', pkg_answered's) about id, connected first if it is not and only if its
  * caps name word: 0 sent */
 static int pkg_send(char kind, const char *id, const char *word) {
     char cmd[48];
@@ -815,8 +826,15 @@ int api_pkg_has(const char *w) {
 }
 /* Q2PKG/1 `start ID`: its answer goes to ui/page_stream.c stream_started as it comes; 0 sent */
 int api_pkg_start(const char *id) { return pkg_send('s', id, "start"); }
+/* Q2PKG/1 `start ID` for Storage (ui/page_storage.c), today's addon_wake: its answer heard by nobody; 0 sent */
+int api_pkg_wake(const char *id) { return pkg_send('k', id, "start"); }
 /* Q2PKG/1 `stop ID` (docs/platform/packages.md), its answer to ui/page_app.c app_stopped; 0 sent */
 int api_pkg_stop(const char *id) { return pkg_send('x', id, "stop"); }
+/* Q2PKG/1 `streaming stop` (packages.md: Stop Streaming Services), its answer to ui/page_stream.c streaming_stopped;
+ * 0 sent */
+int api_pkg_streaming_stop(void) { return pkg_send('z', "stop", "streaming"); }
+/* a stream's queue (now's source=url) playing or paused: the one Stop Streaming Services stops (packages.md) */
+int api_play_url(void) { return pl.live && pl.url && (pl.state == 1 || pl.state == 2); }
 /* Q2PKG/1 `front ID` (docs/platform/packages.md#the-app-in-front), its answer to ui/page_app.c app_fronted; "-" none
  * in front, its answer unheard; 0 sent */
 int api_pkg_front(const char *id) { return pkg_send(*id == '-' ? '-' : 'f', id, "front"); }

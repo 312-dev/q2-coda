@@ -14,6 +14,7 @@
 enum { PLAYLIST = -1, RECENT = -2 };
 struct songs_st {
     char name[32];
+    char title[64]; /* a playlist's name, for Up Next's From heading */
     int kind, group, n;
     const int *songs; /* indices into the library's songs */
     int *ids;
@@ -38,9 +39,19 @@ static void s_row(void *ctx, int i, ui_row *out) {
     else if (s->kind == PLAYLIST)
         out->value = lib_artist(s->songs[i]); /* a playlist's: its artist on the right column */
 }
+/* the source Up Next names it by (player_play's kind and name): a group's name, a playlist's, Recently Added's page */
 static void s_chosen(void *ctx, int i) {
     struct songs_st *s = ctx;
-    if (player_play(s->ids, s->n, i, 0)) return;
+    const char *kind = s->kind == LIB_ALBUM    ? "album"
+                       : s->kind == LIB_ARTIST ? "artist"
+                       : s->kind == LIB_GENRE  ? "genre"
+                       : s->kind == PLAYLIST   ? "playlist"
+                                               : "page";
+    const char *name = s->kind == RECENT ? "Recently Added"
+                       : s->kind == PLAYLIST ? s->title
+                       : s->group >= 0       ? lib_group_name(s->kind, s->group)
+                                             : "";
+    if (player_play(s->ids, s->n, i, 0, kind, name)) return;
     if (s->kind == PLAYLIST && s->group < 0) player_q2list = -1 - s->group; /* one of the Q2's own (q2_songs) */
     ui_push(&page_now, 0); /* as demo's Now Playing comes up for a song chosen */
 }
@@ -106,6 +117,7 @@ static void recent_push(void) {
 /* ---- Playlists, and a playlist's songs ---- */
 #define PLAYLISTS_MAX 101 /* stock's ids 1 to 100, and On-The-Go */
 #define PLAYLIST_SONGS 5000
+static void playlist_title(int list, char *out, size_t room);
 static void playlist_push(int list) {
     struct songs_st *s = calloc(1, sizeof *s);
     int *songs = malloc(PLAYLIST_SONGS * sizeof *songs);
@@ -115,6 +127,7 @@ static void playlist_push(int list) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[songs[i]];
     snprintf(s->name, sizeof s->name, "playlist.%d", list);
+    playlist_title(list, s->title, sizeof s->title);
     ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
 }
@@ -130,6 +143,13 @@ static struct {
     int on, list, n, *songs;
     char name[64];
 } q2open;
+/* playlist list's name as Playlists lists it (a route's, opened with Playlists not yet read: the card's again), "" none */
+static void playlist_title(int list, char *out, size_t room) {
+    if (!pls.n) pls.n = pls.card = lib_playlists(pls.ids, pls.names, PLAYLISTS_MAX);
+    *out = 0;
+    for (int i = 0; i < pls.n; ++i)
+        if (pls.ids[i] == list) snprintf(out, room, "%s", pls.names[i]);
+}
 static int q2_songs(void *ctx, const char *l) {
     (void)ctx;
     char v[16];
@@ -149,6 +169,7 @@ static int q2_songs(void *ctx, const char *l) {
     s->ids = malloc((size_t)(s->n ? s->n : 1) * sizeof *s->ids);
     for (int i = 0; i < s->n; ++i) s->ids[i] = lib_ids()[s->songs[i]];
     snprintf(s->name, sizeof s->name, "q2list.%d", -1 - q2open.list);
+    playlist_title(q2open.list, s->title, sizeof s->title);
     ui_source src = { .count = s_count, .row = s_row, .chosen = s_chosen, .held = s_held, .song = s_song, .relib = s_relib, .ctx = s, .name = s->name };
     ui_push(&list_page, &src);
     return 1;

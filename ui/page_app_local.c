@@ -5,9 +5,10 @@
  * A song plays through Q2PLAY/1 `play folder PATH [order=name] app=ID` (docs/platform/playback.md at test/vamp_docs.pin):
  * the songs directly in PATH's folder, newest first, or by name when the row's context is "album" (today's track order),
  * played from PATH, and Now Playing opens on ok. q2playd refuses a PATH off the card's music, so an err play is the toast
- * "It isn't on the card any more" (today's own); err nooutput is q2playd's toast alone. The line carries PATH as it is,
- * which q2playd reads up to the first space, so a path with a space in it cannot be named and is the toast "Not on VampOS
- * yet" (ponytail: playback.md does not say PATH is percent-encoded; lifting it needs that said).
+ * "It isn't on the card any more" (today's own); err nooutput is q2playd's toast alone. PATH goes as one word,
+ * percent-encoded as playback.md's Path words say (path_word: %XX a byte, UTF-8 as its bytes, `/`, letters, digits and
+ * `-._~` as they are), so a path with a space, a `%` or a non-ASCII name plays; the guard below is put to the path as
+ * the app named it, the decoded one.
  *
  * The folder's page lists the files itself, as today's songs_page lists the folder's songs: the folder's own regular files
  * of a kind the player plays, newest first (or by name, "album"), each row its file name without the extension, as Up
@@ -20,7 +21,7 @@
  * playd/q2playd.c music_rel and resolved_ok), for a folder row and a song alike, first as named and again as resolved
  * (realpath), so a symlink on the card cannot lead out of it or into another app's folder: under /mnt/mmc, no empty, "."
  * or ".." segment, no segment led by a dot but the app's own ".<id>" first, no first segment that is one of the firmware's
- * own folders (reserved.inc, made at build time from patch/netupdate.c reserved[], the list q2playd copies; `test/ui.py
+ * own folders (reserved.inc, made at build time from patch/shelf_rules.c reserved[], the list q2playd copies; `test/ui.py
  * cardapp` fails when the three differ). Today's card_path (patch/addon.c) refuses ".." alone; q2ui is held to the
  * service's rule instead, as a path the service would refuse is one q2ui should not list. A folder is opened with
  * O_DIRECTORY|O_NOFOLLOW on its resolved path and no symlinked file is listed. A folder that is refused, not a directory
@@ -63,7 +64,7 @@ static int plays(const char *name) {
     return 0;
 }
 
-/* the firmware's own card folders, never a card app's: patch/netupdate.c reserved[], extracted at build time (ui/Makefile) */
+/* the firmware's own card folders, never a card app's: patch/shelf_rules.c reserved[], extracted at build time (ui/Makefile) */
 static const char *const reserved[] = {
 #include "reserved.inc"
 };
@@ -73,13 +74,14 @@ static int reserved_name(const char *seg, size_t k) {
         if (strlen(reserved[i]) == k && !strncmp(reserved[i], seg, k)) return 1;
     return 0;
 }
-/* whether id may be a card app's: 1 to 15 of a-z 0-9 -, not one the firmware keeps (q2playd.c app_id_ok) */
-static int app_id_ok(const char *id) {
+/* whether id may be a card app's: 1 to 15 of a-z 0-9 -, not one the firmware keeps (q2playd.c app_id_ok); Storage's
+ * app's folder is held to it too (page_storage.c) */
+int app_id_ok(const char *id) {
     size_t k = strlen(id);
     return k && k <= 15 && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == k && !reserved_name(id, k);
 }
 /* rel, a card path after "/mnt/mmc/", a folder's ending in "/": no empty segment, none that is "." or "..", none led by a
- * dot but a first ".<app>", the first not one of the firmware's (q2playd.c music_rel, and netupdate.c's reserved[]) */
+ * dot but a first ".<app>", the first not one of the firmware's (q2playd.c music_rel, and shelf_rules.c's reserved[]) */
 static int rel_ok(const char *rel, const char *app) {
     for (const char *s = rel;;) {
         size_t k = strcspn(s, "/");
@@ -108,6 +110,18 @@ static int card_resolve(const char *path, const char *app, int isdir, char *real
     return 1;
 }
 
+/* path as one word of playback.md's Path words into out; 0 when it does not fit */
+static int path_word(const char *path, char *out, size_t room) {
+    size_t n = 0;
+    for (const unsigned char *s = (const unsigned char *)path; *s; ++s) {
+        int keep = (*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || strchr("-._~/", *s);
+        if (n + (keep ? 1 : 3) >= room) return 0;
+        if (keep) out[n++] = (char)*s;
+        else n += (size_t)snprintf(out + n, room - n, "%%%02X", *s);
+    }
+    out[n] = 0;
+    return 1;
+}
 static int played(void *ctx, const char *l) {
     (void)ctx;
     if (l && !strcmp(l, "ok")) ui_push(&page_now, 0);
@@ -116,10 +130,10 @@ static int played(void *ctx, const char *l) {
     return 1;
 }
 void app_local_play(const char *app, const char *path, int by_name) {
-    char cmd[512];
+    char cmd[4400], word[4300];
     char real[PATH_MAX];
-    if (!api_play_has("play-folder") || strpbrk(path, " \t\r\n") ||
-        snprintf(cmd, sizeof cmd, "play folder %s%s app=%s", path, by_name ? " order=name" : "", app) >= (int)sizeof cmd) {
+    if (!api_play_has("play-folder") || !path_word(path, word, sizeof word) ||
+        snprintf(cmd, sizeof cmd, "play folder %s%s app=%s", word, by_name ? " order=name" : "", app) >= (int)sizeof cmd) {
         notice_toast(NOT_YET);
         return;
     }

@@ -59,7 +59,8 @@ int settings_route(const char *name) {
                   { "replaygain", replay_gain_push }, { "filters", filters_push }, { "dsdout", dsd_output_push },
                   { "datetime", datetime_push }, { "timezone", timezone_push }, { "reset", reset_push }, { "usbpick", usb_push }, { "keyboard", keyboard_push },
                   { "network", network_push },   { "localsend", localsend_push }, { "streaming", streaming_push },
-                  { "streamconf", stream_config_push }, { "carremote", carremote_push } };
+                  { "streamconf", stream_config_push }, { "carremote", carremote_push },
+                  { "storage", storage_push }, { "downloads", downloads_push } };
     for (unsigned i = 0; i < sizeof pages / sizeof *pages; ++i)
         if (!strcmp(name, pages[i].name)) return pages[i].push(), 1;
     return 0;

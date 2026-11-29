@@ -77,6 +77,31 @@ void ui_on_second(void (*fn)(void)) { second_hook = fn; }
 /* the loop's own work since the last frame shown (the frame log's loop_us), and whether the second's hook was in it */
 static uint64_t loop_us;
 static int loop_second;
+/* each phase's time in the frame being made (SLOW_*; only with the frame log on), for the log's slow */
+static uint64_t phase_us[SLOW_SWAP + 1];
+int ui_stall_phase;
+unsigned ui_stall_us;
+static void stall(int phase) { /* --stall's wait, when it is this phase's */
+    if (ui_stall_phase == phase)
+        for (uint64_t until = mono_us() + ui_stall_us; mono_us() < until;) {
+        }
+}
+/* the end of a phase begun at from: its stall first, then its time into phase_us; the time now */
+static uint64_t phase_end(int phase, uint64_t from) {
+    stall(phase);
+    uint64_t now = mono_us();
+    phase_us[phase] = now - from;
+    return now;
+}
+/* the stats start again: what a measurement reads is then its own window. `shown` stays (the start's first frames are
+ * not a window's), as do the fonts' resident glyphs and the frame before's time (the next gap is counted as any) */
+void ui_stats_reset(void) {
+    unsigned shown = ui_stats.shown;
+    memset(&ui_stats, 0, sizeof ui_stats);
+    ui_stats.shown = shown;
+    text_stats.made = text_stats.evictions = 0;
+    if (ui_frame_log_n) memset(ui_frame_log, 0, ui_frame_log_n * sizeof *ui_frame_log), ui_frame_log_at = 0;
+}
 static int hold_key;
 static void (*hold_fn)(void);
 void ui_on_hold(int key, void (*fn)(void)) { hold_key = key, hold_fn = fn; }
@@ -168,7 +193,6 @@ int ui_quitting(int *code) {
     if (code) *code = quit_code;
     return quit;
 }
-void ui_stats_reset(void) { memset(&ui_stats, 0, sizeof ui_stats); }
 
 /* The page `down` under the top (0 the top) as it is now, whole, into a canvas of its own (no
  * status row: that stays put over a slide). */
@@ -291,15 +315,15 @@ static void account(uint64_t start_us, uint64_t draw_ns, uint64_t show_ns, unsig
     static const unsigned edges[] = { 1000, 2000, 4000, 8000, 12000, 16700, 33000 };
     unsigned bin = 0;
     while (bin < 7 && work >= edges[bin]) ++bin;
-    ++s->frames, ++s->hist[bin];
+    ++s->frames, ++s->shown, ++s->hist[bin];
     s->px += px, s->draw_ns += draw_ns, s->show_ns += show_ns, s->work_us += work;
-    if (draw_ns > s->draw_max_ns && s->frames > 2) s->draw_max_ns = draw_ns;
-    if (work > s->work_max_us && s->frames > 2) s->work_max_us = work;
+    if (draw_ns > s->draw_max_ns && s->shown > 2) s->draw_max_ns = draw_ns;
+    if (work > s->work_max_us && s->shown > 2) s->work_max_us = work;
     /* the pan is left out: the Q2's returns at the refresh that shows the frame, a wait and not work */
     if (work - (fb_pan_us < work ? fb_pan_us : work) > refresh) ++s->over_budget;
     s->pan_us += fb_pan_us, s->wait_us += fb_wait_us;
-    if (fb_pan_us > s->pan_max_us && s->frames > 2) s->pan_max_us = fb_pan_us;
-    if (s->frames > 2 && (draw_ns + show_ns) / 1000u > refresh) ++s->cpu_over;
+    if (fb_pan_us > s->pan_max_us && s->shown > 2) s->pan_max_us = fb_pan_us;
+    if (s->shown > 2 && (draw_ns + show_ns) / 1000u > refresh) ++s->cpu_over;
     /* a frame of a motion follows the last by one refresh; one that took a refresh and a half or
      * more missed that many refreshes. A motion whose next step drew nothing, or after which the
      * loop waited at rest, had ended there by its own steps: the frame after is a new motion's, its
@@ -310,7 +334,7 @@ static void account(uint64_t start_us, uint64_t draw_ns, uint64_t show_ns, unsig
             ++s->gaps_paused;
         else {
             ++s->gap_hist[k <= 1 ? 0 : k == 2 ? 1 : k == 3 ? 2 : k <= 6 ? 3 : 4];
-            if (gap >= refresh * 3 / 2 && s->frames <= 2) /* the first turns: start-up, not the motion's pace */
+            if (gap >= refresh * 3 / 2 && s->shown <= 2) /* the first turns: start-up, not the motion's pace */
                 ++s->start_late;
             else if (gap >= refresh * 3 / 2) {
                 s->dropped += (unsigned)k - 1, ++s->late;
@@ -342,17 +366,28 @@ static void account(uint64_t start_us, uint64_t draw_ns, uint64_t show_ns, unsig
         f->work_us = work > 0xffffffffu ? 0xffffffffu : (uint32_t)work;
         f->pan_us = fb_pan_us > work ? f->work_us : (uint32_t)fb_pan_us;
         f->glyphs = text_made_frame, f->glyph_max_us = text_glyph_max_us;
+        /* a frame whose own cost, the pan's wait left out, or whose loop work before it, went over a refresh names the longest phase */
+        phase_us[SLOW_LOOP] = loop_us;
+        uint64_t own = work - (fb_pan_us < work ? fb_pan_us : work), worst = 0;
+        f->slow = 0;
+        if (own > refresh || loop_us > refresh)
+            for (unsigned p = SLOW_LOOP; p <= SLOW_SWAP; ++p)
+                if (phase_us[p] > worst) worst = phase_us[p], f->slow = p;
         struct rusage ru;
-        static long faults_before;
-        if (!getrusage(RUSAGE_SELF, &ru)) f->faults = (uint32_t)(ru.ru_majflt - faults_before), faults_before = ru.ru_majflt;
+        static long faults_before, minflt_before;
+        if (!getrusage(RUSAGE_SELF, &ru))
+            f->faults = (uint32_t)(ru.ru_majflt - faults_before), faults_before = ru.ru_majflt,
+            f->minflt = (uint32_t)(ru.ru_minflt - minflt_before), minflt_before = ru.ru_minflt;
     }
     list_drawn = 0, loop_us = 0, loop_second = 0;
+    memset(phase_us, 0, sizeof phase_us);
     last_shown_us = mono_us(), last_moving = moving;
     since_shown = (text_deferred ? UI_SINCE_DEFER : 0) | (slide.dir ? UI_SINCE_SLIDE : 0);
 }
 
 int ui_frame(const input_t *in, int n) {
-    uint64_t start = mono_us();
+    uint64_t start = mono_us(), at = start; /* at: where the phase being timed began (the frame log's slow) */
+    if (ui_frame_log_n) memset(phase_us, 0, sizeof phase_us);
     ui_clock_read();
     again = 0;
     if (wake_at && ui_time() >= wake_at) wake_at = 0;
@@ -389,6 +424,7 @@ int ui_frame(const input_t *in, int n) {
         if (depth) input_logged(&in[i], 'g');
     }
     if (!depth || quit) return 0;
+    if (ui_frame_log_n) at = phase_end(SLOW_INPUT, at);
     side_step();
     lock_step();
     status_step();
@@ -406,6 +442,7 @@ int ui_frame(const input_t *in, int n) {
         else
             ui_mark_all(), again = 1;
     }
+    if (ui_frame_log_n) at = phase_end(SLOW_STEP, at);
     if (n) since_shown |= UI_SINCE_INPUT;
     for (int i = 0; i < n && !lat_from; ++i)
         if (in[i].type == IN_TICK || in[i].type == IN_TUG || in[i].type == IN_TOUCH_DOWN || in[i].type == IN_TOUCH_MOVE)
@@ -441,8 +478,14 @@ int ui_frame(const input_t *in, int n) {
     ui_painting = 0;
     for (int i = 0; i < marks.n; ++i) dmg_add(marks.r[i]);
     marks.n = 0;
+    if (ui_frame_log_n) at = phase_end(SLOW_DRAW, at);
     uint64_t t1 = cpu_ns();
+    if (ui_frame_log_n) stall(SLOW_SWAP);
     unsigned px = fb_present();
+    if (ui_frame_log_n) { /* the swap's own work: the turn's, less the pan's (a wait for the refresh) */
+        uint64_t took = fb_panned_us > at ? fb_panned_us - at : 0;
+        phase_us[SLOW_SWAP] = took > fb_pan_us ? took - fb_pan_us : 0;
+    }
     if (text_deferred) /* the text left out is drawn with the next frame */
         ui_stats.deferred += (unsigned)text_deferred, ui_mark_all(), again = 1;
     account(start, t1 - t0, cpu_ns() - t1, px, again);
@@ -522,19 +565,27 @@ void ui_unwatch(int fd) {
  * between the loop's look at it and its next wait was seen only when that wait ended, at rest up
  * to a minute later. */
 void (*ui_restart)(void);
-static volatile sig_atomic_t reload;
+static volatile sig_atomic_t reload, stats_again;
 static void on_hup(int sig) {
     (void)sig;
     reload = 1;
+}
+/* SIGUSR2: the stats start again (ui_stats_reset), so a measurement over a window reads that window alone. Held back and
+ * let in with SIGHUP, so it ends the loop's wait and is acted on at once; the default action of one that came earlier
+ * would end q2ui. */
+static void on_usr2(int sig) {
+    (void)sig;
+    stats_again = 1;
 }
 
 int ui_run(void) {
     struct pollfd fds[3 + WATCHES];
     sigset_t hup, open_mask;
-    sigemptyset(&hup), sigaddset(&hup, SIGHUP);
+    sigemptyset(&hup), sigaddset(&hup, SIGHUP), sigaddset(&hup, SIGUSR2);
     signal(SIGHUP, on_hup);
-    sigprocmask(SIG_BLOCK, &hup, &open_mask); /* open_mask: as it was, SIGHUP let in */
-    sigdelset(&open_mask, SIGHUP);
+    signal(SIGUSR2, on_usr2);
+    sigprocmask(SIG_BLOCK, &hup, &open_mask); /* open_mask: as it was, SIGHUP and SIGUSR2 let in */
+    sigdelset(&open_mask, SIGHUP), sigdelset(&open_mask, SIGUSR2);
     int keys[3], nfds = input_fds(keys, 3), showed = 0, rested = 0, warm = 1;
     for (int i = 0; i < nfds; ++i) fds[i] = (struct pollfd){ keys[i], POLLIN, 0 };
     while (!quit) {
@@ -569,6 +620,11 @@ int ui_run(void) {
                 watch[k].fn();
                 loop_us += mono_us() - t0;
             }
+        if (ui_frame_log_n && ui_stall_phase == SLOW_LOOP) {
+            uint64_t t0 = mono_us();
+            stall(SLOW_LOOP);
+            loop_us += mono_us() - t0;
+        }
         input_t in[64];
         int got = input_read(in, 64);
         /* Buttons Lock first, on Vamp OS: a dark press it holds is its card's, and while the card is up every
@@ -595,6 +651,7 @@ int ui_run(void) {
          * screen was dark, and at the first input after a pause long enough for it to have been */
         if (got && (quiet_until > last_input || mono_us() - last_input > WAKE_PAUSE_US)) panel_24bit();
         if (got) last_input = mono_us();
+        if (stats_again) stats_again = 0, ui_stats_reset();
         if (reload) {
             sigprocmask(SIG_SETMASK, &open_mask, 0); /* the program run next starts with it let in */
             if (ui_restart) ui_restart(); /* does not come back when it works */

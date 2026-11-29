@@ -16,7 +16,9 @@
  * A server song whose `song` line ends `away=1` (it cannot play now, today's greyed row, catalogue.c
  * catalogue_unavailable) is dimmed, still selectable; Centre on it toasts "Not available offline" and plays nothing,
  * as today's catalogue_load, and Centre on another song leaves the dimmed ones out of the queue, as today's offline
- * queue does (catalogue.c cat_offline).
+ * queue does (catalogue.c cat_offline). An artist or album row whose `artist` or `album` line ends ` away=1` (none
+ * of its songs can play now: today's catalogue_artist_unavailable, catalogue_album_unavailable) is dimmed the same,
+ * and Centre still opens its songs, as today's.
  *
  * The wheel (ss_submit, search_strip_key): the return key or Play/Pause hands it to the results (to the tabs while
  * the tab picked lists none, the query line when nothing matches). On the results it moves their bar; Centre plays a
@@ -28,9 +30,8 @@
  * opens the keyboard again. The tab picked stays while the text changes.
  *
  * ponytail: today's All lists its artists and albums in the order their songs come; here they are the first GROUP of
- * the A to Z lists, as docs/libd.md#search reads All ("the first 32 of each, a page of these"). An artist or album
- * none of whose songs can play is not greyed (catalogue_artist_unavailable, catalogue_album_unavailable): an `artist`
- * or `album` line has no word saying so. */
+ * the A to Z lists, as docs/libd.md#search reads All ("the first 32 of each, a page of these"). A dimmed row has no
+ * offline mark at its right (today's catalogue_mark_paint): ui_row has no such mark yet. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -69,7 +70,7 @@ static const char *const ask_word[KINDS] = { "search ", "artists name=", "albums
 static const char *const line_word[KINDS] = { "song ", "artist ", "album " };
 
 typedef struct {
-    int id, away; /* a song's id and its away=1; an album's first song */
+    int id, away; /* a song's id, an album's first song; its line's away=1 */
     char *name, *artist, *album; /* a song's title, artist and album; an artist's or album's name, an album's artist */
 } hit_t;
 typedef struct {
@@ -133,8 +134,9 @@ static void r_row(void *ctx, int i, ui_row *out) {
     const res_t *r = &se.row[i];
     const hit_t *h = hit_of(r);
     out->title = h->name;
+    out->flags = h->away ? ROW_DIM : 0;
     if (r->kind == K_SONG)
-        out->detail = h->artist, out->flags = h->away ? ROW_DIM : 0;
+        out->detail = h->artist;
     else if (r->kind == K_ARTIST)
         out->detail = "Artist";
     else {
@@ -161,7 +163,7 @@ static void r_chosen(void *ctx, int i) {
             if (k == i) at = n;
             if (!se.hit[K_SONG].at[k].away) se.ids[n++] = se.hit[K_SONG].at[k].id;
         }
-        if (!player_play(se.ids, n, at, 0)) ui_push(&page_now, 0);
+        if (!player_play(se.ids, n, at, 0, "search", "Search")) ui_push(&page_now, 0);
         return;
     }
     int kind = r->kind == K_ARTIST ? LIB_ARTIST : LIB_ALBUM, g = group_named(kind, hit_of(r)->name);
@@ -240,9 +242,9 @@ static void take(const char *l) {
         if (g->n == g->room) g->room = g->room ? g->room * 2 : 64, g->at = realloc(g->at, (size_t)g->room * sizeof *g->at);
         size_t room = strlen(l) + 1; /* a field decoded is never longer than the line */
         hit_t h = { 0 };
+        h.away = api_field(l, "away", v, sizeof v) && !strcmp(v, "1"); /* library.md: a song, artist or album line's */
         if (se.kind == K_SONG) {
             h.id = api_field(l, "id", v, sizeof v) ? atoi(v) : 0;
-            h.away = api_field(l, "away", v, sizeof v) && !strcmp(v, "1");
             h.name = field(l, "title", room), h.artist = field(l, "artist", room), h.album = field(l, "album", room);
         } else {
             h.id = se.kind == K_ALBUM && api_field(l, "first", v, sizeof v) ? atoi(v) : 0;
@@ -413,7 +415,7 @@ static void b_draw(rect_t r, const entry_room *room) {
 /* its trace for a script; dim: the dimmed rows of the first 30, a bit a row (page_mostplayed.c's) */
 static int b_trace(char *out, size_t room) {
     int dim = 0;
-    for (int i = 0; i < se.rows && i < 30; ++i) dim |= (se.row[i].kind == K_SONG && hit_of(&se.row[i])->away) << i;
+    for (int i = 0; i < se.rows && i < 30; ++i) dim |= hit_of(&se.row[i])->away << i;
     return snprintf(out, room, "search=%d tab=%d results=%d songs=%d artists=%d albums=%d empty=%d asked=%d dim=%d", se.focus,
                     se.tab, se.rows, se.songs, se.artists, se.albums, empty(), se.asked, dim);
 }

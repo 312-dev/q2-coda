@@ -74,12 +74,19 @@ static int unsafe(char c) { return c < ' ' || c > '~' || c == '\'' || c == '"' |
 /* Whether s can be a name: 1 to BT_NAME_CHARS printable ASCII characters, none unsafe, not starting or
  * ending in a space (patch/bt_name.c bt_name_valid, which the payload's Guest Play names and its Bluetooth names are
  * held to; ui/page_bluetooth.c's Name and Rename too) */
-int bt_name_valid(const char *s) {
+int bt_name_valid(const char *s) { return !bt_name_refusal(s); }
+/* Why s cannot be a name, in words for a toast (0: it can). The payload's toast says only "Can't use that name"; this
+ * says why, on purpose (docs/ui-rewrite.md, Bluetooth's Name and Rename). The rule is bt_name_valid's, kept. */
+const char *bt_name_refusal(const char *s) {
     size_t n = strlen(s);
-    if (!n || n > BT_NAME_CHARS || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    if (!n) return "Name can't be empty";
     for (size_t i = 0; i < n; ++i)
-        if (unsafe(s[i])) return 0;
-    return 1;
+        if (s[i] == '\'' || s[i] == '"' || s[i] == '\\' || s[i] == '`') return "Names can't use ' \" \\ or `";
+    for (size_t i = 0; i < n; ++i)
+        if (unsafe(s[i])) return "Names use plain letters and symbols";
+    if (n > BT_NAME_CHARS) return "Names hold 30 characters at most";
+    if (s[0] == ' ' || s[n - 1] == ' ') return "Names can't start or end with a space";
+    return 0;
 }
 /* Guest Play's name, its edge spaces gone (empty: the Bluetooth name), as patch/guest_ui.c name_done */
 static const char *name_done(const char *text) {
@@ -88,7 +95,7 @@ static const char *name_done(const char *text) {
     while (text[a] == ' ') ++a;
     while (b > a && text[b - 1] == ' ') --b;
     snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
-    if (*name && !bt_name_valid(name)) return "Can't use that name";
+    if (*name && bt_name_refusal(name)) return bt_name_refusal(name);
     api_pct(name, enc, sizeof enc);
     snprintf(verb, sizeof verb, "name %s", enc);
     api_guest_send(verb);
@@ -115,7 +122,7 @@ static const char *pass_done(const char *text) {
 /* The Trusted Guest whose page is open renamed (patch/guest_ui.c trust_renamed) */
 static const char *renamed(const char *text) {
     char enc[3 * NAME_MAX], verb[3 * NAME_MAX + 64];
-    if (!bt_name_valid(text)) return "Can't use that name";
+    if (bt_name_refusal(text)) return bt_name_refusal(text);
     api_pct(text, enc, sizeof enc);
     snprintf(verb, sizeof verb, "rename %s %s", picked, enc);
     api_guest_send(verb);

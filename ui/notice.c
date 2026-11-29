@@ -151,7 +151,7 @@ static struct {
     int on, leaving, sel, lines, lit_seen;
     int pressed; /* the key that went down while the card asked: only its release answers */
     int told;    /* the stats file has the card as it now stands (notice_changed once a frame has shown it) */
-    unsigned changed_at; /* the frame count when it changed last (ui_stats.frames) */
+    unsigned changed_at; /* the frame count when it changed last (ui_stats.shown) */
     uint64_t t0, until; /* the fade's start; when it answers itself */
     char line[BODY_LINES][BODY_MAX + 1];
     run_t from, title, body[BODY_LINES], answer[3], code, toggle;
@@ -313,7 +313,7 @@ static float card_y(void) {
 static void card_show(void) {
     card.a = asks[0];
     card.on = 1, card.leaving = 0, card.sel = card.a.initial, card.made = 0, card.lit_seen = 0, card.pressed = 0, card.told = 0;
-    card.changed_at = ui_stats.frames;
+    card.changed_at = ui_stats.shown;
     card.t0 = ui_time();
     card.until = card.t0 + (uint64_t)(card.a.secs > 0 ? card.a.secs : TIMEOUT_S) * 1000000u;
     wrap();
@@ -617,14 +617,14 @@ int notice_event(const input_t *e) {
     if (!card.on || card.leaving) return 0;
     if (e->type == IN_TICK) {
         int to = card.sel + e->value; /* the switch row, when there is one, is -1 */
-        if (to >= -!!*card.a.toggle && to < card.a.n) card.sel = to, card.told = 0, card.changed_at = ui_stats.frames, ui_click(0), ui_mark_all();
+        if (to >= -!!*card.a.toggle && to < card.a.n) card.sel = to, card.told = 0, card.changed_at = ui_stats.shown, ui_click(0), ui_mark_all();
     } else if (e->type == IN_KEY_DOWN)
         card.pressed = e->value;
     else if (e->type == IN_KEY_UP && e->value != card.pressed)
         return 0; /* pressed before the card came: the page's, as it began there; never an answer */
     else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE && card.sel < 0) {
         card.a.toggle_on = !card.a.toggle_on; /* the switch turns; the card still asks */
-        card.told = 0, card.changed_at = ui_stats.frames, ui_mark_all();
+        card.told = 0, card.changed_at = ui_stats.shown, ui_mark_all();
     } else if (e->type == IN_KEY_UP && e->value == KEY_UI_CENTRE) {
         char n[4];
         snprintf(n, sizeof n, "%d", card.sel + 1);
@@ -652,7 +652,7 @@ void notice_step(void) {
         else if (card_level() < 1)
             ui_mark_all(), ui_again();
         else {
-            if (!card.told && ui_stats.frames != card.changed_at) /* a frame has shown it: the stats name its page */
+            if (!card.told && ui_stats.shown != card.changed_at) /* a frame has shown it: the stats name its page */
                 changed(), card.told = 1;
             if (card.a.timed >= 0) /* its count and its bar move */
                 ui_mark((rect_t){ CARD_X, (int)card_y(), CARD_W, (int)(card_h() + 1) }), ui_wake_ms(TIMER_MS);

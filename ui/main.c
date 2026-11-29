@@ -54,6 +54,7 @@
  * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
  * --keyboard strip|qwerty|groups|ring|auto holds a text entry's keyboard on that kind whatever the Keyboard setting
  * says (auto: the setting's; ui/kb.c), --ring-top N says which of the wheel's places is at twelve o'clock (kb_ring.c),
+ * --strip-thin on|off (off) thins Search's letter strip to the letters that can follow the text (kb_strip.c),
  * and --kb-trace FILE appends each touch a keyboard commits, never a password's, for tuning its touch model
  * (ui/kb_qwerty.c).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
@@ -62,7 +63,10 @@
  *
  * --frame-log N keeps the last N frames shown in the stats (frame_log_*: each one's time since the one before, its
  * list's scroll, q2ui.h's FRAME_* flags, its work time, the glyphs it made, the slowest one's time, the major page faults since the frame before, its pan's time, the refresh wait
- * included, and the loop's own work before it: its watches' readers and the once-a-second stats write) and reads the panel's shown page back before each turn (fb_overlaps);
+ * included, the loop's own work before it: its watches' readers and the once-a-second stats write, the minor page faults since the frame before, and for a frame whose own cost went over a refresh the phase
+ * that took longest: q2ui.h's SLOW_*, 0 for a frame that did not) and reads the panel's shown page back before each turn (fb_overlaps);
+ * --stall loop|input|step|draw|swap MS makes that phase of every pass MS longer (a host test of that cause);
+ * SIGUSR2 (and a script's `stats reset`) start the stats and the frame log again, so a measurement covers its own window;
  * --fb-flush 1 msyncs the page turned onto before its pan, 2 writes the CPU's data cache back over it (MIPS).
  * --pan-blocks makes a panel file's pan wait for the refresh, as the Q2's FBIOPAN_DISPLAY does (a host
  * test of the stats; a real panel's pan is its own).
@@ -186,6 +190,10 @@ static void parse(int argc, char **argv) {
             ring_top = atoi(v), ++i;
         else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
             kb_trace_file = v, ++i;
+        else if (!strcmp(a, "--strip-thin")) { /* Search's letter strip without the letters that cannot follow the text (kb_strip.c) */
+            if (strcmp(v, "on") && strcmp(v, "off")) return fprintf(stderr, "q2ui: --strip-thin takes on or off\n"), 2;
+            kb_strip_thin = !strcmp(v, "on"), ++i;
+        }
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
             if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
             ++i;
@@ -236,6 +244,13 @@ static void parse(int argc, char **argv) {
             opt.bench = 1;
         else if (!strcmp(a, "--pan-blocks"))
             fb_pan_blocks = 1;
+        else if (!strcmp(a, "--stall") && i + 2 < argc) { /* PHASE MS: a host test's slow frame (--frame-log's slow) */
+            static const char *const phases[] = { "", "loop", "input", "step", "draw", "swap" };
+            for (int p = 1; p <= SLOW_SWAP; ++p)
+                if (!strcmp(v, phases[p])) ui_stall_phase = p;
+            ui_stall_us = (unsigned)atoi(argv[i + 2]) * 1000u;
+            i += 2;
+        }
         else if (!strcmp(a, "--frame-log")) {
             unsigned n = (unsigned)atoi(v);
             ++i;
@@ -315,9 +330,9 @@ static void write_stats(void) {
             now_get()->playing, now_get()->paused, now_cover() != 0, ui_top_name(), status_clock(), resting, api_vamp, api_play_live(),
             now_get()->hearts, now_get()->liked, title, trace, notices, lock,
             *bench_json ? ",\n \"bench\": " : "", bench_json);
-    /* the frame log, oldest first: nine lists of the same length (q2ui.h struct ui_frame_rec) */
-    static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us" };
-    for (int k = 0; k < 9 && ui_frame_log_n; ++k) {
+    /* the frame log, oldest first: eleven lists of the same length (q2ui.h struct ui_frame_rec) */
+    static const char *const logs[] = { "dt_us", "scroll16", "flags", "work_us", "glyphs", "glyph_max_us", "faults", "pan_us", "loop_us", "slow", "minflt" };
+    for (int k = 0; k < 11 && ui_frame_log_n; ++k) {
         fprintf(f, ",\n \"frame_log_%s\": [", logs[k]);
         for (unsigned i = 0, o = 0; i < ui_frame_log_n; ++i) {
             const struct ui_frame_rec *r = &ui_frame_log[(ui_frame_log_at + i) % ui_frame_log_n];
@@ -325,7 +340,7 @@ static void write_stats(void) {
             if (k == 0) fprintf(f, "%s%u", o++ ? "," : "", r->dt_us);
             else if (k == 1) fprintf(f, r->scroll16 == INT32_MIN ? "%snull" : "%s%d", o++ ? "," : "", r->scroll16);
             else
-                fprintf(f, "%s%u", o++ ? "," : "", k == 2 ? r->flags : k == 3 ? r->work_us : k == 4 ? r->glyphs : k == 5 ? r->glyph_max_us : k == 6 ? r->faults : k == 7 ? r->pan_us : r->loop_us);
+                fprintf(f, "%s%u", o++ ? "," : "", k == 2 ? r->flags : k == 3 ? r->work_us : k == 4 ? r->glyphs : k == 5 ? r->glyph_max_us : k == 6 ? r->faults : k == 7 ? r->pan_us : k == 8 ? r->loop_us : k == 9 ? r->slow : r->minflt);
         }
         fputc(']', f);
     }
@@ -574,6 +589,7 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
+ * stats reset (the stats start again, as SIGUSR2 does a running q2ui: ui_stats_reset) |
  * sleep MS (MS of real time, the script's clock stopped: a stand-in acting on its own time) |
  * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
  * library N (Q2LIB/1's watch read, real time, until the library has been read again N times since the start or 5 s
@@ -675,6 +691,8 @@ static int script(const char *path) {
             script_frame(0, 0); /* the swap's frame */
         } else if (sscanf(line, "sleep %319s", arg) == 1) {
             usleep((useconds_t)atoi(arg) * 1000u); /* real time passes, the clock stopped: a peer's own time to act */
+        } else if (!strncmp(line, "stats reset", 11)) {
+            ui_stats_reset();
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);
@@ -735,9 +753,10 @@ int main(int argc, char **argv) {
     char regular[256], medium[256], fallback[256];
     /* SIGHUP held from the first instruction: one that comes while the fonts, the library, the panel and input open
      * (Vamp OS's q2libd sends `sv hup` after its first library write) waits, and the loop's wait lets it in once its
-     * handler is set (ui.c ui_run), where it starts q2ui again in place. Let in now, its default action ends q2ui. */
+     * handler is set (ui.c ui_run), where it starts q2ui again in place. Let in now, its default action ends q2ui.
+     * SIGUSR2 (the stats start again, ui.c) is held the same way. */
     sigset_t hup;
-    sigemptyset(&hup), sigaddset(&hup, SIGHUP);
+    sigemptyset(&hup), sigaddset(&hup, SIGHUP), sigaddset(&hup, SIGUSR2);
     sigprocmask(SIG_BLOCK, &hup, 0);
     started_with = argv, ui_restart = restart;
     uint64_t t0 = mono_us();

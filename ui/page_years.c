@@ -100,8 +100,10 @@ static int s_said(void *ctx, const char *l) {
         ask_songs();
         return 1;
     }
+    char decade[8]; /* Up Next's From: the decade, as Years names it */
+    decade_name(decade, sizeof decade, dc.decade);
     if (!ds.n) notice_toast(ds.away ? "Not available offline" : "Storage unavailable");
-    else if (!player_play(ds.ids, ds.n, 0, ds.shuffle))
+    else if (!player_play(ds.ids, ds.n, 0, ds.shuffle, "page", decade))
         ui_push(&page_now, 0);
     return 1;
 }

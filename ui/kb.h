@@ -86,6 +86,10 @@ void kd_learn(kd_model *m, const kd_layout *L, int key, float x, float y); /* a 
 /* ---- kb_prior.c: what is likely next ---- */
 #define KB_PRIOR_N 27 /* the space (0) and a to z */
 int kb_prior(int mode, const char *text, int caret, float logp[KB_PRIOR_N]); /* 0: this text has no prior */
+unsigned kb_prior_gen(void); /* changes when an answer of Q2LIB/1's search-next lands (or the library under one changes): a prior made before is made again */
+/* Search's characters that can follow text (before caret, which is above 0): can[c] 1 for each of the space (0) and a to z
+ * (1 to 26) that does, from the same answer as the prior (kb_prior.c); 0 when none is known (nothing typed, no answer yet) */
+int kb_follow(const char *text, int caret, unsigned char can[KB_PRIOR_N]);
 /* ---- kb_qwerty.c, for a test of the decoder on its keys (test_engine.c --kbsim) ---- */
 int kb_qwerty_layout(int mode, kd_layout *L, char chars[KD_KEYS], kd_model *m);
 int kb_qwerty_prior(int mode, const char *text, int caret, const char *chars, int n, float logp[KD_KEYS]);

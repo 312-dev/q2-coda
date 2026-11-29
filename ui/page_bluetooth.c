@@ -431,7 +431,7 @@ static const char *name_sent(const char *text, const char *head) {
     while (b > a && text[b - 1] == ' ') --b;
     snprintf(name, sizeof name, "%.*s", (int)(b - a), text + a);
     if (!*name) return "Name can't be empty";
-    if (!bt_name_valid(name)) return "Can't use that name";
+    if (bt_name_refusal(name)) return bt_name_refusal(name);
     api_pct(name, enc, sizeof enc);
     snprintf(verb, sizeof verb, "%s %s", head, enc);
     return api_bt_send(verb) ? "Can't rename it now" : 0;

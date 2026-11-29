@@ -16,6 +16,13 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 KEEP = pathlib.Path(tempfile.mkdtemp(prefix='q2ui-perturb-'))
 CASES = {
+ 'storage-size-cap': ('ui/page_storage.c', '        if (n > max) free(p), p = 0;', '        if (0) free(p), p = 0;', 'storage', 'over 32 KB is read as none'),
+ 'storage-item-cap': ('ui/page_storage.c', "!strcmp(f[0], \"i\") && so.n < ST_ITEMS) {", "!strcmp(f[0], \"i\") && so.n < 100) {", 'storage', '64 kept'),
+ 'storage-any-id': ('ui/page_storage.c', '    if (!app_id_ok(id)) return -1;\n    char name[24];', '    char name[24];', 'storage', 'is no storage app'),
+ 'storage-folder-follows': ('ui/page_storage.c', 'openat(card, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)', 'openat(card, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC)', 'storage', 'symlinked app folder'),
+ 'storage-tsv-follows': ('ui/page_storage.c', 'openat(dir, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)', 'openat(dir, file, O_RDONLY | O_NONBLOCK | O_CLOEXEC)', 'storage', 'symlinked storage.tsv'),
+ 'storage-out-follows': ('ui/page_storage.c', 'O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC', 'O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC', 'storage', 'symlinked storage.out'),
+ 'storage-key-any': ('ui/page_storage.c', 'if (strpbrk(key, "\\t\\r\\n") || strlen(key) > ST_KEY_MAX)', 'if (strlen(key) > ST_KEY_MAX)', 'storage', 'remove key holding a'),
  'snap': ('ui/list.c', '    kick(l);\n}\n\nvoid list_select', '    spring_set(&l->scroll, l->scroll.to);\n    kick(l);\n}\n\nvoid list_select', 'scripts', 'the list glides a row'),
  'retarget-jump': ('ui/list.c', '    l->scroll.to = (float)((l->top - p) * l->row_h);', '    l->scroll.x = l->scroll.to;\n    l->scroll.to = (float)((l->top - p) * l->row_h);', 'scripts', 'never back and never by a jump'),
  'two-rows': ('ui/list.c', '        l->sel = sel;\n        /* a tick throws', '        l->sel = sel + (sel > 6 && sel < l->n - 1);\n        /* a tick throws', 'scripts', 'moves the selection one row'),
@@ -109,6 +116,14 @@ CASES = {
  'entry-cancel-always': ('ui/entry.c', '    if (!s->committed && s->o.cancel) s->o.cancel();', '    if (s->o.cancel) s->o.cancel();', 'engine', 'committed hands done the text and closes with no cancel'),
  'kb-force-any': ('ui/kb.c', '        if (kinds[i] && !strcmp(name, kinds[i]->word)) return forced = i, 1;', '        if (kinds[i]) return forced = i, 1;', 'kbtypes', 'is refused'),
  'kb-prior-ignored': ('ui/kb_qwerty.c', '    if (!kb_prior(mode, text, caret, by_char)) return 0;', '    if (1 || !kb_prior(mode, text, caret, by_char)) return 0;', 'kbdecode', "the decoder's errors on a search"),
+ 'next-never-asked': ('ui/kb_prior.c', '    if (caret <= 0 || caret > ENTRY_MAX || lib_songs() > 0 || !lib_has("search-next")) return 0;', '    if (1 || caret <= 0 || caret > ENTRY_MAX || lib_songs() > 0 || !lib_has("search-next")) return 0;', 'searchnext', 'search-next says u follows'),
+ 'next-asked-again': ('ui/kb_prior.c', '        if (e->state && (int)strlen(e->text) == caret', '        if (0 && e->state && (int)strlen(e->text) == caret', 'searchnext', 'each text asked once'),
+ 'next-many-out': ('ui/kb_prior.c', '    if (out >= 0) return 0; /* one ask at a time', '    if (0) return 0; /* one ask at a time', 'searchnext', 'never answers asks once'),
+ 'next-with-library': ('ui/kb_prior.c', 'caret > ENTRY_MAX || lib_songs() > 0 ||', 'caret > ENTRY_MAX ||', 'searchnext', 'asks no search-next'),
+ 'next-prior-stale': ('ui/kb_qwerty.c', ' && s->pgen == kb_prior_gen()) return;', ') return;', 'searchnext', 'search-next says u follows'),
+ 'strip-thin-always': ('ui/kb_strip.c', '    if (!kb_strip_thin || s->numbers', '    if (s->numbers', 'searchnext', 'run after q, --strip-thin off'),
+ 'strip-thin-keeps-all': ('ui/kb_strip.c', '            if (can[*c - (s->set == KB_LOWER', '            if (1 || can[*c - (s->set == KB_LOWER', 'searchnext', 'run after q, --strip-thin on'),
+ 'strip-thin-lost-highlight': ('ui/kb_strip.c', '    if (!was) return;', '    return;', 'searchnext', 'run after q, --strip-thin on'),
  'kb-offset-zeroed': ('ui/kb_decode.c', '    float tx = x - m->ox - m->lx, ty = y - m->oy - m->ly; /* where it was aimed, by the model */', '    float tx = x, ty = y;', 'kbdecode', "the decoder's errors on a password"),
  'kb-no-core': ('ui/kb_decode.c', '        if (dx <= L->hw[k] - (1 - m->core) * L->unit_hw && dy <= L->hh[k] - (1 - m->core) * L->unit_hh) return k;', '', 'kbdecode', "a touch on a key's middle types that key"),
  'qw-no-slide': ('ui/kb_qwerty.c', '    if (s->slid) {\n        int k = slide_key(s, e->x, e->y);', '    if (0 && s->slid) {\n        int k = slide_key(s, e->x, e->y);', 'kbtypes', 'a finger that slides to another key'),
