@@ -25,8 +25,9 @@
  * as the page opens and shown as its answer comes (general_about): the product and this build's version, the stock
  * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
  * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
- * while none is mounted (0 and 0). The songs are the Library's, and the Wi-Fi Address and the IP Address after it (today's About's
- * order) both Q2NET/1 status's ip=, "Not connected" without one (the payload's wording for 0.0.0.0). Stock's
+ * while none is mounted (0 and 0). The songs are the Library's; the Wi-Fi Address is the adapter's MAC, "Unknown" until Q2NET/1 status says it
+ * (a device's identifier: never logged), and the IP Address after it (today's About's order) Q2NET/1 status's ip=, "Not
+ * connected" without one (the payload's wording for 0.0.0.0). Stock's
  * Serial Number is the last row, as today's About ends, `about`'s serial=. It is the device's own: it is shown and
  * kept in this page's rows alone, never written to a trace, a stats file or a log (the `rows` dump is a test script's). */
 #include <arpa/inet.h>
@@ -101,8 +102,9 @@ static void about_read(void) {
         snprintf(about.product, sizeof about.product, "Vamp");
         snprintf(about.value[V_SONGS], sizeof about.value[V_SONGS], "%d", lib_songs());
         api_field(api_net_status(), "ip", ip, sizeof ip);
-        snprintf(about.value[V_WIFI], sizeof about.value[V_WIFI], "%s", *ip ? ip : "Not connected");
-        snprintf(about.value[V_IP], sizeof about.value[V_IP], "%s", about.value[V_WIFI]); /* "Not connected" for 0.0.0.0, as the payload's about_words */
+        /* the Wi-Fi Address is the MAC, which no service says yet (not read from /sys: services own the hardware): Unknown */
+        snprintf(about.value[V_WIFI], sizeof about.value[V_WIFI], "Unknown");
+        snprintf(about.value[V_IP], sizeof about.value[V_IP], "%s", *ip ? ip : "Not connected"); /* "Not connected" for 0.0.0.0, as the payload's about_words */
         api_sys_send("about");
         return;
     }
