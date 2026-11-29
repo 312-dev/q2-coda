@@ -13921,9 +13921,10 @@ def lib_reload_vamp(binary, work):
         return lines
 
     def played(said):
-        """the id a play's list starts at (play AT SHUFFLE N, then its N ids), the last play's; None with none"""
+        """the id a play's list starts at (play AT SHUFFLE N [from=KIND:NAME], then its N ids), the last play's; None
+        with none"""
         for k in range(len(said) - 1, -1, -1):
-            m = re.fullmatch(r'play (\d+) (\d+) (\d+)', said[k])
+            m = re.fullmatch(r'play (\d+) (\d+) (\d+)(?: from=\S+)?', said[k])
             if m:
                 ids = said[k + 1:k + 1 + int(m[3])]
                 return int(ids[int(m[1])]) if int(m[1]) < len(ids) else None
