@@ -529,6 +529,7 @@ int config_wheel_pct(void); /* [Q2POD] WHEELSENSITIVITY: WHEEL_PCT_MIN to _MAX i
 int config_np_total(void);  /* [IPOD] NPTIME 1: Now Playing's right-hand time is the length, not the time left */
 int config_battery_pct(void); /* [IPOD] BATTERY 1: the status row's battery is its percentage, not the slim battery */
 int config_smart_awake(void); /* [IPOD] KEEPLIT: Smart Awake, on unless 0 */
+int config_cf_position(void); /* [Q2POD] CFPOSITION 1: Cover Flow's Position Bar */
 void awake_step(void);        /* Smart Awake's `awake` to Q2SYS/1, once a second while it holds (awake.c) */
 void controls_push(void);     /* Settings > Controls (page_controls.c) */
 void buttons_lock_push(void); /* ... and its Buttons Lock */

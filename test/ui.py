@@ -1487,6 +1487,23 @@ def display_keys(binary, work):
         finally:
             for s in held:
                 s.close()
+    # Cover Flow's Position Bar (patch/coverflow_position.c, docs/internals.md#cover-flow-browsing-position), read from
+    # config.ini as every key here on both systems (ui/config.c): with CFPOSITION 1 the covers moving show it, its thumb
+    # further along the further they go, held 800 ms and faded by 300 more; off (absent or 0) never, nor before a move
+    ini = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
+    for stored in (None, '0', '1'):
+        ini.write_text('[Q2POD]\n' + (f'CFPOSITION={stored}\n' if stored else ''))
+        trace, _, _ = script(binary, work, 400, ['rest', 'tick 3', 'run 400', 'tick 3', 'run 400', 'rest'], '--page', 'coverflow',
+                             '--config', ini)
+        bars = [(t.get('posbar'), t.get('posx')) for t in trace]
+        first = next((i for i, (a, _) in enumerate(bars) if a), None)
+        if stored == '1':
+            xs = [x for a, x in bars if a == 255]
+            ok = first is not None and first > 0 and bars[0][0] == 0 and xs and xs[-1] > xs[0] and bars[-1][0] == 0
+        else:
+            ok = first is None and all(a == 0 for a, _ in bars)
+        good &= check(f"CFPOSITION {stored}: {'the Position Bar shows as the covers move, its thumb along with them, and fades' if stored == '1' else 'no Position Bar'}",
+                      ok, f'{bars[:2]} {bars[-2:]} {first}')
     return good
 
 

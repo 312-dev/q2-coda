@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): Cover Flow's Position Bar (Settings > Display > Cover Flow) shows your place in the covers while you browse, as on the old Cover Flow, on both systems.
   - New UI (preview): on VampOS, Smart Awake keeps the screen on while a song plays with its lyrics or its About page showing, as on today's Vamp.
   - New UI (preview): Battery: Percent (Settings > Display > Appearance) shows the battery as its percentage in the status row, as the old UI does, on both systems.
   - New UI (preview): Now Playing's right-hand time follows Track Time (Settings > Display > Appearance): the time left, or the song's length when set to Total, on both systems.

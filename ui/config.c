@@ -6,7 +6,7 @@
  * [Q2POD] WHEELSENSITIVITY (10 to 200 in tens, else 50: the wheel's ticks, input.c), [IPOD] NPTIME (Track Time: 1
  * Total, Now Playing's right-hand time the song's length, else Remaining, patch/np_bar.c), [IPOD] BATTERY (1 the
  * status row's battery as its percentage, else the slim battery, status.c), [IPOD] KEEPLIT (Smart Awake, on unless 0,
- * awake.c), and the accent,
+ * awake.c), [Q2POD] CFPOSITION (Cover Flow's Position Bar, on at 1, page_coverflow.c), and the accent,
  * UI_ACCENT_KEY (absent, or a value the theme does not offer, reads as UI_ACCENT_DEFAULT: Arterial). Read at the start and whenever demo writes the file (a watch of its folder), and Auto
  * again when the minute turns (status.c). --light and --reduce-motion on the command line hold
  * their setting on whatever the file says. */
@@ -36,7 +36,8 @@ int config_song_artist(void) { return song_artist_setting; }
 int config_song_length(void) { return song_length_setting; }
 static int wheel_pct = WHEEL_PCT_DEFAULT;
 int config_wheel_pct(void) { return wheel_pct; }
-static int np_total, battery_pct, smart_awake = 1;
+static int np_total, battery_pct, smart_awake = 1, cf_position;
+int config_cf_position(void) { return cf_position; }
 int config_np_total(void) { return np_total; }
 int config_smart_awake(void) { return smart_awake; }
 int config_battery_pct(void) { return battery_pct; }
@@ -120,6 +121,7 @@ void config_read(void) {
     int pct = config_int("IPOD", "BATTERY", 0) == 1; /* the battery's look, theme.xml's Icon (0) or Percent (1) */
     if (pct != battery_pct) battery_pct = pct, ui_mark_all();
     smart_awake = config_int("IPOD", "KEEPLIT", 1) != 0; /* keep_lit_poll's: on unless 0 (awake.c) */
+    cf_position = config_int("Q2POD", "CFPOSITION", 0) == 1; /* Cover Flow's Position Bar, off unless 1 */
     if (accent_set_value(config_int("IPOD", UI_ACCENT_KEY, UI_ACCENT_DEFAULT))) ui_mark_all();
     list_rows_changed(); /* a page may show a setting (page_display.c), and song rows are drawn by two */
     int reduce = config_motion_forced || motion_setting;
