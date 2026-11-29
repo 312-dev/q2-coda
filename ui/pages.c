@@ -30,6 +30,7 @@ static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
 static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 static int open_battery_history(const char *n) { return (void)n, battery_history_push(), 1; }
+static int open_upnext(const char *n) { return (void)n, upnext_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -37,6 +38,7 @@ const ui_named ui_pages[] = {
     { "now", open_now, 1, 0 },
     { "lyrics", open_lyrics, 1, "now" },
     { "npabout", open_np_about, 1, "now" }, /* Now Playing More's About (page_about.c) */
+    { "upnext", open_upnext, 0, "now" }, /* Now Playing More's Queue on Vamp OS (page_upnext.c) */
     { "settings", settings_route, 1, 0 },
     { "wifi", settings_route, 1, 0 },
     { "bluetooth", settings_route, 1, 0 },

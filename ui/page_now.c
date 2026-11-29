@@ -315,6 +315,9 @@ static void centre(struct now_st *s) {
  *   asked as the sheet opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
  *   once more, its value following the answer.
+ * - Queue while Q2PLAY/1's caps name `queue-list`: Up Next (ui/page_upnext.c), today's Queue row's page, over
+ *   `queue list`, `queue move`, `queue remove`, `queue play` and `queue clear`; not while a source plays, whose queue
+ *   q2playd keeps apart and lists none of (playback.md);
  * - About, for a library song (card or server) while Q2LIB/1's caps name `about`: the song's details as today's OLED
  *   About paints them, from `song ID` and `about ID` (ui/page_about.c), last before Delete Song as today's;
  * - Delete Song, last and in Negative, for a card song while Q2LIB/1's caps name `delete` and Q2PLAY/1's `queue`: the
@@ -325,10 +328,10 @@ static void centre(struct now_st *s) {
  *   (player_q2list, where today's takes the song's row out of that playlist alone), then on its ok Q2PLAY/1's `queue
  *   drop ID`; a refusal is a toast and nothing else changes (err cue: `file` on a CUE track, whose file holds the
  *   album's other tracks). ponytail: a queue started by another program (the car, a phone) counts as the Library's;
- * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
- * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
-enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_ABOUT,
-       MORE_DELETE, MORE_KINDS };
+ * ponytail: Queue's place among today's rows is read from the row kinds' order (patch/menu_modal.c more_icons: Speed,
+ * then Queue), not from stock's own page. */
+enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_QUEUE,
+       MORE_ABOUT, MORE_DELETE, MORE_KINDS };
 static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
     menu_t m, pick, lists;
@@ -426,6 +429,8 @@ static void more_picked(void *ctx, int i) {
         else ab_on = 1;
         nm.sel = MORE_AB;
         more_open();
+    } else if (kind == MORE_QUEUE) {
+        upnext_push();
     } else if (kind == MORE_ABOUT) {
         ui_push(&page_about, 0);
     } else if (kind == MORE_SPEED) {
@@ -458,6 +463,7 @@ static void more_open(void) {
         api_play_send("speed");
         icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
     }
+    if (api_play_has("queue-list") && !n->stream) MORE_ROW(MORE_QUEUE, "Queue", "menu_queue");
     if (n->id > 0 && lib_has("about")) MORE_ROW(MORE_ABOUT, "About", "menu_info");
     if (n->id > 0 && n->id < LIB_SERVER_ID && lib_has("delete") && api_play_has("queue"))
         MORE_ROW(MORE_DELETE, "Delete Song", "menu_trash");

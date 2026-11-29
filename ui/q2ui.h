@@ -453,6 +453,7 @@ enum {
      * DANGER_SEL_L in Light) in Text Primary, so red never fills a row and the accent never marks danger
      * (docs/oled-design.md#confirmation-card, #bluetooth) */
     ROW_DANGER = 1 << 15,
+    ROW_STILL = 1 << 16, /* drawn as its other flags say, never selected (Up Next's playing song) */
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -694,6 +695,7 @@ int api_play_send(const char *verb);                  /* a verb to Q2PLAY/1; 0 s
 int api_play_list(const char *head, const int *ids, int n); /* play or queue and its N id lines; 0 sent */
 int api_now_overlay(ui_now *n);                       /* Q2PLAY/1's now over the file's; 1 when it said one */
 int api_play_live(void);                              /* connected to Q2PLAY/1 */
+unsigned api_play_nows(void); /* moves with every now line Q2PLAY/1 sends, the same or not (Up Next lists again) */
 int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 normal to 3 2x), -1 none yet */
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
@@ -761,6 +763,8 @@ int lib_has(const char *w);                               /* the word w among Q2
 int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
 void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
 void ratings_push(void);    /* the Library's Ratings on Vamp OS (page_ratings.c) */
+void upnext_push(void);     /* Now Playing More's Queue on Vamp OS: Up Next (page_upnext.c) */
+int upnext_hold(int go);    /* Play/Pause held there: 1 when it bumps the selected row (with go, sent) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */

@@ -4903,10 +4903,13 @@ class Service:
     hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
-    has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first."""
+    has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
+    are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
+    answer that is a function; watch() pushes to the connection that last sent `watch`."""
 
     def __init__(self, path, proto, answers, hold=None, at_release=None, on=None, threads=False):
         self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
+        self.ids, self.watcher = [], None
         self.threads = threads
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -4936,9 +4939,13 @@ class Service:
                     c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
                     continue
                 word = line.split(' ')[0]
-                if word in ('play', 'queue'):
+                self.ids = []
+                if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
                     for _ in range(int(line.split()[-1])):
-                        self.lines.append(f.readline().decode().rstrip('\n'))
+                        self.ids.append(f.readline().decode().rstrip('\n'))
+                        self.lines.append(self.ids[-1])
+                if line == 'watch':
+                    self.watcher = c
                 if line in self.hold:
                     for _ in range(3000):
                         if os.path.exists(self.hold[line]):
@@ -4963,6 +4970,14 @@ class Service:
         """A line between answers, as a watch sends one, to the last connection"""
         if self.conn:
             self.conn.sendall((line + '\n').encode())
+
+    def watch(self, line):
+        """A watch's line to the connection that asked for it (a client's other connections, its asks, are not)"""
+        if self.watcher:
+            try:
+                self.watcher.sendall((line + '\n').encode())
+            except OSError:
+                pass
 
     def close(self):
         """Linux leaves a thread in accept() parked on a socket closed under it, so shutdown wakes serve() first: a
@@ -7733,7 +7748,7 @@ def np_doc_keys():
 def np_more_rows(binary, work):
     """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
     while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
-    Repeat while caps name ab, Speed. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
+    Repeat while caps name ab, Speed, Queue while caps name queue-list. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
     Centre turns it on, and then each scrub's end marks a point (ab a at the second playing, then ab b S at the second
     the scrub moved to), the points drawn on the bar as stock's repeat_dot (3 by 10 px, #4D4519); Centre on the row
     again sends ab off. Look up Album opens the song's album."""
@@ -7746,8 +7761,9 @@ def np_more_rows(binary, work):
     names = [r.split('\t')[0] for r in more]
     first = names
     good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
-                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed',
-                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
+                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed, Queue',
+                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed',
+                            'Queue']
                   and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat' in more, str(more))
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
     names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
@@ -8510,6 +8526,266 @@ def most_played_vamp(binary, work):
     except (RuntimeError, ValueError) as e:
         asked = str(e)
     good &= check("On today's Vamp Most Played is still demo's page (ask mostplayed_page, exit 3)", asked == 'mostplayed_page', repr(asked))
+    return good
+
+
+class PlayQueue:
+    """A Q2PLAY/1 stand-in's queue, as docs/platform/playback.md's queue rows and its Up Next transcript (at
+    test/vamp_docs.pin) have it: play AT 0 N and queue next|last N load and fill it, queue list FROM N lists places
+    FROM to FROM+N-1 under its queue at= total= next= head, queue move, remove, play and clear edit it with that page's
+    errs, and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
+    refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
+    nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
+    sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
+
+    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0):
+        self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
+        self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
+        self.svc, self.lists = None, 0
+
+    def now(self):
+        song = self.q[self.at] if self.at < len(self.q) else 0
+        title = urllib.parse.quote(self.titles.get(song, ''), safe='')
+        return np_now(id=song, title=title, state=1 if self.q else 0, shuffle=self.shuffle)
+
+    def changed(self):
+        if self.svc:
+            self.svc.watch(self.now())
+
+    def answer(self, line):
+        w = line.split(' ')
+        ids = [int(x) for x in self.svc.ids] if self.svc else []
+        if ' '.join(w[:2]) in self.refuse:
+            return [f'err {line}']
+        if w[0] == 'play':
+            self.q, self.at, self.next = ids, int(w[1]), 0
+            self.changed()
+            return ['ok']
+        op = w[1] if len(w) > 1 else ''
+        if op in ('next', 'last'):
+            if not self.q:
+                self.q, self.at = ids, 0
+            else:
+                where = self.at + 1 + (0 if op == 'next' else self.next)
+                self.q[where:where] = ids
+                self.next = min(64, self.next + len(ids))
+            self.changed()
+            return ['ok']
+        if op == 'list':
+            frm, n = int(w[2]), int(w[3])
+            if n < 1 or n > 500 or frm < 0:
+                return [f'err {line}']
+            out = [f'queue at={self.at} total={len(self.q)} next={self.next}' if self.q else 'queue at=0 total=0 next=0']
+            out += [f'song pos={p} id={self.q[p]}' for p in range(frm, min(frm + n, len(self.q)))] + ['ok']
+            self.lists += 1
+            if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
+                self.at, self.next = self.at + 1, max(0, self.next - 1)
+                self.changed()
+            return out
+        if op == 'move':
+            a, b = int(w[2]), int(w[3])
+            if not (0 <= a < self.next and 0 <= b < self.next):
+                return [f'err {line}']
+            song = self.q.pop(self.at + 1 + a)
+            self.q.insert(self.at + 1 + b, song)
+            self.changed()
+            return ['ok']
+        if op == 'remove':
+            p = int(w[2])
+            if p == self.at or not 0 <= p < len(self.q):
+                return [f'err {line}']
+            self.q.pop(p)
+            if p < self.at:
+                self.at -= 1
+            elif p <= self.at + self.next:
+                self.next -= 1
+            self.changed()
+            return ['ok']
+        if op == 'play':
+            p = int(w[2])
+            if self.nooutput:
+                return ['err nooutput']
+            if not 0 <= p < len(self.q):
+                return [f'err {line}']
+            if p != self.at:
+                if self.at < p <= self.at + self.next:  # from Playing Next: to the place after the one playing, then on
+                    self.q.insert(self.at + 1, self.q.pop(p))
+                    self.at, self.next = self.at + 1, self.next - 1
+                else:  # in order a pick outside it ends Playing Next, its songs where they stand
+                    self.at, self.next = p, 0
+            self.changed()
+            return ['ok']
+        if op == 'clear':
+            del self.q[self.at + 1:self.at + 1 + self.next]
+            self.next = 0
+            self.changed()
+            return ['ok']
+        return ['ok']
+
+    def service(self, path, caps=None):
+        """The stand-in on path: the hello, caps, now, rating, and the queue's words through answer"""
+        self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
+                                              'rating 0': ['err none'], 'play': self.answer, 'queue': self.answer},
+                           threads=True)
+        return self.svc
+
+
+def up_next_doc(work):
+    """The PlayQueue stand-in against playback.md's Up Next transcript at the pin (every line it answers, exactly) and
+    the caps line's queue words"""
+    page = vamp_page('playback')
+    if not page:
+        print('  (no pinned Vamp OS docs here: the Up Next stand-in is not checked against playback.md)')
+        return True
+    blocks = [b for b in transcripts(page) if any(k == '>' and t.startswith('queue list') for k, t in b)]
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    model = PlayQueue()
+    svc = model.service(d/'play.sock')
+    try:
+        failed = [replay(d/'play.sock', b) for b in blocks]
+    finally:
+        svc.close()
+    said = [text for b in transcripts(page) for kind, text in b if kind == '<']
+    words = {'queue-list', 'queue-move', 'queue-remove', 'queue-play', 'queue-clear'}
+    return check("The Q2PLAY/1 queue stand-in answers playback.md's Up Next transcript line for line, and the stand-in's "
+                 'caps are its caps line with the five queue words', len(blocks) == 1 and failed == [''] and NP_CAPS in said
+                 and words <= set(NP_CAPS.split()), f'{len(blocks)} {failed}')
+
+
+def up_next(binary, work):
+    """Up Next on Vamp OS (ui/page_upnext.c, today's patch/upnext.c) over Q2PLAY/1's queue words (playback.md's Up
+    Next at the pin), against the PlayQueue stand-in: More's Queue row while caps name queue-list; its rows the playing
+    song (never selected), Playing Next with Clear, its songs, Next in Queue and the rest, titled from the library;
+    Centre on a song sends queue play POS once and closes onto Now Playing, err nooutput staying with no toast of
+    q2ui's; Clear sends queue clear; a song's held menu (Move, Remove from Queue); Remove sends queue remove POS, its err
+    "Queue unchanged"; Play/Pause held bumps a Playing Next song past the first (queue move K 0); Move lifts the row and
+    Centre puts it down with queue move FROM TO; a watch's now lists again; the places asked 100 at a time."""
+    good = up_next_doc(work)
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    names = {}
+
+    def run(model, lines, caps=NP_CAPS):
+        box = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            with sqlite3.connect(d/'library.db') as db:
+                names.update({i: t for i, t in db.execute('select id, name from songtable')})
+            model.titles = names
+            if not model.q:
+                model.q = sorted(names)[:8]
+            box['play'] = model.service(d/'vamp/play.sock', caps)
+            box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS]})
+        try:
+            trace, _, stats, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', queue=True,
+                                                now=PLAY_FILE, before=start, code=None)
+            rows = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
+            said = list(box['play'].lines)
+            return trace, stats, rows, [x for x in said if x.startswith('queue')], said
+        finally:
+            for s in box.values():
+                s.close()
+
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'])
+    more = [r.split('\t')[0] for r in rows('more.txt')]
+    good &= check("More has Queue, today's Queue row, after Speed while Q2PLAY/1's caps name queue-list",
+                  'Queue' in more and 'Speed' in more and more.index('Queue') == more.index('Speed') + 1, str(more))
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'], caps=NP_CAPS.replace(' queue-list', ''))
+    good &= check('... and none without queue-list', 'Queue' not in [r.split('\t')[0] for r in rows('more.txt')],
+                  str(rows('more.txt')))
+    if 'Queue' not in more:
+        return good
+    into = held + [f'tick {more.index("Queue")}', 'rest', 'run 1000', 'key centre', 'rest', 'api', 'rest', 'api', 'rest']
+
+    # the queue: eight songs, the first playing, the next two Playing Next
+    model = PlayQueue(nxt=2)
+    trace, stats, rows, asked, said = run(model, into + ['rows @un.txt', 'subs @subs.txt'])
+    ids = sorted(names)[:8]
+    t = [names[i] for i in ids]
+    want = [t[0], 'Playing Next\tClear', t[1], t[2], 'Next in Queue'] + t[3:]
+    good &= check('Queue opens Up Next: queue list 0 100 asked once, its rows the playing song, Playing Next with Clear, '
+                  'its two songs, Next in Queue and the other five, titled from the library',
+                  rows('un.txt') == want and asked == ['queue list 0 100'] and stats.get('top') == 'upnext',
+                  f"{rows('un.txt')} {asked} {stats.get('top')}")
+    opened = trace[-1]['sel'] if trace else None
+    trace, _, _, _, _ = run(PlayQueue(nxt=2), into + ['tick -1', 'rest'])
+    good &= check('... opened on the first row after the playing song (Playing Next\'s), and a tick up stays there: the '
+                  'playing song is never selected', opened == 1 and bool(trace) and trace[-1]['sel'] == 1,
+                  f"{opened} {trace[-1]['sel'] if trace else None}")
+    trace, _, rows, asked, _ = run(PlayQueue(at=3, shuffle=1), into + ['rows @un.txt'])
+    good &= check('Under Shuffle the songs it played stand above the playing song, most recent last, and the list opens on '
+                  'the first row after it', rows('un.txt') == t[:4] + ['Next in Queue'] + t[4:] and asked == ['queue list 0 100']
+                  and bool(trace) and trace[-1]['sel'] == 5, f"{rows('un.txt')} {asked} {trace[-1:]}")
+    stop = lambda label: [r.split('\t')[0] for r in want].index(label)  # noqa: E731
+    # the playing song is the first row, never a stop: from the opening selection (row 1) each tick is one row on,
+    # Next in Queue's heading passed over
+    def ticks(label):
+        n = stop(label) - 1
+        return n - (1 if stop(label) > stop('Next in Queue') else 0)
+
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[5])}', 'rest', 'key centre', 'rest', 'api', 'rest'])
+    good &= check(f'Centre on {t[5]} (place 5) sends queue play 5 once and Up Next closes onto Now Playing',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue play 5'] and stats.get('top') == 'now',
+                  f"{asked} {stats.get('top')}")
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2, nooutput=True),
+                                    into + [f'tick {ticks(t[5])}', 'rest', 'key centre', 'rest', 'api', 'rest'])
+    good &= check('... with nothing to play to (err nooutput) Up Next stays and q2ui toasts nothing of its own',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue play 5'] and stats.get('top') == 'upnext'
+                  and not stats.get('toast_text'), f"{asked} {stats.get('top')} {stats.get('toast_text')!r}")
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2), into + ['key centre', 'rest', 'api', 'rest', 'api', 'rest', 'rows @un.txt'])
+    good &= check('Centre on Playing Next\'s row (Clear) sends queue clear once, no confirm, and lists again: Playing Next '
+                  'gone, the rest after the playing song',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue clear'] and asked[-1].startswith('queue list')
+                  and rows('un.txt') == [t[0], 'Next in Queue'] + t[3:], f"{asked} {rows('un.txt')}")
+    menu = into + ['down centre', 'hold centre', 'rest', 'rows @menu.txt']
+    _, stats, rows, _, _ = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[1])}', 'rest'] + menu[len(into):])
+    on_next = [r.split('\t')[0] for r in rows('menu.txt')]
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[4])}', 'rest'] + menu[len(into):])
+    on_rest = [r.split('\t')[0] for r in rows('menu.txt')]
+    good &= check('Centre held on a Playing Next song opens its menu, Move and Remove from Queue; on another song Remove '
+                  'from Queue alone', on_next == ['Move', 'Remove from Queue'] and on_rest == ['Remove from Queue'],
+                  f'{on_next} {on_rest}')
+    remove = [f'tick {ticks(t[4])}', 'rest', 'down centre', 'hold centre', 'rest', 'key centre', 'rest', 'api', 'rest',
+              'api', 'rest', 'run 50', 'rows @un.txt']  # a frame: the dump is of the list last stepped
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + remove)
+    good &= check(f'Remove from Queue on {t[4]} sends queue remove 4 once and lists again without it',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue remove 4'] and t[4] not in rows('un.txt')
+                  and len(rows('un.txt')) == len(want) - 1 and not stats.get('toast_text'),
+                  f"{asked} {rows('un.txt')} {stats.get('toast_text')!r}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, refuse={'queue remove'}), into + remove)
+    good &= check('... refused (err queue remove 4), today\'s "Queue unchanged"', stats.get('toast_text') == 'Queue unchanged'
+                  and t[4] in rows('un.txt'), f"{stats.get('toast_text')!r}")
+    bump = ['down play', 'run 900', 'up play', 'rest', 'api', 'rest', 'api', 'rest', 'rows @un.txt']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[2])}', 'rest'] + bump)
+    good &= check(f'Play/Pause held on Playing Next\'s second song ({t[2]}) bumps it: queue move 1 0 once, no toggle, '
+                  'listed again with it first', [a for a in asked if not a.startswith('queue list')] == ['queue move 1 0']
+                  and 'toggle' not in said and rows('un.txt')[2:4] == [t[2], t[1]], f"{asked} {rows('un.txt')}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[1])}', 'rest'] + bump)
+    good &= check('... held on its first song, no bump: no queue word, and the release plays or pauses (toggle)',
+                  not [a for a in asked if not a.startswith('queue list')] and 'toggle' in said, f'{asked} {said[-4:]}')
+    move = ['down centre', 'hold centre', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'api', 'rest',
+            'api', 'rest', 'rows @un.txt']
+    pick = [f'tick {ticks(t[1])}', 'rest']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick + move)
+    good &= check(f'Move on {t[1]} lifts it, a tick carries it below {t[2]} and Centre puts it down: queue move 0 1 once, '
+                  'listed again in that order', [a for a in asked if not a.startswith('queue list')] == ['queue move 0 1']
+                  and rows('un.txt')[2:4] == [t[2], t[1]], f"{asked} {rows('un.txt')}")
+    back = move[:6] + ['key return', 'rest', 'api', 'rest', 'rows @un.txt']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick + back)
+    good &= check('... Return while it is carried puts it back: no queue move', not [a for a in asked if a.startswith('queue move')]
+                  and rows('un.txt') == want and stats.get('top') == 'upnext', f"{asked} {rows('un.txt')}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True), into + ['api', 'rest', 'rows @un.txt'])
+    lists = [a for a in asked if a.startswith('queue list')]
+    good &= check('A now line the watch brings (the next song playing) lists again: the rows from the new playing song',
+                  len(lists) >= 2 and rows('un.txt')[:1] == [t[1]], f"{lists} {rows('un.txt')[:3]}")
+    long = PlayQueue(ids=[sorted(names)[k % len(names)] for k in range(300)])
+    _, stats, rows, asked, said = run(long, into + ['tick 100', 'rest', 'api', 'rest', 'rows @un.txt'])
+    good &= check('A queue of 300: queue list 0 100 first, then queue list 100 100 as the selection nears the last row, '
+                  'never more than 500 asked', asked[:2] == ['queue list 0 100', 'queue list 100 100'] and
+                  all(int(a.split()[3]) <= 500 for a in asked) and len(rows('un.txt')) == 201, f"{asked} {len(rows('un.txt'))}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, refuse={'queue list'}), into)
+    good &= check('A refused queue list toasts "Up Next unavailable"', stats.get('toast_text') == 'Up Next unavailable',
+                  f"{stats.get('toast_text')!r} {asked}")
     return good
 
 
@@ -9694,6 +9970,8 @@ def main():
             good &= years_vamp(binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays
             good &= most_played_vamp(binary, work)
+        if not only or 'upnext' in only:  # Now Playing More's Queue: Up Next on Vamp OS over Q2PLAY/1's queue words
+            good &= up_next(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
