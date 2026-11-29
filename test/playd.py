@@ -5302,16 +5302,17 @@ def test_an_app_s_queue_file_queues_each_new_line_once_and_none_that_was_there_a
     root, pl = run
     ui = FakeUi(root)
     a = api(root)
+    app_queue(root, 'deezer', '7 next /mnt/mmc/Dl/old.flac', '8 last /mnt/mmc/Dl/one.flac')
+    assert toasts(ui, 1) == [LAST]
+    assert up_next(a) == (0, ['/mnt/mmc/Dl/one.flac']), 'the line there before is not queued'
     a.say('play 0 0 2'), a.say('1'), a.say('2')
     assert a.line() == 'ok'
-    app_queue(root, 'deezer', '7 next /mnt/mmc/Dl/old.flac', '8 next /mnt/mmc/Dl/one.flac')
-    assert toasts(ui, 1) == [NEXT]
-    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', 2]), 'the line there before is not queued'
-    app_queue(root, 'deezer', '8 next /mnt/mmc/Dl/one.flac', '9 last /mnt/mmc/Dl/two.mp3')
-    assert toasts(ui, 2) == [NEXT, LAST]
-    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', 2]), 'seq 8 kept, not queued again'
-    app_queue(root, 'deezer', '10 last /mnt/mmc/Dl/one.flac', '11 next /mnt/mmc/Dl/gone.flac')
-    assert toasts(ui, 3) == [NEXT, LAST, SAME], 'the last line not there: Queue unchanged'
+    app_queue(root, 'deezer', '8 last /mnt/mmc/Dl/one.flac', '9 next /mnt/mmc/Dl/one.flac')
+    assert toasts(ui, 2) == [LAST, NEXT]
+    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', 2]), 'seq 8 kept, not queued again'
+    app_queue(root, 'deezer', '9 next /mnt/mmc/Dl/one.flac', '10 last /mnt/mmc/Dl/two.mp3', '11 next /mnt/mmc/Dl/gone.flac')
+    assert toasts(ui, 3) == [LAST, NEXT, SAME], 'the last line not there: Queue unchanged'
+    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', 2])
     pl.pump()
     pl.say('player-status', 'exit')
     pl.pump()
@@ -5400,11 +5401,15 @@ def test_an_app_s_queue_refuses_a_path_outside_the_card_s_music_and_its_own_fold
     assert up_next(a) == (0, ['/mnt/mmc/.deezer/own.flac']), why
 
 
-@pytest.mark.parametrize('prepare', [hostile])
+def hostile_q2pod(root):
+    hostile(root)
+    card_app(root, 'q2pod')  # a q2app in a firmware-owned folder, there at the first look, its .queue not yet
+
+
+@pytest.mark.parametrize('prepare', [hostile_q2pod])
 def test_a_firmware_owned_id_s_queue_file_is_never_read(run):
     """an app id the firmware keeps (netupdate.c reserved[]: q2pod) is no card app's, so its .queue is nobody's"""
     root, pl = run
-    card_app(root, 'q2pod')
     ui = FakeUi(root)
     a = api(root)
     app_queue(root, 'q2pod', '1 next /mnt/mmc/.q2pod/s.flac')
@@ -5507,7 +5512,8 @@ def test_an_app_s_answer_passes_over_what_it_may_not_name(run):
     play_list(root, [SERVER + 1], 0)
     assert wait_for(root/'tmp/q2-navi.catplay')
     land(root, '/mnt/mmc/.navi/cache/s1.flac')
-    answer(root, *[bad for _, bad in HOSTILE], '/mnt/mmc/.navi/cache/s1.flac')
+    # another app's song not there yet is passed over, not waited for
+    answer(root, *[bad for _, bad in HOSTILE], '/mnt/mmc/.other/later.flac', '/mnt/mmc/.navi/cache/s1.flac')
     pl.pump(1.0)
     assert pl.songs() == [('set-songurl', '/mnt/mmc/.navi/cache/s1.flac')], pl.songs()
     sock.close()
