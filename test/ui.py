@@ -2566,7 +2566,7 @@ def streaming_vamp(binary, work):
     packages.md at the pin) says an app is, a folder .<id> with a q2app manifest, those today's Streaming lists (an API 0
     app with a run script, not hidden, not a game) and API 1's browse apps, by name; Centre on one asks Q2PKG/1 `start ID`
     and toasts its answer. TIDAL, Spotify, Tidal Downloads, Internet Radio and AirPlay are hidden, not toasted (out of
-    VampOS's scope). Configuration: Stop Streaming Services (not sent yet: a toast), Download Ahead ([Q2POD] AHEAD, `set ahead
+    VampOS's scope). Configuration: Stop Streaming Services (no word: a toast), Download Ahead ([Q2POD] AHEAD, `set ahead
     N`) and a Show in Streaming switch per card app (`streamhide KEY 0|1`, [Q2POD] STREAMHIDE), as gate.md words them.
     Today's Vamp still opens demo's Streaming page; Home on Vamp OS has no Rockbox row."""
     good = True
@@ -2655,7 +2655,7 @@ def streaming_vamp_os(binary, work, card, pkg):
                   said == ['set ahead 3', 'set ahead 0'] and dumped(d, 'a.txt')[1:2] == ['Download Ahead\t3 Songs']
                   and dumped(d, 'b.txt')[1:2] == ['Download Ahead\tOff'] and not stats.get('toast_text'), f'{said}')
     _, stats, _, said, heard = conf.run(conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'run 30'])
-    good &= check(f'Stop Streaming Services (not sent on VampOS yet) toasts "{NOT_YET}" and sends nothing',
+    good &= check(f'Stop Streaming Services (no word on VampOS) toasts "{NOT_YET}" and sends nothing',
                   stats.get('toast_text') == NOT_YET and not said and heard[2:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
     _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Navi') + ['key centre', 'run 30', 'key centre', 'run 30', 'key centre',
                                                                 'run 30', 'key return', 'rest', 'rows @back.txt'])
