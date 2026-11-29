@@ -170,6 +170,7 @@ struct now_st {
     uint64_t stuck_at;
     run_t ns_run;      /* the words in the times row's middle (ns_draw), laid out for ns_text */
     char ns_text[64];
+    char right_s[16]; /* the right-hand time as last drawn, for a script's trace */
 };
 
 /* Every glyph a draw may use, in either mode and either theme, loaded now: a draw reads no file (icon() loads a glyph
@@ -314,6 +315,9 @@ static void centre(struct now_st *s) {
  *   asked as the sheet opens and the value its answer's (1x, 1.25x, 1.5x, 2x); Centre on it opens the picker of the four
  *   in the sheet, the current one checked and selected, and a pick sends `speed M`, asks `speed` again and opens More
  *   once more, its value following the answer.
+ * - Queue while Q2PLAY/1's caps name `queue-list`: Up Next (ui/page_upnext.c), today's Queue row's page, over
+ *   `queue list`, `queue move`, `queue remove`, `queue play` and `queue clear`; not while a source plays, whose queue
+ *   q2playd keeps apart and lists none of (playback.md);
  * - About, for a library song (card or server) while Q2LIB/1's caps name `about`: the song's details as today's OLED
  *   About paints them, from `song ID` and `about ID` (ui/page_about.c), last before Delete Song as today's;
  * - Delete Song, last and in Negative, for a card song while Q2LIB/1's caps name `delete` and Q2PLAY/1's `queue`: the
@@ -324,10 +328,10 @@ static void centre(struct now_st *s) {
  *   (player_q2list, where today's takes the song's row out of that playlist alone), then on its ok Q2PLAY/1's `queue
  *   drop ID`; a refusal is a toast and nothing else changes (err cue: `file` on a CUE track, whose file holds the
  *   album's other tracks). ponytail: a queue started by another program (the car, a phone) counts as the Library's;
- * Today's Queue row opens Up Next and adds nothing; Vamp API 1 has no word that lists the queue and q2ui no Up Next,
- * so it is left out (ponytail: a Q2PLAY/1 queue listing would bring it). */
-enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_ABOUT,
-       MORE_DELETE, MORE_KINDS };
+ * ponytail: Queue's place among today's rows is read from the row kinds' order (patch/menu_modal.c more_icons: Speed,
+ * then Queue), not from stock's own page. */
+enum { MORE_AIRPLAY, MORE_PLAYLIST, MORE_LYRICS, MORE_ALBUM_LYRICS, MORE_ALBUM, MORE_ARTIST, MORE_AB, MORE_SPEED, MORE_QUEUE,
+       MORE_ABOUT, MORE_DELETE, MORE_KINDS };
 static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
     menu_t m, pick, lists;
@@ -425,6 +429,8 @@ static void more_picked(void *ctx, int i) {
         else ab_on = 1;
         nm.sel = MORE_AB;
         more_open();
+    } else if (kind == MORE_QUEUE) {
+        upnext_push();
     } else if (kind == MORE_ABOUT) {
         ui_push(&page_about, 0);
     } else if (kind == MORE_SPEED) {
@@ -457,6 +463,7 @@ static void more_open(void) {
         api_play_send("speed");
         icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
     }
+    if (api_play_has("queue-list") && !n->stream) MORE_ROW(MORE_QUEUE, "Queue", "menu_queue");
     if (n->id > 0 && lib_has("about")) MORE_ROW(MORE_ABOUT, "About", "menu_info");
     if (n->id > 0 && n->id < LIB_SERVER_ID && lib_has("delete") && api_play_has("queue"))
         MORE_ROW(MORE_DELETE, "Delete Song", "menu_trash");
@@ -974,7 +981,12 @@ static void n_draw(void *st, rect_t r) {
     run_make(&s->left, FACE_REGULAR, TYPE(16), text, -1);
     run_draw(&s->left, BAR_X, TIMES_Y, tok(TOK_PRIMARY), 256);
     if (n->len_s) {
-        clock_text(text, sizeof text, n->len_s - pos / 1000, 1);
+        /* Track Time (patch/np_bar.c np_time_total): the time left, or the song's length with no minus */
+        if (config_np_total())
+            clock_text(text, sizeof text, n->len_s, 0);
+        else
+            clock_text(text, sizeof text, n->len_s - pos / 1000, 1);
+        snprintf(s->right_s, sizeof s->right_s, "%s", text);
         run_make(&s->right, FACE_REGULAR, TYPE(16), text, -1);
         run_draw(&s->right, BAR_X + BAR_W - s->right.w, TIMES_Y, tok(TOK_PRIMARY), 256);
     }
@@ -987,14 +999,15 @@ static int n_where(void *st, char *name, size_t room) {
     return -1;
 }
 /* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage), the volume bar, and a server
- * song loading (NS_*: its server down, Retry and Skip shown, the spinner's spoke, the words beside it percent-encoded) */
+ * song loading (NS_*: its server down, Retry and Skip shown, the spinner's spoke, the words beside it percent-encoded),
+ * and the right-hand time as drawn (none before a length) */
 static int n_trace(void *st, char *out, size_t room) {
     const struct now_st *s = st;
     char words[200];
     api_pct(s->ns_text, words, sizeof words);
-    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d ns=%s",
+    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d ns=%s right=%s",
                     s->scrub, s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want, s->stuck, s->err, s->spin,
-                    words);
+                    words, *s->right_s ? s->right_s : "none");
 }
 const ui_page page_now = {
     "now", n_open, n_event, n_step, n_draw, n_close, 0, n_where, 0, n_trace

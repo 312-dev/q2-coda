@@ -3,7 +3,10 @@
  * Light Mode, 2 Auto: light from 7:00 to 19:00, patch/theme_engine.c light_day; Auto when absent), REDUCEMOTION
  * (1 on), and the song rows' SONGARTIST (0 Inline, 1 Selected Row, 2 Right, 3 Off) and SONGLENGTH (0 Albums, 1 All
  * Lists, 2 Off), a value outside its range read as its default, 0, as demo reads them (theme_engine.c settings_read),
- * [Q2POD] WHEELSENSITIVITY (10 to 200 in tens, else 50: the wheel's ticks, input.c), and the accent,
+ * [Q2POD] WHEELSENSITIVITY (10 to 200 in tens, else 50: the wheel's ticks, input.c), [IPOD] NPTIME (Track Time: 1
+ * Total, Now Playing's right-hand time the song's length, else Remaining, patch/np_bar.c), [IPOD] BATTERY (1 the
+ * status row's battery as its percentage, else the slim battery, status.c), [IPOD] KEEPLIT (Smart Awake, on unless 0,
+ * awake.c), [Q2POD] CFPOSITION (Cover Flow's Position Bar, on at 1, page_coverflow.c), and the accent,
  * UI_ACCENT_KEY (absent, or a value the theme does not offer, reads as UI_ACCENT_DEFAULT: Arterial). Read at the start and whenever demo writes the file (a watch of its folder), and Auto
  * again when the minute turns (status.c). --light and --reduce-motion on the command line hold
  * their setting on whatever the file says. */
@@ -33,15 +36,21 @@ int config_song_artist(void) { return song_artist_setting; }
 int config_song_length(void) { return song_length_setting; }
 static int wheel_pct = WHEEL_PCT_DEFAULT;
 int config_wheel_pct(void) { return wheel_pct; }
+static int np_total, battery_pct, smart_awake = 1, cf_position;
+int config_cf_position(void) { return cf_position; }
+int config_np_total(void) { return np_total; }
+int config_smart_awake(void) { return smart_awake; }
+int config_battery_pct(void) { return battery_pct; }
 
 /* The file's text as last read (CONFIG_MAX at most), and whether it was there */
 #define CONFIG_MAX 65536 /* room for the file; a longer one is read to here */
 static char text[CONFIG_MAX + 1];
 static int text_there;
-/* [section] key=value's number; def when the file, the section or the key is not there. The file is read again at
- * each call but while a frame is drawn, when its text as last read is used: a page's draw reads no file (config.ini is
- * on the flash, mounted sync), and a draw shows the settings as the frame's step saw them. */
-int config_int(const char *section, const char *key, int def) {
+/* [section] key=value's text, its spaces at either end trimmed, into out (room bytes, cut to fit): 1 when there, the
+ * last such line's. The file is read again at each call but while a frame is drawn, when its text as last read is used:
+ * a page's draw reads no file (config.ini is on the flash, mounted sync), and a draw shows the settings as the frame's
+ * step saw them. */
+int config_text(const char *section, const char *key, char *out, size_t room) {
     if (!ui_painting) {
         FILE *f = fopen(config_file, "r");
         size_t n = f ? fread(text, 1, CONFIG_MAX, f) : 0;
@@ -49,7 +58,7 @@ int config_int(const char *section, const char *key, int def) {
         if (f) fclose(f);
     }
     char line[256];
-    int in = 0, v = def;
+    int in = 0, found = 0;
     size_t k = strlen(key);
     for (const char *at = text; text_there && *at;) {
         size_t len = strcspn(at, "\n");
@@ -61,10 +70,20 @@ int config_int(const char *section, const char *key, int def) {
             in = end && (size_t)(end - s - 1) == strlen(section) && !strncasecmp(s + 1, section, strlen(section));
         } else if (in && !strncasecmp(s, key, k) && (s[k] == '=' || s[k] == ' ')) {
             char *eq = strchr(s, '=');
-            if (eq) v = atoi(eq + 1);
+            if (!eq) continue;
+            char *v = eq + 1 + strspn(eq + 1, " \t");
+            size_t n = strlen(v);
+            while (n && strchr(" \t\r", v[n - 1])) --n;
+            if (room) snprintf(out, room, "%.*s", (int)n, v);
+            found = 1;
         }
     }
-    return v;
+    return found;
+}
+/* [section] key=value's number; def when the file, the section or the key is not there (config_text's rules) */
+int config_int(const char *section, const char *key, int def) {
+    char v[32];
+    return config_text(section, key, v, sizeof v) ? atoi(v) : def;
 }
 
 /* Light Mode as the setting and the hour have it; a change draws everything again */
@@ -97,6 +116,12 @@ void config_read(void) {
      * the payload takes only its canonical digits ("100x" is 100 here, 50 there); q2gate writes only those */
     int w = config_int("Q2POD", "WHEELSENSITIVITY", WHEEL_PCT_DEFAULT);
     wheel_pct = w >= WHEEL_PCT_MIN && w <= WHEEL_PCT_MAX && !(w % WHEEL_PCT_STEP) ? w : WHEEL_PCT_DEFAULT;
+    int total = config_int("IPOD", "NPTIME", 0) == 1; /* Track Time, theme.xml's Remaining (0) or Total (1) */
+    if (total != np_total) np_total = total, ui_mark_all();
+    int pct = config_int("IPOD", "BATTERY", 0) == 1; /* the battery's look, theme.xml's Icon (0) or Percent (1) */
+    if (pct != battery_pct) battery_pct = pct, ui_mark_all();
+    smart_awake = config_int("IPOD", "KEEPLIT", 1) != 0; /* keep_lit_poll's: on unless 0 (awake.c) */
+    cf_position = config_int("Q2POD", "CFPOSITION", 0) == 1; /* Cover Flow's Position Bar, off unless 1 */
     if (accent_set_value(config_int("IPOD", UI_ACCENT_KEY, UI_ACCENT_DEFAULT))) ui_mark_all();
     list_rows_changed(); /* a page may show a setting (page_display.c), and song rows are drawn by two */
     int reduce = config_motion_forced || motion_setting;

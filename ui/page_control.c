@@ -35,7 +35,7 @@
  * ("volmax"), each shown at once and kept until demo's word says the same, LEVEL_HOLD_US at most.
  * Centre held on a toggle (the toolkit's KEY_HOLD_MS) closes the sheet and opens its settings, as
  * demo's cc_hold: Wi-Fi and Smart Wi-Fi q2ui's Wi-Fi page, Bluetooth q2ui's Bluetooth page, and
- * demo's for AirPlay (Network services), Car Remote and the EQ.
+ * demo's for AirPlay (Network services), Car Remote and the EQ; on Vamp OS the EQ is q2ui's (page_eq.c).
  * A finger, as on demo's sheet (touch): a tap acts as Centre does, the transport's glyphs press
  * Previous, Play/Pause and Next down the queue, a toggle held QUICK_HOLD_MS opens its settings, a
  * finger on a slider sets the level where it is or dragged across moves it, and one dragged up or down lifts the sheet; touch never
@@ -285,6 +285,7 @@ static void hold(int i) {
     else if (i == BT) bluetooth_push();
     else if (i == AIRPLAY) ui_demo_page("systemset/netservice_page");
     else if (i == CAR) ui_demo_page("carremote_page");
+    else if (i == EQ && api_vamp) eq_push(); /* q2ui's own on Vamp OS (page_eq.c) */
     else if (i == EQ) ui_demo_page("playset/equalizer_page");
 }
 /* slider i's level set to `to` (kept to its range), sent, and shown at once */

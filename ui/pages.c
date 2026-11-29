@@ -30,6 +30,7 @@ static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
 static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 static int open_battery_history(const char *n) { return (void)n, battery_history_push(), 1; }
+static int open_upnext(const char *n) { return (void)n, upnext_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -37,6 +38,7 @@ const ui_named ui_pages[] = {
     { "now", open_now, 1, 0 },
     { "lyrics", open_lyrics, 1, "now" },
     { "npabout", open_np_about, 1, "now" }, /* Now Playing More's About (page_about.c) */
+    { "upnext", open_upnext, 0, "now" }, /* Now Playing More's Queue on Vamp OS (page_upnext.c) */
     { "settings", settings_route, 1, 0 },
     { "wifi", settings_route, 1, 0 },
     { "bluetooth", settings_route, 1, 0 },
@@ -49,8 +51,18 @@ const ui_named ui_pages[] = {
     { "strip", open_strip, 0, "guestset" }, /* the letter strip, as Guest Play's Name opens it */
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
+    { "datetime", settings_route, 1, 0 },
+    { "timezone", settings_route, 1, "datetime" },
+    { "reset", settings_route, 1, 0 },
+    { "network", settings_route, 1, 0 },
+    { "localsend", settings_route, 1, "network" },
+    { "streaming", settings_route, 1, 0 }, /* Settings' Streaming on Vamp OS (page_stream.c) and its Configuration */
+    { "streamconf", settings_route, 1, "streaming" },
     { "playback", settings_route, 1, 0 },
+    { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
+    { "memplay", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
+    { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },
     { "buttonslock", settings_route, 1, 0 },
     { "battery", settings_route, 1, 0 },
@@ -78,6 +90,13 @@ const ui_named ui_pages[] = {
     { "radiolist", open_radio_list, 0, "radio" },
     { "search", open_search, 0, "home" },
     { "coverflow", open_coverflow, 1, 0 },
+    /* the EQ on Vamp OS (page_eq.c): not reopened by a route, as each opens over Q2PLAY/1's answer */
+    { "eq", eq_open, 0, 0 },
+    { "eqadvanced", eq_open, 0, 0 },
+    { "eqband", eq_open, 0, 0 },
+    { "eqtypes", eq_open, 0, 0 },
+    { "eqpresets", eq_open, 0, 0 },
+    { "eqpick", eq_open, 0, 0 },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 
@@ -88,10 +107,10 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
-    "playermore_page", "ratings_page", "searchstrip_page", "stream_page",
-    "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
+    "playermore_page", "searchstrip_page",
+    "tuner_page", "usbpick_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
+    "systemset/sleepshutdown_page", "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
@@ -102,9 +121,14 @@ const char *const ui_demo_today[] = {
     "audiobooks_page",
     "era_page", /* the Library's Years: page_years.c */
     "mostplayed_page", /* the Library's Most Played: page_mostplayed.c over Q2PLAY/1's plays */
+    "ratings_page", /* the Library's Ratings: page_ratings.c over Q2PLAY/1's rated */
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
+    "stream_page", /* Settings' Streaming: page_stream.c, the card apps over Q2PKG/1 and its Configuration */
+    "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
+    "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
+    "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

@@ -369,6 +369,7 @@ int ui_frame(const input_t *in, int n) {
     side_step();
     lock_step();
     status_step();
+    awake_step();
     notice_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
