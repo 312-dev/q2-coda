@@ -67,6 +67,9 @@ const ui_named ui_pages[] = {
     { "playback", settings_route, 1, 0 },
     { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
     { "memplay", settings_route, 1, 0 },
+    { "replaygain", settings_route, 1, 0 }, /* ... its ReplayGain, Digital Filters and DSD Output */
+    { "filters", settings_route, 1, 0 },
+    { "dsdout", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
     { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },

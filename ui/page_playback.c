@@ -27,11 +27,16 @@
  *    "set bootvol 0|1") with its Level under it while on (BOOTVOLUME, "set bootlevel N"), inline sliders as
  *    today's (patch/inline_slider.c). q2playd brings a level over a new Max Volume down to it; Now Playing's
  *    volume stops there (ui/api.c tells it as volmax, page_now.c vol_top), its track still drawn to 100.
- *  - Gain, ReplayGain, Balance, Digital Filters and DSD Output: stock's rows, which q2gate has no word for yet
- *    (VampOS's docs/gate.md, What has no word); each shows its value and Centre toasts NOT_YET, sending nothing.
- *    Only Balance's key is in VampOS's docs ([PLAYSET] BALANCE, -10 to 10, shown as today's inline_value_text
- *    words it), so it alone shows one. ponytail: the other four's keys and values are in demo's setters
- *    (playd.md names each one's address); read under VampOS's study rules, their values could be shown too.
+ *  - Gain ([PLAYSET] GAIN, "set gain 0|1"): its value High or Low, as the payload paints stock's switch
+ *    (patch/nav/row_paint.c paint_gain), Centre flipping it, but only while the music goes to the DAC (Q2BT/1's
+ *    status output=): stock's row changes nothing on another output and q2gate refuses the word there, so the row
+ *    sends nothing, says nothing and keeps its value (VampOS's docs/playd.md, The player's and the DAC's settings).
+ *  - ReplayGain (REPLAYGAIN: 0 Off, 1 Song, 2 Album, "set replaygain N"), Digital Filters (FILTER: 0 Fast Roll-off,
+ *    1 Slow Roll-off, 2 Low Delay Fast, 3 Low Delay Slow, "set filter N") and DSD Output (DSDMODE: 0 D2P, 1 DoP,
+ *    2 Native, "set dsdmode N"): each its value and stock's page of its choices, as Play Mode's.
+ *  - Balance ([PLAYSET] BALANCE, -10 to 10, "set balance N"): an inline slider as today's (patch/inline_slider.c
+ *    IS_BALANCE), one a tick, its value inline_value_text's words (Center, or a side and its tens).
+ *    Each of the five reads a value outside its page's rows as 0, as q2playd does.
  *  - Mono Audio and Swap L/R ([Q2POD] MONO, SWAPLR, "set mono|swaplr 0|1"), switches.
  *  - USB Audio is hidden: stock's row (config_usbvolmode), which q2gate has no word for and which shows no value
  *    VampOS's docs name. q2gate's `set usbpick` is General > USB's picker, another row.
@@ -69,7 +74,13 @@ enum { P_EQ, P_GAPLESS, P_XFADE, P_SLEEP, P_MORE, P_LIBRARY, /* P_MORE today's V
        P_GAIN, P_RGAIN, P_BALANCE, P_MONO, P_SWAP, P_FILTER, P_DSD, P_KINDS };
 static const char *const play_modes[] = { "In Order", "Repeat One", "Shuffle", "Repeat All" }; /* PLAYMODE 0 to 3 */
 static const char *const mem_plays[] = { "Off", "Track", "Location" };                         /* MEMORYPLAY 0 to 2 */
-static int want[P_KINDS]; /* a choice made here, until the file has it; -1 none (playback_push) */
+/* REPLAYGAIN 0 to 2, stock's "Audio" as tools/build.py LABELS renames it; FILTER 0 to 3; DSDMODE 0 to 2 (VampOS's
+ * docs/gate.md, The pipe) */
+static const char *const replay_gains[] = { "Off", "Song", "Album" };
+static const char *const filters[] = { "Fast Roll-off", "Slow Roll-off", "Low Delay Fast", "Low Delay Slow" };
+static const char *const dsd_modes[] = { "D2P", "DoP", "Native" };
+#define NO_WANT (-1000) /* want[]'s none: under every value, Balance's -10 too */
+static int want[P_KINDS]; /* a choice made here, until the file has it; NO_WANT none (playback_push) */
 static int clamp(int v, int lo, int hi, int def) { return v < lo || v > hi ? def : v; }
 static int now_of(int k) {
     switch (k) {
@@ -86,6 +97,11 @@ static int now_of(int k) {
     case P_BOOTLVL: /* absent (VampOS's docs leave it unsaid): VOLUME's level */
         return clamp(config_int("PLAYSET", "BOOTVOLUME", config_int("PLAYSET", "VOLUME", 50)), 0, 100, 50);
     case P_BALANCE: return clamp(config_int("PLAYSET", "BALANCE", 0), -10, 10, 0);
+    /* a value outside the page's rows read as 0, as q2playd reads them (VampOS's docs/playd.md) */
+    case P_GAIN: return clamp(config_int("PLAYSET", "GAIN", 0), 0, 1, 0);
+    case P_RGAIN: return clamp(config_int("PLAYSET", "REPLAYGAIN", 0), 0, 2, 0);
+    case P_FILTER: return clamp(config_int("PLAYSET", "FILTER", 0), 0, 3, 0);
+    case P_DSD: return clamp(config_int("PLAYSET", "DSDMODE", 0), 0, 2, 0);
     case P_MONO: return config_int("Q2POD", "MONO", 0) == 1;
     case P_SWAP: return config_int("Q2POD", "SWAPLR", 0) == 1;
     default: return 0;
@@ -93,15 +109,16 @@ static int now_of(int k) {
 }
 static int value(int k) {
     int now = now_of(k);
-    if (want[k] >= 0 && want[k] == now) want[k] = -1; /* the file has it */
-    return want[k] >= 0 ? want[k] : now;
+    if (want[k] != NO_WANT && want[k] == now) want[k] = NO_WANT; /* the file has it */
+    return want[k] != NO_WANT ? want[k] : now;
 }
 /* a choice down q2ui's pipe, shown at once: demo's on today's Vamp (gapless, xfade alone), q2gate's on Vamp OS */
 static void choose(int k, int v) {
     static const char *const verb[P_KINDS] = { [P_GAPLESS] = "gapless",   [P_XFADE] = "xfade",   [P_PLAYMODE] = "playmode",
                                                [P_MEMPLAY] = "memplay",   [P_RESUME] = "resumemin", [P_MAXVOL] = "maxvol",
                                                [P_BOOTVOL] = "bootvol",   [P_BOOTLVL] = "bootlevel", [P_MONO] = "mono",
-                                               [P_SWAP] = "swaplr" };
+                                               [P_SWAP] = "swaplr",       [P_GAIN] = "gain",     [P_RGAIN] = "replaygain",
+                                               [P_BALANCE] = "balance",   [P_FILTER] = "filter", [P_DSD] = "dsdmode" };
     if (!verb[k] || v == value(k) || player_set(verb[k], v)) return;
     want[k] = v;
     if (k == P_XFADE && v) want[P_GAPLESS] = 1; /* as xfade_set, and q2gate's set xfade 1 */
@@ -109,15 +126,27 @@ static void choose(int k, int v) {
     ui_mark_all();
 }
 
-/* ---- Play Mode's and Memory Playback's pages: stock's choices, the one set ticked; a pick stays on the page ---- */
-static int pick_kind; /* P_PLAYMODE or P_MEMPLAY: the page open */
+/* ---- the pages of stock's choices: Play Mode's, Memory Playback's, ReplayGain's, Digital Filters' and DSD Output's,
+ * the one set ticked; a pick stays on the page ---- */
+static const char *const *choices_of(int k, int *n) {
+    static const char *const *const names[P_KINDS] = { [P_PLAYMODE] = play_modes, [P_MEMPLAY] = mem_plays,
+                                                       [P_RGAIN] = replay_gains,  [P_FILTER] = filters,
+                                                       [P_DSD] = dsd_modes };
+    static const int counts[P_KINDS] = { [P_PLAYMODE] = 4, [P_MEMPLAY] = 3, [P_RGAIN] = 3, [P_FILTER] = 4, [P_DSD] = 3 };
+    *n = counts[k];
+    return names[k];
+}
+static int pick_kind; /* the page open: P_PLAYMODE, P_MEMPLAY, P_RGAIN, P_FILTER or P_DSD */
 static int pick_count(void *ctx) {
     (void)ctx;
-    return pick_kind == P_PLAYMODE ? 4 : 3;
+    int n;
+    choices_of(pick_kind, &n);
+    return n;
 }
 static void pick_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    out->title = pick_kind == P_PLAYMODE ? play_modes[i] : mem_plays[i];
+    int n;
+    out->title = choices_of(pick_kind, &n)[i];
     out->flags = i == value(pick_kind) ? ROW_CHECK : 0;
 }
 static void pick_chosen(void *ctx, int i) {
@@ -132,15 +161,19 @@ static int pick_trace(void *st, char *out, size_t room) {
 }
 static ui_page pick_page;
 static void pick_push(int k) {
+    static const char *const names[P_KINDS] = { [P_PLAYMODE] = "playmode", [P_MEMPLAY] = "memplay",
+                                                [P_RGAIN] = "replaygain",  [P_FILTER] = "filters", [P_DSD] = "dsdout" };
     if (!pick_page.step) pick_page = list_page, pick_page.trace = pick_trace;
     pick_kind = k;
-    ui_source src = k == P_PLAYMODE ? (ui_source){ .count = pick_count, .row = pick_row, .chosen = pick_chosen, .name = "playmode" }
-                                    : (ui_source){ .count = pick_count, .row = pick_row, .chosen = pick_chosen, .name = "memplay" };
+    ui_source src = { .count = pick_count, .row = pick_row, .chosen = pick_chosen, .name = names[k] };
     ui_push(&pick_page, &src);
     ui_select_top(value(k));
 }
 void play_mode_push(void) { pick_push(P_PLAYMODE); }
 void memory_play_push(void) { pick_push(P_MEMPLAY); }
+void replay_gain_push(void) { pick_push(P_RGAIN); }
+void filters_push(void) { pick_push(P_FILTER); }
+void dsd_output_push(void) { pick_push(P_DSD); }
 /* ---- Folder Root ---- */
 static struct {
     int asking, from, got, wanting; /* from: the next page's first row; got: the rows the page being read has brought */
@@ -279,14 +312,20 @@ static void row(void *ctx, int i, ui_row *out) {
     case P_BALANCE: /* patch/inline_slider.c inline_value_text's words: Center, or a side and its tens */
         v ? snprintf(balance, sizeof balance, "%c %d%%", v < 0 ? 'L' : 'R', (v < 0 ? -v : v) * 10)
           : snprintf(balance, sizeof balance, "Center");
-        out->value = balance;
+        out->value = balance, out->flags = ROW_SLIDER, out->level = (float)(v + 10) / 20;
         break;
-    case P_GAIN:
-    case P_RGAIN:
-    case P_FILTER:
-    case P_DSD: break; /* no key for them in VampOS's docs, so no value (see the top) */
+    case P_GAIN: out->value = v ? "High" : "Low"; break; /* stock's switch read as its value (patch/nav/row_paint.c paint_gain) */
+    case P_RGAIN: out->value = replay_gains[v], out->flags = ROW_CHEVRON; break;
+    case P_FILTER: out->value = filters[v], out->flags = ROW_CHEVRON; break;
+    case P_DSD: out->value = dsd_modes[v], out->flags = ROW_CHEVRON; break;
     default: out->flags = ROW_CHEVRON;
     }
+}
+/* the music goes to the Q2's own DAC: Q2BT/1's status output=, dac until it says otherwise (q2playd's start) */
+static int on_dac(void) {
+    char out[24] = "";
+    api_field(api_bt_status(), "output", out, sizeof out);
+    return !*out || !strcmp(out, "dac");
 }
 static void chosen(void *ctx, int i) {
     (void)ctx;
@@ -301,11 +340,11 @@ static void chosen(void *ctx, int i) {
         ui_push(&list_page, &src);
     } else if (pages[k])
         ui_demo_page(pages[k]); /* on Vamp OS a toast (ui/main.c) */
-    else if (k == P_PLAYMODE || k == P_MEMPLAY)
+    else if (k == P_PLAYMODE || k == P_MEMPLAY || k == P_RGAIN || k == P_FILTER || k == P_DSD)
         pick_push(k);
-    else if (k == P_GAIN || k == P_RGAIN || k == P_FILTER || k == P_DSD || k == P_BALANCE)
-        notice_toast(NOT_YET); /* stock's, with no word yet: VampOS's docs/gate.md, What has no word */
-    else if (k != P_RESUME && k != P_MAXVOL && k != P_BOOTLVL) /* a slider's Centre grabs it (list.c) */
+    else if (k == P_GAIN) {
+        if (on_dac()) choose(k, !value(k)); /* elsewhere stock's row changes nothing, and q2gate refuses the word */
+    } else if (k != P_RESUME && k != P_MAXVOL && k != P_BOOTLVL && k != P_BALANCE) /* a slider's Centre grabs it (list.c) */
         choose(k, !value(k));
 }
 /* a grabbed slider turned, clockwise more: Resume Songs RS_STEP minutes a step, Off below RS_MIN (the payload's slider
@@ -318,9 +357,11 @@ static void adjust(void *ctx, int i, int steps) {
         choose(k, to < RS_MIN ? 0 : to > RS_MAX ? RS_MAX : to);
     } else if (k == P_MAXVOL || k == P_BOOTLVL)
         choose(k, v + steps < 0 ? 0 : v + steps > 100 ? 100 : v + steps);
+    else if (k == P_BALANCE)
+        choose(k, v + steps < -10 ? -10 : v + steps > 10 ? 10 : v + steps);
 }
 void playback_push(void) {
-    for (int k = 0; k < P_KINDS; ++k) want[k] = -1;
+    for (int k = 0; k < P_KINDS; ++k) want[k] = NO_WANT;
     ui_source src = { .count = count, .row = row, .chosen = chosen, .adjust = adjust, .name = "playback" };
     ui_push(&list_page, &src);
 }

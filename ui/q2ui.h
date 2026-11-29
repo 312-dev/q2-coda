@@ -556,6 +556,9 @@ void eq_push(void);              /* ... its EQ, on Vamp OS once Q2PLAY/1's `eq s
 int eq_open(const char *name);   /* ... an EQ page by its name, over the state last read: 1 opened */
 int eq_on_tabs(void);            /* ... it is on top, the wheel on its tabs (Previous and Next its) */
 void memory_play_push(void);
+void replay_gain_push(void);     /* ... its ReplayGain, Digital Filters and DSD Output pages, on Vamp OS */
+void filters_push(void);
+void dsd_output_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (api.c) */

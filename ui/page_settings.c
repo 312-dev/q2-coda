@@ -56,6 +56,7 @@ int settings_route(const char *name) {
                   { "display", display_push },   { "battery", battery_push },   { "standby", standby_push },
                   { "controls", controls_push }, { "buttonslock", buttons_lock_push }, { "lighttime", light_time_push },
                   { "playmode", play_mode_push }, { "memplay", memory_play_push },
+                  { "replaygain", replay_gain_push }, { "filters", filters_push }, { "dsdout", dsd_output_push },
                   { "datetime", datetime_push }, { "timezone", timezone_push }, { "reset", reset_push }, { "usbpick", usb_push },
                   { "network", network_push },   { "localsend", localsend_push }, { "streaming", streaming_push },
                   { "streamconf", stream_config_push }, { "carremote", carremote_push } };

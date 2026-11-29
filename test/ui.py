@@ -1534,8 +1534,8 @@ def display_vamp(binary, work):
 # playset_order) with no demo behind it, as a config.ini with none of its keys shows it; USB Audio, Volume and
 # Headphones Required not there
 PLAYSET_VAMP = ['EQ', 'Library', 'Play Mode\tIn Order', 'Gapless', 'Smart Crossfade', 'Memory Playback\tOff',
-                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain', 'ReplayGain',
-                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters', 'DSD Output']
+                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain\tLow', 'ReplayGain\tOff',
+                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters\tFast Roll-off', 'DSD Output\tD2P']
 PLAY_MODES = ['In Order', 'Repeat One', 'Shuffle', 'Repeat All']  # [PLAYSET] PLAYMODE 0 to 3 (VampOS's docs/gate.md)
 
 
@@ -1544,9 +1544,11 @@ def playset_vamp(binary, work):
     on pages of their choices, Gapless and Smart Crossfade, Resume Songs, Max Volume and Default Volume's Level as
     inline sliders, Default Volume, Mono Audio and Swap L/R as switches, each value from config.ini where VampOS keeps
     it and each choice down q2ui's pipe in VampOS's docs/gate.md words (The pipe: set playmode, memplay, resumemin,
-    maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; Gain, ReplayGain, Balance, Digital
-    Filters and DSD Output (no word yet) showing their value and toasting on Centre, sending nothing; the Sleep Timer
-    (demo's page) and EQ with no eq-state in caps toasting (eq runs EQ's page); no USB Audio row. Now Playing's volume stops at Max Volume there too."""
+    maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; the DAC's five (set gain, replaygain,
+    balance, filter, dsdmode): ReplayGain, Digital Filters and DSD Output on pages of their choices, Balance an inline
+    slider, Gain High or Low flipped on Centre only while Q2BT/1 says output=dac (on Bluetooth nothing sent, no
+    toast, the value kept); the Sleep Timer (demo's page) and EQ with no eq-state in caps toasting (eq runs EQ's page);
+    no USB Audio row. Now Playing's volume stops at Max Volume there too."""
     good = True
     held = []
     base = '[IPOD]\nLIGHT=0\n'
@@ -1560,20 +1562,22 @@ def playset_vamp(binary, work):
                       and '`set balance` (-10 to 10), `gain` (0, 1), `filter` (0 to 3)' in gate
                       and "Playback's USB Audio (a USB DAC output's volume mode" in gate, '')
 
-    def services(config, now=PLAY_NOW):
+    def services(config, now=PLAY_NOW, bt=None):
         def svc(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text(config)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [now]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
                                                                 'screen': ['screen on'], 'watch': ['ok']}))
+            if bt:
+                held.append(Service(d/'vamp/bt.sock', 'Q2BT/1', {'caps': [BT_CAPS], 'status': [bt], 'watch': ['ok']}))
         return svc
 
-    def run(lines, config=base, page='home', now=PLAY_NOW):
+    def run(lines, config=base, page='home', now=PLAY_NOW, bt=None):
         held.clear()
         try:
             trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', page, '--api-dir', '@vamp', queue=True,
-                                                      ctl=True, before=services(config, now))
+                                                      ctl=True, before=services(config, now, bt))
             return trace, stats, d, said, [x for x in held[0].lines if x.startswith('volume ')]
         finally:
             for s in held:
@@ -1600,13 +1604,20 @@ def playset_vamp(binary, work):
                   dumped(d, 'rows.txt') == PLAYSET_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
                   f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
     set_ini = base + ('[PLAYSET]\nPLAYMODE=2\nMEMORYPLAY=2\nMAXVOLUME=60\nBOOTVOLFLAG=1\nBOOTVOLUME=25\nBALANCE=-3\n'
+                      'GAIN=1\nREPLAYGAIN=2\nFILTER=3\nDSDMODE=1\n'
                       '[Q2POD]\nRESUMEMIN=45\n')
     _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=set_ini)
     shown = dumped(d, 'rows.txt')
     good &= check("config.ini's values shown: Shuffle, Location, 45 min, Max Volume 60, Default Volume's Level 25 under it, "
-                  'Balance L 30%', all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
-                                                           'Max Volume\t60', 'Balance\tL 30%'))
+                  'Balance L 30%, Gain High, ReplayGain Album, Low Delay Slow, DoP',
+                  all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
+                                           'Max Volume\t60', 'Balance\tL 30%', 'Gain\tHigh', 'ReplayGain\tAlbum',
+                                           'Digital Filters\tLow Delay Slow', 'DSD Output\tDoP'))
                   and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t25'], str(shown))
+    _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + '[PLAYSET]\nGAIN=2\nREPLAYGAIN=7\nFILTER=-1\nDSDMODE=3\n')
+    good &= check('A DAC value outside its page\'s rows reads as 0, as q2playd reads it: Low, Off, Fast Roll-off, D2P',
+                  all(r in dumped(d, 'rows.txt') for r in ('Gain\tLow', 'ReplayGain\tOff', 'Digital Filters\tFast Roll-off',
+                                                           'DSD Output\tD2P')), str(dumped(d, 'rows.txt')))
     for ini, want in (('[Q2POD]\nRESUMEMIN=0\n', 'Off'), ('[Q2POD]\nRESUMEMIN=47\n', '30 min'), ('[Q2POD]\nRESUMEMIN=125\n', '30 min')):
         _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + ini)
         good &= check(f"RESUMEMIN {ini.split('=')[1].strip()} reads {want}, as patch/crossfade.c resume_min",
@@ -1614,7 +1625,13 @@ def playset_vamp(binary, work):
 
     # Play Mode's and Memory Playback's pages: their choices, the file's ticked; a pick down the pipe, ticked at once
     for label, choices, ini, was, pick, word in (('Play Mode', PLAY_MODES, '[PLAYSET]\nPLAYMODE=1\n', 1, 'Repeat All', 'set playmode 3'),
-                                                 ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1')):
+                                                 ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1'),
+                                                 ('ReplayGain', ['Off', 'Song', 'Album'], '[PLAYSET]\nREPLAYGAIN=1\n', 1, 'Album',
+                                                  'set replaygain 2'),
+                                                 ('Digital Filters', ['Fast Roll-off', 'Slow Roll-off', 'Low Delay Fast', 'Low Delay Slow'],
+                                                  '', 0, 'Low Delay Fast', 'set filter 2'),
+                                                 ('DSD Output', ['D2P', 'DoP', 'Native'], '[PLAYSET]\nDSDMODE=1\n', 1, 'Native',
+                                                  'set dsdmode 2')):
         trace, _, d, said, _ = run(lead + to(label) + ['key centre', 'rest', 'rows @a.txt'], config=base + ini)
         marks = [t['checked'] for t in trace if 'checked' in t]
         good &= check(f"{label} opens its page of {', '.join(choices)}, the file's ({choices[was]}) ticked and selected, nothing said",
@@ -1631,7 +1648,11 @@ def playset_vamp(binary, work):
             ('Resume Songs', '', [2, -1], ['set resumemin 35', 'set resumemin 40', 'set resumemin 35'], 'Resume Songs\t35 min'),
             ('Resume Songs', '[Q2POD]\nRESUMEMIN=20\n', [-1, 1], ['set resumemin 0', 'set resumemin 20'], 'Resume Songs\t20 min'),
             ('Resume Songs', '[Q2POD]\nRESUMEMIN=115\n', [3], ['set resumemin 120'], 'Resume Songs\t120 min'),
-            ('Max Volume', '', [1, -2], ['set maxvol 99', 'set maxvol 98'], 'Max Volume\t98')):
+            ('Max Volume', '', [1, -2], ['set maxvol 99', 'set maxvol 98'], 'Max Volume\t98'),
+            ('Balance', '[PLAYSET]\nBALANCE=-3\n', [-1, 3], ['set balance -4', 'set balance -3', 'set balance -2', 'set balance -1'],
+             'Balance\tL 10%'),
+            ('Balance', '[PLAYSET]\nBALANCE=9\n', [2], ['set balance 10'], 'Balance\tR 100%'),
+            ('Balance', '[PLAYSET]\nBALANCE=-10\n', [-1], [], 'Balance\tL 100%')):
         lines = lead + to(label) + ['key centre', 'run 50']
         for t in ticks:
             lines += [f'tick {t}', 'run 50']
@@ -1661,9 +1682,19 @@ def playset_vamp(binary, work):
     good &= check('Smart Crossfade on (set xfade 1) shows Gapless on with it, as q2gate writes it: Gapless then says set gapless 0',
                   said == ['set xfade 1', 'set gapless 0'], str(said))
 
-    # stock's rows with no word yet, demo's Sleep Timer, and EQ under caps with no eq-state (SIDE_CAPS; the eq group
-    # runs its page): a toast, nothing sent or asked
-    for label in ('Gain', 'ReplayGain', 'Balance', 'Digital Filters', 'DSD Output', 'EQ', 'Sleep Timer'):
+    # Gain: on the DAC Centre flips it down the pipe, shown at once; on Bluetooth stock's row changes nothing and q2gate
+    # refuses the word, so nothing is sent, no toast, Low kept
+    for bt, words, shown in ((None, ['set gain 1'], 'Gain\tHigh'), (BT_OFF, ['set gain 1'], 'Gain\tHigh'),
+                             (BT_BUDS, [], 'Gain\tLow')):
+        _, stats, d, said, _ = run(lead + to('Gain') + ['key centre', 'run 100', 'rows @rows.txt'], bt=bt)
+        where = 'no Q2BT/1' if not bt else 'output=' + bt.split('output=')[1].split()[0]
+        good &= check(f"Gain's Centre with {where} says {words or 'nothing'}, showing {shown.split(chr(9))[1]}, no toast",
+                      said == words and shown in dumped(d, 'rows.txt') and not stats.get('toast_text'),
+                      f"{said} {dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+
+    # demo's Sleep Timer, and EQ under caps with no eq-state (SIDE_CAPS; the eq group runs its page): a toast, nothing
+    # sent or asked
+    for label in ('EQ', 'Sleep Timer'):
         _, stats, d, said, _ = run(lead + to(label) + ['key centre', 'run 100'])
         good &= check(f"{label}'s Centre toasts \"{NOT_YET}\", sends nothing and asks demo for nothing",
                       stats.get('toast_text') == NOT_YET and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
