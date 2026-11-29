@@ -29,6 +29,7 @@ def accounts(root, perms=PERMISSIONS, uid=None, name='tester'):
                                   ''.join(f'{p}:x:{g}:{name if p in perms else ""}\n' for p, g in gids.items()))
 
 
+
 # Commands whose transcript is not replayed, a block each: each ends the service under test (test/os_image.py's image
 # among them), so test/sysd.py runs them against stand-in commands instead. Nothing else may be held back.
 NOT_REPLAYED = {'system.md': ['power off', 'reboot']}
@@ -83,10 +84,11 @@ def caps_words(page):
 
 def check_coverage(page):
     """every capability word is sent as a command by some block, so no command is served undocumented; a word with a
-    dash names a command's first words (usb-dac: `usb dac`); NOT_REPLAYED's commands count by their held block"""
+    dash names a command's first words (usb-dac: `usb dac`) or is itself the command's one word (Q2LIB/1's
+    search-next); NOT_REPLAYED's commands count by their held block"""
     check_held(page)
     sent = [t for b in blocks(page) for k, t in b if k == '>'] + NOT_REPLAYED.get(page, [])
-    missing = [w for w in caps_words(page) if not any(f'{t} '.startswith(w.replace('-', ' ') + ' ') for t in sent)]
+    missing = [w for w in caps_words(page) if not any(f'{t} '.startswith(v + ' ') for v in (w, w.replace('-', ' ')) for t in sent)]
     assert not missing, f'{page}: caps words never sent by a transcript: {missing}'
 
 

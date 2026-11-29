@@ -1027,7 +1027,7 @@ static int scan_catalogue(void) {
 #define LIB_CLIENTS 8
 #define PAGE_DEFAULT 100
 #define PAGE_MAX 500
-#define NEXT_MAX 20000 /* search next's songs walked at most (docs/libd.md#search-next) */
+#define NEXT_MAX 20000 /* search-next's songs walked at most (docs/libd.md#search-next) */
 
 /* pending: its lyrics ID waits for a server (srv_run), and nothing more is read from it until it is answered; gen tells a
  * connection from a later one in the same slot */
@@ -3065,7 +3065,7 @@ static void search_say(struct lclient *c, sqlite3 *d, const char *pat, const str
     free(v);
     lsay(c, bad ? "err library" : "ok");
 }
-/* `search next TEXT` (docs/libd.md#search-next): for Search's letter strip, each character that can follow TEXT and
+/* `search-next TEXT` (docs/libd.md#search-next): for Search's letter strip, each character that can follow TEXT and
  * still find a song, under search_say's rule. Each song search_say would find for TEXT (MUSIC_ONLY, the same LIKE) is
  * walked, its title, artist and album, at every place TEXT is (ASCII case aside, as LIKE), and the character after it
  * counted once a song: a UTF-8 sequence whole, else the byte, A to Z as a to z. So a character's n is the songs
@@ -3209,7 +3209,7 @@ static void lib_command(struct lclient *c, char *line) {
     int known = !strcmp(line, "songs") || !strcmp(line, "song") || !strcmp(line, "albums") || !strcmp(line, "artists") ||
                 !strcmp(line, "genres") || !strcmp(line, "playlists") || !strcmp(line, "playlist") || !strcmp(line, "search") ||
                 !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "delete") || !strcmp(line, "about") ||
-                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u");
+                !strcmp(line, "folder") || !strcmp(line, "decades") || !strcmp(line, "m3u") || !strcmp(line, "search-next");
     if (!known) return lsay(c, "err command");
     if (!strcmp(line, "lyrics") && !strncmp(rest, "fetch", 5) && (!rest[5] || rest[5] == ' ')) { /* it writes the card */
         char who[100];
@@ -3247,13 +3247,12 @@ static void lib_command(struct lclient *c, char *line) {
     char q[1500], *end;
     long long id = 0;
     char text[600] = "";
-    int next = 0; /* search next TEXT */
+    int next = 0; /* search-next TEXT */
     if (!strcmp(line, "song") || !strcmp(line, "art") || !strcmp(line, "lyrics") || !strcmp(line, "about")) {
         id = strtoll(rest, &end, 10);
         if (!isdigit((unsigned char)*rest) || *end) return lsay(c, "err argument");
-    } else if (!strcmp(line, "search") && !strncmp(rest, "next", 4) && (!rest[4] || rest[4] == ' ')) {
-        /* search next TEXT, one word or none; a search for the word "next" itself is sent in another case */
-        snprintf(text, sizeof text, "%s", rest[4] ? rest + 5 : "");
+    } else if (!strcmp(line, "search-next")) { /* search-next TEXT, one word or none */
+        snprintf(text, sizeof text, "%s", rest);
         if (strchr(text, ' ')) return lsay(c, "err argument");
         ldec(text);
         next = 1;

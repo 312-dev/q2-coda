@@ -1618,7 +1618,7 @@ def answer(sock, line):
 
 
 def offered(got):
-    """search next's next lines as [(CHAR decoded to bytes, n)], checked in their order (most first, ties by CHAR)"""
+    """search-next's next lines as [(CHAR decoded to bytes, n)], checked in their order (most first, ties by CHAR)"""
     assert got[-1] == 'ok', got
     out = [(urllib.parse.unquote_to_bytes(re.fullmatch(r'next c=(\S+) n=(\d+)', g)[1]), int(g.split('n=')[1])) for g in got[:-1]]
     assert out == sorted(out, key=lambda e: (-e[1], e[0])), got
@@ -1632,6 +1632,23 @@ def found(sock, text):
     return len(got) - 1
 
 
+def test_q2lib_search_for_the_word_next_is_an_ordinary_search(binary, card):
+    """`search next` is a search for the word "next" like any other (the letter strip's verb is `search-next`): a song
+    titled with it found, one without it not, in any case and as the start of a longer text"""
+    m = card/'mnt/mmc/Music/X'
+    song(m/'0.flac', title='Next To Me')
+    song(m/'1.flac', title='Other')
+    s = Served(binary, card)
+    try:
+        got = answer(s.sock, 'search next')
+        assert len(got) == 2 and got[0].startswith('song ') and got[-1] == 'ok', got
+        assert got[0].split(' title=')[1].split(' ')[0] == 'Next%20To%20Me', got
+        assert answer(s.sock, 'search NEXT') == got
+        assert answer(s.sock, 'search next%20to') == got
+    finally:
+        s.stop()
+
+
 def test_q2lib_search_next_offers_each_character_that_still_finds_a_song(binary, card):
     """Search's letter strip: after TEXT, each character with which `search` would still find a song, its count those
     songs, a to z for A to Z, a space among them; by title, artist and album only (Pqr's album artist Lovejoy offers
@@ -1640,13 +1657,13 @@ def test_q2lib_search_next_offers_each_character_that_still_finds_a_song(binary,
     s = Served(binary, card)
     try:
         want = ['next c=%20 n=3', 'next c=b n=2', 'next c=r n=1', 'next c=s n=1', 'ok']
-        assert answer(s.sock, 'search next love') == want
-        assert answer(s.sock, 'search next LoVe') == want
-        assert answer(s.sock, 'search next love%20') == ['next c=a n=2', 'next c=s n=1', 'ok']
-        assert answer(s.sock, 'search next lovej') == ['ok'], 'an album artist is not searched'
-        assert answer(s.sock, 'search next love song') == ['err argument']
+        assert answer(s.sock, 'search-next love') == want
+        assert answer(s.sock, 'search-next LoVe') == want
+        assert answer(s.sock, 'search-next love%20') == ['next c=a n=2', 'next c=s n=1', 'ok']
+        assert answer(s.sock, 'search-next lovej') == ['ok'], 'an album artist is not searched'
+        assert answer(s.sock, 'search-next love song') == ['err argument']
         for text in ('', 'lov', 'love', 'o', 't'):
-            got = offered(answer(s.sock, f'search next {urllib.parse.quote(text, safe="")}'))
+            got = offered(answer(s.sock, f'search-next {urllib.parse.quote(text, safe="")}'))
             assert got, text
             for ch, n in got:
                 assert found(s.sock, text + ch.decode()) == n, (text, ch, n)
@@ -1666,9 +1683,9 @@ def test_q2lib_search_next_every_place_once_a_song_and_whole_utf8(binary, card):
     song(card/'mnt/mmc/Podcasts/mama.mp3', title='Mama Pod')
     s = Served(binary, card)
     try:
-        assert answer(s.sock, 'search next ma') == ['next c=%20 n=1', 'next c=m n=1', 'ok']
-        assert answer(s.sock, 'search next caf') == ['next c=É n=1', 'next c=é n=1', 'ok']  # Vamp API 1's encoding leaves UTF-8 as it is
-        assert answer(s.sock, 'search next zo%20love') == ['next c=%20 n=1', 'next c=l n=1', 'ok']
+        assert answer(s.sock, 'search-next ma') == ['next c=%20 n=1', 'next c=m n=1', 'ok']
+        assert answer(s.sock, 'search-next caf') == ['next c=É n=1', 'next c=é n=1', 'ok']  # Vamp API 1's encoding leaves UTF-8 as it is
+        assert answer(s.sock, 'search-next zo%20love') == ['next c=%20 n=1', 'next c=l n=1', 'ok']
         assert found(s.sock, 'zo love ') == 1 and found(s.sock, 'café') == 1
     finally:
         s.stop()
@@ -1680,10 +1697,10 @@ def test_q2lib_search_next_walks_a_bounded_number_of_songs_and_says_so(binary, c
     search_card(card)
     s = Served(binary, card, args=('--next-max', '2'))
     try:
-        got = answer(s.sock, 'search next love')
+        got = answer(s.sock, 'search-next love')
         assert got[-2:] == ['cut walked=2', 'ok'], got
         assert all(int(g.split('n=')[1]) <= 2 for g in got[:-2]) and 0 < len(got) - 2 <= 2 * 3, got
-        assert answer(s.sock, 'search next love%20s') == ['next c=o n=1', 'ok']
+        assert answer(s.sock, 'search-next love%20s') == ['next c=o n=1', 'ok']
     finally:
         s.stop()
 
@@ -1718,10 +1735,10 @@ def test_q2lib_search_next_over_ten_thousand_songs(binary, card):
             times = []
             for _ in range(5):
                 t0 = time.monotonic()
-                got = answer(s.sock, f'search next {urllib.parse.quote(text, safe="")}')
+                got = answer(s.sock, f'search-next {urllib.parse.quote(text, safe="")}')
                 times.append(time.monotonic() - t0)
             assert {c.decode(): n for c, n in offered(got)} == want, text
-            print(f'search next {text!r}: {len(got) - 1} characters, {sorted(times)[2] * 1000:.1f} ms a call (the median of 5)')
+            print(f'search-next {text!r}: {len(got) - 1} characters, {sorted(times)[2] * 1000:.1f} ms a call (the median of 5)')
             assert sorted(times)[2] < 1.0, times
     finally:
         s.stop()
