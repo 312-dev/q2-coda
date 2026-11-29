@@ -212,14 +212,18 @@ class Plan:
         """unit, fw and patch whole, every other suite of the gate's merge tier, every suite a rule here plans
         (gate.PLANNED), every script gate.SCRIPTS declares runnable, every tools/ module's cov check
         (gate.cov_modules) and smoke: what a narrower plan could run, and
-        what the merge queue then runs."""
+        what the merge queue then runs. RuntimeError when git cannot list the tools/ modules or none is found:
+        a plan with no cov row is not run short."""
         self.unit, self.fw, self.patch = ALL, ALL, ALL
         self.other.update({*gate.MERGE} - {'unit', 'fw', 'patch'}, gate.PLANNED, {SMOKE})
         # every script gate.SCRIPTS says can run here, and a line in why for each it says cannot, so a log shows
         # what --all left out and why
         self.other.update(gate.declared())
         # and every tools/ module held to the coverage floor, as a branch that changes one is
-        self.other.update(gate.COV + m for m in gate.cov_modules())
+        cov = {gate.COV + m for m in gate.cov_modules()}
+        if not cov:
+            raise RuntimeError('an everything plan with no cov:tools/X.py row: gate.cov_modules found no tools/ module')
+        self.other.update(cov)
         self.why.append(why)
         self.why.extend(f'not run: {n}: {v}' for n, v in gate.SCRIPTS.items() if isinstance(v, str))
 

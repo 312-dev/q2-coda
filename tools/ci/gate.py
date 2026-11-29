@@ -314,11 +314,20 @@ def other_suite(path, py):
     return Suite(path, [py, path, *args], needs_build=any('{build}' in a or '{stockfs}' in a for a in args), heavy=True)
 
 
+def git_out(root, *args):
+    """git's stdout for `git -C root args`, as bytes. A non-zero exit raises RuntimeError naming the command and
+    git's stderr: an answer a plan or a verdict is built from is never an empty one read from a failed call."""
+    done = subprocess.run(['git', '-C', str(root), *args], capture_output=True)
+    if done.returncode:
+        raise RuntimeError(f'git -C {root} {" ".join(args)} exited {done.returncode}: {done.stderr.decode(errors="replace").strip()}')
+    return done.stdout
+
+
 def cov_modules(root=ROOT):
     """Every tools/ module (tools/ci/ aside, which test/unit does not cover) held to the coverage floor as
     cov:tools/X.py: what an everything plan and a release run besides their tier, as a branch that changes one
-    does (affected.cov_target)."""
-    out = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', 'tools/*.py'], capture_output=True, text=True).stdout
+    does (affected.cov_target). RuntimeError when git cannot list them, as an empty list would drop every row."""
+    out = git_out(root, 'ls-files', '-z', 'tools/*.py').decode()
     return sorted(p for p in out.split('\0') if p and not p.startswith('tools/ci/') and (root/p).exists())
 
 
@@ -353,7 +362,10 @@ def suites_for(plan, only, py, logs, tier=None):
     if everything(plan):
         out = {n: named_suite(n, py, logs) for n in TIERS[tier or ('release' if plan is None else 'merge')]}
         if plan is None and not tier:  # a release: every declared script and cov check too, as an everything plan names them
-            out |= {n: named_suite(n, py, logs) for n in [*sorted(declared()), *(COV + m for m in cov_modules())] if n not in out}
+            cov = [COV + m for m in cov_modules()]
+            if not cov:
+                raise RuntimeError('a release gate with no cov:tools/X.py row: cov_modules found no tools/ module')
+            out |= {n: named_suite(n, py, logs) for n in [*sorted(declared()), *cov] if n not in out}
         for o in plan['other'] if plan else ():  # a test/X.py the branch changed runs itself, whatever else
             if o not in out and o not in OPTIONAL:
                 out[o] = named_suite(o, py, logs)
@@ -439,11 +451,12 @@ def tree_key(root=ROOT):
 def tree_state(build=None, root=ROOT):
     """What a suite's try ran against, dirty or not: HEAD, the work tree's changes from it, the files git does not
     know outside its ignores, and the build's manifest.json. Two tries of one suite with different states ran
-    different code, so a pass on the second says nothing about the first's failure. A tuple of (part, SHA-256):
+    different code, so a pass on the second says nothing about the first's failure. RuntimeError when git fails,
+    as the same empty state twice would read as an unchanged tree. A tuple of (part, SHA-256):
     HEAD, each changed file ('changed PATH'), each untracked one ('untracked PATH') and the manifest, so
     state_change can say which part differs."""
     def git(*a):
-        return subprocess.run(['git', '-C', str(root), *a], capture_output=True).stdout
+        return git_out(root, *a)
     def sha(b):
         return hashlib.sha256(b).hexdigest()
     parts = [('HEAD', sha(git('rev-parse', 'HEAD')))]

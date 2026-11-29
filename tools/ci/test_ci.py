@@ -125,6 +125,35 @@ def test_everything_holds_every_tools_module_to_the_coverage_floor():
     assert 'cov:tools/build.py' in want and not want - plan.other, sorted(want - plan.other)
 
 
+def test_cov_modules_fails_when_git_cannot_list_the_modules(tmp_path):
+    """integ/vamp-dev's complete run vd75 reported all passed with none of the 43 cov:tools/X.py rows vd74 ran: git
+    failed under the container's file sharing, cov_modules read its empty stdout as no modules, and the plan shrank.
+    Why git failed is not known; the error carries its stderr so the next one names itself."""
+    with pytest.raises(RuntimeError, match=r'ls-files.*(not a git repository|fatal)'):
+        gate.cov_modules(tmp_path)
+
+
+def test_everything_plan_without_a_coverage_row_is_an_error(monkeypatch):
+    """Whatever empties cov_modules (git failing, a tree with no tools/ modules), an everything plan with no
+    cov: row is refused, not run short."""
+    monkeypatch.setattr(gate, 'cov_modules', lambda root=gate.ROOT: [])
+    with pytest.raises(RuntimeError, match='no cov:'):
+        affected.Plan().everything('--all')
+
+
+def test_everything_plan_in_a_healthy_repo_holds_coverage_rows():
+    plan = affected.Plan()
+    plan.everything('--all')
+    assert any(o.startswith(gate.COV) for o in plan.other)
+
+
+def test_tree_state_fails_when_git_does(tmp_path):
+    """A tree_state built from failed git calls is the same empty tuple every time: two tries on a changed tree
+    would read as the same state."""
+    with pytest.raises(RuntimeError, match='rev-parse'):
+        gate.tree_state(root=tmp_path)
+
+
 def test_tool_maps_to_its_unit_test_and_a_build_input_to_the_payload(tmp_path):
     root = tree(tmp_path, {'test/unit/test_shelf.py': '', 'test/unit/test_theme.py': ''})
     p = affected.plan_for({'tools/shelf.py': {1}}, root).as_dict()
