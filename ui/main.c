@@ -167,6 +167,10 @@ static void parse(int argc, char **argv) {
             home_order_file = v, ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
+        else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
+            if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
+            ++i;
+        }
         else if (!strcmp(a, "--notices"))
             notice_socket = v, ++i;
         else if (!strcmp(a, "--apps"))
@@ -392,10 +396,10 @@ static void wake_screen(void) {
 }
 
 /* Return held on any page: Control Center, unless it is on top already (a finger pulled down from the top edge is
- * page_control.c's control_pull), or the hold is the letter strip's (strip_hold: its card closes its page) */
+ * page_control.c's control_pull), or the hold is a text entry's (entry_hold: its card closes its page) */
 static void control_center(void) {
     char route[256];
-    if (strip_hold()) return;
+    if (entry_hold()) return;
     ui_route(route, sizeof route);
     const char *last = strrchr(route, '/') ? strrchr(route, '/') + 1 : route;
     if (strncmp(last, "control:", 8)) control_push();

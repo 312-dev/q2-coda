@@ -3,7 +3,7 @@
 #   make OUT=build/mips CC="mips-mti-linux-gnu-gcc -EL ..." STB=DIR STBI=DIR SQLITE_INC=DIR SQLITE_LIB=ROOTFS/usr/lib/libsqlite3.so.0.8.6
 OUT ?= build/host
 STRIP ?= strip
-SRC := main.c ui.c anim.c fb.c panel.c draw.c text.c image.c input.c theme.c status.c lib.c api.c player.c now.c notice.c art.c config.c list.c card.c page_songs.c page_library.c page_settings.c page_display.c page_playback.c page_controls.c page_mostplayed.c page_general.c page_wifi.c page_bluetooth.c page_radio.c radio_pane.c page_control.c page_home.c page_now.c page_lyrics.c lyrics.c page_depth.c page_ring.c page_gallery.c page_edit.c page_menu.c guest.c cells.c pages.c qr.c guest_set.c strip.c sidekeys.c lockcard.c page_search.c page_coverflow.c libask.c q2lists.c page_about.c page_folder.c page_years.c page_battery.c page_ratings.c awake.c page_datetime.c page_reset.c page_network.c page_eq.c page_upnext.c page_stream.c page_usb.c page_carremote.c page_sleep.c eq_curve.c q2spot.c wait.c page_app.c \
+SRC := main.c ui.c anim.c fb.c panel.c draw.c text.c image.c input.c theme.c status.c lib.c api.c player.c now.c notice.c art.c config.c list.c card.c page_songs.c page_library.c page_settings.c page_display.c page_playback.c page_controls.c page_mostplayed.c page_general.c page_wifi.c page_bluetooth.c page_radio.c radio_pane.c page_control.c page_home.c page_now.c page_lyrics.c lyrics.c page_depth.c page_ring.c page_gallery.c page_edit.c page_menu.c guest.c cells.c pages.c qr.c guest_set.c entry.c kb.c kb_strip.c sidekeys.c lockcard.c page_search.c page_coverflow.c libask.c q2lists.c page_about.c page_folder.c page_years.c page_battery.c page_ratings.c awake.c page_datetime.c page_reset.c page_network.c page_eq.c page_upnext.c page_stream.c page_usb.c page_carremote.c page_sleep.c eq_curve.c q2spot.c wait.c page_app.c \
        ../patch/wheel_accel.c ../patch/peq.c
 OBJ := $(patsubst %.c,$(OUT)/%.o,$(notdir $(SRC)))
 # GCC 14 (Buildroot's, VampOS's image) makes these three errors; every compiler that builds q2ui is held to them so
@@ -27,7 +27,7 @@ SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-fra
 $(OUT)/q2spot-test: test_q2spot.c q2spot.c q2ui.h cells.h ../patch/tokens.h | $(OUT)
 	$(CC) $(filter-out -O2,$(CFLAGS)) -O1 $(SANITIZE) -o $@ test_q2spot.c q2spot.c
 
-$(OUT)/%.o: %.c q2ui.h px.h bluenoise.inc cells.h ../patch/tokens.h | $(OUT)
+$(OUT)/%.o: %.c q2ui.h kb.h px.h bluenoise.inc cells.h ../patch/tokens.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/wheel_accel.o: ../patch/wheel_accel.c ../patch/wheel_accel.h | $(OUT)

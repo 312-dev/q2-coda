@@ -6823,7 +6823,7 @@ def bt_device(binary, work):
     return good
 
 
-STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/kb_strip.c: the strip's top, a cell, the run's first cell
 GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
 # the alias last on the longest line Q2BT/1 can send: a connected device's 248-byte name (BlueZ's most), every byte
 # percent-encoded, so the alias is read only when the whole line is kept
@@ -6865,7 +6865,7 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
 
 
 def strip_entry(binary, work):
-    """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
+    """The letter strip (ui/entry.c and ui/kb_strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
     Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
     with the text typed: a word by the wheel and Centre, the set switch and the space, the cursor moved and a character put
     in the middle, Previous held erasing sooner each time, one turn stopping at either end, Return shutting the strip and
@@ -7123,7 +7123,7 @@ def wifi_net(binary, work):
                   rows.get('joined', [''] * 5)[2:4] == ['Café Test\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
                   f"{verbs} {rows.get('joined')}")
     dots = pics.get('dots')
-    if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
+    if dots:  # the field's text line (ui/entry.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
         ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
         good &= check("The password shows as dots: ink on the dots' line, none where b's ascenders rise",
                       ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
@@ -7151,12 +7151,12 @@ def strip_first(frames, test, start=0):
     return next((i for i in range(start or 0, len(frames)) if test(frames[i])), None)
 
 
-PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/entry.c lay)
 NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
 
 
 def strip_touch(binary, work):
-    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    """The letter strip's touch and holds (ui/entry.c and ui/kb_strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
     hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
     grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
     once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
