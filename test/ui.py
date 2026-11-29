@@ -18,6 +18,7 @@ Without the build's inputs (stb_truetype, stb_image and SQLite's header in the t
 it fails with one line naming what is missing, so a run that forgot them cannot pass unseen; with --allow-skip it
 prints why it is skipped and passes instead.
 """
+import itertools
 import json
 import math
 import os
@@ -1839,7 +1840,8 @@ def eq_vamp(binary, work):
             trace, pics, stats, (_, _, d), said = script(binary, work, 60, ['api', 'rest'] + lines + ['api', 'rest'], '--page', 'home',
                                                       '--api-dir', '@vamp', queue=True, ctl=True, before=svc)
             words = [x for x in held[0].lines if x.startswith('eq')]
-            rows = {p.stem: p.read_text().splitlines() for p in d.glob('r*.txt')}
+            # Advanced's graph heads its list as rows of no words (ui/page_eq.c GRAPH_ROWS): left out here
+            rows = {p.stem: list(itertools.dropwhile(lambda r: r == '', p.read_text().splitlines())) for p in d.glob('r*.txt')}
             return dict(trace=trace, pics=pics, stats=stats, d=d, said=said, words=words, rows=rows, eq=stand)
         finally:
             for s in held:
@@ -1981,6 +1983,34 @@ def eq_vamp(binary, work):
     out = run(adv + to('Balance', EQ_ADVANCED) + ['key centre', 'run 50', 'tick 2', 'run 50', 'key centre', 'run 50', 'tick 1',
                                                    'rest', 'key centre', 'run 50', 'tick -2', 'run 50', 'key centre'], eq=low)
     good &= check('Balance at 12 turned up and Preamp at -24 turned down say nothing', out['words'][1:] == [], str(out['words']))
+
+    # the band graph heading Advanced's rows (patch/peq_ui.c peq_paint, graph_x, graph_y; offsets.inc PEQ_GRAPH_*): 96 px
+    # from y 106 (graph_head, three rows), x 16 to 358 from 20 Hz to 20 kHz, its plot y 6 to 78 for +15 to -15 dB (0 dB
+    # at 148); the grid at 0 dB (#4a4a4a), +-6 and +-12 dB and at 100 Hz, 1 kHz and 10 kHz (x 95, 209, 323, #262626),
+    # labelled under the plot in 12 px; the response a 2 px line in the accent's light tone over its fill, fading to clear
+    # at 0 dB, grey with no fill while the PEQ is off; a ring on each band in use. The rows from y 202.
+    def boost(mode):
+        s = EqStandIn(mode=mode, count=1)
+        s.bands[0].update(on=1, gain=6, freq=1000, q=1.41)
+        return s
+    def tone(px):
+        return px[0] > 150 and px[0] - px[1] > 80 and px[0] - px[2] > 60
+    on = run(adv + ['shot @g.ppm'], eq=boost('peq'))
+    off = run(adv + ['shot @g.ppm'], eq=boost('off'))
+    g, o = on['pics'].get('g'), off['pics'].get('g')
+    col = lambda pic, x, y0, y1: [pic.at(x, y) for y in range(y0, y1)]  # noqa: E731
+    good &= check('Advanced is headed by the band graph: a +6 dB peak at 1 kHz drawn to y 134 at x 209, ringed, its fill red '
+                  'under it, the line flat at 0 dB at 109 Hz (x 100), the grid and its labels where the payload puts them, the '
+                  'first row lit at y 202; with the PEQ off the line grey and no fill',
+                  g is not None and o is not None and any(tone(c) for c in col(g, 213, 131, 137)) and near(g.at(209, 134), 0)
+                  and any(tone(c) for c in col(g, 100, 145, 151)) and g.at(205, 141)[0] - g.at(205, 141)[1] >= 8
+                  and near(g.at(50, 133), 0x262626) and near(g.at(95, 115), 0x262626)
+                  and ink(g, 195, 225, 187, 201) > 120 and g.platter(20, 218) and not g.platter(20, 186)
+                  and any(near(c, 0x666666) for c in col(o, 100, 145, 151)) and not any(tone(c) for c in col(o, 100, 120, 200))
+                  and abs(o.at(205, 141)[0] - o.at(205, 141)[1]) < 8,
+                  g and f"{col(g, 213, 131, 137)} {g.at(209, 134)} {col(g, 100, 145, 151)} {g.at(205, 141)} {g.at(50, 133)} "
+                  f"{g.at(95, 115)} {ink(g, 195, 225, 187, 201)} {g.platter(20, 218)} {g.platter(20, 186)} {col(o, 100, 145, 151)} "
+                  f"{[c for c in col(o, 100, 120, 200) if tone(c)]} {o.at(205, 141)}")
 
     # a band's page
     band = ['Band 1', 'Band', 'Type\tPeaking', 'Frequency\t98', 'Gain\t0', 'Q\t1.41']

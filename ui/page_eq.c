@@ -20,7 +20,7 @@
  * (slider_page.c eq_rows_paint, docs/oled-design.md Progress and sliders; sliders_draw): the wheel moves between
  * them, Centre holds one and the wheel then steps it, -6 to 6 dB in 0.5 steps, `eq 3eq L M H` a step, and a
  * finger sets one to its height; a step while the PEQ plays turns the 3EQ on, as q2playd's 3EQ takes over.
- * Advanced, the PEQ's:
+ * Advanced, the PEQ's, under the band graph:
  *
  *  - Reset to defaults, on the danger card first (it opens on Cancel), `eq reset`: today's Reset
  * fills the draft, which Apply plays, and here there is no Apply to stop it.
@@ -50,13 +50,16 @@
  *
  * Words go down api.c's one connection (api_play_send), so q2playd takes them in the order turned;
  * an answer whose page acts on it (state, the presets, a load, save, rename, delete, reset) is
- * play_ask's, on a connection of its own. ponytail: the band graph is not drawn; Frequency and Q are not typed (today's keyboard), only stepped. */
+ * play_ask's, on a connection of its own. Advanced's rows are headed by today's band graph (graph_draw), the
+ * response worked out by the payload's own engine (eq_curve.c) from `eq state`'s bands. ponytail: the graph is
+ * not over a band's page, as today's is, the band's page being a list of its own here; Frequency and Q are not typed (today's keyboard), only stepped. */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "eq_curve.h"
 #include "q2ui.h"
 
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
@@ -122,7 +125,9 @@ static int whole(const char *line, const char *key, int def) {
 }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static int has(unsigned c) { return (caps & c) == c; }
+static int curve_stale = 1; /* the band graph's curve is to be worked out again from eq (eqp_step) */
 static void shown(void) {
+    curve_stale = 1;
     list_rows_changed();
     ui_mark_all();
 }
@@ -599,13 +604,21 @@ static void types_push(void) {
 }
 
 /* ---- Advanced: the PEQ ---- */
+/* The band graph heads the list as rows of no words, never selected, and scrolls off with them (patch/peq_ui.c
+ * graph_head: PEQ_GRAPH_H's 96 px in whole rows); graph_draw draws it over them. Row i past them is GRAPH_ROWS + i. */
+#define GRAPH_ROWS 3
 enum { A_RESETROW, A_ENABLED, A_OUTPUT, A_BALANCE, A_PREAMP, A_PRESETS, A_BANDS };
 static int a_count(void *ctx) {
     (void)ctx;
-    return A_BANDS + shown_bands();
+    return GRAPH_ROWS + A_BANDS + shown_bands();
 }
 static void a_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
+    if (i < GRAPH_ROWS) {
+        out->title = "", out->flags = ROW_STILL;
+        return;
+    }
+    i -= GRAPH_ROWS;
     static char bal[16], pre[16], title[EQ_BANDS][40], gain[EQ_BANDS][16];
     switch (i) {
     case A_RESETROW:
@@ -653,6 +666,7 @@ static void a_chosen(void *ctx, int i) {
                                      [A_BALANCE] = C_BALANCE,
                                      [A_PREAMP] = C_PREAMP,
                                      [A_PRESETS] = C_PRESET };
+    if ((i -= GRAPH_ROWS) < 0) return;
     unsigned c = i >= A_BANDS ? C_BAND : need[i];
     if (i == A_OUTPUT || !has(c))
         notice_toast(NOT_YET); /* EQ per Output: no swap on Vamp OS, nothing sent */
@@ -668,6 +682,7 @@ static void a_chosen(void *ctx, int i) {
 }
 static void a_adjust(void *ctx, int i, int steps) {
     (void)ctx;
+    i -= GRAPH_ROWS;
     if (i == A_BALANCE) {
         int h = clampi(eq.balance + steps, -24, 24);
         if (h != eq.balance && !say("eq balance %g", h / 2.0)) eq.balance = h, shown();
@@ -768,6 +783,7 @@ typedef struct {
     ui_list *list;
 } eqpage_t;
 static int last_tab; /* the tab last open, for the next opening, as today's (kept in RAM: Simple again at boot) */
+static int first_row(const eqpage_t *p) { return p->tab ? GRAPH_ROWS : 0; } /* the tab's first that takes the wheel */
 static void eqp_make(eqpage_t *p, int sel) {
     ui_source simple = { .count = s_count, .row = s_row, .chosen = s_chosen },
               adv = { .count = a_count, .row = a_row, .chosen = a_chosen, .adjust = a_adjust }, *src = p->tab ? &adv : &simple;
@@ -786,12 +802,12 @@ static void eqp_tab(eqpage_t *p, int tab) {
     if (tab == p->tab || tab < 0 || tab > 1) return;
     list_set_down(p->list);
     p->tab = last_tab = tab, p->bar = 1, p->stop = -1, p->grab = 0;
-    eqp_make(p, 0);
+    eqp_make(p, first_row(p));
     ui_click(0);
 }
 static void eqp_bar(eqpage_t *p, int on) {
     p->bar = on, p->stop = -1, p->grab = 0;
-    if (!on) list_select(p->list, 0, 0); /* into the tab's first row */
+    if (!on) list_select(p->list, first_row(p), 0); /* into the tab's first row */
     list_unlit(p->list, on);
     ui_mark_all();
     ui_click(0);
@@ -800,7 +816,7 @@ static void *eqp_open(void *arg) {
     eqpage_t *p = calloc(1, sizeof *p);
     p->tab = last_tab = (int)(long)arg;
     p->stop = p->tab ? -1 : 0; /* Simple opens on Low, as today's (peq_page_init) */
-    eqp_make(p, p->tab ? 0 : S_RESET);
+    eqp_make(p, p->tab ? GRAPH_ROWS : S_RESET);
     return p;
 }
 /* the wheel onto slider k (0 to 2), or back onto the rows (-1, on Reset) */
@@ -871,7 +887,7 @@ static void eqp_event(void *st, const input_t *e) {
             p->grab = !p->grab, ui_mark_all();
         return;
     }
-    if (e->type == IN_TICK && e->value < 0 && list_grabbed(p->list) < 0 && list_selected(p->list) <= 0) {
+    if (e->type == IN_TICK && e->value < 0 && list_grabbed(p->list) < 0 && list_selected(p->list) <= first_row(p)) {
         eqp_bar(p, 1);
         return;
     }
@@ -909,7 +925,84 @@ static void sliders_draw(const eqpage_t *p) {
         }
     }
 }
-static void eqp_step(void *st) { list_step(((eqpage_t *)st)->list); }
+/* The band graph (patch/peq_ui.c peq_paint, graph_x, graph_y; offsets.inc PEQ_GRAPH_*): 96 px from its top, x 16
+ * to 358 for 20 Hz to 20 kHz on a log scale, the plot from y 6 to 78 for +15 to -15 dB */
+#define GRAPH_X 16
+#define GRAPH_W (SCREEN_W - 2 * GRAPH_X)
+#define GRAPH_H 96
+#define PLOT_TOP 6
+#define PLOT_BOTTOM 78
+#define GRAPH_DB 15
+static float curve[2][GRAPH_W]; /* eq's response, left and right, in dB a column */
+static float graph_y(double db) {
+    db = db > GRAPH_DB ? GRAPH_DB : db < -GRAPH_DB ? -GRAPH_DB : db;
+    return (float)((PLOT_TOP + PLOT_BOTTOM) / 2.0 - db * (PLOT_BOTTOM - PLOT_TOP) / (2.0 * GRAPH_DB));
+}
+static float graph_x(double f) { return (float)(GRAPH_X + (GRAPH_W - 1) * log(f / 20) / log(1000)); }
+/* eq's bands as the payload's preset, for the payload's engine to answer (eq_curve.c) */
+static void curve_make(void) {
+    static peq_preset p;
+    memset(&p, 0, sizeof p);
+    p.count = eq.count;
+    for (int i = 0; i < EQ_BANDS && i < PEQ_BANDS; ++i)
+        p.bands[i] = (peq_band){ eq.b[i].on, eq.b[i].type, eq.b[i].freq, eq.b[i].gain / 2.0, eq.b[i].q };
+    eq_curve(&p, GRAPH_W, curve[0], curve[1]);
+    curve_stale = 0;
+}
+static void eqp_step(void *st) {
+    eqpage_t *p = st;
+    if (p->tab && curve_stale) curve_make(), ui_mark_all();
+    list_step(p->list);
+}
+/* A faint grid at 0, +-6 and +-12 dB and at 100 Hz, 1 kHz and 10 kHz, labelled under the plot in 12 px grey; the
+ * response a 2 px line in the accent over a fill that fades from 0x90 at the plot's edge to clear at
+ * 0 dB, the other channel's dimmer where the two differ; a ring on each band in use. While the PEQ is not playing:
+ * the line alone, grey (peq_paint's bypass). Its top at the list's, scrolled with it. */
+static void graph_draw(const eqpage_t *p, rect_t r) {
+    static const int lines[] = { 0, 6, -6, 12, -12 }, ticks[] = { 100, 1000, 10000 };
+    static const char *const labels[] = { "100", "1k", "10k" };
+    rect_t box = { 0, ROWS_Y, SCREEN_W, ROWS_END - ROWS_Y }, part;
+    float gy = (float)ROWS_Y - list_scroll(p->list);
+    if (gy + GRAPH_H <= ROWS_Y || !rect_meet(r, box, &part)) return;
+    clip_set(part);
+    int top = (int)floorf(gy + 0.5f), bypass = eq.mode != M_PEQ, split = 0;
+    /* the accent itself: today's line is its light tone (accent_tone(2), Arterial's #C03038), which q2ui's accents
+     * table does not hold */
+    uint32_t tone = bypass ? 0x666666 : RGB_ACCENT, faint = ui_light ? 0xd9d9d9 : 0x262626; /* Light Mode's: inferred */
+    for (int i = 0; i < 5; ++i)
+        fill((rect_t){ GRAPH_X, top + (int)graph_y(lines[i]), GRAPH_W, 1 }, i ? faint : ui_light ? 0xb5b5b5 : 0x4a4a4a);
+    for (int i = 0; i < 3; ++i) {
+        int x = (int)graph_x(ticks[i]);
+        run_t t;
+        fill((rect_t){ x, top + PLOT_TOP, 1, PLOT_BOTTOM - PLOT_TOP }, faint);
+        run_make(&t, FACE_REGULAR, 12, labels[i], 32);
+        run_draw(&t, (float)x - t.w / 2, (float)(top + PLOT_BOTTOM + 2) + (GRAPH_H - PLOT_BOTTOM - 2 - 12) / 2.0f,
+                 ui_light ? 0x555555 : 0xaaaaaa, 256);
+    }
+    float zero = graph_y(0), y[2][GRAPH_W];
+    for (int x = 0; x < GRAPH_W; ++x) {
+        y[0][x] = graph_y(curve[0][x]), y[1][x] = graph_y(curve[1][x]);
+        split |= fabsf(y[0][x] - y[1][x]) > 0.25f;
+    }
+    for (int x = 0; !bypass && x < GRAPH_W; ++x) { /* the fill, the left channel's, a pixel at a time down a column */
+        float a = y[0][x] < zero ? y[0][x] : zero, b = y[0][x] < zero ? zero : y[0][x];
+        for (int k = (int)ceilf(a); k < b; ++k) {
+            float edge = k < zero ? zero - PLOT_TOP : PLOT_BOTTOM - zero;
+            unsigned alpha = (unsigned)(0x90 * fabsf(zero - (float)k) / edge);
+            if (alpha) fill_alpha((rect_t){ GRAPH_X + x, top + k, 1, 1 }, tone, alpha);
+        }
+    }
+    for (int ch = split; ch >= 0; --ch)
+        for (int x = 1; x < GRAPH_W; ++x)
+            stroke_line((float)(GRAPH_X + x - 1), gy + y[ch][x - 1], (float)(GRAPH_X + x), gy + y[ch][x], 2, tone,
+                        ch ? 0x80 / 255.0f : 1);
+    for (int i = 0; i < eq.count && i < EQ_BANDS; ++i) { /* a 3.5 px ring, its 2 px stroke in the tone */
+        if (!eq.b[i].on) continue;
+        float cx = graph_x(eq.b[i].freq), cy = gy + graph_y(eq.b[i].gain / 2.0);
+        fill_disc(cx, cy, 4.5f, tone, 1);
+        fill_disc(cx, cy, 2.5f, tok(TOK_CANVAS), 1);
+    }
+}
 static void eqp_draw(void *st, rect_t r) {
     eqpage_t *p = st;
     static const char *const names[] = { "Simple", "Advanced" };
@@ -920,6 +1013,7 @@ static void eqp_draw(void *st, rect_t r) {
     list_draw(p->list, r);
     clip_set(r);
     if (!p->tab) sliders_draw(p);
+    else graph_draw(p, r);
 }
 static void eqp_close(void *st) {
     eqpage_t *p = st;
