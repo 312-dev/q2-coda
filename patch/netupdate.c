@@ -61,8 +61,11 @@ static const struct {
     { "q2-librespot", "spotify", ".spotify", "'.spotify/cache/*' .spotify/.cache-size",
       ".spotify/librespot" },
 };
-/* The firmware's own card folders, never a card app's: a remove deletes .<id> whole. */
-static const char *const reserved[] = { "coverflow", "downpic", "q2", "q2muse", "q2pod", "sldp", "tidal" };
+/* The firmware's own card folders, never a card app's: a remove deletes .<id> whole. The one list:
+ * test/peq.py's shelf check fails on a /mnt/mmc/.<name> folder in patch/'s C or scripts not named here
+ * (.vamp holds q2vampos.sh's VampOS image). */
+static const char *const reserved[] = { "coverflow", "downpic", "q2",   "q2muse",
+                                        "q2pod",     "sldp",    "tidal", "vamp" };
 
 /* Whether id is a special[] app's, which a remove never deletes whole. */
 static int special_id(const char *id) {
