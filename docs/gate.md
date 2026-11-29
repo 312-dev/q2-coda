@@ -80,7 +80,7 @@ then a line a paired phone in the peers file's order: its id, connected (1) or n
 
 - General > Network's AirPlay switch: the AirPlay receiver is not in VampOS's scope ([roadmap: Scope](vamp-os.md#scope)), so its row has no word.
 - A password typed for a new secured network, `relay` (Guest Play), `sync` (a card app's sync), `offline` (a server out of reach) and `net` (whether the internet answers).
-- Playback's USB Audio (a USB DAC output's volume mode, an output VampOS has not got) and the Sleep Timer page.
+- Playback's USB Audio (a USB DAC output's volume mode, an output VampOS has not got: [q2playd's ponytail](playd.md#the-playback-settings) says what would add it).
 - `q2ui` writes the pipe blocking: with `q2gate` down for good, a UI that keeps writing would fill the pipe (64 KB, some 800 lines) and wait. `runsv` starts `q2gate` again at once.
 
 ## Tests

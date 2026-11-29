@@ -108,7 +108,7 @@ Settings > Playback's rows (`patch/nav/rows_settings.c` `ringnav_audioset`), as 
 | Mono Audio, Swap L/R | `[Q2POD] MONO`, `SWAPLR` | [Mono, Swap and Crossfade](#mono-swap-and-crossfade) |
 | Headphones Required | none: always on | [Headphones Required](#headphones-required) |
 
-Not here: USB Audio (`config_usbvolmode` `0x4fee18`), the volume mode for a USB DAC output, which VampOS has not got.
+Not here: USB Audio (`config_usbvolmode` `0x4fee18`), the volume mode for a USB DAC output, which VampOS has not got. ponytail: no USB DAC output on VampOS. `q2player` can play to one (output way 2, `hw:1,0`, [player: Output](player.md#output)), but `q2playd` only ever sends `mcl-setoutputway` 0 or 1, and `q2sysd` takes the port's host role only for an iPhone (Car Audio's `q2-iap`), so a DAC plugged into the port is never played to and USB Audio's setting has no word. `q2sysd` taking the host role for a USB audio device, `q2playd` choosing way 2 with that device's volume as the table [below](#the-volume) gives it (USB Audio's mode deciding it), and DSD Output's restart ([below](#the-players-and-the-dacs-settings)) would lift it.
 
 ## The player's and the DAC's settings
 
