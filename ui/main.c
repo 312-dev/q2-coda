@@ -45,7 +45,8 @@
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where
- * a caller's app is found to name it on the card (ui/notice.c); a test names its own.
+ * a caller's app is found to name it on the card (ui/notice.c), the card's apps being Streaming's rows too
+ * (ui/page_stream.c); a test names its own.
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
  * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c).
  *
