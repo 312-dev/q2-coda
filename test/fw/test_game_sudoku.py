@@ -5,6 +5,7 @@ levels, touch, rests counted as time, saves, the glass's corners; then through G
 digits are the packed masks of patch/game_sudoku_art.inc, checked by their solid pixels."""
 import ctypes as C
 import math
+import os
 import random
 import re
 
@@ -136,7 +137,9 @@ class Game:
     """Sudoku open on the engine over Page's clock, timers and card, its sheet h high (the whole screen, ENG_FULL); the
     sounds it made and the
     rects each frame marked are kept."""
-    def __init__(self, fw, h=320, files=None):
+    def __init__(self, fw, h=320, files=None, first_ms=16):
+        """first_ms: the frame timer's first pass this long after the open (0: at once, as q2ui steps a game in the
+        frame that opened it)."""
         self.fw, self.e, self.page = fw, api(fw), Page(fw, files)
         self.rects, self.sounds = [], []
         fw.mock('widget_invalidate_force', lambda w, r, *_: self.rects.append(tuple((C.c_int * 4).from_address(r))))
@@ -151,7 +154,7 @@ class Game:
             'seen': (C.c_uint, C.c_void_p, C.c_int, C.c_int), 'sane': (C.c_int, C.c_void_p),
             'clock': (C.c_void_p, C.c_char_p, C.c_uint), 'step': (C.c_int, C.c_void_p, C.POINTER(Input)),
             'tally': (C.c_uint, C.c_void_p)}.items()}
-        self.frame()
+        self.frame(first_ms)
 
     def step(self, ticks=0, fast=None, held=0, pressed=0, released=0, tx=0, ty=0, rested=0):
         """One step, rested ms after the last (Page's clock)."""
@@ -1181,3 +1184,46 @@ def status_row_at_a_pause(fw, p, moved, shown, bar):
     p.close()
     assert shown == [(C.addressof(bar), 1)]  # the page closed under it: the bar stays
     assert not fw.var('engine__en', C.c_void_p).value and PLAY and E_CENTRE and PREV and NEXT
+
+
+# q2ui's Evening Puzzle (ui/page_games.c) compiles this same game over its own engine host (ui/game_host.c): these are
+# the files the payload's save code writes, which test/ui.py games holds q2ui's to byte for byte
+# (docs/ui-rewrite.md#games). Q2_FIXTURES_WRITE=1 writes them afresh.
+Q2UI_FIXTURE = ROOT/'test/fixtures/games/sudoku'
+
+
+def test_a_puzzle_kept_and_resumed_writes_the_files_q2uis_fixture_holds(fw):
+    """A Gentle puzzle from a fixed seed, two digits placed and a note pencilled over 90 s of play, held (`before`: the
+    puzzle and the game in progress); then opened again on that game, its first step at once, as q2ui steps a page in
+    the frame that opened it, and held again with no input (`after`). The save is unchanged by the second hold."""
+    g = Game(fw)
+    g.make(GENTLE, 0x1234567)
+    g.puzzle(list(g.s.puz), list(g.s.gsol))
+    s = g.s
+    i, j = [k for k in range(81) if not s.v.clue[k]][:2]
+    s.v.cur = i
+    g.press(E_CENTRE, rested=30_000)  # the dial on i
+    g.step(ticks=1)
+    g.press(E_CENTRE, rested=30_000)  # placed
+    s.v.cur = j
+    g.press(E_CENTRE, rested=30_000), g.press(E_PLAY), g.press(E_CENTRE)  # a note in j
+    while g.step():  # the wash to rest
+        pass
+    assert s.v.ent[i] and s.v.note[j] and s.v.elapsed > 60 * 60
+    g.e['eng_hold']()
+    before = {k: v for k, v in g.page.card.files.items() if 'sudoku' in k}
+    g.close()
+    assert set(before) == {FILE, RUN}
+    again = Game(fw, files=before, first_ms=0)
+    assert again.opened == 2 and again.s.mode == PLAYING and not again.e['eng_live']()  # resumed, at rest
+    again.e['eng_hold']()
+    after = {k: v for k, v in again.page.card.files.items() if 'sudoku' in k}
+    again.close()
+    assert after[FILE] == before[FILE] and len(after[RUN]) == len(before[RUN]) == 1988 + 12
+    for name, files in (('before', before), ('after', after)):
+        for path, raw in files.items():
+            out = Q2UI_FIXTURE/name/path.rsplit('/', 1)[1]
+            if os.environ.get('Q2_FIXTURES_WRITE') == '1':
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(raw)
+            assert out.read_bytes() == raw, f'{out} is not what the payload writes: Q2_FIXTURES_WRITE=1 writes it'

@@ -23,7 +23,8 @@
  * same path, take effect with no restart of the Q2.
  * --living 0 leaves the selected row's cells out (ui/list.c live), --living-fps their frame rate.
  * --page depth is the card that finds it by eye; gallery and card are the toolkit's examples
- * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script. --text awtk lays text out on whole pixels, as
+ * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script; games is Games'
+ * chooser over Home (ui/page_games.c). --text awtk lays text out on whole pixels, as
  * demo does, for comparing screens.
  *
  * Options also come from /mnt/data/q2ui.args (one line), as demo starts it with none
@@ -49,6 +50,8 @@
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where
  * a caller's app is found to name it on the card (ui/notice.c), the card's apps being Streaming's rows too
  * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
+ * --games is the folder of the games' saves (/mnt/data: ui/game_host.c), --games-icons their rows' icons
+ * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
  * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c). --then app.ID opens
  * card app ID's page over them (ui/page_app.c), a test's way in until Streaming opens it.
@@ -165,6 +168,12 @@ static void parse(int argc, char **argv) {
             lib_durations_file = v, ++i;
         else if (!strcmp(a, "--home-order"))
             home_order_file = v, ++i;
+        else if (!strcmp(a, "--games"))
+            games_dir = v, ++i;
+        else if (!strcmp(a, "--games-icons"))
+            games_icons = v, ++i;
+        else if (!strcmp(a, "--games-seed"))
+            games_seed = (unsigned)strtoul(v, 0, 0), ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
@@ -422,6 +431,8 @@ static void first_page(void) {
         ui_push(&page_card, 0);
     else if (!strcmp(opt.page, "coverflow"))
         coverflow_push();
+    else if (!strcmp(opt.page, "games"))
+        ui_push(&page_home, 0), games_push(); /* Games' chooser over Home, as Home's row opens it */
     else
         songs_push();
 }

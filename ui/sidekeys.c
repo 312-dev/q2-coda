@@ -22,7 +22,9 @@
  * The pages that keep them: a text entry (ui/entry.c: Previous and Next move its cursor, Play/Pause submits),
  * the guest's Now Playing (ui/guest.c: the three go to the guest's phone), a list's editor (ui/page_edit.c:
  * Play/Pause shows or hides a row) and Radio (ui/page_radio.c: Play/Pause pauses the tuner, Previous and Next seek or
- * move the ZIP entry's digit; its stations list keeps them too). They are named here (keeps), as a page's event handler returns nothing.
+ * move the ZIP entry's digit; its stations list keeps them too) and a game (ui/page_games.c: the three are the game's
+ * and its pause's, as the payload's games_key takes them). They are named here (keeps), as a page's event handler
+ * returns nothing.
  *
  * On today's Vamp demo acts on these keys itself: its gate (patch/q2ui_gate.c q2ui_input) hands q2ui the wheel,
  * Centre, Return and touch, and keeps Play/Pause (but while the editor asks for it, "playkey 1") and the side
@@ -67,6 +69,7 @@ static int keeps(int key) {
     /* the EQ keeps Previous and Next while the wheel is on its tabs, which they switch (page_eq.c) */
     if (!strcmp(top, "eq")) return key != KEY_UI_PLAY && eq_on_tabs();
     return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
+           !strcmp(top, "game") ||
            (key == KEY_UI_PLAY && !strcmp(top, "edit"));
 }
 
