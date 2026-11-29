@@ -9,8 +9,9 @@
  *     q2pkgd app-check DIR                                    an app's folder and its q2app manifest (docs/platform/packages.md)
  *     q2pkgd app-add DIR | app-remove ID [--root DIR]         a package's user and groups made, or retired
  *     q2pkgd accounts [--root DIR]                            /run/vamp/passwd and group composed (rcS, at each boot)
- *     q2pkgd app-run DIR [--root DIR]                         the package's entry, run as its user
- *     q2pkgd serve [--root DIR] [--runsv PROG] [--self PROG]  the launcher: Q2PKG/1 on /run/vamp/pkg.sock
+ *     q2pkgd app-run DIR [--root DIR] [--wake-every S]        the package's entry, run as its user
+ *     q2pkgd serve [--root DIR] [--runsv PROG] [--self PROG] [--wake-every S]
+ *                                                             the launcher: Q2PKG/1 on /run/vamp/pkg.sock
  *
  * The card's recovery-update/ (xImage and rootfs.squashfs, stock's) is the owner's only way back when a boot fails:
  * hold Previous and power on with Centre, and Shanling's recovery flashes it. So nothing here leaves the card without a
@@ -62,8 +63,10 @@
  *   app-run     the entry of an added app as its user: the groups of its permissions as the registry has them (what
  *               was approved at app-add, not what the manifest says now), then its gid and uid; when any of those does
  *               not take, or uid 0 could be taken back, it runs nothing. HOME is its data folder. An API 0 app's
- *               run script instead, as root as today's Vamp runs it, and then its loop waited for (app_run0); a card
- *               game's (game=1) binary q2-<id>, with Q2_POPUP, waited for and KILLed 3 s after a TERM (app_game0).
+ *               run script instead, as root as today's Vamp runs it, and then its loop waited for (app_run0), Q2NET/1
+ *               wake sent as it starts and every --wake-every S (60) while the loop lives, as today's addon_running
+ *               keeps Smart Wi-Fi's radio on; a card game's (game=1) binary q2-<id>, with Q2_POPUP, waited for and
+ *               KILLed 3 s after a TERM (app_game0).
  *
  * The launcher (docs/platform/packages.md#starting-and-stopping-q2pkg1), the owner's ruling of 2026-11-27: q2pkgd owns
  * the packages, their users and their permissions, so it alone starts and stops them.
@@ -90,6 +93,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1046,8 +1050,10 @@ static int app_remove(const char *id) {
 #define GAME_KILL_MS 3000 /* addon.c's: a card game still there this long after its TERM is KILLed */
 #define RUNSV_UP_MS 2000 /* a new runsv has this long to open its control */
 #define STOP_MS 5000     /* an app stopped has this long to end before stop answers err stop */
+#define WAKE_EVERY_S 60  /* an API 0 app's Q2NET/1 wake while its loop lives: well inside q2netd's 5 idle minutes */
 
 static char runsv_prog[300] = "/usr/bin/runsv", self_prog[300] = "/usr/bin/q2pkgd";
+static int wake_every_s = WAKE_EVERY_S; /* --wake-every S, for test/launch.py: serve writes it into each run file */
 
 /* A line in the log. The services append to one log (/run/vamp/services.log), where each write(2) lands
  * whole, so the line is made whole first, name and newline included, and written in one: a line written in pieces
@@ -1137,14 +1143,15 @@ static int sv_control(const char *sv, char c) {
  * when not empty, is set as Q2_POPUP for app-run to hand a card game: letters, digits and spaces alone (pkg_line
  * checks), so it is safe inside the run file's single quotes. */
 static int sv_make(const char *id, const char *dir, const char *popup, char *sv, size_t room) {
-    char rel[120], p[760], text[1600], env[POPUP_MAX + 40] = "";
+    char rel[120], p[760], text[1600], env[POPUP_MAX + 40] = "", wake[32] = "";
     mkdir(rp("/run"), 0755), mkdir(rp("/run/vamp"), 0755), mkdir(rp("/run/vamp/sv"), 0755);
     snprintf(rel, sizeof rel, "/run/vamp/sv/%s", id);
     snprintf(sv, room, "%s", rp(rel));
     if (mkdir(sv, 0755) && errno != EEXIST) return logf_("%s: %s", sv, strerror(errno)), -1;
     if (*popup) snprintf(env, sizeof env, "export Q2_POPUP='%s'\n", popup);
+    if (wake_every_s != WAKE_EVERY_S) snprintf(wake, sizeof wake, " --wake-every %d", wake_every_s);
     snprintf(text, sizeof text, "#!/bin/sh\n# made by q2pkgd serve: app %s (docs/platform/packages.md#starting-and-stopping-q2pkg1)\n"
-             "%sexec %s app-run %s%s%s 2>&1\n", id, env, self_prog, dir, *proot ? " --root " : "", proot);
+             "%sexec %s app-run %s%s%s%s 2>&1\n", id, env, self_prog, dir, *proot ? " --root " : "", proot, wake);
     snprintf(p, sizeof p, "%s/run", sv);
     if (write_whole(p, text, 0755)) return -1;
     snprintf(p, sizeof p, "%s/down", sv);
@@ -1449,8 +1456,25 @@ static int serve(void) {
  * background, leaves the loop's pid in /tmp/q2-<id> and returns; then that loop waited for until it ends, so runsv sees
  * the app running while it lives. This process is the loop's subreaper where the kernel allows, so the loop, orphaned
  * when its launcher returns, is its child to reap. A TERM (sv down, Q2PKG/1's stop) goes on to the loop, as today's Stop. */
-static volatile sig_atomic_t run0_term;
+static volatile sig_atomic_t run0_term, run0_tick;
 static void on_run0_term(int s) { (void)s, run0_term = 1; }
+static void on_run0_tick(int s) { (void)s, run0_tick = 1; }
+
+/* Q2NET/1 wake to q2netd (docs/platform/network.md): the radio up, and held Smart Wi-Fi's idle time from now. Its two
+ * answers read, a second at most each; nothing when q2netd is not there. */
+static void net_wake(void) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    struct timeval tv = {1, 0};
+    char b[64];
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", rp("/run/vamp/net.sock"));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), lines = 0;
+    if (fd < 0) return;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (!connect(fd, (struct sockaddr *)&a, sizeof a) && write(fd, "Q2NET/1\nwake\n", 13) == 13)
+        for (ssize_t n; lines < 2 && (n = read(fd, b, sizeof b)) > 0;)
+            for (ssize_t i = 0; i < n; ++i) lines += b[i] == '\n';
+    close(fd);
+}
 /* A card game (game=1) as addon.c addon_game_start runs it: its binary q2-<id> with no arguments, Q2_POPUP as this
  * process has it (its service's run file sets it from start's popup=), this process's files but the standard three
  * closed; waited for, a TERM passed on and a KILL GAME_KILL_MS later, as game_poll ends one at Return's hold. */
@@ -1486,6 +1510,11 @@ static int app_run0(const char *dir, const char *id, int game) {
     /* Linux 3.4's, so the Q2's 5.10 has it; QEMU's user mode refuses it (EINVAL), and then the loop, not this
      * process's child, is watched by its pid alone (the ECHILD case below) and init reaps it */
     prctl(PR_SET_CHILD_SUBREAPER, 1);
+    /* Smart Wi-Fi (docs/internals.md#smart-wi-fi): today's addon_running, which smart_needed asks each second, keeps
+     * the radio on, and wakes it, from the app's launch until its loop is gone; here a wake now and every
+     * wake_every_s while the loop lives, so the radio goes off 4 to 5 idle minutes after it ends. Not for a card game,
+     * which today's addon_running does not count. */
+    net_wake();
     pid_t p = fork();
     if (p < 0) return fail("%s: %s", id, strerror(errno));
     if (!p) {
@@ -1498,11 +1527,19 @@ static int app_run0(const char *dir, const char *id, int game) {
     if (!WIFEXITED(st) || WEXITSTATUS(st)) return fail("%s: its run script failed", id);
     long pid = api0_pid(id);
     if (!pid) return fail("%s: no loop in /tmp/q2-%s after its run script", id, id);
-    for (pid_t w = 0; !run0_term && w != (pid_t)pid;) /* each orphan reaped, the loop's own end the last */
+    /* the wake's timer repeats, so one that fires just before the wait below blocks is followed by the next */
+    struct sigaction tick = {.sa_handler = on_run0_tick}; /* no SA_RESTART: the wait ends for it */
+    sigaction(SIGALRM, &tick, 0);
+    struct itimerval every = {{wake_every_s, 0}, {wake_every_s, 0}};
+    setitimer(ITIMER_REAL, &every, 0);
+    for (pid_t w = 0; !run0_term && w != (pid_t)pid;) { /* each orphan reaped, the loop's own end the last */
+        if (run0_tick) run0_tick = 0, net_wake();
         if ((w = waitpid(-1, &st, 0)) < 0 && errno == ECHILD) {
             if (!alive(pid)) break; /* started elsewhere (its run script found it running): not this process's child */
             sleep_ms(500);
         }
+    }
+    setitimer(ITIMER_REAL, &(struct itimerval){{0, 0}, {0, 0}}, 0);
     if (run0_term && alive(pid)) {
         kill((pid_t)pid, SIGTERM);
         for (int t = 0; t < 3000 && alive(pid); t += 50) {
@@ -1553,6 +1590,9 @@ static int apps_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(proot, sizeof proot, "%s", argv[++i]);
         else if (!strcmp(argv[1], "serve") && !strcmp(argv[i], "--runsv") && i + 1 < argc) snprintf(runsv_prog, sizeof runsv_prog, "%s", argv[++i]);
         else if (!strcmp(argv[1], "serve") && !strcmp(argv[i], "--self") && i + 1 < argc) snprintf(self_prog, sizeof self_prog, "%s", argv[++i]);
+        else if ((!strcmp(argv[1], "serve") || !strcmp(argv[1], "app-run")) && !strcmp(argv[i], "--wake-every") && i + 1 < argc &&
+                 atoi(argv[i + 1]) > 0)
+            wake_every_s = atoi(argv[++i]);
         else if (!arg && argv[i][0] != '-') arg = argv[i];
         else return fprintf(stderr, "q2pkgd: %s: unknown argument %s\n", argv[1], argv[i]), 2;
     }
@@ -1570,7 +1610,7 @@ int main(int argc, char **argv) {
         "usage: q2pkgd stage RELEASE_DIR [--rootfs DIR] [--card DIR] | install | restore | confirm [--card DIR]"
         " | download [--feed URL] [--tag TAG] [--ca FILE] [--timeout S] [--rootfs DIR] [--card DIR]"
         " | app-check DIR | app-add DIR | app-remove ID | app-run DIR | accounts [--root DIR]"
-        " | serve [--root DIR] [--runsv PROG] [--self PROG]\n";
+        " | serve [--root DIR] [--runsv PROG] [--self PROG] [--wake-every S]\n";
     if (argc < 2) return fputs(usage, stderr), 2;
     if (!strcmp(argv[1], "app-check")) return argc == 3 ? app_check(argv[2]) : (fputs(usage, stderr), 2);
     if (!strcmp(argv[1], "app-add") || !strcmp(argv[1], "app-remove") || !strcmp(argv[1], "app-run") || !strcmp(argv[1], "accounts") ||

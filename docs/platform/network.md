@@ -10,7 +10,7 @@
 | `add SSID PASSPHRASE`, `add SSID` (an open network) | `ok`, `err saved already`, `err network` |
 | `forget SSID` | `ok`, `err no such network` |
 | `join SSID` | `ok`: a join of that saved network begun, leaving the one joined (the radio turned on first if it is off, a 5 minute hold); its end comes to watchers, a `status ... state=connected ssid=SSID` line or `join failed ssid=SSID reason=key\|other`. Joining the network joined already does nothing. `err no such network`, `err card boot` with today's Vamp's `wpa_supplicant` ([q2netd: Joining](../netd.md#joining)) |
-| `wake` | `ok`: the radio up, held 30 minutes as at a wake |
+| `wake` | `ok`: the radio up, held Smart Wi-Fi's idle time (5 minutes) from now, as at a wake |
 | `hold S` | `ok`: held up S seconds more |
 | `off` | `ok`: the radio off now |
 | `smart on`, `smart off` | `ok`: Smart Wi-Fi's turning off when nothing holds it, or the radio kept up |
