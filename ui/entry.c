@@ -369,12 +369,16 @@ static rect_t text_rect(const entry_st *s) {
     if (s->form == FORM_RING) return (rect_t){ RING_X0 - 24, RING_LABEL - 12, RING_X1 - RING_X0 + 48, RING_NOTE + 12 - (RING_LABEL - 12) };
     return (rect_t){ 0, s->row_y - DOT, SCREEN_W, s->row_h + NOTE_DY + 12 + DOT };
 }
+/* Search's results follow the text: told when it is not what they were last told, but not while its last character
+ * is pending (a Groups key going round its letters would ask the library for each): when that settles. */
+static void tell(entry_st *s) {
+    if (!s->o.body || s->pend_ms || !strcmp(s->text, s->said)) return;
+    memcpy(s->said, s->text, sizeof s->said);
+    s->o.body->changed(s->text);
+}
 static void marks(entry_st *s) {
     if (s->loupe) ui_mark(s->lbox); /* where the loupe was */
-    if (s->o.body && strcmp(s->text, s->said)) { /* Search's results follow the text */
-        memcpy(s->said, s->text, sizeof s->said);
-        s->o.body->changed(s->text);
-    }
+    tell(s);
     status_sync(s);
     lay(s);
     if (s->loupe) ui_mark(s->lbox);
@@ -459,6 +463,7 @@ static void move(entry_st *s, int dir) {
  * takes it (1: the state is gone), else its words as a toast and the keyboard as it was. */
 static void shut(entry_st *s);
 static int submit(entry_st *s) {
+    if (s->pend_ms) s->pend_ms = 0, s->pend_left = 0, tell(s); /* a pending character is settled by the submit */
     if (s->o.body) { /* Search's: the keyboard shuts and the results take the wheel, or the query line does */
         shut(s);
         s->on_body = s->o.body->enter(0);
@@ -1006,6 +1011,7 @@ void kb_changed(kb_host *h) { marks(h); }
 void kb_erase(kb_host *h) { erase(h); }
 void kb_pending(kb_host *h, uint64_t from, unsigned ms) {
     h->pend_at = from, h->pend_ms = ms, h->pend_left = ms ? 1 : 0;
+    tell(h); /* settled: Search's results hear of it now, a submit may follow at once */
     ui_mark(text_rect(h));
 }
 const char *kb_text(const kb_host *h, int *caret) {

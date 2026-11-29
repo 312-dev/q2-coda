@@ -127,6 +127,7 @@ CASES = {
  'ringkb-keeps-drag': ('ui/kb_ring.c', 'for (int i = s->was_n - 1; i >= 0 && e->ms - s->was[i].ms < LIFT_MS; --i)', 'for (int i = -1; i >= 0; --i)', 'kbtypes', 'lifting types nothing and puts the light back'),
  'ringkb-ticks-too': ('ui/kb_ring.c', '        if (s->raw_at && now - s->raw_at < ms_us(RAW_MS)) return KB_IGNORED;', '', 'kbtypes', "the thumb's place on the wheel is the character lit"),
  'ringkb-under-letters': ('ui/entry.c', '    if (s->place.ring) return (entry_room){ 1, RING_BODY };', '', 'kbtypes', 'Search inside the ring'),
+ 'entry-tells-pending': ('ui/entry.c', "    if (!s->o.body || s->pend_ms || !strcmp(s->text, s->said)) return;", "    if (!s->o.body || !strcmp(s->text, s->said)) return;", 'kbtypes', 'Search is asked for a pending character once it settles'),
  'ring-everyone': ('ui/ui.c', 'return depth && stack[depth - 1].ring; }', 'return depth > 0; }', 'ring', 'does not ask is sent no report'),
  'ring-no-travel': ('ui/input.c', 'n += ring_event(e, 1, -d, out, max);', 'n += ring_event(e, 1, 0, out, max);', 'ring', 'a page that asks is sent the ring'),
  'ring-never-stops': ('ui/ui.c', '    if (depth) stack[depth - 1].ring = on != 0;', '    if (depth) stack[depth - 1].ring = 1;', 'ring', 'a page that stops asking is sent no report'),

@@ -8890,6 +8890,13 @@ def kb_groups(binary, work):
     # a name's words start with a capital: the name erased, jkl twice
     _, verbs, _, _ = run('name', [f'touch {gr("erase")}', 'run 4000', 'lift', 'run 50'] + gr_tap('j', 'j', 'return') + ['api', 'rest'], TO_NAME)
     good &= check("a name's first character is a capital by itself", verbs == ['name K'], verbs)
+    # Search hears of a character when it settles, not of each one its key goes through: pqrs pressed four times asks
+    # the library for s alone; and pressed twice then the return key at once, for q before the results take the wheel
+    asked, _, _ = kb_search(binary, work, 'groups', ['tick 6', 'run 30'] + ['key centre', 'api', 'run 250'] * 4 + ['run 1000', 'api', 'rest'])
+    quick, text, _ = kb_search(binary, work, 'groups', ['tick 6', 'run 30', 'key centre', 'run 30', 'key centre', 'run 30', 'key play',
+                                                        'api', 'rest'])
+    good &= check('Search is asked for a pending character once it settles, not for each its key goes through, and at once '
+                  'when the text is submitted', asked == ['s'] and quick == ['q'], f'{asked} {quick}')
     return good
 
 
