@@ -397,6 +397,7 @@ int notice_event(const input_t *e); /* 1: the card took it */
 void notice_step(void);
 void notice_draw(rect_t r);         /* over the page and the status row */
 void notice_toast(const char *text); /* q2ui's own toast, queued as a connection's */
+void notice_toast_glyph(const char *glyph, const char *text); /* the same, an icon() before its words */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
 /* the same with a switch row labelled toggle above the answers (Delete Song's "Also delete source file"), on as it

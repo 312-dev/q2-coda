@@ -17,7 +17,8 @@
  * "Connected · Wi-Fi", "Last seen Friday", "Not connected"), each opening the phone's page; on with
  * none paired, a note saying so and Pair a Phone, selected as the page opens.
  * - A phone's page: Status, Paired, Last Connected, Rename (its name; the letter strip, `carrename
- * ID NAME`, NAME at most 31 bytes, its `\` and newline escaped by player_line) and Forget Phone,
+ * ID NAME`, NAME its edge spaces gone and at most 31 bytes, its `\` and newline escaped by
+ * player_line; "Name can't be empty" and "Could not rename the phone" as cr_rename_done) and Forget Phone,
  * which asks on the danger card, Cancel first, and sends `carforget ID` at its Forget. It opens on
  * Rename, and closes when the phone leaves the file.
  * - Pair a Phone: `carpair` as it opens and `carpairend` as it closes, q2gate making a code
@@ -25,7 +26,8 @@
  * Q2MUSE:1:CODE:IROH:ADDR:RELAY in capitals) with the code under it while q2-iroh's id is known, a
  * code was made and the Q2 can be reached (a relay or a Wi-Fi address); else the code alone while a
  * phone can find it (Bluetooth or the Wi-Fi); else the steps to make it reachable. A phone added to
- * the file while it is up has paired: the page closes (q2carrd's toast names it).
+ * the file while it is up, or one whose paired time changed, has paired: the page closes and toasts
+ * "NAME paired" with the Positive check-circle, as the payload's carremote_paired.
  *
  * The code and the iroh id are the owner's secrets: neither goes into a trace, the stats or a log.
  * The QR code is made in the poll, so a draw reads and makes nothing. */
@@ -134,10 +136,21 @@ static void qr_compose(char *out, size_t room) {
 }
 
 static const char *top(void) { return ui_top_name(); }
+/* the phone a pairing has just written into the file, as against was: one whose id was not there, or whose paired time
+ * changed (the same phone paired again); 0 none */
+static const struct phone *new_pairing(const struct car *was) {
+    for (int i = 0; i < car.n; ++i) {
+        int k = 0;
+        while (k < was->n && strcmp(was->p[k].id, car.p[i].id)) ++k;
+        if (k == was->n || was->p[k].paired != car.p[i].paired) return &car.p[i];
+    }
+    return 0;
+}
 /* The file looked at again (every CAR_POLL_MS from a page's step): read when it changed, every
  * list's rows asked again and the screen drawn again when what it says did, the QR code made again
- * when its text did. A phone whose page is up gone from the file closes it, and one added while
- * Pair a Phone is up closes that. 1: a page closed (the caller's state is gone). */
+ * when its text did. A phone whose page is up gone from the file closes it, and one paired while
+ * Pair a Phone is up (new_pairing) closes that with its toast. 1: a page closed (the caller's state
+ * is gone). */
 static int car_poll(void) {
     struct stat st;
     uint64_t now = ui_time();
@@ -166,8 +179,12 @@ static int car_poll(void) {
     ui_mark_all();
     if (notice_up())
         return 0; /* the card's answer acts first; the change is seen at the next look */
-    if (!strcmp(top(), "carpair") && car.n > was.n) {
+    const struct phone *paired = !strcmp(top(), "carpair") ? new_pairing(&was) : 0;
+    if (paired) {
+        char text[sizeof paired->name + 8];
+        snprintf(text, sizeof text, "%s paired", *paired->name ? paired->name : "Phone");
         ui_pop();
+        notice_toast_glyph("usbtoast_ejected.", text); /* the Positive check-circle (tools/art.py USB_TOASTS) */
         return 1;
     }
     int found = 0;
@@ -402,8 +419,8 @@ static void phone_row(void *ctx, int i, ui_row *out) {
     else
         out->flags = ROW_DANGER;
 }
-/* the phone's new name, its edge spaces gone (patch/carremote_page.c cr_rename_done), sent as
- * `carrename ID NAME` */
+/* the phone's new name, its edge spaces gone and NAME_BYTES at most, sent as `carrename ID NAME`;
+ * what is wrong in the payload's words (patch/carremote_page.c cr_rename_done) */
 static const char *renamed(const char *text) {
     char name[NAME_BYTES + 1], verb[32];
     size_t a = 0, b = strlen(text), esc = 0;
@@ -413,9 +430,9 @@ static const char *renamed(const char *text) {
     if (!*name) return "Name can't be empty";
     for (const char *c = name; *c; ++c) esc += *c == '\\' || *c == '\n' ? 2 : 1;
     snprintf(verb, sizeof verb, "carrename %s", picked);
-    if (strlen(verb) + 1 + esc > 76)
-        return "Can't use that name"; /* past the pipe's line (player_line) */
-    if (player_line(verb, name)) return "Could not rename the phone";
+    /* a name of many backslashes escapes past the pipe's line (player_line cuts it there): not sent, as a rename the
+     * payload could not write */
+    if (strlen(verb) + 1 + esc > 76 || player_line(verb, name)) return "Could not rename the phone";
     return 0;
 }
 static void forget_answered(int n) {

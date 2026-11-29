@@ -721,7 +721,10 @@ def pages(binary, work):
 def vamp_missing(binary, work):
     """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
     says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
-    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed."""
+    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed. Each gap
+    the owner meets is opened by its name and its rows' labels (Home > Games; Sleep Timer from Settings > Playback and
+    from Settings > Battery) and seen to toast; what Vamp OS leaves out is seen to be absent (General's Software
+    Update, Control Center's AirPlay circle)."""
     good = True
     named = set()
     for c in sorted((ROOT/'ui').glob('*.c')):
@@ -751,24 +754,61 @@ def vamp_missing(binary, work):
                       not out['stats'].get('toast_text') and out['stats'].get('top') != 'home' and bool(out['rows']),
                       f"{out['stats'].get('toast_text')} {out['stats'].get('top')}")
 
+    # the owner's gaps on Vamp OS, each by the name the owner sees and the rows that lead to it, every row found by its
+    # label: opened, each says it is not there yet and stays, sending nothing and asking demo for nothing
+    for path in (['Games'], ['Settings', 'Playback', 'Sleep Timer'], ['Settings', 'Battery', 'Sleep Timer']):
+        try:
+            page = VampGeneral(binary, work, lead=['api', 'rest'])
+            for label in path[:-1]:
+                page = page.into(label)
+            _, _, d, _, _, _ = page.run(['rows @rows.txt'])
+            rows = dumped(d, 'rows.txt')
+            trace, stats, d, said, _, _ = page.run(row_ticks(rows, path[-1]) + ['key centre', 'run 100', 'rows @after.txt'])
+            good &= check(f'On Vamp OS {" > ".join(path)} toasts "{NOT_YET}" and stays on its page, sends nothing, asks '
+                          'demo for nothing', stats.get('toast_text') == NOT_YET and dumped(d, 'after.txt') == rows
+                          and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
+        except (RuntimeError, ValueError) as e:
+            good &= check(f'On Vamp OS {" > ".join(path)} is reached by its rows\' labels', False, str(e))
+    # and what Vamp OS leaves out: General's Software Update (ui/page_general.c) and Control Center's AirPlay (cc_vamp)
+    try:
+        _, _, d, _, _, _ = VampGeneral(binary, work).run(['rows @rows.txt'])
+        rows = [r.split('\t')[0] for r in dumped(d, 'rows.txt')]
+        good &= check('On Vamp OS General has no Software Update row', 'About' in rows and 'Software Update' not in rows, str(rows))
+    except (RuntimeError, ValueError) as e:
+        good &= check('On Vamp OS General is reached by its rows\' labels', False, str(e))
+    good &= cc_vamp(binary, work)
+    return good
+
+
+def cc_vamp(binary, work):
+    """Control Center on Vamp OS has no AirPlay circle (ui/page_control.c stop_shown): VampOS has no AirPlay receiver.
+    The circles after it close up a cell each, the block's last cell empty; the wheel goes from Bluetooth to Car, and a
+    tap where AirPlay stood today is Car's."""
+    good = True
+    held = []
+
     def svc(d):
         (d/'vamp').mkdir()
         held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games (the fourth)
-    for lead, ticks, row in (([], 3, 'Games'),):
-        held = []
-        try:
-            trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
-                                            '--page', 'home', '--api-dir', '@vamp', code=0, queue=True, before=svc)
-            raw = (d/'trace').read_text()
-            asked = (d/'ask').read_text() if (d/'ask').exists() else ''
-            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays: q2ui runs on, asks demo for nothing',
-                          'toast=on' in raw and not asked and trace[-1]['sel'] == ticks, f'{asked!r} {trace[-1]["sel"]}')
-        except RuntimeError as e:
-            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays', False, str(e))
-        finally:
-            for s in held:
-                s.close()
+    told = cc_told(work)
+    lines = ['api', 'rest', 'hold return', 'rest', 'shot @open.ppm', 'tick 1', 'run 50', 'tick 1', 'run 50', 'tick 1', 'run 50',
+             'touch 66 134', 'lift', 'run 100']
+    try:
+        trace, pics, stats, _, said = script(binary, work, 60, lines, '--page', 'home', '--api-dir', '@vamp', '--told', told,
+                                         code=None, queue=True, ctl=True, before=svc)
+        lit = [pics['open'].at(x + 15, y) for x, y in CIRCLES]
+        good &= check("On Vamp OS Control Center has no AirPlay circle: Wi-Fi, Bluetooth / Car, Smart Wi-Fi / EQ, each a "
+                      "circle lit or not, and the block's last cell empty",
+                      all(c in (ACCENT, OFF) for c in lit[:5]) and lit[5] == RAISED, str(lit))
+        good &= check("... the wheel goes from Bluetooth to Car (stop 3), and a tap in the second row's first cell flips Car "
+                      "on (no car word on Vamp OS's stand-in: off), the sheet staying",
+                      trace[-1]['sel'] == 3 and said == ['set car 1'] and stats.get('top') == 'control',
+                      f"{trace[-1]['sel']} {said} {stats.get('top')}")
+    except RuntimeError as e:
+        good &= check('On Vamp OS Control Center opens with Return held', False, str(e))
+    finally:
+        for s in held:
+            s.close()
     return good
 
 
@@ -2239,10 +2279,9 @@ def display_keys(binary, work):
 
 
 # Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
-# then power_rows' Restart, Shut Down and Reset Settings), with no demo page behind them
-GENERAL_VAMP = ['About', 'Software Update', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down',
-                'Reset Settings']
-GENERAL_NOT_YET = ['Software Update', 'Storage', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
+# then power_rows' Restart, Shut Down and Reset Settings) but Software Update, with no demo page behind them
+GENERAL_VAMP = ['About', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down', 'Reset Settings']
+GENERAL_NOT_YET = ['Storage', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
 # General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
 DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
 
@@ -2279,8 +2318,9 @@ class VampGeneral:
         return VampGeneral(self.binary, self.work, self.sys, self.net,
                            self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
 
-    def run(self, lines, config='', code=0, opts=(), sys=None, files=None):
-        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`)"""
+    def run(self, lines, config='', code=0, opts=(), sys=None, files=None, glyphs=None):
+        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`);
+        glyphs a theme image's name (usbtoast_ejected) to the colour of a 15 px square put in the icons folder as it"""
         held = []
         answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
                    'watch': ['ok'], **self.sys, **(sys or {})}
@@ -2290,6 +2330,8 @@ class VampGeneral:
             (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
             for name, text in (files or {}).items():
                 (d/name).write_text(text)
+            for name, rgb in (glyphs or {}).items():
+                png(d/f'oled_{name}.png', 15, 15, rgb)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
             if self.net:
@@ -2471,6 +2513,16 @@ def car_vamp(binary, engine, work):
     trace, stats, d, said, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300'], two)
     good &= check("Rename opens the letter strip on the name; submitted it sends carrename ID NAME, the backslash escaped",
                   said == [f'carrename {CAR_TWO} Back\\\\slash'] and not stats.get('toast_text'), f"{said} {stats.get('toast_text')!r}")
+    # the payload's cr_rename_done: the name's edge spaces gone, 31 bytes at most (gate.md's carrename, search_strip_text's
+    # max), "Name can't be empty" and "Could not rename the phone"
+    to_rename = ['tick 2', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300']
+    for name, want, toast in (('  Road Pad ', ['Road Pad'], None), ('x' * 40, ['x' * 31], None), ('   ', [], "Name can't be empty"),
+                              ('\\\\' * 31, [], 'Could not rename the phone')):
+        one = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED, 0, name),))
+        trace, stats, d, said, _ = run(to_rename, one)
+        good &= check(f"Rename of {name[:12]!r}: {want[0] if want else toast} (the payload's words), as cr_rename_done",
+                      said == [f'carrename {CAR_ONE} {w}' for w in want] and (stats.get('toast_text') or None) == toast,
+                      f"{said} {stats.get('toast_text')!r}")
     to_forget = ['tick 2', 'run 300', 'key centre', 'run 400', 'tick 1', 'run 300', 'key centre', 'run 400']
     trace, stats, d, said, _ = run(to_forget, two)
     good &= check('Forget Phone asks on the card first and sends nothing yet', bool(stats.get('card')) and said == [],
@@ -2518,15 +2570,31 @@ def car_vamp(binary, engine, work):
     modes = [t.get('mode') for t in trace if t.get('cpage') == 3]
     good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
                   'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
-    trace, _, d, said, _ = run(pair + ['carfile @paired', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE),
-                               files={'paired': two})
-    good &= check('A phone added to the file while Pair a Phone is up has paired: the page closes with carpairend',
-                  said == ['carpair', 'carpairend'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+    # a phone paired while Pair a Phone is up (a new id, or a phone's paired time changed: paired again): the page
+    # closes and a toast names it, the Positive check-circle before its words (patch/carremote_page.c carremote_paired)
+    green = (0, 250, 0)
+    waiting = car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE)
+    again = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED + 60, 0, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
+    left = car_text(phones=((CAR_ONE, 0, 0, CAR_PAIRED, now, 'Test Phone'),), addr=CAR_ADDR, code=CAR_CODE)
+    for what, later, toast in (('A phone added', two, 'Back\\slash paired'), ('A phone paired again', again, 'Test Phone paired')):
+        trace, stats, d, said, pics = run(pair + ['carfile @paired', 'run 800', 'shot @toast.ppm'], waiting,
+                                          files={'paired': later}, glyphs={'usbtoast_ejected': green})
+        near = lambda c: all(abs(a - b) <= 3 for a, b in zip(c, green))  # noqa: E731 (the picture's dither)
+        glyph = pics.get('toast') and sum(near(pics['toast'].at(x, y)) for y in range(236, 268) for x in range(20, 355)) == 15 * 15
+        good &= check(f'{what} to the file while Pair a Phone is up has paired: the page closes with carpairend and '
+                      f'toasts "{toast}", the check-circle in its pill', said == ['carpair', 'carpairend']
+                      and trace[-1].get('cpage') == 1 and stats.get('toast_text') == toast and glyph and secret_free(d),
+                      f"{said} {trace[-1:]} {stats.get('toast_text')!r} {glyph}")
+    trace, stats, d, said, _ = run(pair + ['carfile @left', 'run 800'], waiting, files={'left': left})
+    good &= check('A phone leaving (connected 1 to 0) while Pair a Phone is up has not paired: the page stays, no toast',
+                  said == ['carpair'] and trace[-1].get('cpage') == 3 and not stats.get('toast_text'),
+                  f"{said} {trace[-1:]} {stats.get('toast_text')!r}")
 
     # Control Center's Car stop held opens the same page, nothing asked of demo
     try:
         trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
-            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 3', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
+            # Car the third stop on Vamp OS, past Bluetooth with no AirPlay circle (ui/page_control.c stop_shown)
+            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 2', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
             files={'car': two})
         good &= check("Control Center's Car held opens q2ui's Car Remote, nothing asked of demo",
                       dumped(d, 'rows.txt') == want_rows and not (d/'ask').exists() and not stats.get('toast_text'),
@@ -2537,8 +2605,8 @@ def car_vamp(binary, engine, work):
 
 
 def datetime_vamp(binary, work):
-    """Settings > General on Vamp OS, today's rows in their order with no demo page behind them, each VampOS has no word
-    for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
+    """Settings > General on Vamp OS, today's rows in their order but Software Update, with no demo page behind them,
+    each VampOS has no word for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
     24-Hour Time down q2ui's pipe as VampOS's docs/gate.md (The pipe) words them (`set autotime`, `set clock24`), the
     second the same setting the status row's clock follows; Automatic Time Zone shown and toasting, as nothing on
     VampOS honours it; Time Zone, today's zone page (`set timezone N`, the index into today's table), a pick turning
@@ -8706,7 +8774,8 @@ def folders_vamp(binary, work):
     as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
     playlists after the folder glyph with a chevron, songs by title with their track number's column and length
     (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
-    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
+    and opens an M3U's songs in the file's order (Q2LIB/1's m3u; "Not on VampOS yet" only with no m3u in caps);
+    Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
     kind=root, docs/internals.md#folder-root) it opens in that folder, Return climbing to the card's root; without one,
     or with media failing or the folder gone, at the card's root. A long folder is read 200 rows at a time; an empty
     folder is No Folders, a card with no root No SD Card, a refused path a toast."""
