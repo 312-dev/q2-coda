@@ -45,6 +45,25 @@ def test_too_few_words_is_refused(tmp_path, capsys):
     assert 'too few' in capsys.readouterr().err and not (tmp_path / 'o').exists()
 
 
+def test_main_writes_the_table_of_the_list_it_is_given(tmp_path):
+    """The tool run on a word list of the test's own: the file it writes holds the table of those words, a row of 27
+    bytes a line, under a comment naming the list, its SHA-256 and how many words were used."""
+    syllables = ['ba', 'ce', 'di', 'fo', 'gu', 'ha', 'ke', 'li', 'mo', 'nu', 'pa', 're']
+    listed = sorted({a + b + c for a in syllables for b in syllables for c in syllables[:9]})  # 1,296 made-up words
+    data = ('\n'.join(listed) + "\nDon't\nx\n").encode()
+    (tmp_path / 'words').write_bytes(data)
+    out = tmp_path / 'table.inc'
+    assert kbngram.main([str(tmp_path / 'words'), '--out', str(out), '--name', 'a fixture']) == 0
+    text = out.read_text()
+    rows = [line for line in text.splitlines() if line[:1].isdigit()]
+    assert len(rows) == 27 * 27 and all(line.endswith(',') and line.count(',') == 27 for line in rows)
+    assert bytes(int(v) for line in rows for v in line.rstrip(',').split(',')) == kbngram.table(listed)
+    assert f'From {len(listed)} words of a fixture (SHA-256 {hashlib.sha256(data).hexdigest()[:16]}...)' in text
+    assert text.startswith('/* Made by tools/kbngram.py; do not edit.')
+    # with no --name the list's file name is the one in the comment
+    assert kbngram.main([str(tmp_path / 'words'), '--out', str(out)]) == 0 and 'words of words (SHA-256' in out.read_text()
+
+
 def test_the_tree_s_table_is_the_script_s():
     """ui/kb_ngram.inc is 27^3 bytes, and where this machine has the list its comment names (by SHA-256), the bytes
     the script makes from it."""
@@ -56,7 +75,7 @@ def test_the_tree_s_table_is_the_script_s():
     assert named
     digest = named.group(1)
     if not kbngram.DEFAULT_WORDS.exists():
-        pytest.skip(f'no {kbngram.DEFAULT_WORDS} here')
+        pytest.skip(f'NOT CHECKED: no {kbngram.DEFAULT_WORDS} on this machine, so ui/kb_ngram.inc was not made again from it')
     data = kbngram.DEFAULT_WORDS.read_bytes()
     if hashlib.sha256(data).hexdigest()[:16] != digest:
         pytest.skip('this machine has another edition of the list')
