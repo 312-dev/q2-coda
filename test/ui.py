@@ -8379,20 +8379,26 @@ def living(binary, work):
     good &= check("Blue's platter has no cells and draws nothing at rest", rows[k].count(BLUE) > len(rows[k]) // 2 and not darker
                   and pics['a'].rgb == pics['b'].rgb and not any(t['shown'] for t in trace[-55:]),
                   f"{darker[:3]} {pics['a'].rgb == pics['b'].rgb} {sum(t['shown'] for t in trace[-55:])}")
-    # live, on the clock: the cells keep q2ui drawing while the screen is lit, and it draws nothing once it is dark
-    run = Run(binary, work, 400, *on, at=lit_folder(work, 400))
+    # live, on the clock: the cells keep q2ui drawing while the screen is lit, and it draws nothing once it is dark.
+    # q2ui writes its stats once a second, so two reads a second apart can hold one write (no frames between them) on a
+    # loaded machine, and one held back for a second has drawn none in it: the rate is read from the frame log's own
+    # times (the frames drawn back to back, under 100 ms apart, over the seconds they took), and a dark screen is
+    # waited for until q2ui says it rests
+    run = Run(binary, work, 400, *on, '--frame-log', '240', at=lit_folder(work, 400))
     try:
-        time.sleep(1.5)
-        f0 = run.stats()['frames']
-        time.sleep(1.0)
-        f1 = run.stats()['frames']
+        def drawn(st):  # (frames, seconds) of the log's frames that came right after the one before
+            dt = [d for d in st.get('frame_log_dt_us', []) if 0 < d <= 100000]
+            return len(dt), sum(dt) / 1e6
+        st = run.settle(lambda s: drawn(s)[1] >= 1.0, deadline=20)
+        frames, secs = drawn(st)
         (run.dir/'backlight/panel/bl_power').write_text('1\n')
-        time.sleep(1.5)
-        f2 = run.stats()['frames']
-        time.sleep(1.0)
+        st = run.settle(lambda s: s['resting'] == 1, deadline=10)
+        f2 = st['frames']
+        time.sleep(1.2)
         f3 = run.stats()['frames']
-        good &= check('the living row draws about 60 frames a second lit, and none in the dark', f1 - f0 >= 40 and f3 == f2,
-                      f'{f1 - f0} frames in a lit second, {f3 - f2} in a dark one')
+        good &= check('the living row draws about 60 frames a second lit, and none in the dark',
+                      secs >= 1.0 and frames >= 40 * secs and st['resting'] == 1 and f3 == f2,
+                      f'{frames} frames in {secs:.2f} s lit, resting {st["resting"]} and {f3 - f2} in a dark second after')
     finally:
         run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
     return good
