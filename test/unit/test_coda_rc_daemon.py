@@ -621,10 +621,17 @@ def through_iroh(shim, key, name='iroh phone'):
     return client.Session(so, name)
 
 
-def allowed(shim):
+def allowed(shim, key, listed=True):
+    """The keys on q2-iroh's allow-list once `key` is on it (or, with listed False, off it): the daemon writes the file
+    on its own loop after the pairing or the Forget, so it is read until it shows what the test goes on to assert, for
+    up to 20 s, and the last read is returned either way."""
     f = shim.root / 'tmp/coda-rc.iroh-allow'
-    WAIT(0.3)
-    return f.read_text().split() if f.exists() else []
+    end = time.monotonic() + 20
+    while True:
+        keys = f.read_text().split() if f.exists() else []
+        if (key in keys) == listed or time.monotonic() > end:
+            return keys
+        WAIT(0.02)
 
 
 def test_an_unknown_iroh_key_gets_nothing_outside_pair_a_phone(q2):
@@ -651,7 +658,7 @@ def test_pairing_through_iroh_registers_the_phones_key_and_forget_removes_it(q2)
     peer_id, ltk = t.pair_finish('246810', point)
     t.auth(ltk)
     t.sock.close()
-    assert key.hex() in allowed(shim)
+    assert key.hex() in allowed(shim, key.hex())
     qr.unlink(missing_ok=True)
     t = through_iroh(shim, key)
     assert t.hello(peer_id)['paired']
@@ -662,7 +669,7 @@ def test_pairing_through_iroh_registers_the_phones_key_and_forget_removes_it(q2)
     tmp = shim.root / 'mnt/data/coda-rc/peers.tmp'  # the page's Forget: the file replaced by a rename
     tmp.write_bytes(kept)
     tmp.rename(shim.root / 'mnt/data/coda-rc/peers')
-    assert key.hex() not in allowed(shim)
+    assert key.hex() not in allowed(shim, key.hex(), listed=False)
     t = through_iroh(shim, key)
     with pytest.raises((client.RemoteError, ConnectionError, OSError, ValueError)):
         t.hello(peer_id)
@@ -675,7 +682,7 @@ def test_a_paired_phone_registers_its_key_over_any_session(q2):
     s, shim = q2
     key = b'\x5a' * 32
     s.call(client.T['REGISTER_REMOTE'], client.encode([(1, key)]), client.T['ACK'])
-    assert key.hex() in allowed(shim)
+    assert key.hex() in allowed(shim, key.hex())
     t = through_iroh(shim, key)
     assert t.hello(None)['caps'] & CAP_IROH_ALLOW  # past the gate: a registered key
     t.sock.close()
@@ -706,13 +713,15 @@ def test_a_key_that_left_pair_a_phone_without_pairing_is_held_off(q2):
 
 # ---- the playing song's pages: NowPlaying.album_id and artist_id (docs/remote-protocol.md#links-from-now-playing) ----
 
-def now_is(shim, **tags):
+def now_is(s, shim, **tags):
     """Now Playing as the shim writes it, these lines in place of NOW's."""
     lines = dict(line.split('=', 1) for line in NOW.format(seq=shim.seq + 1, radio=0).splitlines())
     lines.update({k: str(v) for k, v in tags.items()})
     shim.seq += 1
     put(shim.root / 'tmp/coda-rc.now', ''.join(f'{k}={v}\n' for k, v in lines.items()))
-    WAIT(0.3)
+    end = time.monotonic() + 20  # the daemon reads the file on its own loop: until a State carries the new title
+    while s.get_state()['now_playing']['title'] != lines['title'] and time.monotonic() < end:
+        WAIT(0.02)
 
 
 def pages(s, np):
@@ -726,7 +735,7 @@ def test_a_card_songs_album_and_artist_are_its_pages(car):
     """Android Auto's links from now playing: album_id is the page that lists the playing song, artist_id the album
     artist's page in the Artists list, which lists that album."""
     s, shim, app = car
-    now_is(shim, id=2, path='/mnt/mmc/a/2.flac', title='Bravo', artist='Ann', album='First')
+    now_is(s, shim, id=2, path='/mnt/mmc/a/2.flac', title='Bravo', artist='Ann', album='First')
     np = s.get_state()['now_playing']
     assert np['track_id'] == 'song:t2' and np['album_id'].startswith('album:') and np['artist_id'].startswith('artist:r')
     songs, rows = pages(s, np)
@@ -735,7 +744,7 @@ def test_a_card_songs_album_and_artist_are_its_pages(car):
 
 def test_a_server_songs_album_and_artist_are_its_pages(car):
     s, shim, app = car
-    now_is(shim, id=0x40000001, path='/mnt/mmc/.subsonic/cat/third/s1.flac', title='Echo', artist='Eve', album='Third')
+    now_is(s, shim, id=0x40000001, path='/mnt/mmc/.subsonic/cat/third/s1.flac', title='Echo', artist='Eve', album='Third')
     np = s.get_state()['now_playing']
     assert np['track_id'] == 'song:c1073741825' and np['album_id'] and np['artist_id']
     songs, rows = pages(s, np)
@@ -744,7 +753,7 @@ def test_a_server_songs_album_and_artist_are_its_pages(car):
 
 def test_a_station_has_no_album_or_artist_page(car):
     s, shim, app = car
-    now_is(shim, id=0, path='', source='netradio', live=1, station='Radio One', title='News', artist='', album='')
+    now_is(s, shim, id=0, path='', source='netradio', live=1, station='Radio One', title='News', artist='', album='')
     np = s.get_state()['now_playing']
     assert np['track_id'] == '' and np['album_id'] == '' and np['artist_id'] == ''
 
@@ -753,7 +762,7 @@ def test_the_largest_now_playing_fits_its_state(car):
     """The longest tags the shim writes (now_source.c: 159 bytes each, the toast 95) with both pages: the State that
     carries them stays inside send_state's 1,400 bytes, under every transport's frame (CRC_MAX_PAYLOAD) and BLE's."""
     s, shim, app = car
-    now_is(shim, id=2, path='/mnt/mmc/a/2.flac', title='é' * 79 + 'x', artist='A' * 159, album='B' * 159,
+    now_is(s, shim, id=2, path='/mnt/mmc/a/2.flac', title='é' * 79 + 'x', artist='A' * 159, album='B' * 159,
            note='C' * 95, noten=7)
     raw = s.call(client.T['GET_STATE'], b'', client.T['STATE'])
     np = client.decode(client.decode(raw)[1][0])

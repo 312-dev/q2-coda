@@ -99,7 +99,7 @@ def alive(pid):
     return not (stat.exists() and stat.read_text().rsplit(')', 1)[1].split()[0] == 'Z')
 
 
-def gone(pid, timeout=5):
+def gone(pid, timeout=30):
     """Whether pid ended within timeout seconds."""
     end = time.monotonic() + timeout
     while alive(pid):

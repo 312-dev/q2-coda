@@ -54,6 +54,7 @@ const ui_named ui_pages[] = {
     { "datetime", settings_route, 1, 0 },
     { "timezone", settings_route, 1, "datetime" },
     { "reset", settings_route, 1, 0 },
+    { "usbpick", settings_route, 1, 0 }, /* General's USB */
     { "network", settings_route, 1, 0 },
     { "localsend", settings_route, 1, "network" },
     { "streaming", settings_route, 1, 0 }, /* Settings' Streaming on Vamp OS (page_stream.c) and its Configuration */
@@ -108,7 +109,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
     "playermore_page", "searchstrip_page",
-    "tuner_page", "usbpick_page", "systemset/bluetooth_page",
+    "tuner_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/wifi_page",
 };
@@ -128,6 +129,7 @@ const char *const ui_demo_today[] = {
     "stream_page", /* Settings' Streaming: page_stream.c, the card apps over Q2PKG/1 and its Configuration */
     "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
     "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
+    "usbpick_page", /* General's USB and Control Center's USB stop: page_usb.c */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;

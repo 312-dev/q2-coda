@@ -28,7 +28,7 @@
  * one it is on. The ring is not there on opening: the first tick or Centre shows it without moving
  * or acting, and it goes RING_US after the last tick or key. Centre acts on the stop: a switch
  * flips; AirPlay and the USB row close the sheet and open demo's page for them (the gate,
- * ui_demo_page); Now Playing closes it and opens q2ui's Now Playing; on a slider Centre gives it
+ * ui_demo_page), the USB row q2ui's own picker on Vamp OS (page_usb.c); Now Playing closes it and opens q2ui's Now Playing; on a slider Centre gives it
  * the wheel (an accent ring) and Centre or Return gives it back. A grabbed slider steps as a list's
  * inline slider does, by the wheel's speed (input.c wheel_steps, demo's volume curve): Brightness down the pipe ("set
  * bright N"), Volume down the player's queue ("volume N", as Now Playing sets it) up to demo's top
@@ -267,7 +267,10 @@ static void leave(struct cc_st *s) {
 static void act(struct cc_st *s, int i) {
     if (i == AIRPLAY || i == USB) { /* demo's pages: the sheet goes first, as demo's dialog_quit */
         close_for();
-        ui_demo_page(i == AIRPLAY ? "systemset/netservice_page" : "usbpick_page");
+        if (i == USB && api_vamp)
+            usb_push();
+        else
+            ui_demo_page(i == AIRPLAY ? "systemset/netservice_page" : "usbpick_page");
     } else if (i == NOW) {
         if (!loaded()) return;
         close_for();
