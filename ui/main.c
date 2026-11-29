@@ -433,6 +433,8 @@ static void first_page(void) {
         coverflow_push();
     else if (!strcmp(opt.page, "games"))
         ui_push(&page_home, 0), games_push(); /* Games' chooser over Home, as Home's row opens it */
+    else if (!strcmp(opt.page, "rawgame"))
+        ui_push(&page_home, 0), games_raw_push(); /* the test ENG_RAW game (game_rawtest.c), over Home */
     else
         songs_push();
 }

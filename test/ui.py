@@ -853,6 +853,49 @@ def games(binary, work):
                       str(trace[-1:]))
     except (RuntimeError, ValueError) as e:
         good &= check('A question holds the game', False, str(e))
+    good &= games_wheel(binary, work)
+    return good
+
+
+def games_wheel(binary, work):
+    """An ENG_RAW game's wheel (ui/page_games.c, docs/ui-rewrite.md#games): the game page subscribes to IN_RING while the
+    game runs, ui/game_host.c sums each frame's travel (clockwise positive) into the game's step and drops the ticks;
+    held (Return's menu, a question) the page stops asking, the menu's wheel is ticks again and no raw reaches the game,
+    and resumed it asks again. No game compiled in is ENG_RAW, so this is `--page rawgame`, ui/game_rawtest.c's stand-in
+    (it sums `wheel` and `ticks` and the trace shows both: wsum, wticks, wframes)."""
+    good = True
+    opts = ('--page', 'rawgame')
+
+    def play(lines):
+        trace, _, _ = script(binary, work, 0, ['rest', *lines], *opts)
+        return [t for t in trace if 'wsum' in t]
+    try:
+        t = play(['wheel 10 4', 'wheel lift', 'run 100'])
+        good &= check('An ENG_RAW game asks for the ring while it runs: a turn of 10 frames at 4 units reaches it summed (40), '
+                      'clockwise positive, and no tick', bool(t) and t[-1]['ring'] == 1 and t[-1]['wsum'] == 40
+                      and t[-1]['wticks'] == 0 and t[-1]['wframes'] == 10, str(t[-1:]))
+        t = play(['wheel 10 -4', 'wheel lift', 'run 100'])
+        good &= check('... anticlockwise it is negative', bool(t) and t[-1]['wsum'] == -40, str(t[-1:]))
+        t = play(['wheel 30 12', 'wheel lift', 'run 100'])
+        good &= check('... a fast turn is its travel whole, whatever ticks it makes', bool(t) and t[-1]['wsum'] == 30 * 12
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Return's menu: the page stops asking at once, the wheel is the menu's ticks, no travel reaches the game
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'wheel 40 4', 'wheel lift', 'run 100'])
+        good &= check("Held under Return's menu the game is asked for no ring and its wheel is ticks again: the menu's row "
+                      'moves, the game sees no travel',
+                      bool(t) and t[-1]['paused'] == 2 and t[-1]['ring'] == 0 and t[-1]['sel'] != 0 and t[-1]['wsum'] == 24
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Continue: it asks again, the travel counts from there
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'key return', 'run 50', 'wheel 6 4', 'wheel lift',
+                  'run 100'])
+        good &= check('Continued, it asks for the ring again and the travel adds on', bool(t) and t[-1]['paused'] == 0
+                      and t[-1]['ring'] == 1 and t[-1]['wsum'] == 48, str(t[-1:]))
+        # a question on the card holds it too
+        t = play(['wheel 6 4', 'wheel lift', 'notice ask g-1 T B Yes', 'run 200'])
+        good &= check('A question on the card holds the game and the ring is not asked for', bool(t)
+                      and t[-1]['paused'] == 1 and t[-1]['ring'] == 0 and t[-1]['wsum'] == 24, str(t[-1:]))
+    except (RuntimeError, ValueError, KeyError) as e:
+        good &= check("An ENG_RAW game's wheel", False, str(e))
     return good
 
 
