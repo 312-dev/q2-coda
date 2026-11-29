@@ -545,6 +545,8 @@ void battery_history_done(int ok);            /* its closing ok (1) or err (0) *
 void battery_history_event(const char *line); /* a watch's `history at=S level=P rows=N` */
 void battery_carmode(int left);               /* a watch's `carmode off left=N`, or -1 its `carmode cancelled` */
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
+void play_mode_push(void);       /* ... its Play Mode and Memory Playback pages, on Vamp OS */
+void memory_play_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */

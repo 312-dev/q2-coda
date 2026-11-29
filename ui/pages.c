@@ -50,6 +50,8 @@ const ui_named ui_pages[] = {
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },
+    { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
+    { "memplay", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
     { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },
@@ -90,7 +92,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
     "playermore_page", "searchstrip_page", "stream_page",
-    "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
+    "tuner_page", "usbpick_page", "playset/equalizer_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
 };
@@ -107,6 +109,7 @@ const char *const ui_demo_today[] = {
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
+    "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

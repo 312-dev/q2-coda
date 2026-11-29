@@ -735,7 +735,8 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page'}  # their Vamp OS runs are their groups'
+    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
+                 'playset/playset_page'}  # their Vamp OS runs are their groups' (playset_page's is playset's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1483,6 +1484,164 @@ def display_vamp(binary, work):
     good &= check("config.ini's values shown: LIGHTTIME 9 (q2sysd never turns the screen off) Never, Blue, Percent, Total",
                   'Screen Off Time\tNever' in shown and 'Accent\tBlue' in shown and 'Battery\tPercent' in shown and 'Track Time\tTotal' in shown,
                   str(shown))
+    return good
+
+
+# Settings > Playback on Vamp OS (ui/page_playback.c): today's payload's page in its order (patch/nav/rows_settings.c
+# playset_order) with no demo behind it, as a config.ini with none of its keys shows it; USB Audio, Volume and
+# Headphones Required not there
+PLAYSET_VAMP = ['EQ', 'Library', 'Play Mode\tIn Order', 'Gapless', 'Smart Crossfade', 'Memory Playback\tOff',
+                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain', 'ReplayGain',
+                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters', 'DSD Output']
+PLAY_MODES = ['In Order', 'Repeat One', 'Shuffle', 'Repeat All']  # [PLAYSET] PLAYMODE 0 to 3 (VampOS's docs/gate.md)
+
+
+def playset_vamp(binary, work):
+    """Settings > Playback on Vamp OS, q2ui's whole (playset_page's rows laid out in it): Play Mode and Memory Playback
+    on pages of their choices, Gapless and Smart Crossfade, Resume Songs, Max Volume and Default Volume's Level as
+    inline sliders, Default Volume, Mono Audio and Swap L/R as switches, each value from config.ini where VampOS keeps
+    it and each choice down q2ui's pipe in VampOS's docs/gate.md words (The pipe: set playmode, memplay, resumemin,
+    maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; Gain, ReplayGain, Balance, Digital
+    Filters and DSD Output (no word yet) showing their value and toasting on Centre, sending nothing; EQ and the Sleep
+    Timer (demo's pages) toasting; no USB Audio row. Now Playing's volume stops at Max Volume there too."""
+    good = True
+    held = []
+    base = '[IPOD]\nLIGHT=0\n'
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout if vamp_page('system') else ''
+    if gate:
+        good &= check("gate.md at the pin has Playback's words and Smart Crossfade's Gapless",
+                      '`set playmode` (0 to 3), `memplay` (0 to 2), `resumemin` (0, or 20 to 120 in fives), `mono`, `swaplr` '
+                      '(0, 1), `maxvol` (0 to 100), `bootvol` (0, 1), `bootlevel` (0 to 100)' in gate
+                      and '`xfade 1` with Gapless off writes `GAPLESS=1` too' in gate and '`xfade 0` leaves Gapless' in gate
+                      and 'Balance, Gain, ReplayGain, Digital Filters, DSD Output and USB Audio' in gate, '')
+
+    def services(config, now=PLAY_NOW):
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [now]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'watch': ['ok']}))
+        return svc
+
+    def run(lines, config=base, page='home', now=PLAY_NOW):
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', page, '--api-dir', '@vamp', queue=True,
+                                                      ctl=True, before=services(config, now))
+            return trace, stats, d, said, [x for x in held[0].lines if x.startswith('volume ')]
+        finally:
+            for s in held:
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows=PLAYSET_VAMP):
+        return [f"tick {[r.split(chr(9))[0] for r in rows].index(label)}", 'rest']
+
+    lead = ['api', 'rest']
+    try:
+        _, _, d, _, _ = run(lead + ['rows @home.txt'])
+        lead += to('Settings', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _, _ = run(lead + ['rows @set.txt'])
+        lead += to('Playback', dumped(d, 'set.txt')) + ['key centre', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Playback is reached by its rows' titles", False, str(e))
+
+    _, stats, d, said, _ = run(lead + ['rows @rows.txt'])
+    good &= check("On Vamp OS Settings > Playback has today's rows in its order at config.ini's values (none set), no More "
+                  'row, no USB Audio, nothing asked of demo, no toast',
+                  dumped(d, 'rows.txt') == PLAYSET_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    set_ini = base + ('[PLAYSET]\nPLAYMODE=2\nMEMORYPLAY=2\nMAXVOLUME=60\nBOOTVOLFLAG=1\nBOOTVOLUME=25\nBALANCE=-3\n'
+                      '[Q2POD]\nRESUMEMIN=45\n')
+    _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=set_ini)
+    shown = dumped(d, 'rows.txt')
+    good &= check("config.ini's values shown: Shuffle, Location, 45 min, Max Volume 60, Default Volume's Level 25 under it, "
+                  'Balance L 30%', all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
+                                                           'Max Volume\t60', 'Balance\tL 30%'))
+                  and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t25'], str(shown))
+    for ini, want in (('[Q2POD]\nRESUMEMIN=0\n', 'Off'), ('[Q2POD]\nRESUMEMIN=47\n', '30 min'), ('[Q2POD]\nRESUMEMIN=125\n', '30 min')):
+        _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + ini)
+        good &= check(f"RESUMEMIN {ini.split('=')[1].strip()} reads {want}, as patch/crossfade.c resume_min",
+                      f'Resume Songs\t{want}' in dumped(d, 'rows.txt'), str(dumped(d, 'rows.txt')))
+
+    # Play Mode's and Memory Playback's pages: their choices, the file's ticked; a pick down the pipe, ticked at once
+    for label, choices, ini, was, pick, word in (('Play Mode', PLAY_MODES, '[PLAYSET]\nPLAYMODE=1\n', 1, 'Repeat All', 'set playmode 3'),
+                                                 ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1')):
+        trace, _, d, said, _ = run(lead + to(label) + ['key centre', 'rest', 'rows @a.txt'], config=base + ini)
+        marks = [t['checked'] for t in trace if 'checked' in t]
+        good &= check(f"{label} opens its page of {', '.join(choices)}, the file's ({choices[was]}) ticked and selected, nothing said",
+                      dumped(d, 'a.txt') == choices and marks[-1:] == [was] and trace[-1]['sel'] == was and not said,
+                      f"{dumped(d, 'a.txt')} {marks[-1:]} {said}")
+        trace, _, d, said, _ = run(lead + to(label) + ['key centre', 'rest'] + to(pick, choices[was:]) + ['key centre', 'run 100'],
+                                   config=base + ini)
+        marks = [t['checked'] for t in trace if 'checked' in t]
+        good &= check(f"... {pick} picked says {word}, ticked at once, the page stays",
+                      said == [word] and marks[-1:] == [choices.index(pick)] and 'checked' in trace[-1], f'{said} {marks[-1:]}')
+
+    # the sliders: Centre grabs, the wheel steps, each step down the pipe
+    for label, ini, ticks, words, shown in (
+            ('Resume Songs', '', [2, -1], ['set resumemin 35', 'set resumemin 40', 'set resumemin 35'], 'Resume Songs\t35 min'),
+            ('Resume Songs', '[Q2POD]\nRESUMEMIN=20\n', [-1, 1], ['set resumemin 0', 'set resumemin 20'], 'Resume Songs\t20 min'),
+            ('Resume Songs', '[Q2POD]\nRESUMEMIN=115\n', [3], ['set resumemin 120'], 'Resume Songs\t120 min'),
+            ('Max Volume', '', [1, -2], ['set maxvol 99', 'set maxvol 98'], 'Max Volume\t98')):
+        lines = lead + to(label) + ['key centre', 'run 50']
+        for t in ticks:
+            lines += [f'tick {t}', 'run 50']
+        _, _, d, said, _ = run(lines + ['rows @rows.txt'], config=base + ini)
+        good &= check(f"{label} grabbed from {ini.split('=')[1].strip() if ini else 'unset'} turned {ticks} says {', '.join(words)}, "
+                      f'showing {shown.split(chr(9))[1]}', said == words and shown in dumped(d, 'rows.txt'), f"{said} {dumped(d, 'rows.txt')}")
+
+    # Default Volume: on, its Level (VOLUME's when BOOTVOLUME is absent) under it, the Level a slider of its own
+    _, _, d, said, _ = run(lead + to('Default Volume') + ['key centre', 'run 100', 'rows @rows.txt'], config=base + '[PLAYSET]\nVOLUME=40\n')
+    shown = dumped(d, 'rows.txt')
+    good &= check("Default Volume's Centre says set bootvol 1 and its Level row shows under it at once, at VOLUME's 40",
+                  said == ['set bootvol 1'] and 'Default Volume' in shown and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t40'],
+                  f'{said} {shown}')
+    on = base + '[PLAYSET]\nBOOTVOLFLAG=1\nBOOTVOLUME=25\n'
+    shown_on = PLAYSET_VAMP[:10] + ['Level\t25'] + PLAYSET_VAMP[10:]
+    _, _, d, said, _ = run(lead + to('Level', shown_on) + ['key centre', 'run 50', 'tick 1', 'run 50', 'key centre', 'run 50',
+                                                           'tick -1', 'rest', 'key centre', 'run 100', 'rows @rows.txt'], config=on)
+    good &= check("Its Level grabbed and turned says set bootlevel 26; Default Volume off says set bootvol 0 and the Level row goes",
+                  said == ['set bootlevel 26', 'set bootvol 0'] and dumped(d, 'rows.txt') == PLAYSET_VAMP, f"{said} {dumped(d, 'rows.txt')}")
+
+    # the switches
+    for label, ini, words in (('Mono Audio', '', ['set mono 1']), ('Swap L/R', '[Q2POD]\nSWAPLR=1\n', ['set swaplr 0']),
+                              ('Gapless', '[PLAYSET]\nGAPLESS=1\n', ['set gapless 0'])):
+        _, _, d, said, _ = run(lead + to(label) + ['key centre', 'run 100'], config=base + ini)
+        good &= check(f"{label}'s Centre says {words[0]}", said == words, str(said))
+    _, _, d, said, _ = run(lead + to('Smart Crossfade') + ['key centre', 'run 100', 'tick -1', 'rest', 'key centre', 'run 100'])
+    good &= check('Smart Crossfade on (set xfade 1) shows Gapless on with it, as q2gate writes it: Gapless then says set gapless 0',
+                  said == ['set xfade 1', 'set gapless 0'], str(said))
+
+    # stock's rows with no word yet, and demo's pages: a toast, nothing sent or asked
+    for label in ('Gain', 'ReplayGain', 'Balance', 'Digital Filters', 'DSD Output', 'EQ', 'Sleep Timer'):
+        _, stats, d, said, _ = run(lead + to(label) + ['key centre', 'run 100'])
+        good &= check(f"{label}'s Centre toasts \"{NOT_YET}\", sends nothing and asks demo for nothing",
+                      stats.get('toast_text') == NOT_YET and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
+
+    # Now Playing's volume stops at Max Volume (config.ini's, told as volmax): the wheel's levels on Q2PLAY/1 and the fill
+    box = []
+
+    def rec(d):
+        (d/'rec').mkdir()
+        box.append(d)
+        services(base + '[PLAYSET]\nMAXVOLUME=33\n', PLAY_NOW.replace('volume=40', 'volume=30'))(d)
+    held.clear()
+    try:
+        _, _, _, _ = script(binary, work, 5, ['api', 'rest', 'record @rec', 'tick 6', 'run 400', 'tick -1', 'run 100'], '--page', 'now',
+                            '--api-dir', '@vamp', queue=True, before=rec)
+        vols = [int(x.split()[-1]) for x in held[0].lines if x.startswith('volume ')]
+    finally:
+        for s in held:
+            s.close()
+    pics = [Picture(f) for f in sorted((box[0]/'rec').glob('f*.ppm'))] if box else []
+    most, top = max([vol_fill(p) for p in pics] or [0]), 4 + 33 * VOL_UNIT
+    good &= check('On Vamp OS six ticks up from 30 on Now Playing stop at Max Volume (33) on Q2PLAY/1, the fill with them, '
+                  'and one back down goes under it', vols == [31, 32, 33, 33, 33, 33, 32] and pics and most < top + 4,
+                  f'{vols}, the fill at most {most:.1f} px (33 is {top:.1f})')
     return good
 
 
@@ -7440,9 +7599,8 @@ def folder_root_vamp(binary, work):
     rows = lambda out: [r.split('\t')[0] for r in out['rows']]  # noqa: E731
     value = lambda out: [(r.split('\t') + [''])[1] for r in out['rows']][:1]  # noqa: E731
     out = set_walk(binary, work, to, lib, '')
-    good &= check("On Vamp OS Playback's rows are EQ, Library (today's second row), Gapless, Smart Crossfade, Sleep Timer and "
-                  "More Playback Settings", rows(out) == ['EQ', 'Library', 'Gapless', 'Smart Crossfade', 'Sleep Timer',
-                                                          'More Playback Settings'], rows(out))
+    good &= check("On Vamp OS Playback's rows are today's whole page (PLAYSET_VAMP), Library second after EQ",
+                  rows(out) == [r.split('\t')[0] for r in PLAYSET_VAMP], rows(out))
     out = set_walk(binary, work, to + ['Library'], lib, '')
     good &= check("... Library's row on Vamp OS is Folders", rows(out) == ['Folders'], rows(out))
     for ini, was, sent, now in (('[Q2POD]\nFOLDERROOT=Beta\n', 'Beta', 'set folderroot Zed', 'Zed'),
@@ -8872,6 +9030,8 @@ def main():
             good &= controls(binary, work)
         if not only or 'displayvamp' in only:  # Settings > Display on Vamp OS
             good &= display_vamp(binary, work)
+        if not only or 'playset' in only:  # Settings > Playback on Vamp OS
+            good &= playset_vamp(binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
             good &= display_keys(binary, work)
         if not only or 'librarymedia' in only:

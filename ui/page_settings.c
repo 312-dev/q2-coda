@@ -39,7 +39,8 @@ static void chosen(void *ctx, int i) {
         ui_demo_page(rows[i].demo);
 }
 /* A page of Settings' by its name in a route (pages.c ui_open_route, main.c state_restore): opened, 1; 0 a name not
- * Settings'. About is General's, Buttons Lock Controls', Screen Off Time (lighttime) Display's. */
+ * Settings'. About is General's, Buttons Lock Controls', Screen Off Time (lighttime) Display's, Play Mode
+ * and Memory Playback (playmode, memplay) Playback's. */
 int settings_route(const char *name) {
     static const struct {
         const char *name;
@@ -47,7 +48,8 @@ int settings_route(const char *name) {
     } pages[] = { { "settings", settings_push }, { "wifi", wifi_push },         { "bluetooth", bluetooth_push },
                   { "general", general_push },   { "about", about_push },       { "playback", playback_push },
                   { "display", display_push },   { "battery", battery_push },   { "standby", standby_push },
-                  { "controls", controls_push }, { "buttonslock", buttons_lock_push }, { "lighttime", light_time_push } };
+                  { "controls", controls_push }, { "buttonslock", buttons_lock_push }, { "lighttime", light_time_push },
+                  { "playmode", play_mode_push }, { "memplay", memory_play_push } };
     for (unsigned i = 0; i < sizeof pages / sizeof *pages; ++i)
         if (!strcmp(name, pages[i].name)) return pages[i].push(), 1;
     return 0;
