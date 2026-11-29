@@ -850,6 +850,21 @@ def test_ui_accents_follow_the_theme():
     assert theme.TOKENS['status_blue'] == (0x2160d8, 0x2160d8)
 
 
+def test_ui_accents_end_with_the_light_tone():
+    """Each offered row's sixth number is its scheme's light tone, the payload's accent_tone(2) (the EQ curve and band
+    rings, patch/peq_ui.c), after the five the rows had; a zero row stays zero."""
+    t = theme.builtins()[0]
+    rows = theme.ui_accents()[-1].split('UI_ACCENTS {')[1].rsplit('}', 1)[0]
+    rows = [r.strip('{} ') for r in re.findall(r'\{[^{}]*\}', rows)]
+    want = [None if not t['accents'] >> v & 1 else (sc.get('tones') or theme.ACCENT_TONES[sc.get('base', v)])[2]
+            for v, sc in enumerate(t['schemes'])]
+    assert [r for r, w in zip(rows, want) if w is None] == ['0'] * 10
+    got = [int(r.split(', ')[5], 16) for r, w in zip(rows, want) if w is not None]
+    assert got == [w for w in want if w is not None] and len(got) == 2
+    assert all(len(r.split(', ')) == 6 for r, w in zip(rows, want) if w is not None)
+    assert got == [0x2160d8, 0xb8141c]  # Blue's and Arterial's: the OLED theme's own schemes state one colour a tone
+
+
 @pytest.mark.parametrize('body, message', [
     (f'<colorScheme name="cobalt" tones="{OLED_BLUE}"/>', "cobalt: tones are an own scheme's (name, base, label)"),
     (f'<colorScheme tones="{OLED_BLUE}"/>', "colorScheme: tones are an own scheme's (name, base, label)"),

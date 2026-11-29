@@ -1046,9 +1046,8 @@ static void graph_draw(const eqpage_t *p, rect_t r) {
     if (gy + GRAPH_H <= ROWS_Y || !rect_meet(r, box, &part)) return;
     clip_set(part);
     int top = (int)floorf(gy + 0.5f), bypass = eq.mode != M_PEQ, split = 0;
-    /* the accent itself: today's line is its light tone (accent_tone(2), Arterial's #C03038), which
-     * q2ui's accents table does not hold */
-    uint32_t tone = bypass ? 0x666666 : RGB_ACCENT,
+    /* the line and rings are the accent's light tone, as today's (peq_ui.c TONE, accent_tone(2)) */
+    uint32_t tone = bypass ? 0x666666 : RGB_ACCENT_LIGHT,
              faint = ui_light ? 0xd9d9d9 : 0x262626; /* Light Mode's: inferred */
     for (int i = 0; i < 5; ++i)
         fill((rect_t){ GRAPH_X, top + (int)graph_y(lines[i]), GRAPH_W, 1 }, i          ? faint

@@ -529,6 +529,33 @@ static void flats(const char *fb) {
     check("and finely: the means of 8 x 8 blocks are within 0.09 of a level of the ramp, root mean square", grain < 0.09, "%.3f", grain);
 }
 
+/* q2ui's pipe takes a line of at most 80 bytes (patch/q2ui_gate.c Q2UI_CTL_LINE): player_line sends a line that fits
+ * whole, its escapes counted, and one that would not fit not at all, saying so in a toast, never a line cut short */
+static void ctl_lines(void) {
+    int fd[2];
+    char got[256] = "", st[600], name[80], slashes[48];
+    if (pipe(fd)) return check("the pipe's lines", 0, "no pipe");
+    fcntl(fd[0], F_SETFL, O_NONBLOCK);
+    int saved = player_ctl;
+    player_ctl = fd[1];
+    memset(name, 'A', 74), name[74] = 0;   /* "join " and 74: 79 bytes and the line end, the pipe's 80 */
+    memset(slashes, '\\', 38), slashes[38] = 0; /* each escaped: 5 and 76, past it */
+    int whole = player_line("join", name);
+    ssize_t n = read(fd[0], got, sizeof got - 1);
+    got[n > 0 ? n : 0] = 0;
+    check("a line of 80 bytes with its line end goes down the pipe whole", !whole && n == 80 && !strncmp(got, "join AAAA", 9),
+          "%d, %zd bytes", whole, n);
+    name[74] = 'A', name[75] = 0;
+    int one_more = player_line("join", name), past = player_line("join", slashes);
+    n = read(fd[0], got, sizeof got - 1);
+    notice_stats(st, sizeof st);
+    check("one a byte past it, or past it once escaped, is not sent at all: -1 and the toast \"Too long to send\"",
+          one_more == -1 && past == -1 && n <= 0 && strstr(st, "\"toast_text\": \"Too long to send\""), "%d %d, %zd bytes, %s",
+          one_more, past, n, st);
+    player_ctl = saved;
+    close(fd[0]), close(fd[1]);
+}
+
 int main(int argc, char **argv) {
     char regular[300], medium[300];
     if (argc == 2 && !strcmp(argv[1], "--pages")) { /* pages.c's names, for test/ui.py's check of the list */
@@ -559,6 +586,7 @@ int main(int argc, char **argv) {
     now_snapshot();
     pure_snapshots();
     paint_guard();
+    ctl_lines();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;
 }

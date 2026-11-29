@@ -5,6 +5,13 @@
  * Time (page_datetime.c), Network (page_network.c) and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has
  * no words for toasts "Not on VampOS yet".
  *
+ * Restart and Shut Down are Q2SYS/1's `reboot` and `power off` (VampOS's docs/platform/system.md,
+ * docs/sysd.md#restart-and-shut-down), each asked first as today's (patch/power_rows.c power_ask, the card
+ * patch/feedback.c asks[] dresses): "Restart?" or "Shut Down?", Cancel and the verb, the consequential kind (neither
+ * loses anything, so no red and no danger card), opening on Cancel, so Centre at once sends nothing. The verb sends
+ * the word once; the Q2 then restarts or powers off (with a cable in, q2sysd's charge wait), so its `ok` is left
+ * unanswered. Only while Q2SYS/1's caps name `reboot` or `power-off`; else each keeps the toast and sends nothing.
+ *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
  * firmware= in its status file, patch/q2ui_gate.c tell: they are demo's build's constants), and what
@@ -128,6 +135,22 @@ void about_push(void) {
  * q2ui's where VampOS has the words for it and else a toast ---- */
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
 enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
+static int power_asked; /* G_RESTART or G_SHUTDOWN: the one on the card */
+static void power_answered(int n) {
+    if (n != 2) return; /* Cancel, Return, the screen off or the timeout: nothing */
+    if (api_sys_send(power_asked == G_RESTART ? "reboot" : "power off")) notice_toast(NOT_YET);
+}
+/* Restart's or Shut Down's Centre: today's question, or the toast where Q2SYS/1 has not the word */
+static void power_ask(int row) {
+    static const char *const restart[] = { "Cancel", "Restart" }, *const off[] = { "Cancel", "Shut Down" };
+    if (!api_sys_has(row == G_RESTART ? "reboot" : "power-off")) {
+        notice_toast(NOT_YET);
+        return;
+    }
+    power_asked = row;
+    notice_ask_local(row == G_RESTART ? "Restart?" : "Shut Down?", "", row == G_RESTART ? restart : off, 2, 0, -1,
+                     power_answered);
+}
 static int count(void *ctx) {
     (void)ctx;
     return api_vamp ? G_ROWS - 1 : 2;
@@ -166,6 +189,8 @@ static void chosen(void *ctx, int i) {
         network_push();
     else if (i == G_USB)
         usb_push();
+    else if (i == G_RESTART || i == G_SHUTDOWN)
+        power_ask(i);
     else
         notice_toast(NOT_YET);
 }

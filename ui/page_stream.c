@@ -104,6 +104,19 @@ static int app_read(const char *id, struct app *a) {
     snprintf(a->id, sizeof a->id, "%s", id);
     return 1;
 }
+int card_app_name(const char *id, char *out, size_t room) {
+    char path[600], text[MANIFEST_MAX];
+    if (!valid_id(id)) return 0;
+    snprintf(out, room, "%s", id);
+    snprintf(path, sizeof path, "%s/.%s/q2app", notice_card, id);
+    FILE *f = fopen(path, "r");
+    if (!f) return 1;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    if (!field(text, "name", out, room) || !*out) snprintf(out, room, "%s", id);
+    return 1;
+}
 /* the card's apps found again, by name */
 static void scan(void) {
     struct app found[SCAN_MAX];

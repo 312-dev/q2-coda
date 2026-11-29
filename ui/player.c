@@ -58,14 +58,24 @@ void player_click(int button) {
  * and join of a network by its name ("join NAME", its backslashes and newlines as \\ and \n; patch/wifi_flows.c), the
  * Bluetooth page's scan ("btscan"), connect or disconnect ("btlink MAC") and forget ("btforget MAC"; patch/bt_ui.c), and
  * a question's wake of the dark screen ("wake"; ui/notice.c), and Now Playing's turn of the screen off ("screenoff";
- * ui/page_now.c). */
-int player_line(const char *verb, const char *ssid) {
+ * ui/page_now.c). A line that would pass the pipe's 80 bytes, its line end and escapes counted, is never cut short:
+ * nothing is sent, the toast "Too long to send" says so, and the caller is told -1, as for a pipe that takes nothing. */
+int player_line(const char *verb, const char *arg) {
     char line[80]; /* patch/q2ui_gate.c Q2UI_CTL_LINE */
-    int n = snprintf(line, sizeof line, "%s", verb);
-    for (int i = 0; ssid && ssid[i] && i < 32 && n < (int)sizeof line - 3; ++i) {
+    int n = snprintf(line, sizeof line, "%s", verb), room = (int)sizeof line - 1; /* the last byte the line end's */
+    for (int i = 0; n <= room && arg && arg[i]; ++i) {
+        int esc = arg[i] == '\\' || arg[i] == '\n';
+        if (n + !i + esc + 1 > room) {
+            n = room + 1;
+            break;
+        }
         if (!i) line[n++] = ' ';
-        if (ssid[i] == '\\' || ssid[i] == '\n') line[n++] = '\\';
-        line[n++] = ssid[i] == '\n' ? 'n' : ssid[i];
+        if (esc) line[n++] = '\\';
+        line[n++] = arg[i] == '\n' ? 'n' : arg[i];
+    }
+    if (n > room) {
+        notice_toast("Too long to send");
+        return -1;
     }
     line[n++] = '\n';
     if (player_ctl < 0) return -1;

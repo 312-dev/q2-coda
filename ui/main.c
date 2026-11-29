@@ -11,7 +11,8 @@
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
  *          [--bt-devices FILE] [--bt-limits FILE] [--car FILE] [--art DIR] [--config FILE] [--card DIR]
- *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
+ *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--app-socks DIR] [--then now|app.ID]
+ *          [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
  * songs are listed with the card's, as the Library lists them. --panel-bits is the depth of the
@@ -22,7 +23,8 @@
  * same path, take effect with no restart of the Q2.
  * --living 0 leaves the selected row's cells out (ui/list.c live), --living-fps their frame rate.
  * --page depth is the card that finds it by eye; gallery and card are the toolkit's examples
- * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script. --text awtk lays text out on whole pixels, as
+ * (ui/page_gallery.c); coverflow is Cover Flow (ui/page_coverflow.c), for the bench and a script; games is Games'
+ * chooser over Home (ui/page_games.c). --text awtk lays text out on whole pixels, as
  * demo does, for comparing screens.
  *
  * Options also come from /mnt/data/q2ui.args (one line), as demo starts it with none
@@ -47,9 +49,12 @@
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where
  * a caller's app is found to name it on the card (ui/notice.c), the card's apps being Streaming's rows too
- * (ui/page_stream.c); a test names its own.
+ * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
+ * --games is the folder of the games' saves (/mnt/data: ui/game_host.c), --games-icons their rows' icons
+ * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
- * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c).
+ * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c). --then app.ID opens
+ * card app ID's page over them (ui/page_app.c), a test's way in until Streaming opens it.
  *
  * --frame-log N keeps the last N frames shown in the stats (frame_log_*: each one's time since the one before, its
  * list's scroll, q2ui.h's FRAME_* flags, its work time, the glyphs it made, the slowest one's time, the major page faults since the frame before, its pan's time, the refresh wait
@@ -163,6 +168,12 @@ static void parse(int argc, char **argv) {
             lib_durations_file = v, ++i;
         else if (!strcmp(a, "--home-order"))
             home_order_file = v, ++i;
+        else if (!strcmp(a, "--games"))
+            games_dir = v, ++i;
+        else if (!strcmp(a, "--games-icons"))
+            games_icons = v, ++i;
+        else if (!strcmp(a, "--games-seed"))
+            games_seed = (unsigned)strtoul(v, 0, 0), ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
         else if (!strcmp(a, "--notices"))
@@ -171,6 +182,8 @@ static void parse(int argc, char **argv) {
             notice_apps = v, ++i;
         else if (!strcmp(a, "--app-card"))
             notice_card = v, ++i;
+        else if (!strcmp(a, "--app-socks"))
+            q2spot_dir = v, ++i;
         else if (!strcmp(a, "--card"))
             general_card = v, ++i;
         else if (!strcmp(a, "--limit"))
@@ -349,8 +362,13 @@ static void state_restore(void) {
     }
     list_motion = motion;
 }
-/* --then now: Now Playing over the pages come back to, with no motion */
+/* --then now: Now Playing over the pages come back to, with no motion; --then app.ID: that card app's page asked for
+ * over them, opening once it answers */
 static void then_open(void) {
+    if (opt.then && !strncmp(opt.then, "app.", 4)) {
+        app_open_named(opt.then);
+        return;
+    }
     if (!opt.then || strcmp(opt.then, "now") || !strcmp(ui_top_name(), "now")) return;
     int motion = list_motion;
     list_motion = 0;
@@ -407,6 +425,8 @@ static void first_page(void) {
         ui_push(&page_card, 0);
     else if (!strcmp(opt.page, "coverflow"))
         coverflow_push();
+    else if (!strcmp(opt.page, "games"))
+        ui_push(&page_home, 0), games_push(); /* Games' chooser over Home, as Home's row opens it */
     else
         songs_push();
 }
@@ -532,7 +552,7 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
- * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
+ * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
  * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0) |
@@ -622,6 +642,7 @@ static int script(const char *path) {
             lyrics_wait(2000);
             search_wait(2000);
             lib_ask_wait(2000);
+            q2spot_wait(2000); /* a card app's (ui/q2spot.c) */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

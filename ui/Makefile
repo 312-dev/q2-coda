@@ -3,8 +3,8 @@
 #   make OUT=build/mips CC="mips-mti-linux-gnu-gcc -EL ..." STB=DIR STBI=DIR SQLITE_INC=DIR SQLITE_LIB=ROOTFS/usr/lib/libsqlite3.so.0.8.6
 OUT ?= build/host
 STRIP ?= strip
-SRC := main.c ui.c anim.c fb.c panel.c draw.c text.c image.c input.c theme.c status.c lib.c api.c player.c now.c notice.c art.c config.c list.c card.c page_songs.c page_library.c page_settings.c page_display.c page_playback.c page_controls.c page_mostplayed.c page_general.c page_wifi.c page_bluetooth.c page_radio.c radio_pane.c page_control.c page_home.c page_now.c page_lyrics.c lyrics.c page_depth.c page_gallery.c page_edit.c page_menu.c guest.c cells.c pages.c qr.c guest_set.c strip.c sidekeys.c lockcard.c page_search.c page_coverflow.c libask.c q2lists.c page_about.c page_folder.c page_years.c page_battery.c page_ratings.c awake.c page_datetime.c page_reset.c page_network.c page_eq.c page_upnext.c page_stream.c page_usb.c page_carremote.c eq_curve.c \
-       ../patch/wheel_accel.c ../patch/peq.c
+SRC := main.c ui.c anim.c fb.c panel.c draw.c text.c image.c input.c theme.c status.c lib.c api.c player.c now.c notice.c art.c config.c list.c card.c page_songs.c page_library.c page_settings.c page_display.c page_playback.c page_controls.c page_mostplayed.c page_general.c page_wifi.c page_bluetooth.c page_radio.c radio_pane.c page_control.c page_home.c page_now.c page_lyrics.c lyrics.c page_depth.c page_gallery.c page_edit.c page_menu.c guest.c cells.c pages.c qr.c guest_set.c strip.c sidekeys.c lockcard.c page_search.c page_coverflow.c libask.c q2lists.c page_about.c page_folder.c page_years.c page_battery.c page_ratings.c awake.c page_datetime.c page_reset.c page_network.c page_eq.c page_upnext.c page_stream.c page_usb.c page_carremote.c page_sleep.c eq_curve.c q2spot.c wait.c page_app.c game_host.c page_games.c \
+       ../patch/wheel_accel.c ../patch/peq.c ../patch/hash.c ../patch/game_sudoku.c
 OBJ := $(patsubst %.c,$(OUT)/%.o,$(notdir $(SRC)))
 # GCC 14 (Buildroot's, VampOS's image) makes these three errors; every compiler that builds q2ui is held to them so
 # a missing header fails here first, not in VampOS's image build
@@ -20,6 +20,12 @@ $(OUT)/q2ui: $(OBJ)
 # the toolkit's own checks (test_engine.c): everything but main.c, with stdarg for its printer
 $(OUT)/q2ui-test: $(filter-out $(OUT)/main.o,$(OBJ)) $(OUT)/test_engine.o
 	$(CC) -o $@ $^ -Wl,--gc-sections $(LIBS) -ldl
+
+# the card apps' client and its hostile-input checks (test_q2spot.c), alone, under the address and undefined-behaviour
+# sanitizers: a reply past a bound stops the run
+SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+$(OUT)/q2spot-test: test_q2spot.c q2spot.c q2ui.h cells.h ../patch/tokens.h | $(OUT)
+	$(CC) $(filter-out -O2,$(CFLAGS)) -O1 $(SANITIZE) -o $@ test_q2spot.c q2spot.c
 
 $(OUT)/%.o: %.c q2ui.h px.h bluenoise.inc cells.h ../patch/tokens.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -39,6 +45,16 @@ $(OUT)/eq_curve.o: eq_curve.c eq_curve.h ../patch/peq.h ../patch/peq_types.h | $
 	$(CC) $(CFLAGS) $(PEQ_FLAGS) -c $< -o $@
 
 $(OUT)/page_eq.o: eq_curve.h ../patch/peq_types.h
+
+# the engine's games (docs/ui-rewrite.md#games), compiled as they are over game_host.c's engine.h, and the payload's
+# hash_bytes for their saves' seal
+$(OUT)/hash.o: ../patch/hash.c ../patch/peq.h | $(OUT)
+	$(CC) $(CFLAGS) $(PEQ_FLAGS) -c $< -o $@
+
+$(OUT)/game_sudoku.o: ../patch/game_sudoku.c ../patch/game_sudoku_art.inc ../patch/engine.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/game_host.o $(OUT)/page_games.o: ../patch/engine.h
 
 $(OUT)/player.o: ../patch/coda_rc_cmdq.h
 

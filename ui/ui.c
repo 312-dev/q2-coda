@@ -227,6 +227,7 @@ void ui_pop_still(void) {
 
 void ui_push(const ui_page *p, void *arg) {
     if (depth == STACK) return;
+    if (depth && stack[depth - 1].page->covered) stack[depth - 1].page->covered(stack[depth - 1].st);
     uint32_t *from = depth && list_motion && !ui_reduce_motion && !still ? snapshot() : 0;
     stack[depth].page = p, stack[depth].st = p->open ? p->open(arg) : 0;
     ++depth;
@@ -345,8 +346,11 @@ int ui_frame(const input_t *in, int n) {
     if (wake_at && ui_time() >= wake_at) wake_at = 0;
     for (int i = 0; i < n && depth && !quit; ++i) {
         if (in[i].type == IN_TICK) ++ui_stats.ticks;
+        const ui_page *top = stack[depth - 1].page;
+        int own = top->own && top->own(stack[depth - 1].st, &in[i]); /* a game's press: no click, hold or pull */
         /* every press clicks as it goes down, as stock's keys do (on_wm_keydown) */
-        if (in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_CENTRE || in[i].value == KEY_UI_RETURN)) ui_click(1);
+        if (!own && in[i].type == IN_KEY_DOWN && (in[i].value == KEY_UI_CENTRE || in[i].value == KEY_UI_RETURN))
+            ui_click(1);
         if (side_event(&in[i])) { /* Play/Pause, Previous and Next on Vamp OS, on every page, the card's too */
             input_logged(&in[i], 's');
             continue;
@@ -355,11 +359,15 @@ int ui_frame(const input_t *in, int n) {
             input_logged(&in[i], 'n');
             continue;
         }
-        if (pulled(&in[i])) {
+        if (wait_event(&in[i])) { /* a page's loading wait holds Centre, Return and a finger (wait.c) */
+            input_logged(&in[i], 'w');
+            continue;
+        }
+        if (!own && pulled(&in[i])) {
             input_logged(&in[i], 'p');
             continue;
         }
-        if (in[i].type == IN_KEY_HOLD && hold_fn && in[i].value == hold_key)
+        if (!own && in[i].type == IN_KEY_HOLD && hold_fn && in[i].value == hold_key)
             hold_fn();
         else if (stack[depth - 1].page->event)
             stack[depth - 1].page->event(stack[depth - 1].st, &in[i]);
@@ -371,6 +379,8 @@ int ui_frame(const input_t *in, int n) {
     status_step();
     awake_step();
     notice_step();
+    q2spot_step(); /* a card app's ask past its deadline (q2spot.c), whichever page is on top */
+    wait_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
         float ms = (float)(ui_time() - slide.t0) / 1000.0f + (float)fb_refresh_us() / 1000.0f;
@@ -399,6 +409,7 @@ int ui_frame(const input_t *in, int n) {
         clip_set(all);
         slide_draw();
         if (!ui_status_hidden) status_draw(all);
+        wait_draw(all);
         notice_draw(all);
         lock_draw(all);
     } else
@@ -407,6 +418,7 @@ int ui_frame(const input_t *in, int n) {
             stack[depth - 1].page->draw(stack[depth - 1].st, marks.r[i]);
             clip_set(marks.r[i]);
             if (!ui_status_hidden) status_draw(marks.r[i]);
+            wait_draw(marks.r[i]); /* a loading wait's spinner over both (wait.c) */
             notice_draw(marks.r[i]); /* a toast and the card over the page and its status row */
             lock_draw(marks.r[i]);   /* Buttons Lock's card over all of it */
         }
