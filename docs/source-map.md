@@ -278,6 +278,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_edit.c`       | A list's own order and choice of rows (demo's order files) and Edit Library, its editor | [Parity](ui-rewrite.md#parity)                |
 | `page_gallery.c`, `page_depth.c` | The toolkit's examples (every row kind, a card); the panel's colour depth card | [The toolkit](ui-rewrite.md#the-toolkit), [Gradients](ui-rewrite.md#gradients) |
 | `page_ring.c` | The wheel raw on a test card: the thumb's place round the ring and its travel (`IN_RING`) | [Input](ui-rewrite.md#input) |
+| `game_rawtest.c` | A stand-in `ENG_RAW` game for the games' raw wheel under test (`--page rawgame`): it sums the travel and ticks it is given | [Games](ui-rewrite.md#games) |
 | `qr.c`              | A QR code of a text (the hotspot's join code): byte mode, level M, versions 1 to 10        |                                                 |
 | `guest_set.c`       | Guest Play's settings over Q2GUEST/1: the settings page, Let a Guest Connect, a Trusted Guest's page, Hotspot and its code | [Guest Play screens](internals.md#guest-play-screens) |
 | `page_radio.c`      | Radio on VampOS over Q2RADIO/1: the tuner, the stations list, the ZIP entry, loading and error; Radio as Now Playing (`radio_owner`, `now_push`) | [oled-design: Radio](oled-design.md#radio) |

@@ -111,6 +111,9 @@ CASES = {
  'ring-everyone': ('ui/ui.c', 'return depth && stack[depth - 1].ring; }', 'return depth > 0; }', 'ring', 'does not ask is sent no report'),
  'ring-no-travel': ('ui/input.c', 'n += ring_event(e, 1, -d, out, max);', 'n += ring_event(e, 1, 0, out, max);', 'ring', 'a page that asks is sent the ring'),
  'ring-never-stops': ('ui/ui.c', '    if (depth) stack[depth - 1].ring = on != 0;', '    if (depth) stack[depth - 1].ring = 1;', 'ring', 'a page that stops asking is sent no report'),
+ 'games-wheel-flipped': ('ui/page_games.c', 'eng_host_wheel(e->y); break;', 'eng_host_wheel(-e->y); break;', 'games', 'anticlockwise it is negative'),
+ 'games-wheel-never-stops': ('ui/page_games.c', 'ui_ring_ask(gs.paused == RUN && (gs.game->flags & ENG_RAW) != 0);', 'ui_ring_ask((gs.game->flags & ENG_RAW) != 0);', 'games', 'is ticks again'),
+ 'games-wheel-never-asks': ('ui/page_games.c', '    ring_ask(); /* an ENG_RAW', '    /* an ENG_RAW', 'games', 'asks for the ring while it runs'),
  'ring-scaled': ('ui/input.c', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel };', 'out[0] = (input_t){ IN_RING, on, 0, happened_ms(e), x, travel * WHEEL_PCT_DEFAULT / config_wheel_pct() };', 'ring', 'Wheel Sensitivity scales the ticks alone'),
 }
 names = sys.argv[1:] or list(CASES)

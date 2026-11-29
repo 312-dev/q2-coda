@@ -1096,7 +1096,7 @@ int eng_host_live(void);    /* running, and stepping now or at its clock's next 
 void *eng_host_state(void); /* the open game's state, 0 with none */
 int eng_host_key(int key, int down); /* KEY_UI_* pressed or let go; 1: one the game takes */
 void eng_host_tick(int dir, int speed);
-void eng_host_wheel(int units); /* an ENG_RAW game's travel: nothing calls it until input.c has a raw wheel event */
+void eng_host_wheel(int units); /* an ENG_RAW game's travel, summed over a frame's IN_RING events (page_games.c) */
 void eng_host_touch(int type, int x, int y);
 int eng_host_step(void);    /* the frame's steps at ui_time; 1 when the game asked to end */
 void eng_host_draw(rect_t r);
@@ -1104,6 +1104,10 @@ void eng_host_draw(rect_t r);
 extern const char *games_icons; /* the rows' icons, /usr/share/q2games/icons (--games-icons) */
 void games_push(void);
 int games_game_push(int k); /* the chooser's game k opened over the page on top: 1, 0 when it cannot be */
+int games_raw_push(void);   /* the test stand-in ENG_RAW game (game_rawtest.c) opened likewise (--page rawgame) */
+struct eng_game;
+extern const struct eng_game eng_rawtest;
+int rawtest_trace(char *out, size_t room);
 
 /* ---- pages.c: every page by name ---- */
 typedef struct {

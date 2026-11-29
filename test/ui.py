@@ -855,6 +855,49 @@ def games(binary, work):
                       str(trace[-1:]))
     except (RuntimeError, ValueError) as e:
         good &= check('A question holds the game', False, str(e))
+    good &= games_wheel(binary, work)
+    return good
+
+
+def games_wheel(binary, work):
+    """An ENG_RAW game's wheel (ui/page_games.c, docs/ui-rewrite.md#games): the game page subscribes to IN_RING while the
+    game runs, ui/game_host.c sums each frame's travel (clockwise positive) into the game's step and drops the ticks;
+    held (Return's menu, a question) the page stops asking, the menu's wheel is ticks again and no raw reaches the game,
+    and resumed it asks again. No game compiled in is ENG_RAW, so this is `--page rawgame`, ui/game_rawtest.c's stand-in
+    (it sums `wheel` and `ticks` and the trace shows both: wsum, wticks, wframes)."""
+    good = True
+    opts = ('--page', 'rawgame')
+
+    def play(lines):
+        trace, _, _ = script(binary, work, 0, ['rest', *lines], *opts)
+        return [t for t in trace if 'wsum' in t]
+    try:
+        t = play(['wheel 10 4', 'wheel lift', 'run 100'])
+        good &= check('An ENG_RAW game asks for the ring while it runs: a turn of 10 frames at 4 units reaches it summed (40), '
+                      'clockwise positive, and no tick', bool(t) and t[-1]['ring'] == 1 and t[-1]['wsum'] == 40
+                      and t[-1]['wticks'] == 0 and t[-1]['wframes'] == 10, str(t[-1:]))
+        t = play(['wheel 10 -4', 'wheel lift', 'run 100'])
+        good &= check('... anticlockwise it is negative', bool(t) and t[-1]['wsum'] == -40, str(t[-1:]))
+        t = play(['wheel 30 12', 'wheel lift', 'run 100'])
+        good &= check('... a fast turn is its travel whole, whatever ticks it makes', bool(t) and t[-1]['wsum'] == 30 * 12
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Return's menu: the page stops asking at once, the wheel is the menu's ticks, no travel reaches the game
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'wheel 40 4', 'wheel lift', 'run 100'])
+        good &= check("Held under Return's menu the game is asked for no ring and its wheel is ticks again: the menu's row "
+                      'moves, the game sees no travel',
+                      bool(t) and t[-1]['paused'] == 2 and t[-1]['ring'] == 0 and t[-1]['sel'] != 0 and t[-1]['wsum'] == 24
+                      and t[-1]['wticks'] == 0, str(t[-1:]))
+        # Continue: it asks again, the travel counts from there
+        t = play(['wheel 6 4', 'wheel lift', 'key return', 'run 50', 'key return', 'run 50', 'wheel 6 4', 'wheel lift',
+                  'run 100'])
+        good &= check('Continued, it asks for the ring again and the travel adds on', bool(t) and t[-1]['paused'] == 0
+                      and t[-1]['ring'] == 1 and t[-1]['wsum'] == 48, str(t[-1:]))
+        # a question on the card holds it too
+        t = play(['wheel 6 4', 'wheel lift', 'notice ask g-1 T B Yes', 'run 200'])
+        good &= check('A question on the card holds the game and the ring is not asked for', bool(t)
+                      and t[-1]['paused'] == 1 and t[-1]['ring'] == 0 and t[-1]['wsum'] == 24, str(t[-1:]))
+    except (RuntimeError, ValueError, KeyError) as e:
+        good &= check("An ENG_RAW game's wheel", False, str(e))
     return good
 
 
@@ -2390,19 +2433,22 @@ def display_keys(binary, work):
             for s in held:
                 s.close()
 
-    # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today
-    at = 1700000000
-    t = time.localtime(at)
-    for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
-        try:
-            got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
-            ref = vamp(['shot @row.ppm'], '', '--clock', want)[0]['row']
-            a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-            b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-            good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
-                          f'{sum(p != q for p, q in zip(a, b))} px differ')
-        except (RuntimeError, KeyError) as e:
-            good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
+    # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today.
+    # Both runs are given the time (--clock-at), the reference's text too (--clock after it keeps the time): Light
+    # Mode's Auto and Night Shift read the time, so a reference left on the wall clock is drawn in whatever theme
+    # the hour of the day it runs at has. The hours are the day's turns: midnight, Light Mode's 7 and 19, and noon.
+    for at in (1700000000, *(86400 * 19700 + h * 3600 + 1800 for h in (0, 1, 7, 9, 12, 13, 19, 23))):
+        t = time.localtime(at)
+        for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
+            try:
+                got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
+                ref = vamp(['shot @row.ppm'], '', '--clock-at', str(at), '--clock', want)[0]['row']
+                a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
+                              f'{sum(p != q for p, q in zip(a, b))} px differ')
+            except (RuntimeError, KeyError) as e:
+                good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
     # the accent, as the songs' list selects in it today (lists' check): absent Arterial, 10 Blue, 11 Arterial
     for stored, want in ((None, ACCENT), ('10', BLUE), ('11', ACCENT)):
         try:
@@ -2874,7 +2920,7 @@ def datetime_vamp(binary, work):
     refs = {}
     try:
         for form in (h12, h24):
-            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock', form))[5]['row'])
+            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock-at', str(at), '--clock', form))[5]['row'])
         for stored, on in ((None, 1), ('0', 0), ('1', 1), ('2', 1)):
             config = f'[SYSSET]\nTIME24H={stored}\n' if stored else ''
             _, _, _, said, _, pics = dt.run(to24 + ['shot @row.ppm', 'key centre', 'run 50'], config=config,
@@ -3236,7 +3282,7 @@ def streaming_vamp(binary, work):
             if k1 == '>' and k2 == '<' and t1.startswith('start '):
                 starts[t1] = [t2]
     good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
-                  caps == 'caps start stop status' and starts.get('start navi') == ['ok']
+                  caps == 'caps start stop status streaming front' and starts.get('start navi') == ['ok']
                   and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
     good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
                   "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
@@ -4131,7 +4177,8 @@ def clock(binary, work):
     at = '1700000000'  # 22:13:20 UTC
     for told, want in (('tz=EST5\nclock24=0\n', '5:13'), ('tz=EST5\nclock24=1\n', '17:13'), ('tz=<+09>-9\nclock24=0\n', '7:13'),
                        ('tz=<+09>-9\n', '07:13')):
-        got, ref = row(told, '--clock-at', at), row('', '--clock', want)
+        # the reference's time is noon UTC, light under Auto as every zone's hour here is: never the wall clock's theme
+        got, ref = row(told, '--clock-at', at), row('', '--clock-at', '1699964000', '--clock', want)
         good &= check(f'told {told.strip()!r}, the clock reads {want}', got == ref and any(max(c) > 100 for c in ref),
                       f'{sum(a != b for a, b in zip(got, ref))} px differ')
     return good
@@ -6127,7 +6174,7 @@ class Service:
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
     has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
-    are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
+    are taken after `play AT SHUFFLE N [from=KIND:NAME]`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
     answer that is a function; watch() pushes to the connection that last sent `watch`.
     A Q2LIB/1 stand-in is always threaded: q2ui's ui/api.c holds a connection to it open for the library's watch
     (hello, caps, watch, then only listening), and lines leaves that connection's three out, so a test of what q2ui
@@ -6178,7 +6225,7 @@ class Service:
                 word = line.split(' ')[0]
                 self.ids = []
                 if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
-                    for _ in range(int(line.split()[-1])):
+                    for _ in range(int(line.split()[3 if word == 'play' else -1])):  # play AT SHUFFLE N [from=...]
                         self.ids.append(f.readline().decode().rstrip('\n'))
                         self.said.append((me, self.ids[-1]))
                 if line == 'watch':
@@ -10006,8 +10053,9 @@ def most_played_vamp(binary, work):
 class PlayQueue:
     """A Q2PLAY/1 stand-in's queue, as docs/platform/playback.md's queue rows and its Up Next transcript (at
     test/vamp_docs.pin) have it: play AT 0 N and queue next|last N load and fill it, queue list FROM N lists places
-    FROM to FROM+N-1 under its queue at= total= next= head, queue move, remove, play and clear edit it with that page's
-    errs, and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
+    FROM to FROM+N-1 under its queue at= total= next= wrap= from= head (the last play's from=, and with mode's Repeat All
+    in order one lap more, places 0 to at= again=1), queue move, remove, play and clear edit it with that page's errs,
+    and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
     refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
     sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
@@ -10016,6 +10064,7 @@ class PlayQueue:
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
+        self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -10044,7 +10093,14 @@ class PlayQueue:
             return [f'err {line}']
         if w[0] == 'play':
             self.q, self.at, self.next = ids, int(w[1]), 0
+            self.src = w[4][5:] if len(w) > 4 and w[4].startswith('from=') else ''
             self.changed()
+            return ['ok']
+        if w[0] == 'mode':  # mode SHUFFLE REPEAT, -1 leaving either
+            if w[1] != '-1':
+                self.shuffle = int(w[1])
+            if w[2] != '-1':
+                self.repeat = int(w[2])
             return ['ok']
         op = w[1] if len(w) > 1 else ''
         if op in ('next', 'last'):
@@ -10060,8 +10116,12 @@ class PlayQueue:
             frm, n = int(w[2]), int(w[3])
             if n < 1 or n > 500 or frm < 0:
                 return [f'err {line}']
-            out = [f'queue at={self.at} total={len(self.q)} next={self.next}' if self.q else 'queue at=0 total=0 next=0']
-            out += [f'song pos={p} id={self.q[p]}' for p in range(frm, min(frm + n, len(self.q)))] + ['ok']
+            wrap = int(bool(self.q) and self.repeat == 2 and not self.shuffle)
+            out = [f'queue at={self.at} total={len(self.q)} next={self.next} wrap={wrap} from={self.src}' if self.q
+                   else 'queue at=0 total=0 next=0 wrap=0 from=']
+            places = len(self.q) + (self.at + 1 if wrap else 0)  # the lap: places 0 to at= once more, past the end
+            out += [f'song pos={p % len(self.q)} id={self.q[p % len(self.q)]}' + (' again=1' if p >= len(self.q) else '')
+                    for p in range(frm, min(frm + n, places))] + ['ok']
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
@@ -10111,7 +10171,7 @@ class PlayQueue:
         """The stand-in on path: the hello, caps, now, rating and like, and the queue's words through answer"""
         self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
                                               'rating 0': ['err none'], 'rating': self.rating, 'like': self.like,
-                                              'play': self.answer, 'queue': self.answer},
+                                              'play': self.answer, 'queue': self.answer, 'mode': self.answer},
                            threads=True)
         return self.svc
 
@@ -10991,7 +11051,7 @@ def radio_follow(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
