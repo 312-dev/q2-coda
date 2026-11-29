@@ -3033,14 +3033,14 @@ SYS_ABOUT = ('about product=Vamp version=9.8.7%20beta%202 firmware=V1.36 commit=
              'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600 serial=FIXTURE0001')
 ABOUT_VAMP = ['Vamp\t9.8.7 beta 2', 'Firmware\tV1.36', 'Build\t0123456789ab', 'Songs\t60', 'Capacity\t64.00 GB',
               'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', 'Wi-Fi Address\t10.0.0.2',
-              'Serial Number\tFIXTURE0001']
+              'IP Address\t10.0.0.2', 'Serial Number\tFIXTURE0001']
 
 
 def about_vamp(binary, work):
     """General > About on Vamp OS (ui/page_general.c): Q2SYS/1 `about` asked as it opens, its answer shown (the product
     and version, the stock firmware, the commit as Build, the card's room and /mnt/data's as Internal), "Unknown" where
     the image says none and "No Card" for a card not mounted; the songs the Library's and the Wi-Fi address Q2NET/1
-    status's ip=; Serial Number last, as today's About ends, `about`'s serial= (a fixture value, never a device's), shown
+    status's ip= (Wi-Fi Address, and IP Address after it as today's About has them); Serial Number last, as today's About ends, `about`'s serial= (a fixture value, never a device's), shown
     and written to no trace, stats or file of the run."""
     good = True
     try:
@@ -3050,7 +3050,7 @@ def about_vamp(binary, work):
     _, stats, d, said, sys_lines, _ = about.run(['api', 'rest', 'rows @rows.txt'])
     good &= check("About on Vamp OS asks Q2SYS/1 `about` once and shows its answer: Vamp and its version, Firmware, Build "
                   "(the commit's first 12), Songs, the card's Capacity and Available, Internal Capacity and Available "
-                  "(/mnt/data), Wi-Fi Address from Q2NET/1, Serial Number last; nothing else sent, no toast",
+                  "(/mnt/data), Wi-Fi Address and IP Address from Q2NET/1, Serial Number last; nothing else sent, no toast",
                   dumped(d, 'rows.txt') == ABOUT_VAMP and sys_lines.count('about') == 1 and not said
                   and not stats.get('toast_text'), f"{dumped(d, 'rows.txt')} {sys_lines.count('about')} {said}")
     _, stats, d, _, _, _ = about.run(['api', 'rest'])
@@ -3064,10 +3064,10 @@ def about_vamp(binary, work):
     _, _, d, _, _, _ = VampGeneral(binary, work, sys={'about': [plain]}, lead=about.lead).run(['api', 'rest', 'rows @rows.txt'])
     rows = dumped(d, 'rows.txt')
     good &= check('Where the image says none the row reads Unknown, a card not mounted (0 and 0) No Card, '
-                  'a serial of none Unknown, and with no Q2NET/1 address Wi-Fi Address reads Not connected',
+                  'a serial of none Unknown, and with no Q2NET/1 address Wi-Fi Address and IP Address read Not connected, as About words no address',
                   rows == ['Vamp\tUnknown', 'Firmware\tV1.36', 'Build\tUnknown', 'Songs\t60', 'Capacity\tNo Card',
                            'Available\tNo Card', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB',
-                           'Wi-Fi Address\tNot connected', 'Serial Number\tUnknown'], str(rows))
+                           'Wi-Fi Address\tNot connected', 'IP Address\tNot connected', 'Serial Number\tUnknown'], str(rows))
     page = vamp_page('system')
     if page:
         shape = re.search(r'^< ~ (about .*)$', page, re.M)
@@ -6882,6 +6882,8 @@ def guest_play(binary, work):
     return good
 
 
+# the refusal of a name with one of the four characters the shell and dbus-send would take as other than themselves (ui/guest_set.c)
+NAME_CHARS_TOAST = "Names can't use ' \" \\ or `"
 SAM = "guest mac=AA:BB:CC:DD:EE:03 ask=0 last=1700000000 name=Sam's%20iPhone"  # guest.md's conformance guest
 GUEST_HOT = guest_line(hotspot='1', hotspot_up='1')
 BT_PAGE = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']  # Settings > Bluetooth, on its switch
@@ -6969,8 +6971,8 @@ def guest_settings(binary, engine, work):
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
             held['d'] = d
             png(d/'oled_bttoast_bt_off.png', 15, 15, BT_OFF_GREY)  # the icons folder is the run's (base_args)
-        _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
-                            code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
+        _, pics, seen['stats'] = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', now=PLAY_FILE, before=start,
+                                        code=None)[:3]  # any exit: a wrong row may open a page of demo's (exit 3), and the checks say so
         for k in ('guest', 'bt', 'play'):
             held[k].close()
         d = held['d']
@@ -7071,6 +7073,15 @@ def guest_settings(binary, engine, work):
                   'Cancel forgets nothing; Forget sends forget MAC and leaves', verbs == ['ask AA:BB:CC:DD:EE:03 1', 'forget AA:BB:CC:DD:EE:03']
                   and last(frames, 2).get('gon') == bits(1) and rows.get('kept', [''])[0] == 'Rename\tSam'
                   and rows.get('gone', [''])[0] == 'Guest Play', f"{verbs} {last(frames, 2).get('gon')} {rows.get('kept')} {rows.get('gone')}")
+
+    # a Trusted Guest's name with an apostrophe, resubmitted unchanged: the toast says why, and Return leaves with nothing sent
+    rows, pics, verbs, frames = run('guestbad', GUEST_IDLE, GS_TO_BT + [
+        'key centre', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'key centre', 'run 100', 'key play', 'rest', 'rows @refused.txt',
+        'key return', 'key return', 'rest', 'rows @left.txt'], {'trusted': [SAM, 'ok']})
+    good &= check("A Trusted Guest's Rename submitted unchanged with Sam's apostrophe is refused with the reason (" + NAME_CHARS_TOAST + '), '
+                  'and Return then leaves the strip with nothing sent and the old name kept',
+                  seen['stats'].get('toast_text') == NAME_CHARS_TOAST and verbs == [] and rows.get('left', [''])[0] == 'Rename\tSam',
+                  f"{seen['stats'].get('toast_text')!r} {verbs} {rows.get('left')}")
 
     # Hotspot: its switch, its code while it runs; Name and Password send nothing
     rows, pics, verbs, frames = run('hotspot', GUEST_IDLE, GS_TO_BT + [
@@ -7352,8 +7363,16 @@ def bt_device(binary, work):
                   and rows.get('named', [None, None])[1] == 'Name\tFixture Vamp', f"{verbs} {stats.get('toast_text')}")
     rows, pics, verbs, frames, stats, left = run('badname', to_name, status=BTV_STATUS.replace('Fixture%20Vamp', 'Fixture%22Vamp'),
                                                  devices=BTV_DEVICES, caps=BTV_CAPS)
-    good &= check("A name today's Vamp would not take (a double quote) is turned away on the strip, nothing sent",
-                  verbs == ['scan'] and stats.get('toast_text') == "Can't use that name", f"{verbs} {stats.get('toast_text')}")
+    good &= check("A name today's Vamp would not take (a double quote) is turned away on the strip with the reason, nothing sent",
+                  verbs == ['scan'] and stats.get('toast_text') == NAME_CHARS_TOAST, f"{verbs} {stats.get('toast_text')}")
+    # Sam's iPhone submitted unchanged, then Return: the toast names the characters, nothing is sent, the old name kept
+    to_open = to_bt + ['tick 1', 'rest', 'key centre', 'run 100']
+    rows, pics, verbs, frames, stats, left = run('apos', to_open + ['key play', 'rest', 'key return', 'key return', 'rest', 'rows @left.txt'],
+                                                 status=BTV_STATUS.replace('Fixture%20Vamp', 'Sam%27s%20iPhone'), devices=BTV_DEVICES,
+                                                 caps=BTV_CAPS)
+    good &= check("\"Sam's iPhone\" resubmitted unchanged is refused with the reason, then Return leaves with nothing sent and the name kept",
+                  verbs == ['scan'] and stats.get('toast_text') == NAME_CHARS_TOAST and rows.get('left', [None, None])[1] == "Name\tSam's iPhone",
+                  f"{verbs} {stats.get('toast_text')!r} {rows.get('left', [])[:2]}")
 
     # Rename: rename ADDR NAME, and the device line that follows (outside a devices answer) updates its row
     to_rename = to_phones + ['tick 3', 'rest', 'key centre', 'run 100', 'key centre', 'key play', 'api', 'rest']
