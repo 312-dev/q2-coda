@@ -16,6 +16,8 @@
 | `usb dac` | `ok`, or `err usb`: the Q2 a USB DAC for the computer, the player stopped ([dacloop](../dacloop.md)); capability word `usb-dac` |
 | `usb car` | `ok`, or `err usb`: Car Audio, the Q2 shown to the host as an iPhone until q2-iap decides; a car stays (a `car` event), anything else ends in `usb adb` ([Car Audio on VampOS](../car-audio-os.md)); capability word `usb-car`. q2sysd also changes the mode itself at a cable in and out ([q2sysd: The cable](../sysd.md#the-cable)), each change told as below |
 | `standby` | `ok`, before the Q2 suspends |
+| `power off` | `ok`, then General's Shut Down: with no cable the Q2 powers off as the power key's hold does it (`power off` told); with a cable in, the charge wait (`charge wait` told), as today's Shut Down row opens stock's power-off page ([q2sysd: Restart and Shut Down](../sysd.md#restart-and-shut-down)); again while it waits, `ok` alone. Capability word `power-off`, so a UI sends it only to a `q2sysd` that has it |
+| `reboot` | `ok`, then General's Restart: the Q2 restarts, cable or none (`reboot` told); from a card boot it comes back in today's Vamp. Capability word `reboot` |
 | `sleep` | `sleep left=SECONDS` (rounded up) or `sleep off`: the Sleep Timer, stock's timed power off ([q2sysd: The Sleep Timer](../sysd.md#the-sleep-timer)); capability word `sleep` |
 | `sleep SECONDS`, `sleep off` | `ok`, or `err sleep` for a time that is not a whole number of minutes from 60 to 86340 (stock's 0:01 to 23:59, digits only): the timer set, a new time replacing the one running, or ended. At zero the Q2 powers off whatever plays (with a cable in, the charge wait of Auto Power Off). Kept in RAM, as stock keeps it: a restart forgets it |
 | `heat` | `heat STATE`: the overheat guardian's state, `pending`, `ok`, `nosensor`, `warn`, `loadwarn`, `poweroff-hot` or `poweroff-load`, or `off` where it does not run (a card boot: today's Vamp's own guards) ([q2sysd: Heat](../sysd.md#heat)); capability word `heat` |
@@ -31,13 +33,13 @@
 | `reset settings`, `reset database`, `reset all` | `ok`, then the Q2 restarts: General > Reset Settings' Reset Settings Only, Reset Database and Full Factory Reset, today's (stock's) files removed once the services have stopped ([q2sysd: Reset](../sysd.md#reset)); another word `err reset`; capability word `reset`; `err reset card` and nothing removed while VampOS runs from the card, whose `/mnt/data` is the installed system's ([q2sysd: Reset](../sysd.md#reset)) |
 | `heat cancel` | `ok`: the load warning's Cancel, for a UI that does not serve Q2UI/1's `ask` |
 | `watch` | `ok`; then `screen on`, `screen off`, `battery ...`, `charge held level=N`, `charge allowed level=N`, `history at=SECONDS level=PERCENT rows=N` (a row of Battery History, `rows=1` a new history begun), `charge held dac` and `charge allowed dac` (USB DAC Charging off holding the charger while the Q2 is a USB DAC), `carmode off left=10` and `carmode cancelled` (In-Vehicle Mode: the car's power gone, the power off in 10 s unless it comes back: [q2sysd: In-Vehicle Mode](../sysd.md#in-vehicle-mode)), `usb adb`, `usb storage`, `usb dac`, `usb car`, `car`, `usb ask` (a cable in on Ask Every Time: the chooser's to draw), `standby`, `resumed`, `sleep left=S` and `sleep off` (the Sleep Timer set or ended) and `sleep end` (it ran out: the power off or the charge wait next), `charge wait` (Auto Power Off or the Sleep Timer ending with a cable in: the Q2 stays on until the cable is out or the battery is full, [q2sysd](../sysd.md#auto-standby-and-auto-power-off); the charge screen is the UI's to draw), `jack po 1`, `jack po 0`, `jack bal 1`, `jack bal 0` (a plug, an unplug that lasted), `heat warn`, `heat nosensor`, `heat ok`, `heat loadwarn left=S`, `heat cancelled`, `heat off` (the guardian's events: the music paused, the power off 10 s later), `time zone=NAME` (the zone changed) and `time set` (the clock set by hand), `lowbattery warn` (under 16%, once a discharge) and `lowbattery off` (the power off that follows five low readings: [q2sysd: A low battery](../sysd.md#a-low-battery)), `find on` and `find off` (the jingle starting and ending), `reset KIND` (a reset asked for, the restart next), `power off` and `reboot` lines as they happen |
-| `caps` | `caps screen awake brightness usb usb-dac usb-car standby sleep heat jack battery battery-history time find click hold about reset watch` |
+| `caps` | `caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch` |
 
 ```conformance
 > Q2SYS/1
 < Q2SYS/1 ok
 > caps
-< caps screen awake brightness usb usb-dac usb-car standby sleep heat jack battery battery-history time find click hold about reset watch
+< caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch
 > screen
 < screen on
 > find state
@@ -120,4 +122,22 @@
 ```conformance
 > Q2SYS/2
 < err version
+```
+
+Restart and Shut Down, fenced `conformance not-replayed`: each would end the service under test, so the replay skips them, and `test/sysd.py` runs them against stand-in commands. `test/conformance.py` `NOT_REPLAYED` names these two, and `test/unit/test_docs.py` fails a held block for any other command.
+
+```conformance not-replayed
+> Q2SYS/1
+< Q2SYS/1 ok
+> power off
+< ok
+```
+
+then, with a cable in, the watcher's `charge wait` until the cable is out or the battery is full, and `power off`.
+
+```conformance not-replayed
+> Q2SYS/1
+< Q2SYS/1 ok
+> reboot
+< ok
 ```

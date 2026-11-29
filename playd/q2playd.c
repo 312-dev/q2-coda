@@ -662,7 +662,7 @@ static int way, soft, other_volume = -1;
  * ioctl DAC_HEADSET: 1 the 4.4 mm jack when it is plugged, else 0 the 3.5 mm, check_outputdevice's choice) and the DAC
  * powered (mclSetDacPwr, DAC_POWER 1, the Q2's case of it). A plug while playing does the same (config_po_output,
  * config_bal_output); 30 s with nothing playing powers it off (check_dacoff_state, a count each second to 31), and so
- * does an output other than the DAC. The jacks are q2sysd's, in /run/vamp/jack ("po=N bal=N"). */
+ * do an output other than the DAC and q2playd's end (into_poweroff's and device_reboot's). The jacks are q2sysd's, in /run/vamp/jack ("po=N bal=N"). */
 #define DAC_HEADSET 0xc0044d1cu
 #define DAC_POWER 0xc0044d1au
 #define DAC_OFF_S 31
@@ -5319,6 +5319,9 @@ int main(int argc, char **argv) {
     }
     if (volume_dirty_at) volume_save();
     memory_poll(now_ms(), 1);
+    /* then the DAC off, as stock's into_poweroff and device_reboot power it down before the power goes or the restart
+     * (docs/playd.md#the-dacs-output): rcK's stop is this end */
+    dac_off();
     unlink(path(sock_rel)), unlink(path(push_rel)), unlink(path(api_rel)), unlink(path(cmdq_rel));
     return 0;
 }

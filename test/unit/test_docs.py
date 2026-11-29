@@ -103,3 +103,16 @@ def test_internals_hooks_table_agrees_with_build():
     wrong = [f'docs/internals.md#hooks: {name} {address}: {hex(hooked[name]) if name in hooked else "no hook of that name"}'
              for name, address in rows if not address or hooked.get(name) != int(address, 16)]
     assert not wrong, '\n'.join(wrong)
+
+
+def test_only_the_listed_transcripts_are_not_replayed():
+    """a `conformance not-replayed` block is skipped by every suite's replay, so it is allowed only for a command that
+    would end the service under test (test/conformance.py NOT_REPLAYED: Q2SYS/1's power off and reboot); every other
+    page and block is replayed, and each such command has its one block"""
+    import sys
+    sys.path.insert(0, str(ROOT/'test'))
+    import conformance
+    pages = sorted(p.name for p in conformance.DOCS.glob('*.md') if '```conformance' in p.read_text())
+    assert 'system.md' in pages
+    for page in pages:
+        conformance.check_held(page)

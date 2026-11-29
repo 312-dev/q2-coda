@@ -44,7 +44,7 @@
  *     Standby and at a clean end.
  *
  * Q2SYS/1 on /run/vamp/sys.sock (docs/platform/system.md): screen on|off|toggle, brightness P, battery, usb, usb adb|storage|dac|car,
- * standby, sleep, sleep SECONDS|off, heat, heat cancel, jack, hold drop, watch, caps.
+ * standby, power off, reboot, sleep, sleep SECONDS|off, heat, heat cancel, jack, hold drop, watch, caps.
  * --root prefixes every path, --poweroff and --reboot name the commands, --heat-file F gives the temperature in place of the PMIC and --time-scale N runs Auto Standby's, Auto Power Off's
  * and the Sleep Timer's times N times faster, for test/sysd.py. */
 #define _GNU_SOURCE
@@ -895,6 +895,9 @@ static int music_playing(void);
 static void power_off(const char *why);
 static long long sleep_left; /* the Sleep Timer's ms left, already scaled; 0 none (docs/sysd.md#the-sleep-timer) */
 static void sleep_set(int s);
+static int charge_wait; /* a power off (Auto Power Off, the Sleep Timer, Q2SYS/1 power off) with a cable in: waiting
+                         * on the charge, as stock's poweroff_page does */
+static void poweroff_page(const char *why);
 static int sleep_secs(const char *v);
 
 static int standby(void) {
@@ -983,8 +986,10 @@ static void power_off(const char *why) {
     shut(poweroff_cmd);
 }
 
-static void reboot_now(void) {
-    say("the power key held in the charge wait: restarting");
+/* init's reboot (rcK: the services stopped, q2playd keeping its queue, then the file systems), told first; on a card
+ * boot the image's reboot reaches stock's init, and with boot-once spent the Q2 comes back in today's Vamp */
+static void reboot_now(const char *why) {
+    say("%s: restarting", why);
     tell("reboot");
     shut(reboot_cmd);
 }
@@ -1309,10 +1314,8 @@ static int reset_ask(const char *k) {
     if (!f) return -1;
     int bad = fprintf(f, "%s\n", k) < 0;
     if (fclose(f) || bad) return -1;
-    say("reset %s: restarting", k);
     tell("reset %s", k);
-    tell("reboot");
-    shut(reboot_cmd);
+    reboot_now(k[0] == 's' ? "reset settings" : k[0] == 'd' ? "reset database" : "reset all");
     return 0;
 }
 
@@ -1330,7 +1333,7 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby sleep heat jack battery battery-history time find click hold about reset watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
@@ -1407,6 +1410,12 @@ static void client_line(struct client *c, const char *line) {
         int s = sleep_secs(line + 6);
         if (s > 0) sleep_set(s);
         client_say(c, s > 0 ? "ok" : "err sleep");
+    } else if (!strcmp(line, "power off")) { /* General's Shut Down: stock's poweroff_page, as the row opens it */
+        client_say(c, "ok"); /* answered first: the power goes, or the charge wait starts */
+        if (!charge_wait) poweroff_page("asked");
+    } else if (!strcmp(line, "reboot")) { /* General's Restart */
+        client_say(c, "ok");
+        reboot_now("asked");
     } else if (!strcmp(line, "standby")) {
         client_say(c, "ok"); /* answered first: the write that suspends returns only at the resume */
         standby();
@@ -1527,13 +1536,11 @@ static int music_playing(void) {
  * only a use or a cable change makes it whole again. */
 static long long standby_left, savepower_left; /* ms, already scaled */
 static unsigned long long ticked_at;
-static int charge_wait; /* Auto Power Off or the Sleep Timer ended with a cable in: waiting on the charge, as stock's
-                         * poweroff_page does */
 
 static int power_held(void) { return music_playing() || car_mode || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
 
-/* Stock's poweroff_page, where Auto Power Off and the Sleep Timer end: into_poweroff (0x501a48), which also clears
- * the Sleep Timer, then with no cable the power off, and with one the charge wait */
+/* Stock's poweroff_page, where Auto Power Off, the Sleep Timer and General's Shut Down end: into_poweroff (0x501a48),
+ * which also clears the Sleep Timer, then with no cable the power off, and with one the charge wait */
 static void poweroff_page(const char *why) {
     power_fresh = 1;
     sleep_left = 0;
@@ -1943,7 +1950,7 @@ int main(int argc, char **argv) {
         if (ui_fd >= 0 && p[ui_at].fd == ui_fd && p[ui_at].revents) ui_read();
         t = now_ms();
         if (pressed_at && t >= pressed_at + HOLD_MS) {
-            if (charge_wait) reboot_now();
+            if (charge_wait) reboot_now("the power key held in the charge wait");
             else power_off("the power key held");
         }
         if (t >= battery_at + BATTERY_S * 1000ull) read_battery(), battery_at = t;
