@@ -1008,6 +1008,52 @@ def test_the_sleep_timer_on_a_cable_waits_for_the_charge_as_auto_power_off_does(
     assert until_powered_off(root, 3), 'the cable out: off'
 
 
+# ---- General's Restart and Shut Down (docs/sysd.md#restart-and-shut-down): Q2SYS/1 reboot and power off ----
+
+@pytest.mark.parametrize('run', [['--reboot', 'touch {root}/rebooted']], indirect=True)
+def test_power_off_asked_with_no_cable_powers_off_as_the_hold_does(run):
+    """today's Shut Down row opens stock's poweroff_page (patch/power_rows.c): no cable, device_poweroff at once"""
+    root, _ = run
+    w = Watch(root)
+    assert ask_sys(root, 'power off') == 'ok'
+    assert until_powered_off(root, 2), 'init\'s shutdown asked, as the power key\'s hold asks it'
+    assert until(lambda: 'power off' in w.lines, 2) and not (root/'rebooted').exists(), w.lines
+
+
+@pytest.mark.parametrize('run', [['--reboot', 'touch {root}/rebooted']], indirect=True)
+def test_power_off_asked_with_a_cable_waits_for_the_charge(run):
+    """poweroff_page with a cable in (stock's and today's Vamp's Shut Down): into_poweroff, then on until Full or the
+    cable out, as Auto Power Off's end; a second ask in the wait changes nothing"""
+    root, _ = run
+    play, net = Service(root/'run/vamp/play.sock', 'Q2PLAY/1'), Service(root/'run/vamp/net.sock', 'Q2NET/1')
+    w = Watch(root)
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nLIGHTTIME=6\n[Q2POD]\nUSBPICK=1\n')
+    put(root, '/sys/class/power_supply/battery/status', 'Charging\n')
+    cable(root, 1)
+    time.sleep(1.2)
+    assert ask_sys(root, 'power off') == 'ok'
+    assert until(lambda: 'charge wait' in w.lines, 2), w.lines
+    assert 'pause' in play.lines and net.lines == ['off']
+    time.sleep(1.5)
+    assert ask_sys(root, 'power off') == 'ok' and w.lines.count('charge wait') == 1, w.lines
+    assert not (root/'powered-off').exists(), 'still charging: still on'
+    put(root, '/sys/class/power_supply/battery/status', 'Full\n')
+    assert until_powered_off(root, 3), 'Full: off'
+
+
+@pytest.mark.parametrize('run', [['--reboot', 'touch {root}/rebooted']], indirect=True)
+def test_reboot_asked_restarts_as_reset_does(run):
+    """today's Restart row (ringnav_reboot, then stock's device_reboot): init's reboot, the same command Reset's restart
+    and the charge wait's hold run, cable or none"""
+    root, _ = run
+    w = Watch(root)
+    cable(root, 1)
+    time.sleep(1.2)
+    assert ask_sys(root, 'reboot') == 'ok'
+    assert until(lambda: (root/'rebooted').exists(), 2) and not (root/'powered-off').exists()
+    assert until(lambda: 'reboot' in w.lines, 2), w.lines
+
+
 # ---- heat (docs/sysd.md#heat): today's Vamp's guardian, its readings from --heat-file in place of the PMIC ----
 # --time-scale 50: its 5 s tick is 100 ms, the load warning's 60 s 1.2 s, the power-off card's 10 s 0.2 s
 

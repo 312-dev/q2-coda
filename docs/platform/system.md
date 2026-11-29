@@ -16,6 +16,8 @@
 | `usb dac` | `ok`, or `err usb`: the Q2 a USB DAC for the computer, the player stopped ([dacloop](../dacloop.md)); capability word `usb-dac` |
 | `usb car` | `ok`, or `err usb`: Car Audio, the Q2 shown to the host as an iPhone until q2-iap decides; a car stays (a `car` event), anything else ends in `usb adb` ([Car Audio on VampOS](../car-audio-os.md)); capability word `usb-car`. q2sysd also changes the mode itself at a cable in and out ([q2sysd: The cable](../sysd.md#the-cable)), each change told as below |
 | `standby` | `ok`, before the Q2 suspends |
+| `power off` | `ok`, then General's Shut Down: with no cable the Q2 powers off as the power key's hold does it (`power off` told); with a cable in, the charge wait (`charge wait` told), as today's Shut Down row opens stock's power-off page ([q2sysd: Restart and Shut Down](../sysd.md#restart-and-shut-down)); again while it waits, `ok` alone. No capability word: no replayed transcript may send it |
+| `reboot` | `ok`, then General's Restart: the Q2 restarts, cable or none (`reboot` told); from a card boot it comes back in today's Vamp. No capability word, as `power off` |
 | `sleep` | `sleep left=SECONDS` (rounded up) or `sleep off`: the Sleep Timer, stock's timed power off ([q2sysd: The Sleep Timer](../sysd.md#the-sleep-timer)); capability word `sleep` |
 | `sleep SECONDS`, `sleep off` | `ok`, or `err sleep` for a time that is not a whole number of minutes from 60 to 86340 (stock's 0:01 to 23:59, digits only): the timer set, a new time replacing the one running, or ended. At zero the Q2 powers off whatever plays (with a cable in, the charge wait of Auto Power Off). Kept in RAM, as stock keeps it: a restart forgets it |
 | `heat` | `heat STATE`: the overheat guardian's state, `pending`, `ok`, `nosensor`, `warn`, `loadwarn`, `poweroff-hot` or `poweroff-load`, or `off` where it does not run (a card boot: today's Vamp's own guards) ([q2sysd: Heat](../sysd.md#heat)); capability word `heat` |
@@ -120,4 +122,20 @@
 ```conformance
 > Q2SYS/2
 < err version
+```
+
+Restart and Shut Down, not replayed (each would end the service under test; `test/sysd.py` runs them against stand-in commands):
+
+```text
+> Q2SYS/1
+< Q2SYS/1 ok
+> power off
+< ok
+```
+
+then, with a cable in, the watcher's `charge wait` until the cable is out or the battery is full, and `power off`; or, for a restart:
+
+```text
+> reboot
+< ok
 ```
