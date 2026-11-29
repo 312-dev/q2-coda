@@ -535,16 +535,18 @@ void controls_push(void);     /* Settings > Controls (page_controls.c) */
 void buttons_lock_push(void); /* ... and its Buttons Lock */
 void fb_warm(int kelvin);        /* Night Shift's warming of every pixel turned to the panel; 0 off (fb.c) */
 void display_push(void);         /* Settings > Display (page_display.c) */
+void light_time_push(void);      /* ... and its Screen Off Time, on Vamp OS */
 /* ---- page_battery.c: Settings > Battery on Vamp OS, its Standby page and Battery History ---- */
 void battery_push(void);
 void standby_push(void);
 void battery_history_push(void);
-void light_time_push(void); /* Display > Screen Off Time (page_display.c) */
 void battery_history_row(const char *line);   /* a `row at=S level=P` of `battery history`'s answer (api.c) */
 void battery_history_done(int ok);            /* its closing ok (1) or err (0) */
 void battery_history_event(const char *line); /* a watch's `history at=S level=P rows=N` */
 void battery_carmode(int left);               /* a watch's `carmode off left=N`, or -1 its `carmode cancelled` */
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
+void play_mode_push(void);       /* ... its Play Mode and Memory Playback pages, on Vamp OS */
+void memory_play_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */

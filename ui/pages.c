@@ -30,7 +30,6 @@ static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
 static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 static int open_battery_history(const char *n) { return (void)n, battery_history_push(), 1; }
-static int open_light_time(const char *n) { return (void)n, light_time_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -51,13 +50,15 @@ const ui_named ui_pages[] = {
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },
+    { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
+    { "memplay", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
+    { "lighttime", settings_route, 1, 0 }, /* Display's Screen Off Time */
     { "controls", settings_route, 1, 0 },
     { "buttonslock", settings_route, 1, 0 },
     { "battery", settings_route, 1, 0 },
     { "standby", settings_route, 1, 0 },
     { "batteryhistory", open_battery_history, 0, "battery" }, /* no route segment: it has no where */
-    { "lighttime", open_light_time, 0, "display" }, /* Screen Off Time: no route segment either */
     { "library", library_route, 1, 0 },
     { "songs", library_route, 1, 0 },
     { "artists", library_route, 1, 0 },
@@ -91,7 +92,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
     "playermore_page", "searchstrip_page", "stream_page",
-    "tuner_page", "usbpick_page", "playset/equalizer_page", "playset/playset_page", "systemset/bluetooth_page",
+    "tuner_page", "usbpick_page", "playset/equalizer_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/sysset_page", "systemset/wifi_page",
 };
@@ -108,6 +109,7 @@ const char *const ui_demo_today[] = {
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
+    "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

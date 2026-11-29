@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Playback has the old page's rows: Play Mode, Memory Playback, Resume Songs, Max Volume, Default Volume, Mono Audio and Swap L/R now change the setting, and the volume on Now Playing stops at Max Volume. Gain, ReplayGain, Balance, Digital Filters and DSD Output are listed but say "Not on VampOS yet"; USB Audio is not listed yet.
   - New UI (preview): on VampOS, Settings > Display has the old page's rows in its order: Brightness, Screen Off Time, Smart Awake, Night Shift, Light Mode, Accent, Home, Battery, Song Artist, Song Length, Track Time, Cover Flow's Fast Navigation and Position Bar, Enlarged Album Art and Reduce Motion. Fast Navigation and Enlarged Album Art are saved but do nothing in the new UI yet.
   - New UI (preview): Cover Flow's Position Bar (Settings > Display) shows your place in the covers while you browse, as on the old Cover Flow, on both systems.
   - New UI (preview): on VampOS, Smart Awake keeps the screen on while a song plays with its lyrics or its About page showing, as on today's Vamp.
