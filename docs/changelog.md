@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Streaming lists the apps on your card by name, then Configuration. Press Center on an app to start it; its own pages are not on VampOS yet. Configuration has Download Ahead (Off to 3 songs) and a Show in Streaming switch for each app. TIDAL, Spotify, Tidal Downloads, Internet Radio and AirPlay are not there, as VampOS does not have them, and Stop Streaming Services says "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > Playback > EQ is the new UI's own, as is Control Center's EQ when you hold it: Simple's switch, stock presets, Reset and Low, Mid and High, and Advanced's Reset to defaults, switch, Balance, Preamp, presets (load, save, rename, delete) and each band's switch, channels, type, frequency, gain and Q. Each change plays at once, with no Apply. EQ per Output shows its setting but says "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > Playback has the old page's rows: Play Mode, Memory Playback, Resume Songs, Max Volume, Default Volume, Mono Audio and Swap L/R now change the setting, and the volume on Now Playing stops at Max Volume. Gain, ReplayGain, Balance, Digital Filters and DSD Output are listed but say "Not on VampOS yet"; USB Audio is not listed yet.
   - New UI (preview): on VampOS, Settings > General > Network has DLNA's switch and LocalSend: while its page is open, the Q2 takes songs sent from LocalSend on a phone or computer. AirPlay's switch is not there, as VampOS has no AirPlay receiver.

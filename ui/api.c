@@ -38,6 +38,11 @@
  * Playing for Home and Control Center (page_radio.c radio_owner). It is connected at the start and then only when the
  * page speaks to it, not every second as the status row's services are.
  *
+ * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is Streaming's (ui/page_stream.c): a
+ * card app's row asks `start ID` (api_pkg_start) and each answer, `ok` or an err, goes to stream_started in the order
+ * the starts went; one connection dropped with starts out answers each with "". It has no watch, and is connected to
+ * only when an app is started, never at the start nor each second as the status row's services are.
+ *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
 #include <errno.h>
@@ -69,14 +74,15 @@ typedef struct {
 } service;
 
 static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line),
-    radio_line(char *line);
+    radio_line(char *line), pkg_line(char *line);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
                net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line },
                guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line },
-               radio = { .proto = "Q2RADIO/1", .sock = "radio.sock", .fd = -1, .line = radio_line };
-static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio };
+               radio = { .proto = "Q2RADIO/1", .sock = "radio.sock", .fd = -1, .line = radio_line },
+               pkg = { .proto = "Q2PKG/1", .sock = "pkg.sock", .fd = -1, .line = pkg_line };
+static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pkg };
 #define SERVICES (int)(sizeof services / sizeof *services)
 
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
@@ -185,6 +191,16 @@ static char radio_paid(void) {
 }
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
+/* the apps whose Q2PKG/1 `start` is out, oldest first: its answers come in that order (ui/page_stream.c) */
+#define PKG_PENDING 8
+static char pkg_ids[PKG_PENDING][32];
+static int pkg_n;
+static void pkg_answered(const char *answer) {
+    char id[sizeof *pkg_ids];
+    snprintf(id, sizeof id, "%s", pkg_ids[0]);
+    memmove(pkg_ids, pkg_ids + 1, (size_t)--pkg_n * sizeof *pkg_ids);
+    stream_started(id, answer);
+}
 static int radio_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
     return strncmp(line, "station ", 8) && strncmp(line, "list ", 5);
@@ -234,7 +250,8 @@ static void drop(service *s) {
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s == &radio) *radio_status = 0, radio_owing = 0, radio_said('s', "");
-    if (s != &play) status_told_changed();
+    while (s == &pkg && pkg_n) pkg_answered(""); /* each start still out: no answer will come */
+    if (s != &play && s != &pkg) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
     for (size_t at = 0; at < n;) {
@@ -297,6 +314,7 @@ static void bt_ready(void) { take(&bt); }
 static void net_ready(void) { take(&net); }
 static void guest_ready(void) { take(&guest); }
 static void radio_ready(void) { take(&radio); }
+static void pkg_ready(void) { take(&pkg); }
 
 /* connected, the hello, caps and the first state answered (within 500 ms), then `watch` asked; 0 done */
 static int connect_to(service *s) {
@@ -314,14 +332,15 @@ static int connect_to(service *s) {
     if (connect(s->fd, (struct sockaddr *)&a, sizeof a)) return close(s->fd), s->fd = -1, -1;
     /* the hello, caps and the first state, all answered before the first page is drawn, so it starts as with demo */
     char hello[64];
-    snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto, s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : "status\n");
+    snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto,
+             s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : s == &pkg ? "" : "status\n");
     if (send_raw(s, hello, strlen(hello))) return -1;
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
     if (s == &radio) radio_owing = 0, radio_owe('o'), radio_owe('o'), radio_owe('s');
     if (s == &sys) sys_owing = 0; /* the hello's and caps' answers are common()'s, the rest lines of their own */
-    s->outstanding = s == &sys ? 5 : 3, s->now_wait = s == &play;
+    s->outstanding = s == &sys ? 5 : s == &pkg ? 2 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
         if (poll(&p, 1, (int)((end - mono_us()) / 1000u) + 1) > 0) take(s);
@@ -335,10 +354,11 @@ static int connect_to(service *s) {
                     : s == &bt    ? bt_ready
                     : s == &net   ? net_ready
                     : s == &guest ? guest_ready
-                                  : radio_ready);
-    command(s, "watch");
+                    : s == &radio ? radio_ready
+                                  : pkg_ready);
+    if (s != &pkg) command(s, "watch"); /* Q2PKG/1 has no watch: it answers what it is asked */
     if (s == &guest) command(s, "trusted");
-    if (s != &play) status_told_changed();
+    if (s != &play && s != &pkg) status_told_changed();
     return 0;
 }
 
@@ -522,8 +542,8 @@ int api_told(char *out, size_t room) {
     static const char *const picks[] = { "Automatic", "Charge Only", "Transfer Files", "USB Audio", "USB Debugging", "Ask Every Time" };
     char state[24] = "", kind[24] = "", output[24] = "", netstate[24] = "";
     if (!api_vamp) return 0;
-    for (int i = 1; i < SERVICES; ++i) /* the radio's is the Radio page's to connect (api_radio_send) */
-        if (services[i]->fd < 0 && services[i] != &radio) connect_to(services[i]);
+    for (int i = 1; i < SERVICES; ++i) /* the radio's is the Radio page's to connect (api_radio_send), q2pkgd's Streaming's */
+        if (services[i]->fd < 0 && services[i] != &radio && services[i] != &pkg) connect_to(services[i]);
     int jack = num(sys_jack, "po", 0) == 1 || num(sys_jack, "bal", 0) == 1;
     api_field(bt_status, "output", output, sizeof output);
     int wired = jack && strcmp(output, "bluetooth"), bton = num(bt_status, "power", 0) == 1;
@@ -653,6 +673,26 @@ int api_radio_send(const char *verb) {
     return command(&radio, verb);
 }
 
+/* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
+static void pkg_line(char *line) {
+    if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
+        pkg_answered(line);
+    else
+        common(&pkg, line);
+}
+/* Q2PKG/1 `start ID` (connected first if it is not, and only if its caps name start): its answer goes to
+ * ui/page_stream.c stream_started as it comes; 0 sent */
+int api_pkg_start(const char *id) {
+    char cmd[48];
+    if (!api_vamp || pkg_n == PKG_PENDING || strlen(id) >= sizeof *pkg_ids || (pkg.fd < 0 && connect_to(&pkg)) ||
+        !strstr(pkg.caps, " start "))
+        return -1;
+    snprintf(cmd, sizeof cmd, "start %s", id);
+    if (command(&pkg, cmd)) return -1;
+    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%s", id);
+    return 0;
+}
+
 /* Battery History's rows asked of Q2SYS/1, as its page opens (page_battery.c); 0 asked */
 int api_sys_history(void) { return api_sys_has("battery-history") ? api_sys_send("battery history") : -1; }
 /* a command to Q2SYS/1 (connected first if it is not); 0 sent */
@@ -664,7 +704,8 @@ int api_sys_send(const char *verb) {
 void api_open(void) {
     struct stat st;
     api_vamp = !strcmp(api_choice, "vamp") || (!strcmp(api_choice, "auto") && !stat(api_dir, &st) && S_ISDIR(st.st_mode));
-    for (int i = 0; api_vamp && i < SERVICES; ++i) connect_to(services[i]);
+    for (int i = 0; api_vamp && i < SERVICES; ++i)
+        if (services[i] != &pkg) connect_to(services[i]); /* Q2PKG/1 only when Streaming starts an app */
 }
 
 /* the word w among the playback service's caps: a verb it serves, so one to send it */

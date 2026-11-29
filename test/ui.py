@@ -736,8 +736,9 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page'}  # their Vamp OS runs are
-                 # their groups' (playset_page's is playset's, sysset_page's General's datetime, equalizer_page's eq's)
+                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page'}  # their Vamp
+                 # OS runs are their groups' (playset_page's is playset's, sysset_page's General's datetime,
+                 # equalizer_page's eq's, stream_page's streaming's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -751,9 +752,9 @@ def vamp_missing(binary, work):
     def svc(d):
         (d/'vamp').mkdir()
         held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' fifth, Streaming
+    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' sixth, Car Remote
     settings = ['tick 7', 'rest', 'key centre', 'rest']
-    for lead, ticks, row in ((settings, 4, 'Streaming'), ([], 3, 'Games')):
+    for lead, ticks, row in ((settings, 5, 'Car Remote'), ([], 3, 'Games')):
         held = []
         try:
             trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
@@ -2476,6 +2477,202 @@ def network_vamp(binary, work):
                       '`set dlna` (0, 1)' in gate and '`localsend 1`, `localsend 0`' in gate
                       and "General > Network's AirPlay switch" in gate.split('## Not here yet', 1)[1]
                       and 'Not here yet: the send side and the page' in services, '')
+    return good
+
+
+# Streaming on Vamp OS (ui/page_stream.c): the fixed rows' Show in Streaming keys (VampOS's docs/gate.md, `streamhide`),
+# each a row VampOS's scope leaves out (TIDAL, Spotify, Tidal Downloads, Internet Radio, AirPlay), and the card apps the
+# stand-in card below lists, by name
+STREAM_KEYS = ('TIDAL', 'SPOTIFY', 'DOWNLOADS', 'RADIO', 'AIRPLAY')
+STREAM_GONE = ('TIDAL', 'Spotify', 'Tidal Downloads', 'Internet Radio', 'AirPlay')
+STREAM_APPS = ['Navi', 'Radio', 'Subsonic']
+STREAM_CAPTION = 'Starts the app. Its pages are not on VampOS yet'
+AHEAD_WORDS = ['Off', '1 Song', '2 Songs', '3 Songs']  # Download Ahead's values, [Q2POD] AHEAD 0 to 3
+
+
+def stream_card(work, page):
+    """A card holding the pinned packages.md's example apps (its ```q2app blocks: the folder, then each file beside the
+    manifest), its transcript's .navi (an API 0 app with a catalogue=1 manifest and a run script, named here), and
+    folders Streaming lists none of: a name that is no id, an API 0 manifest with no name=, a hidden and a game card app
+    (today's q2app words), one with nothing to run, and Rockbox's folder (no manifest)"""
+    card = pathlib.Path(tempfile.mkdtemp(dir=work))/'card'
+    card.mkdir()
+
+    def app(folder, manifest, *files):
+        (card/folder).mkdir()
+        if manifest is not None:
+            (card/folder/'q2app').write_text(manifest)
+        for f in files:
+            (card/folder/f).write_text('#!/bin/sh\n')
+    for m in re.finditer(r'```q2app (\S+) (?:ok|refused)([^\n]*)\n(.*?)```', page, re.S):
+        app(m.group(1), m.group(3), *m.group(2).split())
+    app('.navi', 'name=Navi\ncatalogue=1\n', 'run')
+    app('.Bad_Id', 'name=Bad\n', 'run')
+    app('.nameless', 'catalogue=1\n', 'run')
+    app('.secret', 'name=Secret\nhidden=1\n', 'run')
+    app('.snake', 'name=Snake\ngame=1\n', 'run')
+    app('.norun', 'name=Nothing\n', 'q2-norun')
+    app('.rockbox', None, 'rockbox', 'config.cfg')
+    return card
+
+
+class VampStream:
+    """q2ui on Vamp OS at Settings > Streaming, or a page under it, each step chosen by its row's title in a dump of the
+    page before, with the stand-in card's apps (--app-card) and, given pkg (its answers), a Q2PKG/1 stand-in. run(lines)
+    gives (trace, stats, folder, what went down q2ui's pipe to q2gate, the lines Q2PKG/1 heard)."""
+
+    def __init__(self, binary, work, card, pkg, lead=None, config=''):
+        self.binary, self.work, self.card, self.pkg, self.config = binary, work, card, pkg, config
+        self.lead = list(lead) if lead is not None else None
+        if self.lead is None:
+            self.lead = ['api', 'rest']
+            for label in ('Settings', 'Streaming'):
+                self.lead = self.into(label).lead
+
+    def into(self, label):
+        """the same, one page further: the row of that title on the page this one is at"""
+        d = self.run(['rows @walk.txt'])[2]
+        return VampStream(self.binary, self.work, self.card, self.pkg,
+                          self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'], self.config)
+
+    def run(self, lines, code=0):
+        held = []
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + self.config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            if self.pkg is not None:
+                held.append(Service(d/'vamp/pkg.sock', 'Q2PKG/1', dict(self.pkg)))
+        try:
+            trace, _, stats, (_, _, d), said = script(self.binary, self.work, 60, self.lead + lines, '--page', 'home',
+                                                      '--api-dir', '@vamp', '--app-card', self.card, code=code, queue=True,
+                                                      ctl=True, before=svc)
+            return trace, stats, d, said, list(held[1].lines) if self.pkg is not None else []
+        finally:
+            for s in held:
+                s.close()
+
+
+def conf_ticks(rows, label):
+    """row_ticks on Configuration, whose Show in Streaming header the wheel passes over (ui/list.c: never selected)"""
+    titles = [r.split(chr(9))[0] for r in rows]
+    n = titles.index(label) - (titles.index('Show in Streaming') < titles.index(label))
+    return [f'tick {n}', 'rest']
+
+
+def streaming_vamp(binary, work):
+    """Settings > Streaming on Vamp OS, q2ui's own (ui/page_stream.c): the card apps VampOS's packages page (docs/platform/
+    packages.md at the pin) says an app is, a folder .<id> with a q2app manifest, those today's Streaming lists (an API 0
+    app with a run script, not hidden, not a game) and API 1's browse apps, by name; Centre on one asks Q2PKG/1 `start ID`
+    and toasts its answer. TIDAL, Spotify, Tidal Downloads, Internet Radio and AirPlay are hidden, not toasted (out of
+    VampOS's scope). Configuration: Stop Streaming Services (no word: a toast), Download Ahead ([Q2POD] AHEAD, `set ahead
+    N`) and a Show in Streaming switch per card app (`streamhide KEY 0|1`, [Q2POD] STREAMHIDE), as gate.md words them.
+    Today's Vamp still opens demo's Streaming page; Home on Vamp OS has no Rockbox row."""
+    good = True
+    page, gate = vamp_page('packages'), git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    if not page or not gate:
+        return check('The pinned packages.md and gate.md are in this repository (test/vamp_docs.pin)', False, vamp_pin())
+    caps, starts = None, {}
+    for block in transcripts(page):
+        for (k1, t1), (k2, t2) in zip(block, block[1:]):
+            if k1 == '>' and k2 == '<' and t1 == 'caps':
+                caps = t2
+            if k1 == '>' and k2 == '<' and t1.startswith('start '):
+                starts[t1] = [t2]
+    good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
+                  caps == 'caps start stop status' and starts.get('start navi') == ['ok']
+                  and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
+    good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
+                  "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
+                  and all(f'`{k}`' in gate for k in STREAM_KEYS), '')
+    card = stream_card(work, page)
+    pkg = {'caps': [caps], **starts}
+
+    # today's Vamp: Settings > Streaming asks demo for its page, as before
+    def today(lines, code=0):
+        return script(binary, work, 60, lines, '--page', 'home', '--api', 'demo', '--app-card', card, code=code, queue=True)
+    try:
+        d = today(['rest', 'rows @h.txt'])[3][2]
+        to = ['rest'] + row_ticks(dumped(d, 'h.txt'), 'Settings') + ['key centre', 'rest']
+        d = today(to + ['rows @s.txt'])[3][2]
+        d = today(to + row_ticks(dumped(d, 's.txt'), 'Streaming') + ['key centre', 'run 100'], code=3)[3][2]
+        asked = (d/'ask').read_text() if (d/'ask').exists() else ''
+        good &= check("On today's Vamp Settings > Streaming asks demo for its page (stream_page), as before", asked == 'stream_page\n',
+                      repr(asked))
+    except (RuntimeError, ValueError) as e:
+        good &= check("On today's Vamp Settings > Streaming asks demo for its page", False, str(e))
+
+    try:
+        good &= streaming_vamp_os(binary, work, card, pkg)
+    except (RuntimeError, ValueError) as e:
+        good &= check("On Vamp OS Home > Settings > Streaming and its Configuration are reached by their rows' titles", False,
+                      str(e))
+    return good
+
+
+def streaming_vamp_os(binary, work, card, pkg):
+    """streaming_vamp's runs on Vamp OS"""
+    good = True
+    st = VampStream(binary, work, card, pkg)
+    _, stats, d, said, heard = st.run(['run 120', 'rows @rows.txt', 'captions @caps.txt'])
+    rows = dumped(d, 'rows.txt')
+    good &= check("Streaming on Vamp OS is q2ui's own: the card's apps by name (API 0 with a run script, API 1 browse) then "
+                  'Configuration; no TIDAL, Spotify, Tidal Downloads, Internet Radio or AirPlay row; nothing sent, no toast',
+                  rows == STREAM_APPS + ['Configuration'] and not set(rows) & set(STREAM_GONE) and not said
+                  and not stats.get('toast_text') and not (d/'ask').exists(), f'{rows} {said} {stats.get("toast_text")!r}')
+    good &= check('Q2PKG/1 is not connected to until an app is started: two seconds on Home and Streaming, nothing heard',
+                  heard == [], str(heard))
+    good &= check("Each app's row says what Centre does on VampOS: it starts the app, whose pages are not served yet",
+                  dumped(d, 'caps.txt') == [STREAM_CAPTION] * 3 + [''], str(dumped(d, 'caps.txt')))
+    for label, toast, word in (('Navi', 'Navi started', 'start navi'), ('Radio', 'Radio is not installed', 'start radio')):
+        _, stats, d, said, heard = st.run(row_ticks(rows, label) + ['key centre', 'api', 'run 30'])
+        good &= check(f'Centre on {label} asks Q2PKG/1 `{word}` and toasts its answer, {toast!r}; nothing down the pipe',
+                      heard[-1:] == [word] and stats.get('toast_text') == toast and not said, f'{heard} {stats.get("toast_text")!r}')
+    _, stats, _, _, _ = VampStream(binary, work, card, None, st.lead).run(row_ticks(rows, 'Navi') + ['key centre', 'api', 'run 30'])
+    good &= check("With no Q2PKG/1 to ask, Centre on Navi toasts \"Couldn't start Navi\"", stats.get('toast_text') == "Couldn't start Navi",
+                  repr(stats.get('toast_text')))
+    hid = VampStream(binary, work, card, pkg, st.lead, config='[Q2POD]\nSTREAMHIDE=TIDAL,radio,AIRPLAY\n')
+    d = hid.run(['rows @rows.txt'])[2]
+    good &= check('STREAMHIDE=TIDAL,radio,AIRPLAY leaves Radio out of Streaming', dumped(d, 'rows.txt') == ['Navi', 'Subsonic', 'Configuration'],
+                  str(dumped(d, 'rows.txt')))
+
+    conf = st.into('Configuration')
+    _, stats, d, said, _ = conf.run(['rows @rows.txt'])
+    want = ['Stop Streaming Services', 'Download Ahead\t2 Songs', 'Show in Streaming'] + STREAM_APPS
+    crows = dumped(d, 'rows.txt')
+    good &= check("Configuration on Vamp OS: Stop Streaming Services, Download Ahead (2 Songs with no key), then Show in "
+                  "Streaming's switches, one per card app; no TIDAL or Spotify rows, no switch for a row VampOS leaves out",
+                  crows == want and not said and not stats.get('toast_text'), f'{crows} {said}')
+    for value, shown in (('0', 'Off'), ('3', '3 Songs'), ('7', '2 Songs'), ('-1', '2 Songs')):
+        c = VampStream(binary, work, card, pkg, conf.lead, config=f'[Q2POD]\nAHEAD={value}\n')
+        d = c.run(['rows @rows.txt'])[2]
+        good &= check(f'AHEAD={value} reads Download Ahead {shown}', dumped(d, 'rows.txt')[1:2] == [f'Download Ahead\t{shown}'],
+                      str(dumped(d, 'rows.txt')[1:2]))
+    _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Download Ahead') + ['key centre', 'run 30', 'rows @a.txt', 'key centre',
+                                                                          'run 30', 'rows @b.txt'])
+    good &= check('Download Ahead steps 2 Songs to 3, then Off, each `set ahead N` down the pipe and shown at once, no toast',
+                  said == ['set ahead 3', 'set ahead 0'] and dumped(d, 'a.txt')[1:2] == ['Download Ahead\t3 Songs']
+                  and dumped(d, 'b.txt')[1:2] == ['Download Ahead\tOff'] and not stats.get('toast_text'), f'{said}')
+    _, stats, _, said, heard = conf.run(conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'run 30'])
+    good &= check(f'Stop Streaming Services (no word on VampOS) toasts "{NOT_YET}" and sends nothing',
+                  stats.get('toast_text') == NOT_YET and not said and heard[2:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
+    _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Navi') + ['key centre', 'run 30', 'key centre', 'run 30', 'key centre',
+                                                                'run 30', 'key return', 'rest', 'rows @back.txt'])
+    good &= check("Navi's switch hides it (`streamhide navi 1`), shows it, hides it again, each at once; back on Streaming "
+                  'Navi is gone, before config.ini says so', said == ['streamhide navi 1', 'streamhide navi 0', 'streamhide navi 1']
+                  and dumped(d, 'back.txt') == ['Radio', 'Subsonic', 'Configuration'] and not stats.get('toast_text'),
+                  f"{said} {dumped(d, 'back.txt')}")
+    hconf = hid.into('Configuration')
+    _, _, d, said, _ = hconf.run(['rows @rows.txt'] + conf_ticks(crows, 'Radio') + ['key centre', 'run 30'])
+    good &= check("A hidden app keeps its switch in Configuration, and Centre shows it again (`streamhide radio 0`)",
+                  dumped(d, 'rows.txt') == want and said == ['streamhide radio 0'], f"{dumped(d, 'rows.txt')} {said}")
+
+    # Home on Vamp OS: no Rockbox row, though Rockbox's folder is on the card
+    _, _, d, _, _ = VampStream(binary, work, card, pkg, ['api', 'rest']).run(['rows @home.txt'])
+    home = [r.split('\t')[0] for r in dumped(d, 'home.txt')]
+    good &= check("Home on Vamp OS has no Rockbox row (out of VampOS's scope), though .rockbox is on the card",
+                  'Settings' in home and 'Rockbox' not in home, str(home))
     return good
 
 
@@ -9760,6 +9957,8 @@ def main():
             good &= reset_vamp(binary, work)
         if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS
             good &= network_vamp(binary, work)
+        if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
+            good &= streaming_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

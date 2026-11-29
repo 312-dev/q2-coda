@@ -54,6 +54,8 @@ const ui_named ui_pages[] = {
     { "reset", settings_route, 1, 0 },
     { "network", settings_route, 1, 0 },
     { "localsend", settings_route, 1, "network" },
+    { "streaming", settings_route, 1, 0 }, /* Settings' Streaming on Vamp OS (page_stream.c) and its Configuration */
+    { "streamconf", settings_route, 1, "streaming" },
     { "playback", settings_route, 1, 0 },
     { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
     { "memplay", settings_route, 1, 0 },
@@ -103,7 +105,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
-    "playermore_page", "searchstrip_page", "stream_page",
+    "playermore_page", "searchstrip_page",
     "tuner_page", "usbpick_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/wifi_page",
@@ -121,6 +123,7 @@ const char *const ui_demo_today[] = {
     "systemset/powermanager_page", /* Settings' Battery: page_battery.c (on today's Vamp demo's Power page, whose
                                    * settings demo's pipe does not take) */
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
+    "stream_page", /* Settings' Streaming: page_stream.c, the card apps over Q2PKG/1 and its Configuration */
     "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
     "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
