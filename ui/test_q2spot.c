@@ -1,6 +1,6 @@
 /* ui/q2spot.c's own checks, built with the address and undefined-behaviour sanitizers (ui/Makefile q2spot-test) and
  * run by test/ui.py's cardapp group: a card app's reply is hostile input to a program running as root, so the parser
- * is held to every bound on cases written for each, then fuzzed (FUZZ_N random and mutated replies, each in a buffer
+ * is held to today's rules (patch/spotify.c spot_reply) on cases written for each, then fuzzed (FUZZ_N random and mutated replies, each in a buffer
  * of exactly its length and the one byte the parser may write, so a read past it stops the run); the client is run
  * against servers that misbehave (a reply past 64 KiB, one that never ends, another id, none).
  *
@@ -105,29 +105,16 @@ static void parser(void) {
     static const char nul[] = "Q2SPOT/1\n1\tok\ta\0b\t\n";
     check("malformed: a raw NUL in a field", parse(nul, sizeof nul - 1, &r) != 0, 0);
     check("50 rows are a reply, 51 are not", parses(rows_of(50, 8)) && !parses(rows_of(51, 8)), 0);
-    check("a 255-byte title is a reply, 256 bytes are not", parses(rows_of(1, 255)) && !parses(rows_of(1, 256)), 0);
-    char line[2200];
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t%0120d\t\n", 0);
-    int m120 = parses(line);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t%0121d\t\n", 0);
-    check("a 120-byte message is a reply, 121 bytes are not", m120 && !parses(line), 0);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t%01024d\n", 0);
-    int c1024 = parses(line);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t%01025d\n", 0);
-    check("a 1 KiB cursor is a reply, a byte more is not", c1024 && !parses(line), 0);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t\nlist\t%01025d\tt\t\t\t\n", 0);
-    check("malformed: a uri past Q2SPOT_URI_MAX", !parses(line), 0);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t\nlist\tu\tt\t\t%01025d\t\n", 0);
-    check("malformed: a context past Q2SPOT_URI_MAX", !parses(line), 0);
-    snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t\n%016d\tu\tt\t\t\t\n", 0);
-    check("malformed: a kind past Q2SPOT_KIND_MAX", !parses(line), 0);
-    snprintf(line, sizeof line, "Q2SPOT/1\n%011d\tok\t\t\n", 1);
-    check("malformed: an id past Q2SPOT_ID_MAX", !parses(line), 0);
-    /* a title of 255 bytes written as escapes, 765 on the wire: the bound is the decoded length */
-    size_t at = (size_t)snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t\nlist\tu\t");
-    for (int i = 0; i < 255; ++i) at += (size_t)snprintf(line + at, sizeof line - at, "%%41");
+    /* today's parser (patch/spotify.c spot_reply) has no field bound but the reply's: a field of any length is taken */
+    static char line[8192];
+    size_t at = (size_t)snprintf(line, sizeof line, "Q2SPOT/1\n%011d\t%040d\t%0200d\t%01500d\n", 1, 0, 0, 0);
+    at += (size_t)snprintf(line + at, sizeof line - at, "%020d\t%02000d\t%0300d\t%0300d\t%01500d\t%020d\n", 0, 0, 0, 0, 0, 0);
+    int long_ok = !parse(line, at, &r) && r.n == 1 && strlen(r.row[0].uri) == 2000 && strlen(r.message) == 200;
+    check("fields of any length are taken, as today's parser takes them (a 2000-byte uri, a 200-byte message)", long_ok, 0);
+    at = (size_t)snprintf(line, sizeof line, "Q2SPOT/1\n1\tok\t\t\nlist\tu\t");
+    for (int i = 0; i < 300; ++i) at += (size_t)snprintf(line + at, sizeof line - at, "%%41");
     snprintf(line + at, sizeof line - at, "\t\t\t\n");
-    check("a title's bound counts its bytes once decoded", parses(line), 0);
+    check("an escaped field is undone in place, three bytes to one", !parse(line, strlen(line), &r) && strlen(r.row[0].title) == 300, 0);
     /* rows within every bound, 2 KiB each (a 1 KiB uri and context): 31 of them fit 64 KiB, 33 do not */
     size_t wide[2];
     for (int k = 0; k < 2; ++k) {
@@ -158,11 +145,11 @@ static void encoder(void) {
         int yes;
     } card[] = { { "/mnt/mmc/Music/a.flac", 1 }, { "/mnt/mmc/Music/", 1 }, { "/mnt/mmc/..x/a", 1 }, { "/mnt/mmc", 0 },
                  { "/mnt/mmcx/a", 0 }, { "/etc/passwd", 0 }, { "/mnt/mmc/../etc/passwd", 0 }, { "/mnt/mmc/a/../../etc", 0 },
-                 { "/mnt/mmc/./a", 0 }, { "/mnt/mmc/a/..", 0 }, { "mnt/mmc/a", 0 }, { "", 0 } };
+                 { "/mnt/mmc/./a", 1 }, { "/mnt/mmc/a/..", 0 }, { "mnt/mmc/a", 0 }, { "", 0 } };
     int all = 1;
     for (unsigned i = 0; i < sizeof card / sizeof *card; ++i)
         if (q2spot_card_path(card[i].path) != card[i].yes) all = 0, printf("  %s\n", card[i].path);
-    check("a card path is under /mnt/mmc/ with no . or .. segment", all, 0);
+    check("a card path is under /mnt/mmc/ with no .. segment, as today's card_path", all, 0);
 }
 
 /* ---- the fuzz ---- */
@@ -175,15 +162,12 @@ static int fuzz_one(char *text, size_t len, int *parsed) {
     int ok = !q2spot_parse(buf, len, &r);
     int sound = 1;
     if (ok) {
-        static const size_t max[6] = { Q2SPOT_KIND_MAX, Q2SPOT_URI_MAX, Q2SPOT_TITLE_MAX, Q2SPOT_TITLE_MAX, Q2SPOT_URI_MAX,
-                                       Q2SPOT_KIND_MAX };
         const char *head[4] = { r.id, r.status, r.message, r.cursor };
-        const size_t hmax[4] = { Q2SPOT_ID_MAX, Q2SPOT_STATUS_MAX, Q2SPOT_MESSAGE_MAX, Q2SPOT_CURSOR_MAX };
         sound = r.n >= 0 && r.n <= Q2SPOT_ROWS;
-        for (int k = 0; k < 4; ++k) sound &= head[k] >= buf && head[k] <= buf + len && strlen(head[k]) <= hmax[k];
+        for (int k = 0; k < 4; ++k) sound &= head[k] >= buf && head[k] + strlen(head[k]) <= buf + len;
         for (int i = 0; i < r.n && sound; ++i) {
             const char *f[6] = { r.row[i].kind, r.row[i].uri, r.row[i].title, r.row[i].sub, r.row[i].context, r.row[i].position };
-            for (int k = 0; k < 6; ++k) sound &= f[k] >= buf && f[k] <= buf + len && strlen(f[k]) <= max[k];
+            for (int k = 0; k < 6; ++k) sound &= f[k] >= buf && f[k] + strlen(f[k]) <= buf + len;
         }
         ++*parsed;
     }
@@ -227,7 +211,7 @@ static void fuzz(int n) {
         sound &= fuzz_one(text, len, &parsed);
     }
     printf("fuzz %d cases, %d parsed\n", n, parsed);
-    check("every fuzzed reply is refused or within every bound, and none is read past its end", sound, 0);
+    check("every fuzzed reply is refused or cut within its own bytes and 50 rows, and none is read past its end", sound, 0);
 }
 
 /* ---- the client against servers that misbehave ---- */

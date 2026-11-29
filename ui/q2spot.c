@@ -7,14 +7,19 @@
  * and parsed there once the app closes, never in a draw. No thread. A reply is given Q2SPOT_WAIT_MS on the frame's
  * clock (ui_time): the loop calls q2spot_step each frame (ui/ui.c), which ends one past it and asks for a step by then.
  *
- * q2ui runs as root on Vamp OS and an app need not (an API 1 app has its own user), so a reply is hostile input:
- * every bound is checked before a byte is trusted. A reply is malformed, and none of it shown, when it is over
- * Q2SPOT_REPLY_MAX bytes, holds a raw NUL or a % not followed by two hex digits or one that decodes to NUL, lacks
- * the Q2SPOT/1 line, has a line of the wrong number of fields, more than Q2SPOT_ROWS rows, a field past its bound
- * (Q2SPOT_*_MAX: librespot.md's for message, title, subtitle and cursor, the rest this file's), or another id than
- * the request's. The request is built in a buffer of its own and wiped once sent, so a typed text is kept nowhere
- * (a field row's, later). A card path an app names (a `local` row) is opened only when q2spot_card_path says it is
- * one. q2spot_parse cuts the reply in place and writes one NUL at buf[len], so its buffer holds len + 1 bytes.
+ * The wire is today's, byte for byte (patch/addon.c req_send): "Q2SPOT/1\n<id>\t<op><tail>\n" with the op raw, as
+ * today sends it (an op holding a tab or a line break breaks the framing there too: kept, as apps are written
+ * against it), and each argument escaped (q2spot_put, patch/spotify.c spot_escape's). The sizes that cut or refuse
+ * an op or its arguments are the page's, today's level's (ui/page_app.c).
+ *
+ * q2ui runs as root on Vamp OS and an app need not (an API 1 app has its own user), so a reply is hostile input,
+ * held to what today's parser holds it to (patch/spotify.c spot_reply) and no more, so every reply an app written
+ * against today's sends is taken: it is malformed, and none of it shown, when it is over Q2SPOT_REPLY_MAX bytes
+ * (no byte past that is read), holds a raw NUL or a % not followed by two hex digits or one that decodes to NUL,
+ * lacks the Q2SPOT/1 line, has a line of the wrong number of fields, more than Q2SPOT_ROWS rows, or another id than
+ * the request's. A field has no bound of its own past the reply's: whatever keeps one cuts it to its room. The
+ * request is built in a buffer of its own and wiped once sent, so a typed text is kept nowhere (a field row's,
+ * later). A card path an app names (a `local` row) is opened only when q2spot_card_path says it is one. q2spot_parse cuts the reply in place and writes one NUL at buf[len], so its buffer holds len + 1 bytes.
  * ponytail: one reply buffer of Q2SPOT_REPLY_MAX + 1 bytes an ask, on the heap; a reply is kept at its own
  * size (realloc) once whole. */
 #include <errno.h>
@@ -35,11 +40,6 @@ static int hex(int c) {
     return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
 }
 
-/* The reply's fields, each line's in order, with each one's most bytes after its escapes are undone */
-static const size_t head_max[4] = { Q2SPOT_ID_MAX, Q2SPOT_STATUS_MAX, Q2SPOT_MESSAGE_MAX, Q2SPOT_CURSOR_MAX };
-static const size_t row_max[6] = { Q2SPOT_KIND_MAX, Q2SPOT_URI_MAX, Q2SPOT_TITLE_MAX, Q2SPOT_TITLE_MAX, Q2SPOT_URI_MAX,
-                                   Q2SPOT_KIND_MAX };
-
 int q2spot_parse(char *buf, size_t len, q2spot_reply *out) {
     static const char magic[] = "Q2SPOT/1\n";
     const size_t m = sizeof magic - 1;
@@ -49,7 +49,6 @@ int q2spot_parse(char *buf, size_t len, q2spot_reply *out) {
     int line = 0;
     while (s < end) {
         int width = line ? 6 : 4, got = 0;
-        const size_t *max = line ? row_max : head_max;
         if (line > Q2SPOT_ROWS) return -1;
         for (int last = 0; !last;) {
             if (got == width) return -1; /* a field past the line's width */
@@ -64,7 +63,6 @@ int q2spot_parse(char *buf, size_t len, q2spot_reply *out) {
                 } else
                     ++s;
                 if (!v) return -1; /* a NUL, raw or escaped, would cut the field */
-                if ((size_t)(o - f[got]) == max[got]) return -1;
                 *o++ = (char)v; /* o never passes s: an escape's three bytes become one */
             }
             last = s == end || *s == '\n';
@@ -111,12 +109,13 @@ int q2spot_put(char *tail, size_t room, const char *arg) {
     return 1;
 }
 
-int q2spot_card_path(const char *path) {
+int q2spot_card_path(const char *path) { /* patch/addon.c card_path: on the card, no ".." segment */
     static const char card[] = "/mnt/mmc/";
     if (strncmp(path, card, sizeof card - 1)) return 0;
-    for (const char *s = path + sizeof card - 2; *s; ++s) /* each segment after a slash: never . or .. */
-        if (*s == '/' && s[1] == '.' && (!s[2] || s[2] == '/' || (s[2] == '.' && (!s[3] || s[3] == '/')))) return 0;
-    return 1;
+    for (const char *s = path;; ++s) {
+        if (s[0] == '.' && s[1] == '.' && (!s[2] || s[2] == '/')) return 0;
+        if (!(s = strchr(s, '/'))) return 1;
+    }
 }
 
 uint32_t q2spot_hash(const char *s, size_t n) {
@@ -197,13 +196,13 @@ q2spot_ask *q2spot_send(const char *app, const char *op, const char *tail, q2spo
         done(ctx, Q2SPOT_FAIL, 0);
         return 0;
     }
-    char *req = calloc(1, Q2SPOT_REQ_MAX), opq[Q2SPOT_URI_MAX * 3 + 2] = "";
+    char *req = calloc(1, Q2SPOT_REQ_MAX);
     struct sockaddr_un to = { .sun_family = AF_UNIX };
     int fd = -1, how = Q2SPOT_FAIL, len = -1;
     unsigned id = ++last_id;
     if (snprintf(to.sun_path, sizeof to.sun_path, "%s/q2-%s.browse.sock", q2spot_dir, app) >= (int)sizeof to.sun_path) goto failed;
-    if (!req || !q2spot_put(opq, sizeof opq, op)) goto failed;
-    len = snprintf(req, Q2SPOT_REQ_MAX, "Q2SPOT/1\n%u%s%s\n", id, opq, tail ? tail : "");
+    if (!req) goto failed;
+    len = snprintf(req, Q2SPOT_REQ_MAX, "Q2SPOT/1\n%u\t%s%s\n", id, op, tail ? tail : ""); /* req_send's, the op raw */
     if (len <= 0 || len >= (int)Q2SPOT_REQ_MAX) goto failed;
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) goto failed;
@@ -213,7 +212,7 @@ q2spot_ask *q2spot_send(const char *app, const char *op, const char *tail, q2spo
     }
     /* the socket's buffer takes a request of REQ_MAX whole (a Unix stream's is far larger): a short send fails it */
     if (send(fd, req, (size_t)len, MSG_NOSIGNAL) != len || shutdown(fd, SHUT_WR)) goto failed;
-    wipe(req, Q2SPOT_REQ_MAX), wipe(opq, sizeof opq);
+    wipe(req, Q2SPOT_REQ_MAX);
     free(req);
     *a = (struct q2spot_ask){ .on = 1, .fd = fd, .id = id, .until = ui_time() + Q2SPOT_WAIT_MS * 1000ull,
                               .buf = malloc(Q2SPOT_REPLY_MAX + 2), .done = done, .ctx = ctx };
@@ -226,7 +225,6 @@ q2spot_ask *q2spot_send(const char *app, const char *op, const char *tail, q2spo
     return a;
 failed:
     if (req) wipe(req, Q2SPOT_REQ_MAX), free(req);
-    wipe(opq, sizeof opq);
     if (fd >= 0) close(fd);
     /* told at once, as the reply would be: the caller's done runs before q2spot_send returns 0 */
     *a = (struct q2spot_ask){ .on = 1, .fd = -1, .done = done, .ctx = ctx };

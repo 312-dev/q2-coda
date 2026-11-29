@@ -14,6 +14,8 @@
  * two-line row when any row of the level has one (inferred: today mixes 32 and 52 px rows in one list, which
  * ui/list.c's one row height per list does not; ponytail, until list.c takes a height a row).
  *  - list, sort: a chevron; Centre opens the level `uri` with `context` as its argument, the row's title its title.
+ *    A level's op is cut to 15 bytes and its arguments are 400 bytes at most, an argument past them sending nothing,
+ *    as today's level holds them (APP_OP, TAIL_MAX), so each request is today's byte for byte.
  *  - action, needslib: Centre sends `uri` with `context`, unless an action is out already (a toggle pressed twice
  *    would undo itself); the row reads "Working…" from BUSY_MS on, its second line or else its title. The reply's
  *    message is a toast, or with none a failed one says the app's error; then the level is asked again in place, the
@@ -41,7 +43,10 @@
 
 #define APP_DEPTH 6         /* levels open at once: patch/addon.c ADDON_DEPTH */
 #define BUSY_MS 400         /* an action unanswered this long shows Working… (addon.c BUSY_MS) */
-#define TAIL_MAX Q2SPOT_REQ_MAX
+#define APP_OP 16      /* a level's op, cut to 15 bytes, and its arguments' room: patch/addon.c lv_t op[16], args[400], */
+#define TAIL_MAX 400   /* so what is sent is today's byte for byte; an argument past it sends nothing, as today's put */
+#define APP_TITLE 256
+#define APP_NOTE 184
 #define ROW_H 32
 #define ROW_H2 52
 #define LIST_TOP 58         /* docs/oled-design.md#spacing: the list's first row */
@@ -61,14 +66,14 @@ struct app {
     struct level *at;  /* the level it asks for (A_RELOAD, A_QUIET), is an action of, or opens a level over (A_PUSH) */
     int row, busy;     /* A_ACTION: its row, and whether it reads Working… */
     uint64_t sent;
-    char aop[Q2SPOT_URI_MAX + 1];
-    char op[Q2SPOT_URI_MAX + 1], title[Q2SPOT_TITLE_MAX + 1]; /* A_PUSH: the level to open */
+    char aop[APP_OP];
+    char op[APP_OP], title[APP_TITLE]; /* A_PUSH: the level to open */
     char *tail;
     size_t base;
 };
 struct level {
     struct app *app;
-    char op[Q2SPOT_URI_MAX + 1], title[Q2SPOT_TITLE_MAX + 1], note[Q2SPOT_MESSAGE_MAX + 64];
+    char op[APP_OP], title[APP_TITLE], note[APP_NOTE];
     char *tail; /* its arguments, q2spot_put's, TAIL_MAX; base: those before a More…'s cursor */
     size_t base;
     int state;

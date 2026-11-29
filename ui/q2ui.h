@@ -979,15 +979,6 @@ int qr_encode(const char *text, unsigned char out[QR_MAX][QR_MAX]); /* its side,
 #define Q2SPOT_REQ_MAX (8u << 10)
 #define Q2SPOT_WAIT_MS 15000u
 #define Q2SPOT_ROWS 50
-/* a field's most bytes once its escapes are undone: librespot.md's message, title and subtitle, cursor; the rest
- * q2spot.c's own (an id is a 32-bit count, a status, kind or position one word, a uri or context passed back whole) */
-#define Q2SPOT_ID_MAX 10
-#define Q2SPOT_STATUS_MAX 31
-#define Q2SPOT_MESSAGE_MAX 120
-#define Q2SPOT_TITLE_MAX 255
-#define Q2SPOT_CURSOR_MAX 1024
-#define Q2SPOT_URI_MAX 1024
-#define Q2SPOT_KIND_MAX 15
 typedef struct {
     const char *kind, *uri, *title, *sub, *context, *position;
 } q2spot_row;
@@ -998,16 +989,16 @@ typedef struct {
     q2spot_row row[Q2SPOT_ROWS];
 } q2spot_reply;
 extern const char *q2spot_dir; /* the browse sockets' folder (--app-socks; /tmp) */
-/* buf's len bytes (and one more, which it writes) cut into out: 0, or -1 malformed (q2spot.c's bounds) */
+/* buf's len bytes (and one more, which it writes) cut into out: 0, or -1 malformed (today's spot_reply's rules) */
 int q2spot_parse(char *buf, size_t len, q2spot_reply *out);
 int q2spot_put(char *tail, size_t room, const char *arg); /* "\t" and arg escaped onto tail; 0 (tail as it was) past room */
-int q2spot_card_path(const char *path);                   /* 1: a path on the card, /mnt/mmc/, with no . or .. segment */
+int q2spot_card_path(const char *path);                   /* 1: a path on the card, /mnt/mmc/, with no .. segment */
 uint32_t q2spot_hash(const char *s, size_t n);            /* FNV-1a 32 */
 enum { Q2SPOT_OK, Q2SPOT_NOSOCK, Q2SPOT_FAIL }; /* a reply; no socket (not running); none, malformed or late */
 typedef void (*q2spot_done)(void *ctx, int how, q2spot_reply *r); /* r only with Q2SPOT_OK */
 typedef struct q2spot_ask q2spot_ask;
-/* op and tail (its arguments, q2spot_put's) to app id's socket under a new id. The ask, or 0 when done was told
- * already (it could not be sent) */
+/* op, raw, and tail (its arguments, q2spot_put's) to app id's socket under a new id, as today's req_send words it.
+ * The ask, or 0 when done was told already (it could not be sent) */
 q2spot_ask *q2spot_send(const char *app, const char *op, const char *tail, q2spot_done done, void *ctx);
 void q2spot_cancel(q2spot_ask *a); /* the ask dropped, its done never told */
 int q2spot_asking(void);

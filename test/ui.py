@@ -3177,14 +3177,13 @@ APP_MENU = [('list', 'sub', '100% Sure', '', 'c\tx%'), ('action', 'ping', 'Ping'
             ('local', '/mnt/mmc/../etc/passwd', 'Outside'), ('info', '', 'After'), ('action', 'stop', 'Stop')]
 APP_TITLES = [r[2] for r in APP_MENU]
 APP_SUB = [('list', f's{i}', f'Sub {i}') for i in range(3)]
-# replies that break a bound each, and what they break (ui/q2spot.c's)
+# replies that break a rule each of today's parser (patch/spotify.c spot_reply), which ui/q2spot.c holds them to
 APP_HOSTILE = {
     'huge': lambda rid: b'Q2SPOT/1\n' + rid.encode() + b'\tok\t\t\n' + b'x' * (64 << 10),
     'rows51': lambda rid: spot_reply(rid, [('info', '', f'R{i}') for i in range(51)]),
     'badesc': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t', b'\tA%zz\t'),
     'nul': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t', b'\tA\0B\t'),
     'otherid': lambda rid: spot_reply(rid + '0', [('info', '', 'Wrong')]),
-    'longtitle': lambda rid: spot_reply(rid, [('info', '', 'T' * 256)]),
     'noheader': lambda rid: spot_reply(rid, [('info', '', 'A')])[9:],
     'shortline': lambda rid: spot_reply(rid, [('info', '', 'A')]).replace(b'\tA\t\t\t\n', b'\tA\n'),
 }
@@ -3237,6 +3236,101 @@ def shown_after(trace, frames):
     return sum(int(t.get('shown', 0)) for t in trace[-frames:])
 
 
+def c_bytes(b):
+    """text (UTF-8) or bytes as a C string literal, every byte octal"""
+    b = b.encode() if isinstance(b, str) else b
+    return '"' + ''.join(f'\\{c:03o}' for c in b) + '"'
+
+
+def today_requests(work, calls):
+    """What today's payload sends for each call, from its own code: patch/spotify.c spot_escape, patch/addon.c put,
+    its level's op and args sizes (lv_t) and req_send's format, compiled for this machine. A call is ('level', id, op,
+    ctx) (open_list, push, then the level's fetch: op cut to the level's op, ctx its one argument), ('action', id, op,
+    ctx) (send_act: op whole), or ('more', id, op, ctx, cursor) (a level's More…: cursor_args over the level's args).
+    Each is the request's bytes, or None where today sends nothing (an argument past the level's args)."""
+    spot, addon = (ROOT/'patch/spotify.c').read_text(), (ROOT/'patch/addon.c').read_text()
+    escape = re.search(r'^int spot_escape\(.*?^}\n', spot, re.M | re.S).group(0)
+    put = re.search(r'^static int put\(.*?^}\n', addon, re.M | re.S).group(0)
+    sizes = re.search(r'char title\[\d+\], note\[\d+\], op\[(\d+)\], args\[(\d+)\];', addon)
+    fmt = re.search(r'tk_snprintf\(req\.buf, REQ_MAX, ("Q2SPOT/1[^"]*"), req\.id, op, tail\)', addon).group(1)
+    req_max = re.search(r'#define REQ_MAX \((\d+) << (\d+)\)', addon)
+    body = []
+    for c in calls:
+        kind, rid, op, ctx = c[:4]
+        if kind == 'level':
+            body.append(f'{{ char a[ARGS] = "", o[OP]; if (!*{c_bytes(ctx)} || put(a, ARGS, {c_bytes(ctx)})) '
+                        f'snprintf(o, OP, "%s", {c_bytes(op)}), req({rid}, o, a); else none(); }}')
+        elif kind == 'action':
+            body.append(f'{{ char a[ARGS] = ""; if (!*{c_bytes(ctx)} || put(a, ARGS, {c_bytes(ctx)})) req({rid}, {c_bytes(op)}, a); else none(); }}')
+        else:
+            body.append(f'{{ char l[ARGS] = "", o[OP], a[ARGS]; if (*{c_bytes(ctx)}) put(l, ARGS, {c_bytes(ctx)}); snprintf(o, OP, "%s", {c_bytes(op)}); '
+                        f'snprintf(a, ARGS, "%.*s", (int)strlen(l), l); if (!*{c_bytes(c[4])} || put(a, ARGS, {c_bytes(c[4])})) req({rid}, o, a); else none(); }}')
+    src = (f'#include <stdio.h>\n#include <string.h>\n#define tk_snprintf snprintf\n#define OP {sizes.group(1)}\n#define ARGS {sizes.group(2)}\n'
+           f'#define REQ_MAX ({req_max.group(1)} << {req_max.group(2)})\n{escape}{put}'
+           f'static void req(unsigned id, const char *op, const char *tail) {{ static char buf[REQ_MAX]; '
+           f'int n = snprintf(buf, REQ_MAX, {fmt}, id, op, tail); if (n > 0 && n < REQ_MAX) fwrite(buf, 1, (size_t)n, stdout); putchar(1); }}\n'
+           f'static void none(void) {{ putchar(2), putchar(1); }}\nint main(void) {{ {" ".join(body)} return 0; }}\n')
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    (d/'today.c').write_text(src)
+    subprocess.run(['cc', '-o', d/'today', d/'today.c'], check=True)
+    out = subprocess.run([d/'today'], capture_output=True, check=True).stdout.split(b'\1')[:-1]
+    return [None if o == b'\2' else o for o in out]
+
+
+# the rows whose presses the wire check compares: a level op with a tab in it and an escaped context, one past the
+# level's 15-byte op, actions whose op holds a raw % and a raw LF, and arguments past the level's 400 bytes
+WIRE_MENU = [('list', 'a\tb', 'Tab Op', '', 'x%y\tz'), ('list', 'abcdefghijklmnopqrst', 'Long Op'),
+             ('action', 'act%op', 'Percent Op', '', 'p\r1'), ('action', 'act\nnl', 'LF Op', '', 'q'),
+             ('action', 'abcdefghijklmnopqrstuvwxyz', 'Long Action', '', 'c'), ('list', 'big', 'Big Arg', '', 'w' * 500),
+             ('action', 'bigact', 'Big Action', '', 'v' * 500)]
+
+
+def card_app_wire(binary, work):
+    """The request q2ui sends a card app is byte for byte what today's payload sends (ui/q2spot.c, patch/addon.c
+    req_send): the op raw, each argument escaped, a level's op cut to today's 15 bytes, an argument past today's 400
+    bytes sending nothing; and a reply today's parser takes is taken (no field bounds past the 64 KiB and 50 rows)."""
+    good = True
+    titles = [r[2] for r in WIRE_MENU]
+
+    def tab_level(rid, args):  # the Tab Op level (its op seen as "a"), a cursor so its More… asks with the level's args
+        return spot_reply(rid, [('list', 'x', 'Under')], cursor='n%2')
+    ops = app_ops(menu=lambda rid, args: spot_reply(rid, WIRE_MENU, cursor='c%1\t'), a=tab_level,
+                  **{k: (lambda rid, args: spot_reply(rid, [('list', 'x', 'X')])) for k in ('abcdefghijklmno', 'big', 'menu2')})
+    got, calls = [], []
+    for title in titles + ['More…']:
+        lines = ['api', 'rest'] + row_ticks(titles + ['More…'], title) + ['key centre', 'api', 'rest']
+        if title == 'Tab Op':
+            lines += row_ticks(['Under', 'More…'], 'More…') + ['key centre', 'api', 'rest']
+        _, _, _, _, app = app_run(binary, work, lines, ops)
+        sent = app.requests[1:]
+        row = next((r for r in WIRE_MENU if r[2] == title), None)
+        rid = lambda k: (sent[k].split(b'\n')[1].split(b'\t')[0].decode() if k < len(sent) else '0')
+        if title == 'More…':
+            calls.append(('more', rid(0), 'menu', '', 'c%1\t'))
+            got.append(sent[0] if sent else None)
+            continue
+        kind = 'level' if row[0] == 'list' else 'action'
+        calls.append((kind, rid(0), row[1], row[4] if len(row) > 4 else ''))
+        got.append(sent[0] if sent and sent[0].split(b'\n')[1].split(b'\t')[1:2] != [b'menu'] else None)
+        if title == 'Tab Op':
+            more = [s for s in sent[1:] if b'n%252' in s]
+            calls.append(('more', rid(len(sent) - 1) if more else '0', 'a\tb', 'x%y\tz', 'n%2'))
+            got.append(more[0] if more else None)
+    want = today_requests(work, calls)
+    for c, g, w in zip(calls, got, want):
+        good &= check(f'{c[0]} {c[2]!r}: q2ui sends what today\'s payload sends ({"nothing" if w is None else len(w)} bytes)',
+                      g == w, f'q2ui {g!r}, today {w!r}')
+
+    legal = [('list', 'u' * 2000, 'T' * 300, 'S' * 300, 'c' * 1500, 'p' * 20), ('kindofrowlongerthan15', 'x', 'Odd Kind')]
+    _, _, stats, d, _ = app_run(binary, work, ['api', 'rest', 'rows @legal.txt'],
+                                app_ops(menu=lambda rid, args: spot_reply(rid, legal, status='ok', message='M' * 200, cursor='k' * 1500)))
+    rows = dumped(d, 'legal.txt')
+    good &= check("A reply today's parser takes is taken: fields past librespot.md's lengths (a 2000-byte uri, 300-byte "
+                  'title and subtitle, 1500-byte context and cursor, a 200-byte message, 20-byte kind and position)',
+                  rows[:1] == ['T' * 300] and rows[1:2] == ['Odd Kind'] and rows[2:] == ['More…'], str([r[:12] for r in rows]))
+    return good
+
+
 def card_app(binary, work):
     """A card app's page drawn by q2ui over Q2SPOT/1 (ui/page_app.c), steps 1 and 2 of docs/ui-rewrite.md#card-app-pages:
     the request's bytes and escapes, list, action, info and More… rows, the error page and its Retry and Cancel, Return,
@@ -3247,7 +3341,7 @@ def card_app(binary, work):
     r = subprocess.run([str(harness)], capture_output=True, text=True, timeout=300)
     fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL')]
     fuzz = re.search(r'fuzz (\d+) cases, (\d+) parsed', r.stdout)
-    good &= check('ui/q2spot.c under the address and undefined-behaviour sanitizers: the parser held to every bound, '
+    good &= check('ui/q2spot.c under the address and undefined-behaviour sanitizers: the parser held to today\'s rules, '
                   f'{fuzz.group(1) if fuzz else "no"} fuzzed replies, the client against misbehaving servers',
                   r.returncode == 0 and not fails and fuzz is not None, (fails + [r.stderr[-400:]])[0] if fails or r.stderr else '')
 
@@ -11158,7 +11252,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
