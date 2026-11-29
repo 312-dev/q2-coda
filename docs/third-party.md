@@ -145,21 +145,34 @@ Effort, if taken on:
 
 ## Artwork
 
-Artwork that ships in the firmware, drawn from someone else's design. Fonts are in `assets/fonts`, each with its
-license (`docs/ipod.md`).
+Artwork that ships in the firmware, drawn from someone else's design or fonts. Each font's licence file is in
+`assets/fonts`; the only font files there are OLED's Inter ([ipod](ipod.md#oled-type)).
 
 | Component                                    | License | Files                                                          | Used for                                                                                                       |
 | -------------------------------------------- | ------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Phosphor Icons, `@phosphor-icons/core` 2.1.1 | MIT     | `assets/icons/phosphor/*.svg`, `assets/icons/phosphor/LICENSE` | Theme: OLED's glyphs, drawn into bitmaps at build time by `tools/art.py` ([oled-design](oled-design.md#icons)) |
-| Libre Baskerville (2.005, bold and regular, in Cabin Solitaire) | OFL-1.1 | `assets/games/solitaire.bin`, `patch/game_sudoku_art.inc`, `assets/games/LibreBaskerville-OFL.txt` | Cabin Solitaire: the cards' indexes and the figures and words of its slip and boards ([games-engine](games-engine.md#cabin-solitaire)); the Evening Puzzle: its printed clues, tallies and level names. Glyph masks of only the sizes and letters each draws |
-| Playfair Display (1.203, weight 800, in Cabin Solitaire) | OFL-1.1 | `assets/games/solitaire.bin`, `patch/game_sudoku_art.inc`, `assets/games/PlayfairDisplay-OFL.txt` | Cabin Solitaire's two board titles and the Evening Puzzle's masthead, title and SOLVED stamp, as glyph masks. Its Reserved Font Name is not used: no font is shipped, only the masks |
-| Patrick Hand                                 | OFL-1.1 | `patch/game_sudoku_art.inc`                                     | The Evening Puzzle's handwritten digits and notes |
-| Special Elite                                | Apache-2.0 | `patch/game_sudoku_art.inc`                                  | The Evening Puzzle's small typewritten capitals |
-| Bungee 2.000 (The Bungee Project Authors)    | OFL-1.1 | `assets/popstall/art.bin` (its glyphs only), `assets/popstall/Bungee-OFL.txt` | Pop Stall's type: the glyphs it draws at 9, 11, 14, 20 and 30 px, pictures made from the font by the game's design ([games-engine](games-engine.md#pop-stall)); the notice ships beside them in `usr/share/q2games/popstall/` |
-| Bungee 2.000 and Righteous 1.000 (fonts)    | OFL-1.1 | `assets/games/callerten.bin` (glyph masks), `assets/games/callerten-fonts.txt` | Caller Ten: the figures, the radio's line and the pad's headings, drawn into masks by the design's `export.py` ([games-engine](games-engine.md#caller-ten)) |
-| Baloo 2 (Ek Type), Bold                      | OFL-1.1 | `assets/games/embergarden.bin` (its letters drawn as masks; the font file is not in the repository or the firmware) | Ember Garden's lettering, drawn by the design's `sky-defense/src/export.py` (`text_parts`, run by `export_retune.py`) ([games-engine](games-engine.md#ember-garden)) |
+| Libre Baskerville 2.005 (The Libre Baskerville Project Authors), bold and regular | OFL-1.1 | `assets/games/solitaire.bin`, `assets/games/icons/sudoku.png`, `patch/game_sudoku_art.inc`, `assets/fonts/LibreBaskerville-OFL.txt` | Cabin Solitaire: the cards' indexes and the figures and words of its slip and boards ([games-engine](games-engine.md#cabin-solitaire)); the Evening Puzzle: its printed clues, tallies and level names, and its icon's digits. Glyph masks of only the sizes and letters each draws |
+| Playfair Display 1.203 (The Playfair Display Project Authors), weight 800 | OFL-1.1 | `assets/games/solitaire.bin`, `patch/game_sudoku_art.inc`, `assets/fonts/PlayfairDisplay-OFL.txt` | Cabin Solitaire's two board titles and the Evening Puzzle's masthead, title and SOLVED stamp, as glyph masks |
+| Patrick Hand 1.003 (Patrick Wagesreiter)     | OFL-1.1 | `patch/game_sudoku_art.inc`, `assets/fonts/PatrickHand-OFL.txt` | The Evening Puzzle's handwritten digits and notes |
+| Special Elite 1.001 (Brian J. Bonislawsky DBA Astigmatic (AOETI)) | Apache-2.0 | `patch/game_sudoku_art.inc`, `assets/fonts/SpecialElite-LICENSE.txt` | The Evening Puzzle's small typewritten capitals |
+| Bungee 2.000 (The Bungee Project Authors)    | OFL-1.1 | `assets/popstall/art.bin`, `assets/games/callerten.bin`, `assets/fonts/Bungee-OFL.txt` | Pop Stall's type: the glyphs it draws at 9, 11, 14, 20 and 30 px, pictures made from the font by the game's design ([games-engine](games-engine.md#pop-stall)); Caller Ten's figures and the dial's digits ([games-engine](games-engine.md#caller-ten)) |
+| Righteous 1.000 (Brian J. Bonislawsky DBA Astigmatic (AOETI)) | OFL-1.1 | `assets/games/callerten.bin`, `assets/fonts/Righteous-OFL.txt` | Caller Ten: the radio's line and the pad's headings, drawn into masks by the design's `export.py` |
+| Baloo 2 1.700 (The Baloo 2 Project Authors), Bold | OFL-1.1 | `assets/games/embergarden.bin`, `assets/fonts/Baloo2-OFL.txt` | Ember Garden's lettering, drawn by the design's `sky-defense/src/export.py` (`text_parts`, run by `export_retune.py`) ([games-engine](games-engine.md#ember-garden)) |
 
-The Evening Puzzle's masks are packed by `tools/game_art.py` from the font files (`FONTS` names each and its SHA-256), which stay out of the repository ([games-engine](games-engine.md#evening-puzzle)); Cabin Solitaire's are in its art file, written by the design's `src/export.py`.
+None of these fonts is in the repository or the firmware: the art holds pictures of their glyphs, drawn by each game's design (the emulator project's `design/games/*/src/export*.py`) and, for the Evening Puzzle, packed by `tools/game_art.py` from the font files (`FONTS` names each and its SHA-256; [games-engine](games-engine.md#evening-puzzle)). No Reserved Font Name (Libre Baskerville's, Playfair Display's, Righteous's) names anything Vamp ships; the names appear only here, as credit.
+
+Each font's licence file is installed in `usr/share/q2games/` beside every art file drawn from it (`GAMES_ART` in `tools/build.py`): `popstall/Bungee-OFL.txt` beside Pop Stall's art, `icons/LibreBaskerville-OFL.txt` beside the Evening Puzzle's icon, and the rest in `usr/share/q2games/` itself, where Cabin Solitaire's, Caller Ten's and Ember Garden's files are; the Evening Puzzle's masks are in the payload, so its fonts' licences are there too. `test/unit/test_font_notices.py` holds the record of which fonts each art file is drawn from and fails when one of them has no licence beside it, or when a licence file is not its upstream's byte for byte. Each file is the font's own, unedited, from:
+
+| File (`assets/fonts/`) | Source, at the commit fetched (November 2026) |
+| ---------------------- | --------------------------------------------- |
+| `Baloo2-OFL.txt` | `ofl/baloo2/OFL.txt` in [google/fonts](https://github.com/google/fonts) at `5026800714d07231937d92eb4cceabf06e05d74e`, the release the font was drawn from (its name table's copyright is this file's; Ek Type's own [EkType/Baloo2](https://github.com/EkType/Baloo2) `OFL.txt` names "Ek Type" instead) |
+| `Bungee-OFL.txt` | `OFL.txt` in [djrrb/Bungee](https://github.com/djrrb/Bungee) at `0ab742e49fc7725cd86089834d6460c489b9b2a6` (Google Fonts' `ofl/bungee/OFL.txt` is the same text with CRLF line ends) |
+| `LibreBaskerville-OFL.txt` | `ofl/librebaskerville/OFL.txt` in google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e` (version 2.005 is Google Fonts'; [impallari/Libre-Baskerville](https://github.com/impallari/Libre-Baskerville) holds the older 1.x and its own copyright lines) |
+| `PlayfairDisplay-OFL.txt` | `ofl/playfairdisplay/OFL.txt` in google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e` (the designer's [clauseggers/Playfair](https://github.com/clauseggers/Playfair) is now Playfair 2, another family) |
+| `PatrickHand-OFL.txt` | `ofl/patrickhand/OFL.txt` in google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e` |
+| `Righteous-OFL.txt` | `ofl/righteous/OFL.txt` in google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e` |
+| `SpecialElite-LICENSE.txt` | `apache/specialelite/LICENSE.txt` in google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e`, the Apache License 2.0's text; the font's copyright, from its name table: "Copyright (c) 2010 by Brian J. Bonislawsky DBA Astigmatic (AOETI). All rights reserved." |
+| `Inter-OFL.txt` | `LICENSE.txt` in [rsms/inter](https://github.com/rsms/inter) at `353b61b9f4430d5f420d56605a6e7993e0941470` (OLED's type, installed beside the fonts by `FONT_NOTICES`) |
 
 ## What the scan still finds
 
