@@ -485,13 +485,18 @@ def threads_now(fw):
 
 class Files:
     """The card's and flash's files as a dict: fopen and all, so blob_io and the snapshot's reader run whole; "a" appends.
-    card: /proc/mounts lists the card, as card_mounted reads it, which card_store.c's files need."""
+    card: /proc/mounts lists the card, as card_mounted reads it, which card_store.c's files need.
+    A file made by open() and close() lands here too, empty, through fd_open and fd_close, from a harness that mocks
+    those itself (test_q2ui_gate.py's Gate: fw.files is this), with each such file's flags and mode in modes."""
     def __init__(self, fw, files=None, card=False):
         self.files = files if files is not None else {}
         if card:
             self.files.setdefault('/proc/mounts', b'/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n')
         self.open = {}
+        self.fds: dict[int, str] = {}
+        self.modes: dict[str, tuple[int, int]] = {}  # path: the flags and mode of its last open()
         self.fail_rename = False
+        fw.files = self
         fw.mock('fw_fopen', self.fopen)
         fw.mock('fw_fread', self.fread)
         fw.mock('fw_fseek', self.fseek)
@@ -542,6 +547,17 @@ class Files:
         if self.fail_rename:
             return -1
         self.files[C.string_at(new).decode()] = self.files.pop(C.string_at(old).decode())
+        return 0
+
+    def fd_open(self, path, flags, mode):
+        fd = 0x100 + len(self.fds)
+        while fd in self.fds:
+            fd += 1
+        self.fds[fd], self.modes[path] = path, (flags, mode)
+        return fd
+
+    def fd_close(self, fd):
+        self.files[self.fds.pop(fd)] = b''
         return 0
 
 def favdir_card(fw, files, app='jf', folder='Jellyfin'):

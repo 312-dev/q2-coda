@@ -188,13 +188,14 @@ def trace_value(v):
         return v
 
 
-def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None):
+def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=False, clicks=False, before=None, stderr=None):
     """q2ui run over a script; the trace (a dict a frame), the pictures it saved by name, and the stats. now is what
     plays (the text of demo's file for it), code the exit code expected (None: any; killed by a signal always raises),
     and with queue the player's queue is a FIFO whose lines come back as a fourth value with the list file's ids. With ctl, q2ui is also given the write end of
     a pipe as demo gives it one for settings (patch/q2ui_gate.c, --ctl FD), and the lines it wrote come back fifth: its
     settings, or with clicks its key clicks ("click 0|1") alone. before(d), given, runs first (a stand-in service). A
-    line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row)."""
+    line `btrow LABEL` becomes the ticks to that row of the Bluetooth page (bt_row). stderr, given, is a file q2ui's
+    stderr goes to (on the Q2 it is demo's log), else this suite's own."""
     d = folder(work, n)
     if before:
         before(d)
@@ -212,7 +213,7 @@ def script(binary, work, n, lines, *options, now=None, code=0, queue=False, ctl=
     given = ['--ctl', str(pipe[1])] if pipe else []
     try:
         done = subprocess.run(base_args(binary, d) + ['--script', d/'script', '--trace', d/'trace', '--clock', '12:00', *given,
-                                                      *options], timeout=120, pass_fds=pipe[1:] if pipe else ())
+                                                      *options], timeout=120, pass_fds=pipe[1:] if pipe else (), stderr=stderr)
     finally:
         if pipe:
             os.close(pipe[1])
@@ -5120,12 +5121,13 @@ def general(binary, work, home):
     good = True
     d = pathlib.Path(tempfile.mkdtemp(dir=work))
     (d/'card').mkdir()
-    # mac= and serial= are not in demo's status file today (patch/q2ui_gate.c tell); fixtures here would show a read of them
+    # mac= and serial= as demo's status file says them (patch/q2ui_gate.c tell): fixtures, never a device's
     (d/'told').write_text(f'product=Vamp\nversion=9.8.7 dev test\nfirmware=V1.36\nmac={FIXTURE_MAC}\nserial=FIXTURE0001\n')
     to = ['rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 2', 'rest', 'key centre', 'rest']  # Home > Settings > General
     opts = (*home, '--told', d/'told', '--card', d/'card')
-    _, _, _, (_, _, out) = script(binary, work, 60, to + ['rows @general.txt', 'key centre', 'rest', 'rows @about.txt',
-                                                         'shot @about.ppm'], *opts, queue=True)
+    with open(d/'stderr', 'wb') as err:  # q2ui's stderr: on the Q2, demo's log
+        _, _, _, (_, _, out) = script(binary, work, 60, to + ['rows @general.txt', 'key centre', 'rest', 'rows @about.txt',
+                                                             'shot @about.ppm'], *opts, queue=True, stderr=err)
     rows = (out/'general.txt').read_text().splitlines() if (out/'general.txt').exists() else []
     good &= check("General's rows are About, q2ui's Keyboard, then the rest of demo's page",
                   rows == ['About', 'Keyboard', 'More General Settings'], str(rows))
@@ -5133,13 +5135,15 @@ def general(binary, work, home):
     want = [['Model', 'Shanling Q2'], ['Firmware', 'V1.36'], ['Vamp', '9.8.7 dev test']]
     sized = [r for r in about[3:5] if len(r) == 2 and re.fullmatch(r'\d+\.\d\d GB', r[1])]
     good &= check("About, row for row as today's payload's: Model (the Q2's own), Firmware and the product's version as demo says them, "
-                  "the card's Capacity and Available in GB, the IP address under IP Address (Not connected with Wi-Fi off); no Songs row, "
-                  "and no Wi-Fi Address or Serial Number: demo's status file gives neither",
+                  "the card's Capacity and Available in GB, the Wi-Fi Address (the MAC) as demo says it, the IP address under IP "
+                  "Address (Not connected with Wi-Fi off), the Serial Number as demo says it last; no Songs row",
                   about[:3] == want and [r[0] for r in sized] == ['Capacity', 'Available'] and
-                  about[5:] == [['IP Address', 'Not connected']], str(about))
-    seen = [(str(f), s) for f in out.rglob('*') if f.is_file() and f.name != 'told' for s in (FIXTURE_MAC, 'FIXTURE0001')
+                  about[5:] == [['Wi-Fi Address', FIXTURE_MAC], ['IP Address', 'Not connected'], ['Serial Number', 'FIXTURE0001']],
+                  str(about))
+    seen = [(str(f), s) for f in [*out.rglob('*'), d/'stderr'] if f.is_file() and f.name != 'told' for s in (FIXTURE_MAC, 'FIXTURE0001')
             if s.encode() in f.read_bytes() and f.name not in ('about.txt',)]
-    good &= check("a MAC or serial in demo's status file reaches no trace, stats or other file of the run", not seen, str(seen))
+    good &= check("a MAC or serial in demo's status file reaches no trace, stats, log (q2ui's stderr) or other file of the run",
+                  not seen, str(seen))
     _, _, _, (_, _, out) = script(binary, work, 60, to + ['tick 2', 'rest', 'key centre', 'run 100'], *opts, code=3, queue=True)
     asked = (out/'ask').read_text() if (out/'ask').exists() else ''
     good &= check("its last row opens demo's General page", asked == 'systemset/sysset_page\n', repr(asked))

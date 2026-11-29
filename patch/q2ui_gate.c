@@ -32,7 +32,8 @@
  *    (its switches' states: q2ui_cc_state) in Q2UI_STATUS, a look every Q2UI_STATUS_MS and a
  *    write only when something in it changed. It names the playing song's cover file there too
  *    (cover=, song_cover_url), as the player writes an embedded picture and a folder image or a
- *    download to two files and leaves the song before's behind (docs/ui-rewrite.md#cutover).
+ *    download to two files and leaves the song before's behind (docs/ui-rewrite.md#cutover), and
+ *    About's rows q2ui cannot read itself, the MAC and the serial among them: the file is 0600.
  *
  * The target is read once, before demo's first paint, so no frame of demo's shows first. With no
  * such file, or no q2ui in the image (any default build), none of this does anything. */
@@ -228,6 +229,15 @@ static void tell_networks(void) {
     tell_list(Q2UI_BT, Q2UI_BT ".tmp", bt_q2ui_devices, &qu.told_bt);
 }
 
+/* b's n bytes as Q2UI_STATUS by blob_io, its .tmp made 0600 first: fopen's "wb" keeps a file's
+ * mode, and the rename takes it to the status, so only root, which demo and q2ui run as, reads it
+ * (an fopen alone makes it 0644 under init's umask, 022). No .tmp, no write. */
+static int told_write(char *b, unsigned n) {
+    /* O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC (MIPS) */
+    int fd = open(Q2UI_STATUS ".tmp", 0x80301, 0600);
+    return fd >= 0 && !close(fd) && blob_io(Q2UI_STATUS, Q2UI_STATUS ".tmp", b, n, 1);
+}
+
 /* The status row's states for q2ui (Q2UI_STATUS), written when they change; looked at every
  * Q2UI_STATUS_MS, so a cable put in shows in q2ui's row within half a second. dark= is whether the
  * screen is off (g_backlight_status clear; the Q2 has no backlight device q2ui could read, its
@@ -235,11 +245,13 @@ static void tell_networks(void) {
  * change of it is looked at on the pass it happens, not up to Q2UI_STATUS_MS later. tick=1 says ctl
  * takes "tick HZ MS", so q2ui's keyboards send their key ticks (ui/kb.c ui_keytick), not a press's
  * click. Then About's product=, version= and firmware= (this build's, as demo's About shows them),
+ * mac= and serial= (the Wi-Fi Address and Serial Number stock's About shows: its wifi_mac, empty
+ * until Wi-Fi first connects, and g_product_sncode, each read where stock keeps it, no call made),
  * and last, cover=, the playing song's cover's file or nothing (ui/now.c now_cover reads it): its
  * bytes change with every song, which q2ui sees by its watch of the file's folder, so only a change
  * of file is written here. ponytail: song_cover_url's stat of Cover Flow's copy and access of a
  * card app's each look while q2ui runs; a key of the queue's song and the player's type would spare
- * them. */
+ * them. The MAC and the serial are the device's own, so the file is made 0600 (told_write). */
 static void tell(void) {
     unsigned now = (unsigned)time_now_ms();
     char lit = g_backlight_status != 0;
@@ -252,12 +264,14 @@ static void tell(void) {
     if (!song_cover_url(queue_now(&pos, &count), url, sizeof url)) url[7] = 0; /* past "file://": none */
     char v[64];
     vamp_version(v, sizeof v);
-    int k = tk_snprintf(b + n, sizeof b - n,
-                        "dark=%d\ntick=1\nproduct=%s\nversion=%s\nfirmware=%s\ncover=%s\n", !lit,
-                        PRODUCT_NAME, v, STOCK_VERSION, url + 7);
+    int k = tk_snprintf(
+        b + n, sizeof b - n,
+        "dark=%d\ntick=1\nproduct=%s\nversion=%s\nfirmware=%s\nmac=%.31s\nserial=%.15s\ncover=%s\n",
+        !lit, PRODUCT_NAME, v, STOCK_VERSION, (const char *)wifi_mac,
+        (const char *)g_product_sncode, url + 7);
     if (k > 0 && (unsigned)k < sizeof b - n) n += (unsigned)k;
     unsigned h = hash_bytes(FNV_SEED, (const unsigned char *)b, n);
-    if (h != qu.told && blob_io(Q2UI_STATUS, Q2UI_STATUS ".tmp", b, n, 1)) qu.told = h;
+    if (h != qu.told && told_write(b, n)) qu.told = h;
     tell_networks();
 }
 
