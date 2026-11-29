@@ -115,10 +115,24 @@ class Pkgd:
               '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--die-with-parent']
         self.p = subprocess.Popen(ns + [str(bins['pkgd']), 'serve', '--root', str(root), '--runsv', str(bins['runsv']),
                                         '--self', str(bins['pkgd'])], stderr=open(self.log, 'wb'))
-        sock = root/'run/vamp/pkg.sock'
+        # ready once it answers a hello, not once its socket's file is there: bind makes the file, and a connect
+        # before its listen is refused
         end = time.monotonic() + 5
-        while not sock.exists() and time.monotonic() < end:
+        while not self.hello():
+            assert self.p.poll() is None, f'q2pkgd ended at its start: {self.log.read_text()!r}'
+            assert time.monotonic() < end, f'q2pkgd did not answer a hello within 5 s: {self.log.read_text()!r}'
             time.sleep(0.05)
+
+    def hello(self):
+        """whether q2pkgd answers Q2PKG/1's hello now"""
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(5)
+                s.connect(str(self.root/'run/vamp/pkg.sock'))
+                s.sendall(b'Q2PKG/1\n')
+                return s.makefile('r').readline() == 'Q2PKG/1 ok\n'
+        except OSError:
+            return False
 
     def say(self, *lines):
         """the answers to Q2PKG/1 lines, the hello's first"""
