@@ -4,6 +4,7 @@
   - New UI (preview): on VampOS, the Library reads your songs again when they change (a scan, a song deleted, a server's catalogue), with no pause, and every open page stays on the song or album it was on; one that's gone takes you to the top of its list.
   - New UI (preview): on VampOS, a card app in Settings > Streaming opens its page again, as on today's Vamp: it waits for Wi-Fi first ("Connecting to Wi-Fi…"), starts the app and shows its menu, with the list, action and info rows, More… and an error page with Retry. Search, sign-in fields, live pages, progress bars, covers and the QR page are not there yet. On Now Playing's More, the AirPlay row opens the AirPlay app's page when it has one.
   - New UI (preview): on VampOS, Retry on a card app that is running but not answering stops it and starts it again, as on today's Vamp.
+  - New UI (preview): on VampOS, a card app's local songs and folders play again from its page, and Up Next shows a song a card app queued by its file name.
   - New UI (preview): on VampOS, a card app's page stops holding Wi-Fi once its app has stopped, and Retry then just starts it again.
   - An App Store source can no longer take the name of the card's VampOS folder (`.vamp`), so removing such an app can never delete the VampOS image.
   - New UI (preview): on VampOS, the toast after pairing a phone with Car Remote comes from Car Remote itself, so it also shows when pairing fails.

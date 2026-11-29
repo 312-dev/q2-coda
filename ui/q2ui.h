@@ -1084,6 +1084,8 @@ int app_open(const char *id, const char *name);
 void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
 const char *app_uicaps(void);                        /* the words of the card-app rows drawn, for Q2PKG/1 `uicaps` */
 void app_status(const char *id, int running);        /* Q2PKG/1's watch: the app ID is running or has stopped */
+void app_local_play(const char *app, const char *path, int by_name); /* a `local` song row: Q2PLAY/1 `play folder PATH [order=name] app=ID` */
+void app_local_open(const char *app, const char *dir, int by_name);  /* a `local` folder row (dir ends in "/"): a page of its songs */
 void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
 void app_net_changed(void);                          /* Q2NET/1 said a new status */
 void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */

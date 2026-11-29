@@ -329,7 +329,10 @@ static void l_chosen(void *ctx, int i) {
         a->row = i, a->busy = 0;
         ask(a, A_ACTION, l, r->uri, tail);
     } else if (!strcmp(r->kind, "local")) {
-        if (q2spot_card_path(r->uri)) notice_toast(NOT_YET);
+        if (!q2spot_card_path(r->uri)) return;
+        size_t n = strlen(r->uri);
+        if (n && r->uri[n - 1] == '/') app_local_open(a->id, r->uri, !strcmp(r->context, "album"));
+        else app_local_play(a->id, r->uri, !strcmp(r->context, "album"));
     } else if (!strcmp(r->kind, "search") || !strcmp(r->kind, "field") || !strcmp(r->kind, "remote") ||
                !strcmp(r->kind, "page"))
         notice_toast(NOT_YET);

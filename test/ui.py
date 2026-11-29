@@ -3644,13 +3644,14 @@ class OpenRig:
     trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
 
     def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
-                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False, pkg_pushes=None):
+                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False, pkg_pushes=None, play_says='ok', play_caps=None):
         self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
         self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
         self.listen, self.page, self.app, self.hold_front, self.hold_stop = listen, page, app, hold_front, hold_stop
         # pkg_pushes: file name -> the watch line q2pkgd's stand-in says once a script has made @name (None: it ends the
         # connection); pkg: the stand-in after run
         self.pkg_pushes, self.pkg = pkg_pushes or {}, None
+        self.play_says, self.play_caps = play_says, play_caps or NS_CAPS + ' play-paths play-folder'  # `play folder`'s answer; Q2PLAY/1's caps
 
     def run(self, lines):
         held, log = {}, []
@@ -3659,7 +3660,11 @@ class OpenRig:
         def svc(d):
             (d/'vamp').mkdir()
             (d/'socks').mkdir()
-            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NS_CAPS], 'now': [self.now or PLAY_NOW]})
+            def play(line):
+                log.append(('play', line))
+                return [self.play_says]
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [self.play_caps], 'now': [self.now or PLAY_NOW],
+                                                                    'play': play}, threads=True)
 
             def wake(line):
                 log.append(('net', line))
@@ -3722,8 +3727,60 @@ def open_ok(trace, d, rows):
     return dumped(d, 'page.txt') == rows and trace[-1].get('app_state') == 'ready'
 
 
+def card_local(binary, work):
+    """A card app's `local` rows (ui/page_app_local.c, today's patch/addon.c `local` and library_lists.c songs_open): a song's
+    row plays its folder from it, Q2PLAY/1 `play folder PATH [order=name] app=ID` and then Now Playing; a folder's row
+    opens a page of its songs, newest first (by name for an "album" context), each played as a song row is."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    songs = card/'.navi/Downloads'
+    songs.mkdir()
+    for k, name in enumerate(('b.flac', 'a.flac', 'c.txt', '.hidden.flac')):
+        (songs/name).write_text('x')
+        os.utime(songs/name, (1000 + k, 1000 + k))
+    os.utime(songs/'b.flac', (2000, 2000))  # b newer than a: newest first b, a; by name a, b
+    base = '/mnt/mmc/.navi/Downloads/'
+    rows = [('local', base, 'Downloads'), ('local', base, 'Album', '', 'album'), ('local', base + 'a.flac', 'One'),
+            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', base + 'a b.flac', 'Spaced'), ('local', '/mnt/data/x.flac', 'Off')]
+    titles = [r[2] for r in rows]
+    ops = app_ops(menu=lambda rid, args: spot_reply(rid, rows))
+
+    def run(*lines, **kw):
+        rig = OpenRig(binary, work, card, lead, connected=True, ops=ops, **kw)
+        trace, stats, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'rest'] + list(lines))
+        return stats, d, [w[1] for w in log if w[0] == 'play']
+    pick = lambda title: row_ticks(titles, title) + ['key centre', 'api', 'run 100', 'api', 'rest']
+    stats, d, play = run(*pick('One'))
+    good &= check("A `local` song row sends `play folder PATH app=navi` and opens Now Playing (newest first: no order)",
+                  play == [f'play folder {base}a.flac app=navi'] and stats.get('top') == 'now', f"{play} {stats.get('top')}")
+    stats, d, play = run(*pick('Two'))
+    good &= check('... its "album" context sends order=name', play == [f'play folder {base}b.flac order=name app=navi'], str(play))
+    stats, d, play = run(*pick('One'), play_says='err play')
+    good &= check('An err play (the song gone from the card): the toast "It isn\'t on the card any more", the page stays',
+                  stats.get('toast_text') == "It isn't on the card any more" and stats.get('top') == 'app', f"{stats.get('toast_text')!r} {stats.get('top')}")
+    stats, d, play = run(*pick('Spaced'))
+    good &= check('A path with a space (q2playd reads the song up to one) is not sent: the toast "Not on VampOS yet"',
+                  play == [] and stats.get('toast_text') == NOT_YET, f"{play} {stats.get('toast_text')!r}")
+    stats, d, play = run(*pick('One'), play_caps=NS_CAPS)
+    good &= check('Without `play-folder` in Q2PLAY/1\'s caps: the toast, nothing sent', play == [] and stats.get('toast_text') == NOT_YET, f'{play}')
+    stats, d, play = run(*pick('Downloads'), 'rows @f.txt')
+    good &= check("A `local` folder row opens a page of its songs, newest first, by file name without the extension, no hidden "
+                  'file and no file the player does not play', dumped(d, 'f.txt') == ['b', 'a'], str(dumped(d, 'f.txt')))
+    stats, d, play = run(*pick('Album'), 'rows @f.txt')
+    good &= check('... by name for an "album" context', dumped(d, 'f.txt') == ['a', 'b'], str(dumped(d, 'f.txt')))
+    stats, d, play = run(*pick('Downloads'), 'key centre', 'api', 'run 100', 'api', 'rest')
+    good &= check("Centre on its first song plays it as a song row does: `play folder` of that file, then Now Playing",
+                  play == [f'play folder {base}b.flac app=navi'] and stats.get('top') == 'now', f"{play} {stats.get('top')}")
+    stats, d, play = run(*pick('Album'), 'key centre', 'api', 'run 100', 'api', 'rest')
+    good &= check('... in an album folder with order=name', play == [f'play folder {base}a.flac order=name app=navi'], str(play))
+    return good
+
+
 def card_words(binary, work):
-    """Q2PKG/1's `uicaps` (docs/platform/packages.md#the-uis-words at the pin): q2ui names the card-app row kinds it draws,
+    """Q2PKG/1's `uicaps` (packages.md's The UI's words, at the pin): q2ui names the card-app row kinds it draws,
     at each connect, and only those. The words that gate a row kind (docs/librespot.md) are `progress` (a bar), `window`
     (page rows), `sort` and `field`; the Row kind table of docs/ui-rewrite.md#card-app-pages says which q2ui draws."""
     good = True
@@ -4003,7 +4060,7 @@ def card_app(binary, work):
     trace, _, stats, _, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Inside') +
                                       ['key centre', 'run 100', 'tick 1', 'rest'])
     good &= check('A local row off the card (/mnt/mmc/../etc/passwd) is refused, greyed so the wheel passes it; one on the '
-                  f'card is not built yet ("{NOT_YET}")', int(trace[-1]['sel']) == inside + 2 and stats.get('toast_text') == NOT_YET
+                  f'card with no Q2PLAY/1 to play it is "{NOT_YET}"', int(trace[-1]['sel']) == inside + 2 and stats.get('toast_text') == NOT_YET
                   and [a[1] for a in app.asked()] == ['menu'], f"sel {trace[-1]['sel']} {stats.get('toast_text')!r}")
 
     trace, pics, _, d, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Slow List') +
@@ -6500,8 +6557,10 @@ class Service:
                     continue
                 word = line.split(' ')[0]
                 self.ids = []
-                if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
-                    for _ in range(int(line.split()[3 if word == 'play' else -1])):  # play AT SHUFFLE N [from=...]
+                if word == 'play' and line.split(' ')[1:2] == ['folder']:  # playback.md's `play folder SONG ...`: no lines follow
+                    pass
+                elif word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
+                    for _ in range(int(line.split()[(4 if line.split()[1] == 'paths' else 3) if word == 'play' else -1])):  # play [paths] AT SHUFFLE N [from=...]
                         self.ids.append(f.readline().decode().rstrip('\n'))
                         self.said.append((me, self.ids[-1]))
                 if line == 'watch':
@@ -10504,11 +10563,12 @@ class PlayQueue:
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
     sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
 
-    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=()):
+    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=(), paths=None):
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
         self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
+        self.paths = paths or {}  # place -> card path: a song queued by its path (`id=0 path=PATH` in queue list, now's id=0)
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -10522,7 +10582,7 @@ class PlayQueue:
         return ['ok']
 
     def now(self):
-        song = self.q[self.at] if self.at < len(self.q) else 0
+        song = 0 if self.at in self.paths else self.q[self.at] if self.at < len(self.q) else 0
         title = urllib.parse.quote(self.titles.get(song, ''), safe='')
         return np_now(id=song, title=title, state=1 if self.q else 0, shuffle=self.shuffle)
 
@@ -10532,7 +10592,7 @@ class PlayQueue:
 
     def answer(self, line):
         w = line.split(' ')
-        ids = [int(x) for x in self.svc.ids] if self.svc else []
+        ids = [int(x) if x.isdigit() else x for x in self.svc.ids] if self.svc else []
         if ' '.join(w[:2]) in self.refuse:
             return [f'err {line}']
         if w[0] == 'play':
@@ -10564,8 +10624,9 @@ class PlayQueue:
             out = [f'queue at={self.at} total={len(self.q)} next={self.next} wrap={wrap} from={self.src}' if self.q
                    else 'queue at=0 total=0 next=0 wrap=0 from=']
             places = len(self.q) + (self.at + 1 if wrap else 0)  # the lap: places 0 to at= once more, past the end
-            out += [f'song pos={p % len(self.q)} id={self.q[p % len(self.q)]}' + (' again=1' if p >= len(self.q) else '')
-                    for p in range(frm, min(frm + n, places))] + ['ok']
+            out += [f'song pos={p % len(self.q)} ' + (f'id=0 path={urllib.parse.quote(self.paths[p % len(self.q)], safe="/")}'
+                                                      if p % len(self.q) in self.paths else f'id={self.q[p % len(self.q)]}')
+                    + (' again=1' if p >= len(self.q) else '') for p in range(frm, min(frm + n, places))] + ['ok']
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
@@ -10715,6 +10776,12 @@ def up_next(binary, work):
                   'its two songs, Next in Queue and the other five, titled from the library',
                   rows('un.txt') == want and asked == ['queue list 0 100'] and stats.get('top') == 'upnext',
                   f"{rows('un.txt')} {asked} {stats.get('top')}")
+    # a song queued by its path (playback.md's An app's queue): `id=0 path=PATH`, drawn by its file name
+    model = PlayQueue(nxt=2, paths={2: '/mnt/mmc/.navi/Downloads/The Long Title.flac', 5: '/mnt/mmc/Other/No Ext'})
+    _, _, rows, asked, _ = run(model, into + ['rows @un.txt'])
+    with_paths = [t[0], 'Playing Next\tClear', t[1], 'The Long Title', 'Next in Queue', t[3], t[4], 'No Ext', t[6], t[7]]
+    good &= check("A song queued by its path (`id=0 path=...`) is drawn by its file name without the extension (a name with "
+                  'none whole), with no artist, among the library songs', rows('un.txt') == with_paths, f"{rows('un.txt')}")
     opened = trace[-1]['sel'] if trace else None
     trace, _, _, _, _ = run(PlayQueue(nxt=2), into + ['tick -1', 'rest'])
     good &= check('... opened on the first row after the playing song (Playing Next\'s), and a tick up stays there: the '
@@ -12515,7 +12582,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work) & card_words(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work) & card_words(binary, work) & card_local(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
