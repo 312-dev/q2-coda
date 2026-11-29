@@ -22,6 +22,7 @@
  * Q2NET/1 on /run/vamp/net.sock (docs/platform/network.md). --root prefixes paths; --wpa, --dhcp, --up and --down name the
  * commands, for test/netd.py. */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -450,12 +451,30 @@ static void tell(const char *fmt, ...) {
     for (int i = 0; i < CLIENTS; ++i)
         if (cl[i].fd >= 0 && cl[i].watch) client_say(&cl[i], "%s", line);
 }
+/* The interface's hardware address as the kernel reports it (/sys/class/net/IFACE/address), upper-case, read at each
+ * status and never kept; "-" when the interface is not there or the text is not an address. It names the owner's
+ * device, so it is only ever sent to a client of the socket and never logged (docs/netd.md#status-line). */
+static void hw_address(char *out, size_t room) {
+    char p[96], t[64];
+    snprintf(p, sizeof p, "/sys/class/net/%s/address", iface);
+    FILE *f = fopen(path(p), "r");
+    size_t n = f ? fread(t, 1, sizeof t - 1, f) : 0;
+    if (f) fclose(f);
+    t[n] = 0;
+    t[strcspn(t, "\r\n")] = 0;
+    int ok = strlen(t) == 17;
+    for (int i = 0; ok && i < 17; ++i) ok = i % 3 == 2 ? t[i] == ':' : hexv(t[i]) >= 0;
+    if (!ok) snprintf(t, sizeof t, "-");
+    for (char *c = t; *c; ++c) *c = (char)toupper((unsigned char)*c);
+    snprintf(out, room, "%s", t);
+}
 static void status_line(char *out, size_t room) {
-    char ssid[400];
+    char ssid[400], mac[20];
     enc(ssid, sizeof ssid, st.ssid);
+    hw_address(mac, sizeof mac);
     long long held = held_until > now_ms() ? (long long)(held_until - now_ms()) / 1000 : 0;
-    snprintf(out, room, "status state=%s ssid=%s ip=%s smart=%d held=%lld", external ? "external" : radio_on ? st.state : "off", ssid, st.ip,
-             smart, held);
+    snprintf(out, room, "status state=%s ssid=%s ip=%s mac=%s smart=%d held=%lld", external ? "external" : radio_on ? st.state : "off", ssid,
+             st.ip, mac, smart, held);
 }
 
 /* ---- a join (docs/netd.md#joining) ----

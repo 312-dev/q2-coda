@@ -205,6 +205,48 @@ def test_saved_networks_turn_the_radio_on_and_dhcp_follows_association(run, tmp_
     assert (st['ssid'], st['ip']) == ('Home', '192.168.1.5')
 
 
+MAC = '02:00:00:00:00:01'  # a locally administered fixture, never a real device's address
+
+
+def set_mac(root, text):
+    d = root/'sys/class/net/wlan0'
+    d.mkdir(parents=True, exist_ok=True)
+    (d/'address').write_text(text)
+
+
+def test_status_carries_the_interface_s_hardware_address_after_ip(run, tmp_path):
+    set_mac(tmp_path, MAC.lower() + '\n')  # the kernel's text: lower-case, a newline
+    root = run('--boot-hold', '60')
+    a = Api(root)
+    a.line()
+    a.say('status')
+    line = a.line()
+    assert line.startswith('status state=') and f' ip={status(a)["ip"]} mac={MAC} smart=' in line + ' ', line
+    assert [w.split('=')[0] for w in line.split()[1:]] == ['state', 'ssid', 'ip', 'mac', 'smart', 'held']
+    os.unlink(root/'sys/class/net/wlan0/address')  # the interface gone: no stale address
+    assert wait_for(lambda: status(a)['mac'] == '-', 2)
+    set_mac(root, '02:00:00:00:00:02\n')
+    assert status(a)['mac'] == '02:00:00:00:00:02', 'read at each status, not remembered'
+
+
+def test_the_log_never_carries_the_hardware_address(binary, tmp_path):
+    set_mac(tmp_path, MAC + '\n')
+    p = start(binary, tmp_path, '--boot-hold', '60')
+    try:
+        a = Api(tmp_path)
+        a.line()
+        assert wait_for(lambda: status(a)['mac'] == MAC and status(a)['state'] != 'off')
+        a.say('watch')
+        assert a.line() == 'ok'
+        a.say('wake')
+    finally:
+        p.terminate()
+        assert p.wait(10) == 0
+    log = p.stderr.read().decode()
+    assert 'q2netd: radio on' in log, 'the log was written'
+    assert MAC.lower().replace(':', '') not in log.lower().replace(':', '').replace('-', ''), log
+
+
 def test_no_saved_network_leaves_the_radio_off(run):
     root = run(conf=None)
     a = Api(root)
