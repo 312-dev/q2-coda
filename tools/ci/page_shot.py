@@ -24,6 +24,7 @@ import resource
 import signal
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import emu_pool  # noqa: E402
@@ -52,9 +53,41 @@ def eq_advanced(e):
     e.do('wheel', 1)
 
 
+def to_games(e):
+    """Home > Games, the chooser (patch/games.c games_open). Home's rows differ by build and by what is queued (a
+    Playing row, a card's rows), so each is tried from the top in turn, left with Return, until Games opens. The walk
+    before it leaves Settings' list open, which is Home's own second list in Home's window: a Return takes it back to
+    the main list (or, already there, opens Now Playing, which the next home() leaves)."""
+    e.home()
+    e.do('key', 'return')
+    for n in range(10):
+        e.home()
+        e.row(n)
+        e.do('key', 'centre')
+        time.sleep(1)
+        print(f'games: row {n} opens {smoke.top(e.stack())}', flush=True)
+        if smoke.top(e.stack()) == 'games_page':
+            break
+    e.expect('games_page', 'Home > Games')
+
+
+def evening_puzzle(e):
+    """Games' third row, the Evening Puzzle (patch/engine.c eng_games[]): its levels, as a fresh game opens."""
+    e.row(2)
+    e.do('key', 'centre')
+    e.settle(most_s=3)
+
+
+def evening_puzzle_menu(e):
+    """Return in the game: Games' Paused menu over it, Continue lit, the status row shown."""
+    e.do('key', 'return')
+    e.settle(most_s=2)
+
+
 # The pages in the order they are reached, each step from the page before it: the walk goes on from where it is
 # (a page is one step on from the last), so asking for a later page takes the earlier ones' steps too.
-PAGES = (('eq-simple', to_eq), ('eq-advanced', eq_advanced))
+PAGES = (('eq-simple', to_eq), ('eq-advanced', eq_advanced), ('games', to_games), ('evening-puzzle', evening_puzzle),
+         ('evening-puzzle-menu', evening_puzzle_menu))
 
 
 def light_config(ini, light):
