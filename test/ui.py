@@ -3321,8 +3321,8 @@ def streaming_vamp_os(binary, work, card, pkg):
                   'Configuration; no TIDAL, Spotify, Tidal Downloads, Internet Radio or AirPlay row; nothing sent, no toast',
                   rows == STREAM_APPS + ['Configuration'] and not set(rows) & set(STREAM_GONE) and not said
                   and not stats.get('toast_text') and not (d/'ask').exists(), f'{rows} {said} {stats.get("toast_text")!r}')
-    good &= check('Q2PKG/1 is not connected to until an app is started: two seconds on Home and Streaming, nothing heard',
-                  heard == [], str(heard))
+    good &= check('Q2PKG/1 is connected to at the start and told its words and watched, and nothing else is said to it in two '
+                  'seconds on Home and Streaming (uicaps, watch)', heard == ['Q2PKG/1', 'caps', 'uicaps sort', 'watch'], str(heard))
     good &= check("The app rows have no caption: Centre opens the app's page (card_open), as today's",
                   dumped(d, 'caps.txt') == [''] * 4, str(dumped(d, 'caps.txt')))
     old = VampStream(binary, work, card, dict(pkg, caps=['caps start stop status']), st.lead)  # a q2pkgd before `front`
@@ -3357,7 +3357,7 @@ def streaming_vamp_os(binary, work, card, pkg):
                   and dumped(d, 'b.txt')[1:2] == ['Download Ahead\tOff'] and not stats.get('toast_text'), f'{said}')
     _, stats, _, said, heard = conf.run(conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'run 30'])
     good &= check(f'Stop Streaming Services (no word on VampOS) toasts "{NOT_YET}" and sends nothing',
-                  stats.get('toast_text') == NOT_YET and not said and heard[2:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
+                  stats.get('toast_text') == NOT_YET and not said and heard[4:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
     _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Navi') + ['key centre', 'run 30', 'key centre', 'run 30', 'key centre',
                                                                 'run 30', 'key return', 'rest', 'rows @back.txt'])
     good &= check("Navi's switch hides it (`streamhide navi 1`), shows it, hides it again, each at once; back on Streaming "
@@ -3644,10 +3644,13 @@ class OpenRig:
     trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
 
     def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
-                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False):
+                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False, pkg_pushes=None):
         self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
         self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
         self.listen, self.page, self.app, self.hold_front, self.hold_stop = listen, page, app, hold_front, hold_stop
+        # pkg_pushes: file name -> the watch line q2pkgd's stand-in says once a script has made @name (None: it ends the
+        # connection); pkg: the stand-in after run
+        self.pkg_pushes, self.pkg = pkg_pushes or {}, None
 
     def run(self, lines):
         held, log = {}, []
@@ -3679,6 +3682,20 @@ class OpenRig:
                                                                  'stop': lambda line: log.append(('pkg', line)) or ['ok']},
                                   hold=({f'front {self.app}': str(d/'gofront')} if self.hold_front else {})
                                   | ({f'stop {self.app}': str(d/'gostop')} if self.hold_stop else {}))
+            self.pkg = held['pkg']
+            if self.pkg_pushes:
+                def pusher():
+                    todo = dict(self.pkg_pushes)
+                    for _ in range(6000):
+                        for name, line in list(todo.items()):
+                            if (d/name).exists():
+                                del todo[name]
+                                if line is None:
+                                    held['pkg'].conn.shutdown(socket.SHUT_RDWR)
+                                else:
+                                    held['pkg'].watch(line)
+                        time.sleep(0.01)
+                threading.Thread(target=pusher, daemon=True).start()
             ops = dict(self.ops or app_ops(menu=lambda rid, args: spot_reply(rid, APP_SUB)))
             for op in list(ops):
                 ops[op] = (lambda f, op: lambda rid, args: log.append(('app', op)) or f(rid, args))(ops[op], op)
@@ -3703,6 +3720,58 @@ class OpenRig:
 
 def open_ok(trace, d, rows):
     return dumped(d, 'page.txt') == rows and trace[-1].get('app_state') == 'ready'
+
+
+def card_words(binary, work):
+    """Q2PKG/1's `uicaps` (docs/platform/packages.md#the-uis-words at the pin): q2ui names the card-app row kinds it draws,
+    at each connect, and only those. The words that gate a row kind (docs/librespot.md) are `progress` (a bar), `window`
+    (page rows), `sort` and `field`; the Row kind table of docs/ui-rewrite.md#card-app-pages says which q2ui draws."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    gated = {'progress': 'progress', 'window': 'page', 'sort': 'sort', 'field': 'field'}
+    table = {}  # kind -> whether the table says q2ui draws it (more than a toast or nothing)
+    text = (ROOT/'docs/ui-rewrite.md').read_text()
+    for line in text[text.index('| Row kind | On q2ui |'):].split('\n\n')[0].split('\n')[2:]:
+        first, second = line.strip('|').split('|', 1)
+        for kind in re.findall(r'`([a-z]+)`', first):
+            table[kind] = 'Not on VampOS yet' not in second and 'does nothing' not in second
+    drawn = sorted(w for w, kind in gated.items() if table.get(kind))
+    rig = OpenRig(binary, work, card, lead, connected=True, pkg_pushes={'drop': None})
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'rest', 'told @drop', 'sleep 200', 'run 50', 'sleep 1200', 'run 50', 'api', 'run 50', 'rows @a.txt'])
+    said = [l for l in rig.pkg.lines if l.startswith('uicaps')]
+    good &= check("docs/ui-rewrite.md's Row kind table reads as expected: sort drawn, progress, page and field not",
+                  table.get('sort') and not table.get('progress') and not table.get('page') and not table.get('field'), str(table))
+    good &= check('q2ui sends `uicaps` with the words of the rows it draws and no other: ' + ' '.join(drawn) + ' (a kind the '
+                  'table does not draw is not named), in the words packages.md allows (1 to 16 bytes of a-z 0-9 -, 40 words, 320 bytes)',
+                  said[:1] == ['uicaps ' + ' '.join(drawn)] and all(re.fullmatch(r'[a-z0-9-]{1,16}', w) for w in said[0].split()[1:])
+                  and len(said[0]) <= 320, str(said))
+    good &= check('q2pkgd gone and back (its connection ended): the words are sent again to the new connection',
+                  len(said) == 2 and said[0] == said[1] and rig.pkg.conns == 2, f'{said} {rig.pkg.conns}')
+    good &= check("q2ui sends `watch` to q2pkgd (packages.md's Watch), once a connection, after its uicaps",
+                  rig.pkg.lines[:4] == ['Q2PKG/1', 'caps', 'uicaps sort', 'watch'], str(rig.pkg.lines[:5]))
+
+    # the page hears its app stop (docs/ui-rewrite.md#card-app-pages): today's poll_one lets a stopped app go (no hold of
+    # the link, nothing for Retry to stop) and leaves the page as it is
+    rows = [r[2] for r in APP_SUB]
+    rig = OpenRig(binary, work, card, lead, connected=True, pkg_pushes={'ended': 'status navi stopped', 'back': 'status navi running'})
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'run 300', 'told @ended', 'sleep 300', 'run 100', 'run 125000',
+                                      'rows @a.txt'])
+    good &= check('The watch says the open app stopped: its page stays as it is, and the link is no longer held (no `hold 60` '
+                  'in two minutes more)', dumped(d, 'a.txt') == rows and ('net', 'hold 60') not in log, str(log))
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'run 300', 'told @ended', 'sleep 300', 'run 100', 'told @back',
+                                      'sleep 300', 'run 125000'])
+    good &= check('... and running again, the link is held again', ('net', 'hold 60') in log, str(log))
+    gone = OpenRig(binary, work, card, lead, connected=True, listen=False, pkg_pushes={'ended': 'status navi stopped'})
+    _, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'told @ended', 'sleep 300', 'run 100',
+                                       'key centre', 'api', 'run 400', 'told @go', 'sleep 300', 'run 1200', 'api', 'rest',
+                                       'rows @page.txt'])
+    good &= check('Retry once the watch said it stopped sends `front navi` alone, no `stop navi` (today: launch, no app_stop), '
+                  'and the page opens', [w[1] for w in log if w[0] == 'pkg'] == ['front navi', 'front navi']
+                  and dumped(d, 'page.txt') == rows, str(log))
+    return good
 
 
 def card_open(binary, work):
@@ -12446,7 +12515,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work) & card_words(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
