@@ -8018,6 +8018,71 @@ def wheel_scroll(binary, work):
     return good
 
 
+def ring_raw(binary, work):
+    """The wheel raw (IN_RING, ui/input.c): the top page that asks for it (ui_page.ring; the test card, --page ring)
+    is sent the thumb's place round the ring, whether a thumb is on it and the travel since the report before, each
+    stamped with its own time, beside the ticks every page gets; a page that does not ask is sent none, and its ticks
+    are the same ticks. Wheel Sensitivity scales the ticks alone."""
+    good = True
+    # a thumb down at 100, 30 frames of 4 units clockwise (the place falls), lifted; down again where it was, 10
+    # frames of 7 the other way, lifted
+    turn = ['rest', 'wheel 30 4', 'wheel lift', 'run 100', 'wheel 10 -7', 'wheel lift', 'rest']
+
+    def run(page, config=None, lines=turn):
+        def before(d):
+            if config:
+                (d/'config.ini').write_text(config)
+        trace, _, stats = script(binary, work, 400, lines, '--page', page, before=before)
+        return trace, [x[0] for x in stats.get('input_log', [])], stats.get('ticks')
+
+    trace, kinds, ticks = run('ring')
+    seen = [t for a, t in zip(trace, trace[1:]) if t.get('reports') != a.get('reports')]  # a frame a report
+    first = seen[:31]
+    good &= check('a page that asks is sent the ring as the thumb lands (place 100, travel 0) and at each report after: the '
+                  'place falling 4 a frame clockwise, the travel +4 each, 120 in all',
+                  len(first) == 31 and [t['ring'] for t in first] == [(100 - 4 * i - 1) % 200 + 1 for i in range(31)]
+                  and [t['travel'] for t in first] == [0] + [4] * 30 and all(t['on'] == 1 for t in first) and first[-1]['sum'] == 120,
+                  f"{[(t['ring'], t['travel'], t['on']) for t in first[:4]]} ... {len(first)} reports, sum {first[-1]['sum'] if first else None}")
+    stamps = [t['ms'] for t in first]
+    good &= check("each report carries its own time: a frame's 16 or 17 ms after the one before",
+                  len(stamps) == 31 and all(16 <= b - a <= 17 for a, b in zip(stamps, stamps[1:])), stamps[:6])
+    lift = seen[31] if len(seen) > 31 else {}
+    good &= check('the thumb leaving is a report too: off the ring, the last place, no travel',
+                  (lift.get('on'), lift.get('ring'), lift.get('travel')) == (0, 180, 0), lift)
+    back = seen[32:43]
+    good &= check('the other way round the travel is negative and the place rises, past 200 to 1 on',
+                  [t['ring'] for t in back] == [(180 + 7 * i - 1) % 200 + 1 for i in range(11)]
+                  and [t['travel'] for t in back] == [0] + [-7] * 10 and trace[-1]['sum'] == 50 and trace[-1]['on'] == 0
+                  and trace[-1]['reports'] == 44, f"{[(t['ring'], t['travel']) for t in back]} {trace[-1]}")
+    good &= check('the ticks go on beside it, a tick 28 units of travel: 4 down, then 2 back',
+                  (trace[-1]['ticks'], trace[-1]['ticksum'], ticks) == (6, 2, 6) and 't' in kinds and 'r' in kinds,
+                  f"{trace[-1]} {''.join(kinds)}")
+    # a page that does not ask: Songs under the same turn
+    plain, plain_kinds, plain_ticks = run('songs')
+    good &= check('a page that does not ask is sent no report: the same turn on Songs is its ticks and tugs alone, the ticks '
+                  'the same six',
+                  'r' not in plain_kinds and set(plain_kinds) == {'t', 'w'} and plain_ticks == 6
+                  and ''.join(plain_kinds).endswith(''.join(k for k in kinds if k != 'r')) and plain[-1]['sel'] > 0,
+                  f"{''.join(plain_kinds)} against {''.join(kinds)}; {plain_ticks} ticks")
+    # Wheel Sensitivity at 100%: a tick every 14 units, the reports as they were
+    fast, _, _ = run('ring', '[IPOD]\nLIGHT=0\n[Q2POD]\nWHEELSENSITIVITY=100\n')
+    good &= check('Wheel Sensitivity scales the ticks alone: at 100% twice the ticks, the same reports and travel',
+                  (fast[-1]['ticks'], fast[-1]['reports'], fast[-1]['sum']) == (13, 44, 50)
+                  and [t['travel'] for t in fast] == [t['travel'] for t in trace], fast[-1])
+    # the card stops asking (Centre, ui_ring_ask) with the thumb still down: the next report is not sent, the ticks go
+    # on; it asks again and the reports come back, the travel of the turn between never made up
+    trace, _, _ = run('ring', lines=['rest', 'wheel 14 4', 'key centre', 'wheel 14 4', 'key centre', 'wheel 14 4', 'wheel lift', 'rest'])
+    good &= check('a page that stops asking is sent no report from that moment, its ticks going on; asking again, the '
+                  'reports come back with their own travel alone',
+                  (trace[-1]['reports'], trace[-1]['sum'], trace[-1]['ticks']) == (15 + 14 + 1, 112, 6), trace[-1])
+    # a page pushed over the one that asks (Control Center, pulled down by a finger): the page under is sent none
+    trace, _, _ = run('ring', lines=['rest', 'wheel 7 4', 'swipe 180 10 180 200 200', 'rest', 'wheel 14 4', 'wheel lift', 'rest',
+                                     'key return', 'rest'])
+    good &= check('a page under another is sent no report: Control Center pulled over the card, the turn after it is not the '
+                  "card's", trace[-1].get('reports') == 8 and trace[-1].get('sum') == 28, trace[-1])
+    return good
+
+
 def stats_default(binary, work):
     """With no --stats the stats file is on tmpfs (/tmp/q2ui-stats.json), never the internal flash: /mnt/data is UBIFS
     mounted sync on a Q2, where a write each second wore it. A stats file a q2ui before left on /mnt/data, and its
@@ -11394,6 +11459,8 @@ def main():
             good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
+        if not only or 'ring' in only:  # the wheel raw, for a page that asks
+            good &= ring_raw(binary, work)
         if not only or 'wheelscroll' in only:
             good &= wheel_scroll(binary, work)
         if 'minute' in only:  # live()'s rest check over the minute's turn, made to happen (up to a minute's wait)
