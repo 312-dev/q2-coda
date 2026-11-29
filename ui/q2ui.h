@@ -942,7 +942,8 @@ void strip_edit(const strip_opts *o); /* the strip opened over the page; the str
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
 int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
 int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
-/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search (docs/platform/library.md) ---- */
+/* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
+ * (docs/platform/library.md) ---- */
 void search_push(void);
 int search_song_hold(int go); /* Search's selection is a song result: with go, its hold menu opened (list_song_hold) */
 void search_wait(unsigned ms); /* a script's wait for the answer asked for, up to ms */

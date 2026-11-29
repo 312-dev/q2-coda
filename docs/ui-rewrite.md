@@ -425,7 +425,7 @@ By what is used most and coupled least. Each step ships behind the switch and is
 | `ui/page_wifi.c`, `ui/page_bluetooth.c`        | Settings > Wi-Fi and Bluetooth: their switches set through `demo`, the rest `demo`'s pages; on Vamp OS, Wi-Fi's whole page over Q2NET/1 (its password on the letter strip) and Bluetooth's over Q2BT/1 (a device's page with its Volume Limit and Volume Curve) |
 | `ui/page_radio.c`                              | Radio on Vamp OS over Q2RADIO/1 (`q2tuner`): the tuner, its stations list and ZIP entry, the loading and error screens |
 | `ui/radio_pane.c`                              | Home's art pane while Radio is Now Playing: the red badge, its rings and the frequency (design K1) |
-| `ui/page_search.c`                             | Search on Vamp OS over Q2LIB/1's `search`: the results under the strip's query, their tabs and No Matches |
+| `ui/page_search.c`                             | Search on Vamp OS over Q2LIB/1's `search`, `artists name=` and `albums name=`: the results under the strip's query, a song that cannot play now dimmed, their tabs and No Matches |
 | `ui/page_menu.c`                               | the menu sheet: the page behind receding, the material, the header and rows        |
 | `ui/page_edit.c`                               | a list's own order and choice of rows (`demo`'s order files) and Edit Library, its editor |
 | `ui/page_gallery.c`, `ui/page_depth.c`         | the examples; the panel's colour depth card                                         |
