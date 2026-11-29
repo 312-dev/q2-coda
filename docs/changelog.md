@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - An App Store source can no longer take the name of the card's VampOS folder (`.vamp`), so removing such an app can never delete the VampOS image.
   - New UI (preview): on VampOS, Library > Most Played is the new UI's own: your 100 most played songs, most plays first, each with its artist and play count, as the old page shows them. A server song that can't play right now is dimmed and says "Not available offline"; with nothing played yet it says No Plays Yet.
   - New UI (preview): on VampOS, Settings > Controls is the new UI's own, with the old page's rows in its order: Wheel Sensitivity (10% to 200%, which the wheel and Cover Flow now follow in the new UI on both systems), Clicker, Buttons Lock and Wake. Hold Return is not on VampOS: holding Return there opens Control Center.
   - New UI (preview): three settings for trying how lists feel under a finger, unchanged unless set: how far a finger moves before the rows follow (`--touch-slop`), the rows catching up to sit under the finger (`--touch-catchup on`), and how far they stretch past the end (`--edge-give`).
