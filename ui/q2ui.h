@@ -560,6 +560,7 @@ void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (a
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+const char *api_sys_usb(void); /* Q2SYS/1's USB mode as last said: adb (none said), storage, dac or car */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */

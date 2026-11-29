@@ -88,6 +88,7 @@ static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pk
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
  * Q2BT/1's is kept whole, as long as a line read can be: a connected device's name and the adapter's alias=, last on
  * the line, are each up to BlueZ's 248 bytes, three times that percent-encoded, about 1,620 bytes in all. */
+static char sys_usb[16] = "adb"; /* Q2SYS/1's USB mode: adb, storage, dac or car (api_sys_usb) */
 static char sys_battery[240], sys_jack[64], bt_status[sizeof bt.buf], net_status[400];
 static char guest_status[1600]; /* Q2GUEST/1's last status line: its 36 fields, a name or a QR text percent-encoded */
 /* Q2GUEST/1's commands whose answers have not come, oldest first: 't' trusted (its guest lines, then ok), 's' status
@@ -439,6 +440,10 @@ static void sys_line(char *line) {
         sys_lit = line[8] == 'n';
         return;
     }
+    if (!strncmp(line, "usb ", 4) && strcmp(line, "usb ask")) { /* `usb`'s answer or a watch's: the cable's mode */
+        snprintf(sys_usb, sizeof sys_usb, "%s", line + 4);
+        return;
+    }
     if (!strncmp(line, "battery ", 8)) snprintf(sys_battery, sizeof sys_battery, "%s", line);
     else if (!strncmp(line, "jack po=", 8)) snprintf(sys_jack, sizeof sys_jack, "%s", line);
     else if (!strncmp(line, "jack ", 5)) command(&sys, "jack");
@@ -628,6 +633,7 @@ int api_sys_has(const char *w) {
     snprintf(word, sizeof word, " %s ", w);
     return strstr(sys.caps, word) != 0;
 }
+const char *api_sys_usb(void) { return sys_usb; }
 /* the word w among Q2NET/1's caps: a verb it serves */
 int api_net_has(const char *w) {
     char word[40];

@@ -2198,14 +2198,16 @@ def zone_table():
     return [rules.get(tz, tz) for _, tz in table], [label.split(' ', 1)[1] for label, _ in table]
 
 
-USB_ROWS = ['Automatic', 'Transfer Files', 'USB Audio', 'Charge Only', 'Ask Every Time']  # patch/usb_ui.c usb_pick_order
+USB_ROWS = ['Automatic', 'Transfer Files', 'USB Audio', 'Charge Only', 'Ask Every Time', 'USB Debugging']  # usb_pick_order
 
 
 def usb_vamp(binary, work):
-    """General > USB on Vamp OS, q2ui's own (ui/page_usb.c): today's picker's five rows (patch/usb_ui.c, a release
-    build's), the status file's `usb` (from [Q2POD] USBPICK) ticked and selected as it opens, that choice's note under
+    """General > USB on Vamp OS, q2ui's own (ui/page_usb.c): today's picker's six rows (patch/usb_ui.c, USB Debugging
+    shown as a --dev build shows it: VampOS has no release and dev images), the status file's `usb` (from [Q2POD] USBPICK) ticked and selected as it opens, that choice's note under
     the rows, a pick `set usbpick N` down q2ui's pipe in VampOS's docs/gate.md numbering, ticked at once; with a cable
-    in, leaving Transfer Files asks first on the card (Cancel sends nothing, Switch the pick); Control Center's USB
+    in and Q2SYS/1's `usb` saying storage, leaving Transfer Files asks first on the card (Cancel sends nothing, Switch
+    the pick), as usb_pick_click asks while the computer has the card, and with the cable on adb it asks nothing;
+    Control Center's USB
     stop opens the same page."""
     good = True
     try:
@@ -2214,23 +2216,23 @@ def usb_vamp(binary, work):
         return check("On Vamp OS Home > Settings > General > USB is reached by its rows' titles", False, str(e))
     trace, stats, d, said, _, _ = page.run(['rows @rows.txt'])
     rows = dumped(d, 'rows.txt')
-    good &= check("USB on Vamp OS is q2ui's own: today's five rows, Automatic ticked and selected with no key, its note "
+    good &= check("USB on Vamp OS is q2ui's own: today's six rows, Automatic ticked and selected with no key, its note "
                   'under them, nothing sent, no toast', rows == USB_ROWS + ['A car plays the Q2 through its speakers.', 'A computer opens the SD card.'] and trace[-1].get('checked') == 0
                   and trace[-1]['sel'] == 0 and not said and not stats.get('toast_text'), f'{rows} {trace[-1:]} {said}')
     trace, _, d, said, _, _ = page.run(['rows @rows.txt'], config='[Q2POD]\nUSBPICK=2\n')
     good &= check('USBPICK 2 opens on Transfer Files ticked and selected, its note shown on its two lines',
-                  trace[-1].get('checked') == 2 and trace[-1]['sel'] == 1 and not said and dumped(d, 'rows.txt')[5:] ==
+                  trace[-1].get('checked') == 2 and trace[-1]['sel'] == 1 and not said and dumped(d, 'rows.txt')[6:] ==
                   ['A computer opens the SD card on every cable.', 'Stop on its page goes back to Automatic.'], f'{dumped(d, "rows.txt")} {trace[-1:]}')
-    for label, n in (('USB Audio', 3), ('Charge Only', 1), ('Ask Every Time', 5), ('Transfer Files', 2)):
+    for label, n in (('USB Audio', 3), ('Charge Only', 1), ('Ask Every Time', 5), ('Transfer Files', 2), ('USB Debugging', 4)):
         trace, stats, _, said, _, _ = page.run(row_ticks(USB_ROWS, label) + ['key centre', 'run 100', 'key centre', 'run 100'])
         good &= check(f'{label} picked says set usbpick {n}, ticked at once, the page stays; picked again it says nothing',
                       said == [f'set usbpick {n}'] and trace[-1].get('checked') == n and not stats.get('toast_text'),
                       f'{said} {trace[-1:]}')
     _, _, _, said, _, _ = page.run(['key centre', 'run 100'])
     good &= check('Automatic, already the choice, picked says nothing', said == [], str(said))
-    cable = {'battery': [SYS_BATTERY.replace('cable=0', 'cable=1')]}
+    cable = {'battery': [SYS_BATTERY.replace('cable=0', 'cable=1')], 'usb': ['usb storage']}
     files = '[Q2POD]\nUSBPICK=2\n'
-    to_audio = ['tick 1', 'rest']  # from Transfer Files' row, where the page opens
+    to_audio = ['api', 'tick 1', 'rest']  # Q2SYS/1's usb answered, then from Transfer Files' row, where the page opens
     _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'rest'], config=files, sys=cable)
     good &= check('A cable in, Transfer Files the choice: USB Audio asks on the card first and sends nothing yet',
                   bool(stats.get('card')) and said == [], f"{stats.get('card')!r} {said}")
@@ -2240,10 +2242,14 @@ def usb_vamp(binary, work):
                                        config=files, sys=cable)
     good &= check("The card's Switch sends set usbpick 3, ticked", said == ['set usbpick 3'] and trace[-1].get('checked') == 3,
                   f'{said} {trace[-1:]}')
-    _, stats, _, said, _, _ = page.run(['tick -1', 'rest', 'key centre', 'run 100'],
+    _, stats, _, said, _, _ = page.run(['api', 'tick -1', 'rest', 'key centre', 'run 100'],
                                        config=files, sys=cable)
     good &= check("Automatic (the next cable's) from Transfer Files with a cable in asks nothing: set usbpick 0",
                   said == ['set usbpick 0'] and not stats.get('card'), f"{said} {stats.get('card')!r}")
+    _, stats, _, said, sys_lines, _ = page.run(to_audio + ['key centre', 'run 100'], config=files, sys={**cable, 'usb': ['usb adb']})
+    good &= check("A cable in on adb (Q2SYS/1's usb, asked as the page opens), Transfer Files remembered: USB Audio asks "
+                  'nothing, set usbpick 3', said == ['set usbpick 3'] and not stats.get('card') and 'usb' in sys_lines,
+                  f"{said} {stats.get('card')!r} {sys_lines}")
     _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'run 100'], config=files)
     good &= check('No cable: USB Audio from Transfer Files asks nothing, set usbpick 3', said == ['set usbpick 3']
                   and not stats.get('card'), str(said))
@@ -2252,7 +2258,7 @@ def usb_vamp(binary, work):
         trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
             ['hold return', 'rest', 'tick 1', 'run 50', 'tick 9', 'run 50', 'key centre', 'run 500', 'rows @rows.txt'], sys=cable)
         good &= check("Control Center's USB stop with a cable in opens q2ui's picker, nothing asked of demo",
-                      dumped(d, 'rows.txt')[:5] == USB_ROWS and not (d/'ask').exists() and not stats.get('toast_text'),
+                      dumped(d, 'rows.txt')[:6] == USB_ROWS and not (d/'ask').exists() and not stats.get('toast_text'),
                       f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
     except (RuntimeError, ValueError) as e:
         good &= check("Control Center's USB stop opens q2ui's picker", False, str(e))
