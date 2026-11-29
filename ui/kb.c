@@ -12,6 +12,7 @@ const char *const kb_layer_names[KB_LAYERS] = { "abc", "ABC", "123", "#+=" };
 static const kb_kind *const kinds[KB_KINDS] = { [KB_KIND_QWERTY] = &kb_qwerty, [KB_KIND_GROUPS] = &kb_groups, [KB_KIND_RING] = &kb_ring, [KB_KIND_STRIP] = &kb_strip };
 static int forced = -1; /* --keyboard's, over the setting */
 const char *kb_trace_file;
+int kb_strip_thin;
 
 int kb_force(const char *name) {
     if (!strcmp(name, "auto")) return forced = -1, 1; /* the setting's again */

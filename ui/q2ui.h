@@ -1066,6 +1066,7 @@ void entry_search_room(entry_room *room); /* the room Search's results will have
 extern int ring_top; /* --ring-top N: the wheel's place (1 to 200) at twelve o'clock, for the Ring keyboard (kb_ring.c) */
 extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
 int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting (auto: the setting's again); 0 when there is none of the name */
+extern int kb_strip_thin; /* --strip-thin on: Search's letter strip leaves off the letters that cannot follow the text (kb_strip.c) */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);

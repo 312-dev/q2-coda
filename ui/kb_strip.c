@@ -20,6 +20,12 @@
  * engine's shapes and text); it goes POP_MS after the last step, and a spin faster than POP_FAST_MS
  * a step shows none until it stops, then one.
  *
+ * Search's strip can be thinned (--strip-thin on, off unless asked): the letters that cannot follow the text
+ * typed (kb_follow, ui/kb_prior.c: the same answer the QWERTY prior takes) are left off the abc and ABC runs, and
+ * the space with them where it cannot follow, so the wheel walks only what finds a song. The highlight stays on
+ * the character it was on if that still follows, else goes to the next one that does. Where nothing is known (no
+ * text yet, no answer yet, nothing follows) the run is whole.
+ *
  * Touch: a tap on a character types it, on the switcher cycles the set and on the return key
  * submits; a drag along the strip moves the highlight a cell per CELL px and types nothing. */
 #include <stdio.h>
@@ -68,11 +74,17 @@ typedef struct {
     int pop;                    /* the pop: 0 none, 1 shown, 2 inside a spin, shown when it stops */
     uint64_t pop_due, pop_step_at;
     int touch, down_x, down_y, swiped; /* a finger on the strip: where it went down, cells it moved */
+    /* --strip-thin: the letters of a set that can follow the text (thin), whether the space can (space), and what they were made for */
+    int thinned, space, tmade, tcaret, tset;
+    unsigned tgen;
+    char thin[27], ttext[ENTRY_MAX + 1];
 } strip_st;
 
-static const char *run_chars(const strip_st *s) { return s->numbers ? KB_NUMBER_CHARS : kb_layer_chars[s->set]; }
-/* the set's characters, then the space (none in a number) */
-static int run_len(const strip_st *s) { return (int)strlen(run_chars(s)) + !s->numbers; }
+static const char *run_chars(const strip_st *s) {
+    return s->numbers ? KB_NUMBER_CHARS : s->thinned ? s->thin : kb_layer_chars[s->set];
+}
+/* the set's characters, then the space (none in a number, or where thinned and it cannot follow) */
+static int run_len(const strip_st *s) { return (int)strlen(run_chars(s)) + (!s->numbers && (!s->thinned || s->space)); }
 static int stops(const strip_st *s) { return run_len(s) + 2; } /* the switcher (0), the run's entries (1 on), the return key */
 static int on_ret(const strip_st *s) { return s->stop == stops(s) - 1; }
 static int in_run(const strip_st *s) { return s->stop > 0 && !on_ret(s); }
@@ -166,7 +178,44 @@ static int finger(strip_st *s, kb_host *h, const input_t *e) {
     return KB_TOOK;
 }
 
+/* The thinned run for the text as it is (--strip-thin), made again when the text, its cursor, the set or q2libd's answer
+ * is not what it was made for. The highlight is kept on its character, else moved to the next of the run that is after it. */
+static void thin_step(strip_st *s, const kb_host *h) {
+    if (!kb_strip_thin || s->numbers || kb_opts(h)->mode != ENTRY_SEARCH) return;
+    int caret;
+    const char *text = kb_text(h, &caret);
+    if (s->tmade && caret == s->tcaret && s->tset == s->set && s->tgen == kb_prior_gen() && !strcmp(text, s->ttext)) return;
+    snprintf(s->ttext, sizeof s->ttext, "%s", text);
+    s->tmade = 1, s->tcaret = caret, s->tset = s->set, s->tgen = kb_prior_gen();
+    char was = in_run(s) ? char_of(s, s->stop - 1) : 0;
+    unsigned char can[KB_PRIOR_N];
+    int thin = (s->set == KB_LOWER || s->set == KB_UPPER) && caret > 0 && kb_follow(text, caret, can), n = 0;
+    if (thin) {
+        for (const char *c = kb_layer_chars[s->set]; *c; ++c)
+            if (can[*c - (s->set == KB_LOWER ? 'a' : 'A') + 1]) s->thin[n++] = *c;
+        s->thin[n] = 0;
+        thin = n > 0 || can[0]; /* a run of nothing is no answer */
+    }
+    s->thinned = thin, s->space = thin && can[0];
+    if (!was) return;
+    int len = run_len(s), at = -1;
+    for (int i = 0; i < len && at < 0; ++i)
+        if (char_of(s, i) == was) at = i;
+    for (int i = 0; i < len && at < 0; ++i) /* it no longer follows: the next letter that does */
+        if (char_of(s, i) != ' ' && char_of(s, i) >= was) at = i;
+    s->stop = (at < 0 ? len - 1 : at) + 1;
+    follow(s);
+}
+
+static int strip_event_(void *k, kb_host *h, const input_t *e);
 static int strip_event(void *k, kb_host *h, const input_t *e) {
+    strip_st *s = k;
+    thin_step(s, h);
+    int r = strip_event_(k, h, e);
+    if (r != KB_CLOSED) thin_step(s, h); /* a character typed changes what follows */
+    return r;
+}
+static int strip_event_(void *k, kb_host *h, const input_t *e) {
     strip_st *s = k;
     if (e->type == IN_TICK) {
         if (!turn(s, e->value, kb_turn_cont(h))) return KB_IGNORED;
@@ -187,6 +236,7 @@ static void strip_shut(void *k) {
 /* the pop's coming and going */
 static uint64_t strip_step(void *k, kb_host *h, uint64_t now) {
     strip_st *s = k;
+    thin_step(s, h);
     if (!s->pop) return 0;
     if (now >= s->pop_due) {
         s->pop = s->pop == 2 ? 1 : 0;
@@ -299,10 +349,10 @@ static void *strip_open(kb_host *h) {
     if (s->numbers) s->set = KB_DIGITS; /* named 123 */
     return s;
 }
-/* "stop=N set=S off=O pop=P": the highlight's stop, the set, the run's first cell shown, the pop up */
+/* "stop=N set=S off=O pop=P run=R": the highlight's stop, the set, the run's first cell shown, the pop up, the run's length */
 static int strip_trace(const void *k, const kb_host *h, char *out, size_t room) {
     const strip_st *s = k;
-    return snprintf(out, room, "stop=%d set=%d off=%d pop=%d", s->stop, s->set, s->off, popping(s, h));
+    return snprintf(out, room, "stop=%d set=%d off=%d pop=%d run=%d", s->stop, s->set, s->off, popping(s, h), run_len(s));
 }
 const kb_kind kb_strip = { .word = "strip",
                            .id = KB_KIND_STRIP,
