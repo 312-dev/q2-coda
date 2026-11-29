@@ -115,7 +115,7 @@ CASES = {
  'qw-no-wheel-fix': ('ui/kb_qwerty.c', '        kb_retype(h, (char)upper(s, k, s->held));', '', 'kbtypes', 'the wheel steps the character typed'),
  'kb-trace-password': ('ui/kb_qwerty.c', '    if (!kb_trace_file || s->mode == ENTRY_PASSWORD) return;', '    if (!kb_trace_file) return;', 'kbtypes', 'nothing at all while a password is typed'),
  'kb-sound-always': ('ui/kb.c', '    if (!config_keysound() || kind < 0 || kind > UI_TICK_RETURN) return;', '    if (kind < 0 || kind > UI_TICK_RETURN) return;', 'kbtypes', 'with Key Sounds off no key sounds'),
- 'kb-tick-unasked': ('ui/kb.c', "    if (!status_told_value(\"tick\", has, sizeof has) || has[0] != '1') {", '    if (0) {', 'kbtypes', 'a pipe that does not say tick=1 is asked for no tick'),
+ 'kb-tick-unasked': ('ui/kb.c', "    if (!api_gate_ticks() && (!status_told_value(\"tick\", has, sizeof has) || has[0] != '1')) {", '    if (0) {', 'kbtypes', 'a pipe that does not say tick=1 is asked for no tick'),
  'kb-one-pitch': ('ui/kb.c', '    if (kind == UI_TICK_KEY) hz += (key < 0 ? 0 : key * 7 % TICK_STEPS) * TICK_STEP_HZ;', '', 'kbtypes', 'each key typed asks for one tick'),
  'kb-centre-clicks-too': ('ui/ui.c', '(in[i].value == KEY_UI_CENTRE && !entry_key_sounds())', '(in[i].value == KEY_UI_CENTRE)', 'kbtypes', "no click of a press's beside them"),
  'kb-default-strip': ('ui/q2ui.h', '#define KB_KIND_DEFAULT KB_KIND_QWERTY', '#define KB_KIND_DEFAULT KB_KIND_STRIP', 'kbtypes', 'the setting is [Q2POD] KEYBOARD'),

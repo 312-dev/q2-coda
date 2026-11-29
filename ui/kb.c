@@ -31,8 +31,8 @@ int kb_built(int kind) { return kind >= 0 && kind < KB_KINDS && kinds[kind] != 0
  * (the same key the same pitch), so a word typed is not one note repeated; the erase key's is the lowest, the
  * space's a little over a letter's and the return key's the highest, the order of Android's own key press sounds
  * with half their intervals, all under the buzzer's harsh band. Silent with Key Sounds off. Asked of the pipe as
- * "tick HZ MS" where its reader says it has the word (the told file's tick=1: today's Vamp's payload, VampOS's
- * q2gate), which sounds it by the Clicker's route, so the Clicker Off is silent there; where it has not, the press's
+ * "tick HZ MS" where its reader says it has the word (today's Vamp's payload: tick=1 in its status file; VampOS's
+ * q2gate: the word tick in its words file, api_gate_ticks), which sounds it by the Clicker's route, so the Clicker Off is silent there; where it has not, the press's
  * ordinary click instead. */
 static const struct {
     short hz, ms;
@@ -42,7 +42,7 @@ static const struct {
 void ui_keytick(int kind, int key) {
     char has[4];
     if (!config_keysound() || kind < 0 || kind > UI_TICK_RETURN) return;
-    if (!status_told_value("tick", has, sizeof has) || has[0] != '1') {
+    if (!api_gate_ticks() && (!status_told_value("tick", has, sizeof has) || has[0] != '1')) {
         ui_click(1);
         return;
     }

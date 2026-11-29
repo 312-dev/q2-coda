@@ -1028,7 +1028,8 @@ void config_keysound_set(int on);
 void keyboard_push(void); /* Settings > General > Keyboard (page_keyboard.c) */
 int kb_built(int kind);   /* q2ui has a keyboard of this KB_KIND_* (kb.c) */
 int entry_key_sounds(void); /* a keyboard that sounds its own keys is typing: Centre's press makes no click of the toolkit's */
-extern const char *api_gate_words; /* the file of q2gate's pipe words (api.c gate_ticks) */
+extern const char *api_gate_words; /* the file of q2gate's pipe words (api.c) */
+int api_gate_ticks(void); /* on Vamp OS, q2gate says it takes "tick HZ MS" (the word tick in that file) */
 void player_tick(int hz, int ms); /* a pitched tick asked of the pipe ("tick HZ MS", player.c) */
 void entry_search_room(entry_room *room); /* the room Search's results will have as its entry opens, under the keyboard set now */
 extern int ring_top; /* --ring-top N: the wheel's place (1 to 200) at twelve o'clock, for the Ring keyboard (kb_ring.c) */
