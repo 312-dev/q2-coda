@@ -454,6 +454,10 @@ enum {
      * (docs/oled-design.md#confirmation-card, #bluetooth) */
     ROW_DANGER = 1 << 15,
     ROW_STILL = 1 << 16, /* drawn as its other flags say, never selected (Up Next's playing song) */
+    /* a heading (its title as ROW_HEADER's) whose value is a pill at its right, the row's one wheel stop: selected, the
+     * platter becomes the pill and nothing else of the row is lit (Up Next's Playing Next and its Clear, patch/upnext.c
+     * UN_PILL_*) */
+    ROW_PILL = 1 << 17,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {

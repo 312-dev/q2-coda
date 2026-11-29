@@ -448,7 +448,11 @@ static void more_open(void) {
     snprintf(nm.album, sizeof nm.album, "%s", n->album);
     snprintf(nm.line, sizeof nm.line, "%s \xc2\xb7 %s", n->artist, n->album);
 #define MORE_ROW(K, TITLE, ICON) (sel = (K) == want ? k : sel, nm.kind[k] = (K), nm.rows[k++] = (menu_row){ TITLE, ICON })
+    /* today's order (patch/onlinematch.c more_rows, patch/menu_modal.c modal_more): AirPlay over them all; stock's rows
+     * by PLAYMORE_ROWS' kinds, 2, 3, 4, 5, 6, 7, 0, 1 by place (Queue, Add to Playlist, Download Cover & Lyrics with
+     * Get Album Lyrics under it, Go to Album, Go to Artist, Delete, A-B Repeat, Speed); About under them; Delete last */
     if (*n->speaker) MORE_ROW(MORE_AIRPLAY, "AirPlay", "menu_airplay");
+    if (api_play_has("queue-list") && !n->stream) MORE_ROW(MORE_QUEUE, "Queue", "menu_queue");
     if (n->id > 0 && lib_has("playlist-add")) MORE_ROW(MORE_PLAYLIST, "Add to Playlist", "menu_list-plus");
     if (n->id > 0 && n->id < LIB_SERVER_ID) {
         MORE_ROW(MORE_LYRICS, "Get Lyrics", "menu_download-simple");
@@ -463,7 +467,6 @@ static void more_open(void) {
         api_play_send("speed");
         icon("menu_speedometer_d."); /* loaded now: a draw reads no file */
     }
-    if (api_play_has("queue-list") && !n->stream) MORE_ROW(MORE_QUEUE, "Queue", "menu_queue");
     if (n->id > 0 && lib_has("about")) MORE_ROW(MORE_ABOUT, "About", "menu_info");
     if (n->id > 0 && n->id < LIB_SERVER_ID && lib_has("delete") && api_play_has("queue"))
         MORE_ROW(MORE_DELETE, "Delete Song", "menu_trash");

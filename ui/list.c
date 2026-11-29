@@ -7,7 +7,9 @@
  *    mid-glide retargets from where the list is, so a fast spin keeps gliding; while the wheel turns,
  *    the glide's target goes on between ticks by the tug's share of the next tick's rows (follow), so a
  *    steady turn scrolls evenly;
- *  - the platter (the selection's bar), which slides from row to row and never jumps;
+ *  - the platter (the selection's bar), which slides from row to row and never jumps; onto a
+ *    ROW_PILL row (Up Next's Clear) it shrinks into that row's pill, and grows back leaving it
+ *    (the pill spring, at the platter's own pace);
  *  - the lean: while the finger turns the wheel short of its next tick the platter leans toward
  *    the row it is heading for, tilts as a tvOS card does, grows and gleams, and a tick kicks it
  *    the same way; it springs back when the finger lets go;
@@ -59,6 +61,12 @@
 #define MARK_STEP 28   /* a right-column glyph and the gap after it (patch/wifi_rows.c WIFI_GLYPH + WIFI_GLYPH_GAP) */
 #define SEL_INSET 16
 #define SEL_R 8
+/* a ROW_PILL row's pill (patch/upnext.c UN_PILL_*): PILL_H tall, ending PILL_END from the list's right as the platter
+ * does, its word PILL_PAD in from each end; at rest Raised 2 (PILL_REST_L in Light) with the word in Accent Text */
+#define PILL_H 22
+#define PILL_END 16
+#define PILL_PAD 10
+#define PILL_REST_L 0xe5e5ea
 #define RAISE 0.02f       /* the platter at rest is this much larger than its row */
 #define LEAN_PX 3.0f      /* its lean toward the row it is heading for, at most */
 #define LEAN_GROW 0.035f  /* and its growth at a full lean */
@@ -161,6 +169,8 @@ struct ui_list {
     rect_t box;
     int row_h, rows, y0; /* whole scrolling rows in sight; where the first of them rests */
     spring_t scroll, bar, lean, press, knob;
+    spring_t pill; /* 1: the platter is the selected ROW_PILL row's pill, pill_w wide; between, on its way */
+    float pill_w;
     unsigned everything_seen; /* list_rows_changed's count when this list last read its rows again */
     float tug;
     /* the wheel's run of ticks (follow): when the last tick came and the rows it took, how many came each within
@@ -272,7 +282,14 @@ static rect_t frame_rect(const ui_list *l) {
 }
 static rect_t sb_rect(void) { return (rect_t){ SB_X, SB_TOP, SB_W, SB_BOTTOM - SB_TOP }; }
 
-/* The platter now: its row's box grown by the raise, the lean and the press, moved by the lean. */
+/* A ROW_PILL row's pill w wide, the row's top at y: ending where the platter ends, on the middle of the heading's words
+ * (row_paint's ROW_HEADER line) */
+static rectf_t pill_box(const ui_list *l, float y, float w) {
+    float right = (float)(l->box.x + l->box.w - PILL_END);
+    return (rectf_t){ right - w, y + (float)l->row_h - 4 - (float)META_PX / 2 - PILL_H / 2.0f, w, PILL_H };
+}
+/* The platter now: its row's box grown by the raise, the lean and the press, moved by the lean; on a ROW_PILL row,
+ * the pill's (pill_box) by the pill spring's share. */
 static rectf_t platter(const ui_list *l, float *tilt, float *lean_share) {
     float share = clampf((float)l->lean.x / LEAN_PX, -1.5f, 1.5f);
     float scale = 1 + RAISE + LEAN_GROW * fabsf(share) + (float)l->press.x;
@@ -282,8 +299,17 @@ static rectf_t platter(const ui_list *l, float *tilt, float *lean_share) {
     float cy = (float)l->bar.x + ((float)l->row_h + row_extra(l, l->sel)) / 2 + share * LEAN_PX;
     if (tilt) *tilt = -share * LEAN_TILT;
     if (lean_share) *lean_share = share;
-    return (rectf_t){ cx - w / 2, cy - h / 2, w, h };
+    rectf_t bar = { cx - w / 2, cy - h / 2, w, h };
+    float k = clampf((float)l->pill.x, 0, 1);
+    if (k <= 0) return bar;
+    /* on its way to a pill, or there: the pill's box, grown by the press alone, the lean moving it as it moves a row */
+    rectf_t p = pill_box(l, (float)l->bar.x + share * LEAN_PX, l->pill_w);
+    float ps = 1 + (float)l->press.x, pw = p.w * ps, ph = p.h * ps, pcx = p.x + p.w / 2, pcy = p.y + p.h / 2;
+    if (tilt) *tilt *= 1 - k;
+    return (rectf_t){ bar.x + (pcx - pw / 2 - bar.x) * k, bar.y + (pcy - ph / 2 - bar.y) * k, w + (pw - w) * k, h + (ph - h) * k };
 }
+/* the platter's corners: a row's, or by the way to a pill its */
+static float platter_r(const ui_list *l) { return SEL_R + (PILL_H / 2.0f - SEL_R) * clampf((float)l->pill.x, 0, 1); }
 /* everything the focus layer can touch: the platter and its shadow */
 static ui_list *traced;
 
@@ -322,7 +348,7 @@ static rect_t focus_rect(const ui_list *l) { return rect_of(platter(l, 0, 0), l-
 static void settle(ui_list *l) {
     spring_set(&l->scroll, l->scroll.to), spring_set(&l->bar, l->bar.to);
     spring_set(&l->lean, l->lean.to), spring_set(&l->press, l->press.to);
-    spring_set(&l->knob, l->knob.to);
+    spring_set(&l->knob, l->knob.to), spring_set(&l->pill, l->pill.to);
 }
 /* A motion starts from rest: its first frame is drawn for the refresh that will show it. */
 static void kick(ui_list *l) {
@@ -350,11 +376,19 @@ static int top_for(const ui_list *l, int sel, int top) {
     return top;
 }
 
+static struct rowc *row_text(ui_list *l, int i);
+/* the pill spring's way: to the selected row's pill when it is a ROW_PILL row (its width kept for the way back) */
+static void pill_to(ui_list *l) {
+    struct rowc *c = l->n ? row_text(l, l->sel) : 0;
+    l->pill.to = c && c->row.flags & ROW_PILL ? 1 : 0;
+    if (l->pill.to) l->pill_w = c->value.w + 2 * PILL_PAD;
+}
 static void retarget(ui_list *l) {
     l->top = top_for(l, l->sel, l->top);
     l->scroll.to = (double)((l->top - l->src.pinned) * l->row_h);
     l->follow_px = 0;
     l->bar.to = bar_to(l);
+    pill_to(l);
 }
 
 /* --wheel-scroll follow: while the wheel turns (a second tick FOLLOW_MS or less after the one before), the rows are
@@ -603,6 +637,14 @@ static struct rowc *row_text(ui_list *l, int i) {
         c->value.made = c->detail.made = c->lead.made = c->length.made = c->title.made;
         return c;
     }
+    if (r->flags & ROW_PILL) { /* the heading's words, and the pill's word in Inter Medium (upnext.c's) */
+        run_make(&c->value, FACE_MEDIUM, META_PX, r->value ? r->value : "", -1);
+        float room = (float)(l->box.x + l->box.w - PILL_END) - c->value.w - 2 * PILL_PAD - VALUE_GAP - x;
+        run_make(&c->title, FACE_REGULAR, META_PX, r->title ? r->title : "", (int)room);
+        c->title_x = x, c->text_end = x + room;
+        c->detail.made = c->sub.made = c->lead.made = c->length.made = c->title.made;
+        return c;
+    }
     if (r->flags & ROW_HEADER) {
         run_make(&c->title, FACE_REGULAR, META_PX, r->title ? r->title : "", (int)(end - x));
         c->title_x = x, c->text_end = end;
@@ -744,6 +786,14 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
     const ui_row *r = &c->row;
     float h = (float)l->row_h, cy = y + h / 2, ty = y + dy * CONTENT_DEPTH, iy = dy * ICON_DEPTH;
     uint32_t on = tok(TOK_ON_ACCENT);
+    if (r->flags & ROW_PILL) { /* the heading's words as ROW_HEADER's; its pill at rest, or its word on the platter */
+        rectf_t p = pill_box(l, y, c->value.w + 2 * PILL_PAD);
+        float wy = y + (float)l->row_h - (float)META_PX - 4;
+        run_draw(&c->title, c->title_x, wy, focused ? on : tok(TOK_TERTIARY), 256);
+        if (!focused) fill_round(p, PILL_H / 2.0f, 0, ui_light ? PILL_REST_L : tok(TOK_RAISED_2), 1, 0);
+        run_draw(&c->value, p.x + (p.w - c->value.w) / 2, wy + dy * CONTENT_DEPTH, focused ? on : tok(TOK_ACCENT_TEXT), 256);
+        return;
+    }
     if (r->flags & ROW_HEADER) {
         run_draw(&c->title, c->title_x, y + h - (float)META_PX - 4, tok(TOK_TERTIARY), 256);
         return;
@@ -893,8 +943,8 @@ static void list_draw_rows(ui_list *l, rect_t r) {
     int danger = l->danger_sel = (row_text_flags(l, l->sel) & ROW_DANGER) != 0;
     uint32_t blue = danger ? (ui_light ? DANGER_SEL_L : RGB_OFF) : rgb_mix(RGB_ACCENT, RGB_ACCENT_PRESSED, pressed);
     if (!danger)
-        shadow_round((rectf_t){ bar.x + 2, bar.y + 3, bar.w - 4, bar.h }, SEL_R, 7, RGB_ACCENT,
-                     (0.30f + 0.25f * fabsf(share)) * (1 - pressed));
+        shadow_round((rectf_t){ bar.x + 2, bar.y + 3, bar.w - 4, bar.h }, platter_r(l), 7, RGB_ACCENT,
+                     (0.30f + 0.25f * fabsf(share)) * (1 - pressed) * (1 - clampf((float)l->pill.x, 0, 1))); /* a pill's none */
     gleam_t gleam = { 0, -share * (float)l->row_h * 0.6f, bar.w * 0.45f, (float)l->row_h * 1.1f,
                       0.42f * clampf((fabsf(share) - 0.15f) / 0.85f, 0, 1), 0 };
     int w = (int)ceilf(bar.w), h = (int)ceilf(bar.h);
@@ -909,7 +959,7 @@ static void list_draw_rows(ui_list *l, rect_t r) {
         live.paint = (struct cells_paint){ &live.mask, &live.ink };
         gleam.cells = &live.paint;
     }
-    fill_round(bar, SEL_R, tilt, blue, 1, &gleam);
+    fill_round(bar, platter_r(l), tilt, blue, 1, &gleam);
     /* what the platter covers reads in its focused inks, cut to the platter */
     if (!rect_meet(r, rect_of(bar, 0), &on)) return;
     clip_set(on);
@@ -1120,6 +1170,7 @@ static void drag_to(ui_list *l, double s) {
         if (l->src.focus) l->src.focus(l->src.ctx, l->sel);
     }
     spring_set(&l->bar, l->sel < p ? (double)bar_to(l) : (double)row_y(l, l->sel));
+    pill_to(l), spring_set(&l->pill, l->pill.to);
     l->sb_at = ui_time();
     if (l->sb_alpha != 255) l->sb_alpha = 255, ui_mark(sb_rect());
     ui_wake_ms((SB_SHOW_US - SB_FADE_US) / 1000u);
@@ -1399,6 +1450,7 @@ void list_step(ui_list *l) {
         moving |= spring_step(&l->lean, dt, LEAN_S, LEAN_DAMP);
         moving |= spring_step(&l->press, dt, l->pressed ? 0.09f : PRESS_S, l->pressed ? 1.0f : 0.55f);
         moving |= spring_step(&l->knob, dt, 0.2f, 1);
+        moving |= spring_step(&l->pill, dt, BAR_S, 1);
         l->moving = moving;
         if (!moving) l->glide_s = 0; /* a fling's spring ends with it */
         if (moving) ui_again();
