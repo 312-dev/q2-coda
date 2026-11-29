@@ -230,6 +230,78 @@ def test_an_api_0_app_started_elsewhere_counts_as_running(pkgd, tmp_path):
     assert p.say('status navi', 'stop navi', 'status navi') == ['status navi running', 'ok', 'status navi stopped']
 
 
+# ---- API 0 card games (docs/internals.md#card-apps: game=1, no run) ----
+
+POPUP = 'modern 1c1c1c 3a3a3a ffffff aaaaaa ff8800 ffffff'  # games.c popup_env's shape
+
+
+def card_game(root, manifest='name=Buddy\ngame=1\n', stubborn=False):
+    """.fidget, a card game as q2-fidget is: no run, its binary q2-fidget, which records its pid, its Q2_POPUP, its
+    arguments and its uid, then plays until it is ended (a stubborn one ignores TERM)"""
+    d = root/'mnt/mmc/.fidget'
+    d.mkdir(parents=True, exist_ok=True)
+    (d/'q2app').write_text(manifest)
+    hold = ("exec python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(1000)'"
+            if stubborn else 'exec sleep 1000')
+    (d/'q2-fidget').write_text(f'#!/bin/sh\necho $$ > {root}/fidget.pid\n'
+                               f'printf "%s|%s|%s" "${{Q2_POPUP-none}}" "$#" "$(id -u)" > {root}/fidget.ran\n{hold}\n')
+    (d/'q2-fidget').chmod(0o755)
+
+
+def test_a_card_game_runs_its_binary_with_the_theme_s_pop_up_and_stops(pkgd, tmp_path):
+    """addon.c addon_game_start: the card's .<id>/q2-<id>, no arguments, Q2_POPUP the theme's pop-up (start's popup=,
+    percent-encoded), as root; stop ends it"""
+    p = pkgd()
+    card_game(tmp_path)
+    assert p.say('start fidget popup=' + POPUP.replace(' ', '%20')) == ['ok']
+    assert until(lambda: (tmp_path/'fidget.ran').exists() and (tmp_path/'fidget.ran').read_text().count('|') == 2)
+    assert (tmp_path/'fidget.ran').read_text() == f'{POPUP}|0|0'
+    assert p.say('status fidget') == ['status fidget running']
+    pid = int((tmp_path/'fidget.pid').read_text())
+    assert p.say('stop fidget') == ['ok']
+    assert not os.path.exists(f'/proc/{pid}') and p.say('status fidget') == ['status fidget stopped']
+    (tmp_path/'fidget.ran').unlink()
+    assert p.say('start fidget') == ['ok'], 'popup= may be left out'
+    assert until(lambda: (tmp_path/'fidget.ran').exists() and (tmp_path/'fidget.ran').read_text().count('|') == 2)
+    assert (tmp_path/'fidget.ran').read_text() == 'none|0|0'
+    assert p.say('stop fidget') == ['ok']
+
+
+def test_a_card_game_that_ignores_term_is_killed_3_s_on(pkgd, tmp_path):
+    """addon.c game_poll: Return held TERMs the game and KILLs one still there GAME_KILL_MS (3 s) later"""
+    p = pkgd()
+    card_game(tmp_path, stubborn=True)
+    assert p.say('start fidget') == ['ok']
+    assert until(lambda: (tmp_path/'fidget.pid').exists() and (tmp_path/'fidget.ran').exists())
+    pid = int((tmp_path/'fidget.pid').read_text())
+    time.sleep(0.5)  # its TERM handler set
+    t = time.monotonic()
+    assert p.say('stop fidget') == ['ok']
+    took = time.monotonic() - t
+    assert not os.path.exists(f'/proc/{pid}') and 2.5 < took < 4.5, took
+
+
+@pytest.mark.parametrize('line, want', [
+    ('start fidget popup=modern%3Brm', 'err popup'),          # only letters, digits and spaces reach its environment
+    ('start fidget popup=', 'err popup'),
+    ('start fidget extra', 'err command'),
+])
+def test_a_card_game_s_start_refuses_a_bad_line(pkgd, tmp_path, line, want):
+    p = pkgd()
+    card_game(tmp_path)
+    assert p.say(line) == [want]
+    assert not (tmp_path/'fidget.ran').exists()
+
+
+def test_a_card_game_with_the_sound_is_not_started_yet(pkgd, tmp_path):
+    """audio=1 (q2-groovebox): today's game opens the output itself, given the device; VampOS's player holds it, and no
+    hand-over is designed yet (docs/pkgd.md), so err audio rather than a game with no sound"""
+    p = pkgd()
+    card_game(tmp_path, 'name=Groovebox\ngame=1\naudio=1\n')
+    assert p.say('start fidget') == ['err audio']
+    assert not (tmp_path/'fidget.ran').exists()
+
+
 # ---- API 1 ----
 
 def test_an_api_1_app_runs_through_app_run_as_its_user(bins, pkgd, tmp_path):

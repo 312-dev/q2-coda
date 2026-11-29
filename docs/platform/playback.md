@@ -24,6 +24,7 @@
 | `watch` | `ok`; then a `now` line at each change, at most twice a second |
 | `source URL [title=T] [artist=A] [album=B]` | `ok`, or `err source` for a URL that is not `http://` or `https://` or holds a byte below `0x21`, `\|` or `0x7f` once decoded. Plays the URL with [audio focus](#audio-focus), the queue put aside; the URL and the fields are free text, percent-encoded (a URL's `=` and `%` too), a field this service does not know passed over |
 | `source pcm [title=T] [artist=A] [album=B]` | `ok`: a source as above whose sound the holder writes into `/run/vamp/play.pcm`, a FIFO, as a WAV of no stated length ([q2playd: A PCM source](../playd.md#a-pcm-source)); `q2tuner`'s receiver |
+| `source song ID [at=S]` | `ok`: a source as above whose song is the library's song ID (a card song, or a server song's offline copy) from S seconds (0 without `at=`), a clip for a game ([q2playd: A song's clip](../playd.md#a-songs-clip)): `now` shows no title, artist or album, and no play is counted. `err source` for no such song, a server song with no offline copy, a CUE track, or another line; capability word `source-song` |
 | `focus` | `focus source=S held=H`: S 1 while a source plays, H 1 when it is this connection's |
 | `focus release` | `ok`, the source stopped and the queue given back; `err focus release` from a connection that holds none |
 | `output` | `output dac`, `output bluetooth` or `output bluetooth soft`: where the music goes |
@@ -33,6 +34,7 @@
 | `like L ID` | `ok`: song ID (0 the song playing) liked (L 1) or not (L 0); asking for what it is already is `ok`; `err like` otherwise |
 | `album N ID` | `ok`: song ID's album made a favourite (N 5), which likes its songs, or not (N 0), which takes them out; `err album` for another N or no such song |
 | `plays [count=N]` | today's Most Played ([q2playd: Most Played](../playd.md#most-played)), from the [play counts](../playd.md#play-counts) today's Vamp keeps: `played id=ID plays=N` for each of the library's songs counted, ending `away=1` for a server song that cannot play now, as a [song line](library.md) does (card and server songs; a song of the card's Podcasts or Audiobooks, or an `.m4b`, is not music and never listed), most plays first and among equal counts the most recently counted first, the 100 most played or the first `count` (1 to 100), then `ok`; `err plays count=N` for another N |
+| `plays min N` | the same lines in the same order for every counted song with N plays or more (N from 1), with no cap of 100 (the counts hold 512 songs at most), then `ok`: what a game needs to leave the songs played often out (Caller Ten's Deep cuts); `err plays min N` for another N; capability word `plays-min` |
 | `rated stars=LO-HI`, `rated liked=1` | today's Ratings lists ([q2playd: The Ratings lists](../playd.md#the-ratings-lists)): `rated id=ID stars=S liked=L` for each card and server song with LO to HI stars (Top Rated `4-5`, All Rated `1-5`, Disliked `1-1`), or for each liked song whatever its stars (Loved), most stars first, then the Library's title order, then `ok`. `err rated ...` for an LO below 1, above HI, or an HI past 5 |
 | `rated albums` | the Ratings menu's Albums: `album first=ID hearts=N` for each album of music with 1 to 5 hearts, `first` its lowest disc's lowest track, most hearts first, then by name in the title order, then `ok` |
 | `click wheel`, `click button`, `click beep` | `ok`: the Clicker's click mixed into what the player plays ([q2playd: Key Tone](../playd.md#key-tone)); whoever holds the player (the queue or a source); `err click` with no player |
@@ -52,7 +54,7 @@
 | `speed M` | `ok`: the song playing at M (0 to 3) from now on, and every song in its folder from their start, as today's Vamp keeps it ([q2playd: Speed](../playd.md#speed)); a song with no folder takes it for itself alone. `err speed M` for another M, with nothing playing, or when the folder's speed cannot be saved |
 | `ab a [S]`, `ab b [S]`, `ab off` | `ok`: A-B Repeat, as today's Now Playing More sets it ([q2playd: A-B Repeat](../playd.md#a-b-repeat)): point A, then point B, at S seconds into the song or, with no S, the second playing; from then on the song plays from B back to A, again and again, until `ab off`, another song, a stop or a source clears both. `err ab ...` with nothing loaded, while a source plays, for B with no A or not after A, or for S past the song's length |
 | (any start) | `err nooutput` for a `play`, a `resume` or `toggle` from a pause or a stop, `next`, `previous` or a `source` with nothing to play to: neither jack, no Bluetooth headset, no car ([q2playd: Headphones Required](../playd.md#headphones-required)). Nothing changes, and the service itself shows the owner "Connect headphones or Bluetooth to play" (Q2UI/1 `toast`), so a client does not toast it again. A `pause` always passes |
-| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset` |
+| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song` |
 
 The EQ page:
 
@@ -152,6 +154,10 @@ Most Played, before anything was counted:
 < ok
 > plays count=101
 < err plays count=101
+> plays min 2
+< ok
+> plays min 0
+< err plays min 0
 ```
 
 Counted, a server song with no offline copy and its server down reads (the shape `test/playd.py` pins; a fresh stand-in Q2 has no counts to replay):
@@ -278,7 +284,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > caps
-< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset
+< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song
 > now
 < ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > retry
@@ -398,6 +404,27 @@ A renderer plays a URL from a phone and gives the queue back (`=` in the URL enc
 < ~ now title=Alpha artist=Ann album=First state=2 pos=0 len=0 volume=\d+ id=1 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > focus release
 < err focus release
+```
+
+A game plays a clip of the library's song 2 from 30 s in, the answer not shown, then gives the queue back (Caller Ten, [q2playd: A song's clip](../playd.md#a-songs-clip)):
+
+```conformance
+> Q2PLAY/1
+< Q2PLAY/1 ok
+> play 0 0 2
+> 1
+> 2
+< ok
+> source song 2 at=30
+< ok
+> now
+< ~ now title= artist= album= state=1 pos=30 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source=song have=0 total=0 reason= speaker=
+> source song 99
+< err source
+> focus release
+< ok
+> now
+< ~ now title=Alpha artist=Ann album=First state=2 pos=0 len=0 volume=\d+ id=1 shuffle=\d repeat=\d wait=\d down=\d ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 ```
 
 A stop from anyone ends the source; its holder is told:

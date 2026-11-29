@@ -56,7 +56,7 @@ The socket is `/run/vamp/pkg.sock`, in [the common shape](README.md#the-common-s
 
 | Command | Answer |
 | --- | --- |
-| `start ID` | `ok` once runit runs it, or when it runs already; `err app` (no `.<id>` on the card with a manifest this page accepts, or one with nothing to run: a theme, a language, an API 0 app with no `run`), `err not-added` (an API 1 app that `app-add` has not given a user, or one removed), `err start` (its `runsv` not up within 2 s) |
+| `start ID [popup=P]` | `ok` once runit runs it, or when it runs already; `err app` (no `.<id>` on the card with a manifest this page accepts, or one with nothing to run: a theme, a language, an API 0 app with no `run`, a card game with no `q2-<id>`), `err not-added` (an API 1 app that `app-add` has not given a user, or one removed), `err start` (its `runsv` not up within 2 s). P is the theme's pop-up, percent-encoded, which a card game gets as `Q2_POPUP` ([Card games](#card-games)); `err popup` when it is empty or decodes to anything but letters, digits and spaces. `err audio` for a card game with the sound, not started yet. A service without `popup=` answers `err command`, so a UI may start the game again without it |
 | `stop ID` | `ok` once it has ended, at most 5 s; `err stop` when it has not |
 | `status ID` | `status ID running` or `status ID stopped` (an API 0 app also runs while the pid in `/tmp/q2-<id>` lives, however it was started); `err app` |
 | `caps` | `caps start stop status` |
@@ -90,6 +90,26 @@ The examples' card: `.navi`, an API 0 app with a `catalogue=1` manifest and a `r
 < err app
 > launch navi
 < err command
+> start navi popup=modern%3Brm
+< err popup
+> stop navi popup=modern
+< err command
+```
+
+### Card games
+
+An API 0 app whose `q2app` holds `game=1` (q2-fidget) has no `run`: it is the program `.<id>/q2-<id>`, which today's Vamp forks and runs over the whole screen while the UI forwards its input ([internals: Card apps](../internals.md#card-apps)). `start` runs that program once under its `runsv`, as root with no arguments, its own files but the standard three closed, and `Q2_POPUP` from `popup=` (`games.c` `popup_env`'s `modern` and six colours, [librespot: Game pop-ups](../librespot.md#game-pop-ups)); a start with no `popup=` leaves it unset, and the game keeps its own look. `stop` passes a TERM on, and a game still there 3 s later is KILLed, as today's Return held ends one (`GAME_KILL_MS`). Drawing over it and its input datagrams (`/tmp/q2-<id>.input.sock`) are `q2ui`'s ([roadmap: The API](../vamp-os.md#the-api), UI canvas).
+
+ponytail: a card game with `audio=1` too (q2-groovebox) is refused with `err audio`. Today's opens the output itself, given the device as its argument once the player has let it go; here `q2playd` holds the output, and the hand-over (a hold on it with the queue put aside, the device named) is a design not made yet.
+
+A start, as `q2ui` would send it, and the program's environment:
+
+```text
+> start fidget popup=modern%201c1c1c%203a3a3a%20ffffff%20aaaaaa%20ff8800%20ffffff
+< ok
+  (.fidget/q2-fidget runs with Q2_POPUP=modern 1c1c1c 3a3a3a ffffff aaaaaa ff8800 ffffff)
+> stop fidget
+< ok
 ```
 
 ```conformance
@@ -97,7 +117,7 @@ The examples' card: `.navi`, an API 0 app with a `catalogue=1` manifest and a `r
 < err version
 ```
 
-**Tests.** `python3 test/launch.py` (pytest): `q2pkgd serve` built for this machine, with BusyBox 1.37.0's own `runsv` (the image's, built for this machine from the same source) and a stand-in for q2-subsonic, replays these transcripts as root (`q2pkgd` in a user namespace where the suite's connections arrive as uid 0); checks the caps file's words, the API 0 loop ended by `stop` and by `sv down`, an API 1 app started through `app-run` as its user (here it cannot become that user, and runs nothing), a `service` started again by `runsv`; a package's uid allowed only its own `status` and `stop`; and `q2playd` and `q2pkgd` together: a server play of a stopped app starts it and plays the m3u it answers. Copies of `q2pkgd.c` without the caps line, letting any uid in, keeping every app up, not passing a TERM on to an API 0 loop, or taking an API 1 app for an API 0 one each fail it (`Q2PKGD_SOURCE`); copies of `q2playd.c` writing the catplay before the socket is there, not asking `q2pkgd`, or with no 15 s limit fail `test/playd.py`'s server songs and this suite's server play (`Q2PLAYD_SOURCE`). `test/os_image.py`'s boot starts and stops an API 0 stand-in over Q2PKG/1 under the image's own `runsv` and checks its caps line; `--perturb pkgd-off` fails it.
+**Tests.** `python3 test/launch.py` (pytest): `q2pkgd serve` built for this machine, with BusyBox 1.37.0's own `runsv` (the image's, built for this machine from the same source) and a stand-in for q2-subsonic, replays these transcripts as root (`q2pkgd` in a user namespace where the suite's connections arrive as uid 0); checks the caps file's words, the API 0 loop ended by `stop` and by `sv down`, an API 1 app started through `app-run` as its user (here it cannot become that user, and runs nothing), a `service` started again by `runsv`; a card game run from `q2-<id>` with no arguments and the pop-up as `Q2_POPUP` (unset with no `popup=`), stopped, one that ignores its TERM KILLed 3 s on, a `popup=` with a `;` and an empty one `err popup`, and one with the sound `err audio` with nothing run; a package's uid allowed only its own `status` and `stop`; and `q2playd` and `q2pkgd` together: a server play of a stopped app starts it and plays the m3u it answers. Copies of `q2pkgd.c` without the caps line, letting any uid in, keeping every app up, not passing a TERM on to an API 0 loop, or taking an API 1 app for an API 0 one each fail it, as do copies that never KILL a game, drop its `Q2_POPUP`, let any byte into it, run a game's `run` instead of its binary, or start a game with the sound (`Q2PKGD_SOURCE`); copies of `q2playd.c` writing the catplay before the socket is there, not asking `q2pkgd`, or with no 15 s limit fail `test/playd.py`'s server songs and this suite's server play (`Q2PLAYD_SOURCE`). `test/os_image.py`'s boot starts and stops an API 0 stand-in over Q2PKG/1 under the image's own `runsv` and checks its caps line; `--perturb pkgd-off` fails it.
 
 `app-run` makes itself the API 0 loop's subreaper (`PR_SET_CHILD_SUBREAPER`, Linux 3.4's), so the loop, orphaned when its `run` script returns, is its child to wait for. QEMU's user mode refuses that call (`EINVAL`, QEMU 8.2), so under the emulator the loop is watched by its pid every 500 ms and init reaps it; whether Shanling's 5.10 kernel takes it is a Q2 question ([vamp-os-base: Needs a device](../vamp-os-base.md#needs-a-device)).
 
