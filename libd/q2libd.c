@@ -1145,6 +1145,24 @@ static void song_line(struct lclient *c, sqlite3_stmt *st) {
          sqlite3_column_int(st, 9), sqlite3_column_int(st, 10), src, away ? " away=1" : "");
 }
 
+/* " away=1" for an album's or an artist's line that cannot play now, else "": today's patch/catalogue.c
+ * group_unavailable, which greys Search's Albums and Artists rows and the Library's album rows. The catalogue not
+ * online (cat_online), and no song of the name (an album's, or an artist's as its artist or album artist, case aside)
+ * on the card or with an offline copy. By name, as today: ponytail: a server-only album sharing its name with a card
+ * album (another artist's "Greatest Hits") is not away; telling them apart means judging by the line's album artist
+ * too, which today's rows do not. *q is the statement, prepared at its first use; the caller finalizes it. */
+static const char *group_away(sqlite3 *d, sqlite3_stmt **q, int artist, const char *name) {
+    if (!*name || cat_online(d)) return "";
+    if (!*q && sqlite3_prepare_v2(d, artist ? "select not exists (select 1 from s where (s.songer = ?1 collate nocase or"
+                                              " s.albumsonger = ?1 collate nocase) and (s.source = 'card' or s.copy != ''))"
+                                            : "select not exists (select 1 from s where s.album = ?1 collate nocase and"
+                                              " (s.source = 'card' or s.copy != ''))", -1, q, 0) != SQLITE_OK)
+        return sqlite3_finalize(*q), *q = 0, "";
+    sqlite3_reset(*q);
+    sqlite3_bind_text(*q, 1, name, -1, SQLITE_TRANSIENT);
+    return sqlite3_step(*q) == SQLITE_ROW && sqlite3_column_int(*q, 0) ? " away=1" : "";
+}
+
 /* a command's key=value words: each key one of keys (vals[i] its value, decoded, or 0), from and count numbers; -1 when
  * a word is not one of them or a number is not one */
 struct largs { const char *v[8]; long from, count; };
@@ -3127,7 +3145,7 @@ static void lib_command(struct lclient *c, char *line) {
     }
     sqlite3 *d = lib_open();
     if (!d) return lsay(c, "err library");
-    sqlite3_stmt *st = 0;
+    sqlite3_stmt *st = 0, *ga = 0; /* ga: group_away's */
     if (!strcmp(line, "songs") && a.v[4]) {
         /* a decade's songs as today's Years Play All queues them (library_lists.c era_decade_songs, ordered): the page's
          * album order (year, name, album artist, folder), each album by disc, track and path */
@@ -3192,12 +3210,14 @@ static void lib_command(struct lclient *c, char *line) {
             while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
                 char al[1200], aa[1200];
                 lenc(al, sizeof al, col(st, 0)), lenc(aa, sizeof aa, col(st, 1));
-                if (albums) lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2),
-                                 sqlite3_column_int(st, 3), sqlite3_column_int64(st, 4));
-                else lsay(c, "artist name=%s albums=%d songs=%d", al, sqlite3_column_int(st, 1), sqlite3_column_int(st, 2));
+                if (albums) lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld%s", al, aa, sqlite3_column_int(st, 2),
+                                 sqlite3_column_int(st, 3), sqlite3_column_int64(st, 4), group_away(d, &ga, 0, col(st, 0)));
+                else lsay(c, "artist name=%s albums=%d songs=%d%s", al, sqlite3_column_int(st, 1), sqlite3_column_int(st, 2),
+                          group_away(d, &ga, 1, col(st, 0)));
             }
             lsay(c, "ok");
         } else lsay(c, "err library");
+        sqlite3_finalize(ga);
     } else if (!strcmp(line, "albums") && a.v[1]) {
         /* a decade's albums, as its Years page lists them: by year, then name, album artist and folder, case aside */
         long from = strtol(a.v[1], &end, 10);
@@ -3210,11 +3230,12 @@ static void lib_command(struct lclient *c, char *line) {
             while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
                 char al[1200], aa[1200];
                 lenc(al, sizeof al, col(st, 0)), lenc(aa, sizeof aa, col(st, 1));
-                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3),
-                     sqlite3_column_int64(st, 4));
+                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld%s", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3),
+                     sqlite3_column_int64(st, 4), group_away(d, &ga, 0, col(st, 0)));
             }
             lsay(c, "ok");
         } else lsay(c, "err library");
+        sqlite3_finalize(ga);
     } else if (!strcmp(line, "albums")) {
         snprintf(q, sizeof q, "select s.album, s.aa, max(s.year), count(*) from s where coalesce(s.album, '') != ''%s"
                               " group by s.aa collate nocase, s.album collate nocase order by s.aa collate nocase, s.album collate nocase"
@@ -3232,11 +3253,12 @@ static void lib_command(struct lclient *c, char *line) {
                 sqlite3_reset(first);
                 sqlite3_bind_text(first, 1, col(st, 0), -1, SQLITE_TRANSIENT), sqlite3_bind_text(first, 2, col(st, 1), -1, SQLITE_TRANSIENT);
                 long long f = sqlite3_step(first) == SQLITE_ROW ? sqlite3_column_int64(first, 0) : 0;
-                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3), f);
+                lsay(c, "album name=%s artist=%s year=%d songs=%d first=%lld%s", al, aa, sqlite3_column_int(st, 2), sqlite3_column_int(st, 3), f,
+                     group_away(d, &ga, 0, col(st, 0)));
             }
             lsay(c, "ok");
         } else lsay(c, "err library");
-        sqlite3_finalize(first);
+        sqlite3_finalize(first), sqlite3_finalize(ga);
     } else if (!strcmp(line, "artists") || !strcmp(line, "genres")) {
         int artists = line[0] == 'a';
         if (sqlite3_prepare_v2(d, artists ? "select s.aa, count(distinct case when coalesce(s.album, '') != '' then lower(s.album) end), count(*)"
@@ -3247,11 +3269,13 @@ static void lib_command(struct lclient *c, char *line) {
             while (c->fd >= 0 && sqlite3_step(st) == SQLITE_ROW) {
                 char n[1200];
                 lenc(n, sizeof n, col(st, 0));
-                if (artists) lsay(c, "artist name=%s albums=%d songs=%d", n, sqlite3_column_int(st, 1), sqlite3_column_int(st, 2));
+                if (artists) lsay(c, "artist name=%s albums=%d songs=%d%s", n, sqlite3_column_int(st, 1), sqlite3_column_int(st, 2),
+                                  group_away(d, &ga, 1, col(st, 0)));
                 else lsay(c, "genre name=%s songs=%d", n, sqlite3_column_int(st, 2));
             }
             lsay(c, "ok");
         } else lsay(c, "err library");
+        sqlite3_finalize(ga);
     } else if (!strcmp(line, "playlists")) {
         if (sqlite3_prepare_v2(d, "select p.cd_num, p.name, (select count(*) from main.playlist i join s on s.fileurl = i.fileurl and"
                                   " s.source = 'card' where i.cd_num = p.cd_num and i.id > 100) from main.playlist p where p.id <= 100"

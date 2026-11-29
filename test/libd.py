@@ -1524,3 +1524,73 @@ def test_q2lib_a_server_song_that_cannot_play_now_says_away(binary, card):
         assert away() == [], "Smart Wi-Fi's radio off: a press wakes it"
     finally:
         s.stop()
+
+
+def test_q2lib_an_artist_or_album_none_of_whose_songs_can_play_now_says_away(binary, card):
+    """patch/catalogue.c group_unavailable, which greys Search's Artists and Albums rows (catalogue_artist_unavailable,
+    catalogue_album_unavailable) and the Library's album rows: while the catalogue is not online, a name (an album's,
+    or an artist's as artist or album artist, case aside) that no card song has and no server song of it with an
+    offline copy has; by name, as today, so a card song of the same name keeps it playable"""
+    import socket
+    Net(card, state='connected')
+    s = Served(binary, card)
+    asks = ('albums', 'artists', 'albums decade=1990', 'albums name=i', 'artists name=s')
+    try:
+        (card/'mnt/mmc/.subsonic/catalogue.avail').write_text('sid2\t/mnt/mmc/.subsonic/stream/Other [sid2].mp3\n')
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not any(r[0] == SERVER_SONG + 1 and r[3] for r in meta(card)):
+            time.sleep(0.2)
+
+        def marked():
+            """each ask's names said away, once a whole set of answers"""
+            c = socket.socket(socket.AF_UNIX)
+            c.connect(str(s.sock))
+            c.settimeout(8)
+            f = c.makefile('rw')
+            f.write('Q2LIB/1\n' + ''.join(a + '\n' for a in asks))
+            f.flush()
+            assert f.readline().strip() == 'Q2LIB/1 ok'
+            got = []
+            for _ in asks:
+                names = []
+                while (line := f.readline().strip()) != 'ok':
+                    assert line.startswith(('album ', 'artist ')), line
+                    if line.endswith(' away=1'):
+                        names.append(line.split(' ')[1][5:])
+                got.append(names)
+            c.close()
+            return got
+
+        def settles(want, why):
+            """the answers asked again until they are want (online is looked at once a second)"""
+            end = time.monotonic() + 5
+            while (got := marked()) != want and time.monotonic() < end:
+                time.sleep(0.2)
+            assert got == want, why
+
+        def rescan(*songs):
+            """card songs added and the library scanned again, told by watch"""
+            for path, tags in songs:
+                song(card/'mnt/mmc/Music'/path, **tags)
+            c = socket.socket(socket.AF_UNIX)
+            c.connect(str(s.sock))
+            c.settimeout(30)
+            f = c.makefile('rw')
+            f.write('Q2LIB/1\nwatch\n')
+            f.flush()
+            assert [f.readline().strip() for _ in range(2)] == ['Q2LIB/1 ok', 'ok']
+            s.p.send_signal(signal.SIGHUP)
+            while f.readline().strip() != 'changed library':
+                pass
+            c.close()
+
+        settles([[]] * 5, 'joined, the server up: none')
+        (card/'tmp').mkdir(exist_ok=True)
+        (card/'tmp/q2-subsonic.state').write_text('app=subsonic\nserver=down\n')
+        settles([['Live'], ['Sam'], ['Live'], ['Live'], ['Sam']], "its server down: Sam's Live, not Sue's B-Sides with its copy")
+        rescan(('Zed/z.flac', {'title': 'Zeta', 'artist': 'Zed', 'album': 'LIVE'}))
+        settles([[], ['Sam'], [], [], ['Sam']], "a card album named LIVE (undated, in no decade): every Live line plays")
+        rescan(('Yan/y.flac', {'title': 'Ypsilon', 'artist': 'Yan', 'album': 'Why', 'album_artist': 'SAM'}))
+        settles([[], [], [], [], []], "a card song with SAM its album artist: Sam's name plays")
+    finally:
+        s.stop()
