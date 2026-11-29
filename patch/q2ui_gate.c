@@ -230,14 +230,16 @@ static void tell_networks(void) {
 
 /* The status row's states for q2ui (Q2UI_STATUS), written when they change; looked at every
  * Q2UI_STATUS_MS, so a cable put in shows in q2ui's row within half a second. dark= is whether the
- * screen is off (g_backlight_status clear; the Q2 has no backlight device q2ui could read, its light is
- * stock's PWM): a press that arrives dark only wakes in q2ui too (ui/ui.c ui_dark), so a change of it
- * is looked at on the pass it happens, not up to Q2UI_STATUS_MS later. Then About's
- * product=, version= and firmware= (this build's, as demo's About shows them), and last, cover=, the
- * playing song's cover's file or nothing (ui/now.c now_cover reads it): its bytes change with every
- * song, which q2ui sees by its watch of the file's folder, so only a change of file is written here.
- * ponytail: song_cover_url's stat of Cover Flow's copy and access of a card app's each look while
- * q2ui runs; a key of the queue's song and the player's type would spare them. */
+ * screen is off (g_backlight_status clear; the Q2 has no backlight device q2ui could read, its
+ * light is stock's PWM): a press that arrives dark only wakes in q2ui too (ui/ui.c ui_dark), so a
+ * change of it is looked at on the pass it happens, not up to Q2UI_STATUS_MS later. tick=1 says ctl
+ * takes "tick HZ MS", so q2ui's keyboards send their key ticks (ui/kb.c ui_keytick), not a press's
+ * click. Then About's product=, version= and firmware= (this build's, as demo's About shows them),
+ * and last, cover=, the playing song's cover's file or nothing (ui/now.c now_cover reads it): its
+ * bytes change with every song, which q2ui sees by its watch of the file's folder, so only a change
+ * of file is written here. ponytail: song_cover_url's stat of Cover Flow's copy and access of a
+ * card app's each look while q2ui runs; a key of the queue's song and the player's type would spare
+ * them. */
 static void tell(void) {
     unsigned now = (unsigned)time_now_ms();
     char lit = g_backlight_status != 0;
@@ -250,7 +252,8 @@ static void tell(void) {
     if (!song_cover_url(queue_now(&pos, &count), url, sizeof url)) url[7] = 0; /* past "file://": none */
     char v[64];
     vamp_version(v, sizeof v);
-    int k = tk_snprintf(b + n, sizeof b - n, "dark=%d\nproduct=%s\nversion=%s\nfirmware=%s\ncover=%s\n", !lit,
+    int k = tk_snprintf(b + n, sizeof b - n,
+                        "dark=%d\ntick=1\nproduct=%s\nversion=%s\nfirmware=%s\ncover=%s\n", !lit,
                         PRODUCT_NAME, v, STOCK_VERSION, url + 7);
     if (k > 0 && (unsigned)k < sizeof b - n) n += (unsigned)k;
     unsigned h = hash_bytes(FNV_SEED, (const unsigned char *)b, n);
@@ -270,24 +273,34 @@ static void unescape(const char *s, char *out) {
 }
 
 /* q2ui's lines down its pipe, each "set NAME VALUE" (control_center.c q2ui_cc_set), acted on in the
- * order sent, or "click 0" (a wheel tick's) or "click 1" (a press's), demo's key click for the wheel
- * and keys q2ui reads itself, at most one of each a pass (the buzzer is busy for a click's length
- * anyway), or its Wi-Fi page's "scan" or "join NAME" (wifi_flows.c), or its Bluetooth page's
+ * order sent, or "click 0" (a wheel tick's) or "click 1" (a press's), demo's key click for the
+ * wheel and keys q2ui reads itself, at most one of each a pass (the buzzer is busy for a click's
+ * length anyway), or "tick HZ MS", a keyboard's key tick of that pitch and length (ui/kb.c
+ * ui_keytick), the last of a pass played after the clicks and one with HZ or MS out of its range
+ * dropped, or its Wi-Fi page's "scan" or "join NAME" (wifi_flows.c), or its Bluetooth page's
  * "btscan", "btlink MAC" or "btforget MAC" (bt_ui.c), or "wake", a question of its notice socket's
- * lighting the dark screen as a press would (awake_screen; ui/notice.c), or "screenoff", its Now Playing's
- * short Centre hold or double press turning the lit screen off as demo's does (np_screen_off), or "playkey 1" or
- * "playkey 0", Play/Pause's presses q2ui's while its row editor is open (q2ui_input; ui/page_edit.c); another verb, a MAC that is not one, or a line
- * too long, is dropped. Read every pass while it runs and after it
- * ends, so a setting sent just before leaving for a page of demo's is not lost; at most CTL_READS
- * reads a pass, so a q2ui that writes without end cannot hold demo's loop (the rest waits in the pipe). */
+ * lighting the dark screen as a press would (awake_screen; ui/notice.c), or "screenoff", its Now
+ * Playing's short Centre hold or double press turning the lit screen off as demo's does
+ * (np_screen_off), or "playkey 1" or "playkey 0", Play/Pause's presses q2ui's while its row editor
+ * is open (q2ui_input; ui/page_edit.c); another verb, a MAC that is not one, or a line too long, is
+ * dropped. Read every pass while it runs and after it ends, so a setting sent just before leaving
+ * for a page of demo's is not lost; at most CTL_READS reads a pass, so a q2ui that writes without
+ * end cannot hold demo's loop (the rest waits in the pipe). */
 int q2ui_cc_set(const char *name, int on); /* control_center.c */
 void q2ui_cc_poll(void);
 void np_screen_off(void);  /* nav/now_playing.c */
 extern int clicker_kind;    /* clicker.c: navigation.h CLICK_KIND_*, 0 the wheel's */
 #define CLICK_BUTTON 2      /* CLICK_KIND_BUTTON */
+int ringnav_keytick(unsigned hz, unsigned ms); /* nav/input.c */
+/* a key's tick's pitch, Hz, well round the buzzer's 2 to 3 kHz (findmy_tune.h), and its length, ms:
+ * a tick, never a beep, as the buzzer's worker sleeps it */
+#define TICK_HZ_MIN 800
+#define TICK_HZ_MAX 4000
+#define TICK_MS_MAX 20
 static void ctl(void) {
     char word[12], word2[18]; /* a setting's name; a device's MAC */
-    int v, clicks = 0; /* bit 0 a wheel's click asked for this pass, bit 1 a press's */
+    int v, ms, clicks = 0;    /* bit 0 a wheel's click asked for this pass, bit 1 a press's */
+    int tick_hz = 0, tick_ms = 0; /* a key's tick asked for this pass, the last one sent */
     for (int k = 0; k < CTL_READS; ++k) {
         int n = (int)read(qu.ctl[0], qu.line + qu.carry, sizeof qu.line - qu.carry);
         if (n <= 0) break; /* nothing waiting (EAGAIN) */
@@ -301,6 +314,9 @@ static void ctl(void) {
                 said(what, v);
             } else if (__isoc99_sscanf(qu.line + from, "click %d", &v) == 1)
                 clicks |= v ? 2 : 1;
+            else if (__isoc99_sscanf(qu.line + from, "tick %d %d", &v, &ms) == 2 &&
+                     v >= TICK_HZ_MIN && v <= TICK_HZ_MAX && ms >= 1 && ms <= TICK_MS_MAX)
+                tick_hz = v, tick_ms = ms;
             else if (!tk_strcmp(qu.line + from, "scan"))
                 said(wifi_flows_scan() ? "scan refused," : "scan", 0);
             else if (!memcmp(qu.line + from, "join ", 5)) { /* the network's name is the user's: not logged */
@@ -332,6 +348,7 @@ static void ctl(void) {
      * ringnav_buzzer's (docs/internals.md#key-tone) */
     if (clicks & 1) buzzeer_switch(1);
     if (clicks & 2) clicker_kind = CLICK_BUTTON, buzzeer_switch(1), clicker_kind = 0;
+    if (tick_hz) ringnav_keytick((unsigned)tick_hz, (unsigned)tick_ms); /* by a press's route */
 }
 
 /* every UI loop pass */

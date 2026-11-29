@@ -399,6 +399,21 @@ def test_q2uis_display_page_sets_light_mode_and_reduce_motion_through_demo(fw):
     assert cc(b'motion', 1) == 0 and saved[-1] == ('IPOD', 'REDUCEMOTION', 1)
 
 
+def test_q2uis_keyboard_page_sets_the_keyboard_and_key_sounds_through_demo(fw):
+    """q2ui's Settings > General > Keyboard (ui/page_keyboard.c): demo writes [Q2POD] KEYBOARD (0 to 3, the kinds)
+    and KEYSOUND (0 or 1), which q2ui reads back (ui/config.c); another value is refused and nothing written."""
+    saved = []
+    fw.mock('write_int_config', lambda v, sec, key, *_: saved.append((C.string_at(sec).decode(), C.string_at(key).decode(), v)) or 0)
+    cc = fw.fn('q2ui_cc_set', C.c_int, C.c_char_p, C.c_int)
+    assert cc(b'keyboard', 2) == 0 and saved == [('Q2POD', 'KEYBOARD', 2)]
+    assert cc(b'keyboard', 0) == 0 and cc(b'keyboard', 3) == 0 and saved[-1] == ('Q2POD', 'KEYBOARD', 3)
+    assert cc(b'keysound', 0) == 0 and saved[-1] == ('Q2POD', 'KEYSOUND', 0)
+    assert cc(b'keysound', 1) == 0 and saved[-1] == ('Q2POD', 'KEYSOUND', 1)
+    n = len(saved)
+    assert cc(b'keyboard', 4) == -1 and cc(b'keyboard', -1) == -1 and cc(b'keysound', 2) == -1
+    assert cc(b'keysound', -1) == -1 and len(saved) == n
+
+
 def test_q2uis_display_page_sets_song_artist_and_song_length_through_demo(fw):
     """q2ui's Settings > Display: Song Artist (Inline, Selected Row, Right, Off) and Song Length (Albums, All Lists,
     Off), OLED's own options, stored as Display's own row stores them ([IPOD] SONGARTIST, SONGLENGTH) and drawn by
@@ -645,6 +660,19 @@ def test_q2ui_is_told_abouts_versions(fw, mcl):
     g.poll()
     said = dict(line.split('=', 1) for line in files.files['/tmp/q2ui.status'].decode().splitlines())
     assert said['product'] == 'Vamp' and said['firmware'] == 'V1.36' and said['version'] and 'Muse' not in said['version']
+
+
+def test_q2ui_is_told_demo_takes_the_tick_word(fw, mcl):
+    """tick=1: demo reads "tick HZ MS" down the pipe (test_keytick.py), so q2ui's keyboards send it (ui/kb.c
+    ui_keytick); a payload without the line has q2ui send a press's plain click instead."""
+    from conftest import Files
+    files = Files(fw)
+    g = Gate(fw)
+    fw.mock('mclGetOutputWay', lambda *_: 0)
+    g.poll()
+    g.poll()
+    said = dict(line.split('=', 1) for line in files.files['/tmp/q2ui.status'].decode().splitlines())
+    assert said['tick'] == '1'
 
 
 def test_q2uis_clicks_down_its_pipe_are_demos_key_tone_one_a_pass(fw):
