@@ -20,7 +20,8 @@
  * Each is written whole beside itself and renamed over it, so a reader never sees half a scan; only catalogue.avail's
  * new lines change servermeta in place, one transaction each look, looked at every second. It scans at its start
  * once the card is mounted, when the card's mount or a playlist file changes, when an app's catalogue.tsv or credentials change (looked
- * at every 10 s), and at SIGHUP; --once scans and ends. Before the card is there it writes an empty library, so a
+ * at every 10 s), and at SIGHUP or Q2LIB/1's scan start (docs/libd.md#update-library), each card scan's end time kept in
+ * /mnt/data/vamp/library-updated; --once scans and ends. Before the card is there it writes an empty library, so a
  * reader always has one; after each write it runs --after's command (the image: q2ui's restart in place, so its lists
  * are the new ones). --root prefixes every path, for test/libd.py.
  *
@@ -621,6 +622,36 @@ static void playlist_stamp(char *out, size_t room) {
 static pthread_mutex_t del_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct deleted { char *url; int time, time_end; } *del_q;
 static int del_n, del_cap, scan_on;
+
+/* Update Library (docs/libd.md#update-library): Q2LIB/1's scan start asks the main thread for a card scan as SIGHUP
+ * does (want, then the signal to end its sleep), refused with no card (card_in) and folded into one already running.
+ * A card scan's start and end each count (runs, ends) for the socket's thread to tell watchers; last is when the last
+ * card scan was written (wall time, 0 for none), kept in SCANNED as today's payload keeps its own (patch/storage.c
+ * storage_scanned, which is demo's and stock's database.db's), and run_last the one before the scan running. */
+#define SCANNED "/mnt/data/vamp/library-updated" /* decimal, written whole beside itself */
+static pthread_mutex_t scan_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { int want, running, card_in; unsigned runs, ends; long long last, run_last; } sc;
+
+static long long scanned_read(void) {
+    char b[24] = "";
+    FILE *f = fopen(path(SCANNED), "r");
+    if (f) b[fread(b, 1, sizeof b - 1, f)] = 0, fclose(f);
+    long long when = 0;
+    for (const char *s = b; *s >= '0' && *s <= '9'; ++s) when = when * 10 + (*s - '0');
+    return when;
+}
+static void scanned_write(long long when) {
+    char final[600], tmp[620];
+    snprintf(final, sizeof final, "%s", path(SCANNED));
+    snprintf(tmp, sizeof tmp, "%s.tmp", final);
+    FILE *f = fopen(tmp, "w");
+    int ok = f && fprintf(f, "%lld", when) > 0;
+    if (f) ok = !fclose(f) && ok;
+    if (!ok || rename(tmp, final)) unlink(tmp), say("%s not written", final);
+    pthread_mutex_lock(&scan_mu);
+    sc.last = when;
+    pthread_mutex_unlock(&scan_mu);
+}
 
 static void scan_begin(void) {
     pthread_mutex_lock(&del_mu);
@@ -3064,8 +3095,21 @@ static void lib_command(struct lclient *c, char *line) {
     char *rest = strchr(line, ' ');
     if (rest) *rest++ = 0;
     else rest = line + strlen(line);
-    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u");
+    if (!strcmp(line, "caps")) return lsay(c, "caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan");
     if (!strcmp(line, "watch")) return c->watch = 1, lsay(c, "ok");
+    if (!strcmp(line, "scan")) { /* Update Library (docs/libd.md#update-library): the state, or with start a card scan */
+        int start = !strcmp(rest, "start"), none = 0;
+        char who[64];
+        if (*rest && !start) return lsay(c, "err argument");
+        if (start && !q2perm_allowed(c->fd, lib_passwd, lib_group, "library-write", who, sizeof who))
+            return say("refused %s scan start: no library-write permission", who), lsay(c, "err permission");
+        pthread_mutex_lock(&scan_mu);
+        if (start && !(none = !sc.card_in) && !sc.running && !sc.want) sc.want = 1, kill(getpid(), SIGHUP);
+        int running = sc.running || sc.want;
+        long long last = sc.last;
+        pthread_mutex_unlock(&scan_mu);
+        return none ? lsay(c, "err none") : lsay(c, "scan state=%s last=%lld", running ? "running" : "idle", last);
+    }
     if (!strcmp(line, "media")) { /* Library's Podcasts and Audiobooks rows: today's media_find (docs/libd.md#podcasts-and-audiobooks) */
         static const char *const kinds[] = {"podcasts", "Podcasts", "audiobooks", "Audiobooks"};
         if (*rest) return lsay(c, "err argument");
@@ -3447,7 +3491,7 @@ static struct fstamp stamp_of(const char *p) {
 
 static void *lib_serve(void *arg) {
     int lfd = *(int *)arg;
-    unsigned gens = 0;
+    unsigned gens = 0, seen_runs = 0, seen_ends = 0;
     struct fstamp seen[2] = {stamp_of(lib_db), stamp_of(cat_db)};
     for (int i = 0; i < LIB_CLIENTS; ++i) lc[i].fd = -1;
     for (;;) {
@@ -3469,14 +3513,30 @@ static void *lib_serve(void *arg) {
         for (int i = 0; i < LIB_CLIENTS; ++i)
             if (lc[i].fd >= 0 && p[1 + i].fd == lc[i].fd && p[1 + i].revents) lib_read(&lc[i]);
         if (p[1 + LIB_CLIENTS].revents) lrc_drain(), srv_drain();
+        /* A scan's start before its files' changes, its end after them: the end counted before the files are looked
+         * at (a scan over has written both by then), the start after (a file written again had its scan begun). */
+        pthread_mutex_lock(&scan_mu);
+        unsigned ends = sc.ends;
+        long long last = sc.last;
+        pthread_mutex_unlock(&scan_mu);
         const char *files[2] = {lib_db, cat_db}, *names[2] = {"library", "catalogue"};
+        struct fstamp now[2] = {stamp_of(files[0]), stamp_of(files[1])};
+        pthread_mutex_lock(&scan_mu);
+        unsigned runs = sc.runs;
+        long long run_last = sc.run_last;
+        pthread_mutex_unlock(&scan_mu);
+        for (int i = 0; runs != seen_runs && i < LIB_CLIENTS; ++i)
+            if (lc[i].fd >= 0 && lc[i].watch) lsay(&lc[i], "scan state=running last=%lld", run_last);
+        seen_runs = runs;
         for (int f = 0; f < 2; ++f) { /* written again: a new file renamed over it, or changed in place */
-            struct fstamp now = stamp_of(files[f]);
-            if (!memcmp(&now, &seen[f], sizeof now)) continue;
-            seen[f] = now;
+            if (!memcmp(&now[f], &seen[f], sizeof now[f])) continue;
+            seen[f] = now[f];
             for (int i = 0; i < LIB_CLIENTS; ++i)
                 if (lc[i].fd >= 0 && lc[i].watch) lsay(&lc[i], "changed %s", names[f]);
         }
+        for (int i = 0; ends != seen_ends && i < LIB_CLIENTS; ++i)
+            if (lc[i].fd >= 0 && lc[i].watch) lsay(&lc[i], "scan state=idle last=%lld", last);
+        seen_ends = ends;
     }
     return 0;
 }
@@ -3520,6 +3580,16 @@ static void lib_start(void) {
 
 /* ---- when ---- */
 
+/* a card scan begun or over (sc), the socket's thread woken to tell it */
+static void scan_state(int running) {
+    pthread_mutex_lock(&scan_mu);
+    if (running) sc.running = 1, sc.want = 0, sc.run_last = sc.last, ++sc.runs;
+    else sc.running = 0, ++sc.ends;
+    pthread_mutex_unlock(&scan_mu);
+    if (lq.wake[1] >= 0 && write(lq.wake[1], "", 1) < 0) { /* the pipe full: a wake is already waiting */
+    }
+}
+
 static void run_after(void) {
     if (*after && system(after) != 0) say("%s failed", after);
 }
@@ -3549,6 +3619,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGPIPE, SIG_IGN);
+    sc.last = scanned_read();
     if (!once) lib_start(); /* Q2LIB/1 */
     char card[600] = "", seen_card[600] = "-", cat[1024], seen_cat[1024] = "-", ids[CAT_APPS][64], pls[2048], seen_pls[2048] = "-";
     struct stat st;
@@ -3558,8 +3629,13 @@ int main(int argc, char **argv) {
         apps(ids, cat, sizeof cat);
         playlist_stamp(pls, sizeof pls);
         int mounted = once || *card;
-        int wrote = 0, card_wrote = 0;
-        if (mounted && (again || strcmp(card, seen_card) || strcmp(pls, seen_pls))) {
+        int wrote = 0, card_wrote = 0, card_scan = 0;
+        pthread_mutex_lock(&scan_mu);
+        sc.card_in = mounted;
+        int want = sc.want = sc.want && mounted; /* asked as the card went: no scan */
+        pthread_mutex_unlock(&scan_mu);
+        if (mounted && (again || want || strcmp(card, seen_card) || strcmp(pls, seen_pls))) {
+            scan_state(card_scan = 1);
             wrote |= card_wrote = !scan_card(1);
             snprintf(seen_card, sizeof seen_card, "%s", card), snprintf(seen_pls, sizeof seen_pls, "%s", pls);
         }
@@ -3567,6 +3643,8 @@ int main(int argc, char **argv) {
             wrote |= !scan_catalogue();
             snprintf(seen_cat, sizeof seen_cat, "%s", cat);
         }
+        if (card_wrote) scanned_write((long long)time(0)); /* Update Library's "Last updated" */
+        if (card_scan) scan_state(0);
         if (wrote) run_after();
         again = 0;
         if (once) break;

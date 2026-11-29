@@ -38,7 +38,7 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Three commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Four commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists in stock's `/mnt/data/database.db`; `scan start`, a scan that writes the two files again; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`.
 
 **A song** is one line, the same for a card song and a server song:
 
@@ -77,7 +77,9 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `media` | Library's Podcasts and Audiobooks rows, as today's: `media kind=podcasts\|audiobooks path=P` for each of the card's top-level folders of that name, case aside, the folder's own spelling, then `ok` ([q2libd: Podcasts and Audiobooks](../libd.md#podcasts-and-audiobooks)); none without the folder; then `media kind=root path=P` when today's Folder Root (`[Q2POD] FOLDERROOT`, set on Playback > Library > Folders) names a top-level folder of the card that is there, the folder Folders opens in (none: the card itself) |
 | `folder PATH [from=N] [count=N]` | Folder view of the card's folder PATH (`/mnt/mmc/...`, percent-encoded), the page today's Podcasts and Audiobooks rows open, in stock's order ([q2libd: Folder view](../libd.md#folder-view)): its folders, `folder name=N path=P`, then its M3U playlists, `m3u name=N path=P`, then its songs, a `song` line each, then `ok`. Folders stock hides are left out (a name starting with `.`, `lost+found`, `System Volume Information`, `RECYCLER`, `$RECYCLE.BIN`, `lockscreenimage`), and a song is the library's row of a file in the folder itself (a CUE track its row). `err none` for no such folder, `err argument` for a path off the card or with a name that is empty or starts with `.` |
 | `m3u PATH [from=N] [count=N]` | Folder view's M3U row opened ([q2libd: Folder view](../libd.md#folder-view)): the playlist file PATH's songs (`/mnt/mmc/...`, percent-encoded, an `.m3u` or `.m3u8`) in the file's order, a `song` line each, then `ok`: each line read as the playlists folder's are (a BOM, `#` lines and blank ones passed over, `\` as `/`, a relative line from the playlist's own folder), a line naming no library song left out. `err none` for no such file, `err argument` for a path off the card, through a `.` name, or not a playlist |
-| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; and each `lyrics fetch`'s outcome |
+| `scan` | Update Library's state, Storage's row ([q2libd: Update Library](../libd.md#update-library)): `scan state=idle\|running last=T`, `running` while a card scan runs or has been asked for, `T` when the last card scan ended, written (wall seconds, 0 for none) |
+| `scan start` | a scan of the card, then of the catalogue, as `SIGHUP` starts one: the `scan` line, `running`; a scan running or asked for already is the one answered, and no second is queued; `err none` with no card mounted, `err permission` without `library-write`. Its end is a `watch` line |
+| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; `scan state=running last=T` as a card scan starts and `scan state=idle last=T` as it ends, whatever started it, after its files' `changed` lines; and each `lyrics fetch`'s outcome |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
 
@@ -115,7 +117,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -379,6 +381,23 @@ Add to Playlist, to today's Gym and to a New Playlist:
 > lyrics fetch
 < err argument
 > lyrics fetch album=First year=2001
+< err argument
+```
+
+Update Library: the state, then a scan asked for and followed on `watch` to its end (the times are the scans' own, so matched as numbers):
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> scan
+< ~ scan state=(idle|running) last=[0-9]+
+> scan start
+< ~ scan state=running last=[0-9]+
+> watch
+< ok
+<* ~ changed (library|catalogue)|scan state=running last=[0-9]+
+< ~ scan state=idle last=[1-9][0-9]*
+> scan stop
 < err argument
 ```
 
