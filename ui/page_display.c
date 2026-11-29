@@ -111,7 +111,7 @@ static int lt_trace(void *st, char *out, size_t room) {
     return n + snprintf(out + n, n < (int)room ? room - (size_t)n : 0, " checked=%d", value(D_LIGHTTIME));
 }
 static ui_page lt_page;
-static void light_time_push(void) {
+void light_time_push(void) {
     if (!lt_page.step) lt_page = list_page, lt_page.trace = lt_trace;
     ui_source src = { .count = lt_count, .row = lt_row, .chosen = lt_chosen, .name = "lighttime" };
     ui_push(&lt_page, &src);

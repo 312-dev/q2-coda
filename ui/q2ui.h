@@ -539,6 +539,7 @@ void display_push(void);         /* Settings > Display (page_display.c) */
 void battery_push(void);
 void standby_push(void);
 void battery_history_push(void);
+void light_time_push(void); /* Display > Screen Off Time (page_display.c) */
 void battery_history_row(const char *line);   /* a `row at=S level=P` of `battery history`'s answer (api.c) */
 void battery_history_done(int ok);            /* its closing ok (1) or err (0) */
 void battery_history_event(const char *line); /* a watch's `history at=S level=P rows=N` */

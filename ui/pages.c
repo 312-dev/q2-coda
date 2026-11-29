@@ -30,6 +30,7 @@ static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
 static int open_coverflow(const char *n) { return (void)n, coverflow_push(), 1; }
 static int open_battery_history(const char *n) { return (void)n, battery_history_push(), 1; }
+static int open_light_time(const char *n) { return (void)n, light_time_push(), 1; }
 
 /* A name with a number in it ("playlist.0", "group.0.0") stands for its kind: the route opener reads the numbers */
 const ui_named ui_pages[] = {
@@ -56,6 +57,7 @@ const ui_named ui_pages[] = {
     { "battery", settings_route, 1, 0 },
     { "standby", settings_route, 1, 0 },
     { "batteryhistory", open_battery_history, 0, "battery" }, /* no route segment: it has no where */
+    { "lighttime", open_light_time, 0, "display" }, /* Screen Off Time: no route segment either */
     { "library", library_route, 1, 0 },
     { "songs", library_route, 1, 0 },
     { "artists", library_route, 1, 0 },
