@@ -168,8 +168,19 @@ class Central:
     recv hands out, and sendall writes the stream to control, so coda_rc_client.Session runs over it."""
 
     def __init__(self, path):
-        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        CONNECT(self.s, str(path))
+        # The listener's file appears at bind(), before listen() (coda_rc_ble.c att_listen), and a connect in between
+        # is refused: retry until the daemon accepts rather than take the file's existence for "listening".
+        end = time.monotonic() + 30
+        while True:
+            self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            try:
+                CONNECT(self.s, str(path))
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.s.close()
+                if time.monotonic() > end:
+                    raise
+                WAIT(0.01)
         self.s.settimeout(5)
         self.mtu, self.stream, self.notes = 23, b'', 0
 
