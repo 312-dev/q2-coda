@@ -25,6 +25,9 @@ int kb_submit(kb_host *h);          /* the text handed to the caller: 1 when the
 void kb_changed(kb_host *h);        /* the keyboard changed what shows from its step: laid out again and marked */
 void kb_erase(kb_host *h);          /* the character before the cursor taken off, or the selection */
 void kb_retype(kb_host *h, char c); /* the character before the cursor, one the keyboard typed, changed to c */
+/* The character before the cursor is pending from `from` (ui_time's) for ms: one the keyboard may still change
+ * (kb_retype), shown over a line in the accent that runs out as its time does; ms 0: settled, no line. */
+void kb_pending(kb_host *h, uint64_t from, unsigned ms);
 const char *kb_text(const kb_host *h, int *caret); /* the text and the cursor's byte in it: for what is likely next, never kept or written */
 
 /* Where a keyboard sits for a text of `mode`: its top on the screen (the text's forms and Search's results end above
@@ -55,6 +58,7 @@ typedef struct kb_kind {
 } kb_kind;
 extern const kb_kind kb_strip;  /* the letter strip (kb_strip.c) */
 extern const kb_kind kb_qwerty; /* QWERTY (kb_qwerty.c) */
+extern const kb_kind kb_groups; /* Groups, multi-tap (kb_groups.c) */
 
 /* ---- kb_decode.c: which key a touch meant ---- */
 #define KD_KEYS 48
@@ -73,6 +77,8 @@ typedef struct {
 } kd_model;
 int kd_nearest(const kd_layout *L, float x, float y); /* plain hit testing: the key whose box holds the point, else the nearest */
 int kd_decode(const kd_layout *L, const kd_model *m, float x, float y, const float *logp); /* logp: each key's log prior, 0 none */
+void kd_start(kd_model *m); /* the model as a keyboard opens: its starting numbers and the offset learnt so far */
+void kd_keep(const kd_model *m); /* ... and as it closes: the offset it learnt kept for the next */
 void kd_learn(kd_model *m, const kd_layout *L, int key, float x, float y); /* a touch accepted as `key` teaches the offset */
 /* ---- kb_prior.c: what is likely next ---- */
 #define KB_PRIOR_N 27 /* the space (0) and a to z */
@@ -80,6 +86,7 @@ int kb_prior(int mode, const char *text, int caret, float logp[KB_PRIOR_N]); /* 
 /* ---- kb_qwerty.c, for a test of the decoder on its keys (test_engine.c --kbsim) ---- */
 int kb_qwerty_layout(int mode, kd_layout *L, char chars[KD_KEYS], kd_model *m);
 int kb_qwerty_prior(int mode, const char *text, int caret, const char *chars, int n, float logp[KD_KEYS]);
+int kb_groups_layout(int mode, kd_layout *L, const char *chars[KD_KEYS]); /* ... and the Groups keyboard's keys (kb_groups.c) */
 /* A key press's sound (kb.c): a letter's, the space's, the erase key's or the return key's; `key` varies a letter's
  * pitch a little from key to key. */
 enum { UI_TICK_KEY, UI_TICK_SPACE, UI_TICK_ERASE, UI_TICK_RETURN };

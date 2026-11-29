@@ -302,6 +302,8 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `entry.c`           | Text entry (`entry_open`), one page for every text typed: where the text shows, its cursor, a password's dots, the selection, the loupe, the shared keys and Search's query form | [Text entry](ui-rewrite.md#text-entry), [its look](oled-design.md#text-entry) |
 | `kb.h`, `kb.c`      | The keyboards' interface (`kb_kind`), the characters they share, and which one the Keyboard setting opens | [Text entry](ui-rewrite.md#text-entry) |
 | `kb_strip.c`        | The letter strip, the wheel's keyboard: the set switcher, the run, the return key and the key pop | [Text entry](oled-design.md#text-entry) |
+| `kb_groups.c`       | The Groups keyboard: eight large keys typed multi-tap, a pending character, the wheel moving between keys | [Text entry](ui-rewrite.md#text-entry) |
+| `page_keyboard.c`   | Settings > General > Keyboard: the kind a text entry opens, each with its drawing, and Key Sounds | [Text entry](ui-rewrite.md#text-entry) |
 | `kb_qwerty.c`       | The QWERTY keyboard: its layers and keys, the bubble and the slide, the wheel's correction, a number's pad | [Text entry](ui-rewrite.md#text-entry) |
 | `kb_decode.c`, `kb_prior.c`, `kb_ngram.inc` | Which key a touch meant: the touch model and its learnt offset; what is likely next (Search's from the library, a name's from English); the English table, made by `tools/kbngram.py` | [Text entry](ui-rewrite.md#text-entry) |
 | `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |

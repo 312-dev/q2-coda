@@ -615,9 +615,32 @@ static void ctl_lines(void) {
  * `keys` (each key of the letters out: its character's code, 0 for a key that types none, its middle and half
  * size), `new` (a new text: empty, the offset learnt so far kept), `tap X Y` (a touch there: out, the
  * character's code plain hit testing gives and the decoder's; the decoder's is typed, a key that types none typing
- * nothing, and teaches the offset as a tap does). The three switches turn a part of the decoder off, to measure
- * what each is worth; core=, weight=, sx=, sy= and oy= give the model another number (kd_model), for tuning. */
+ * nothing, and teaches the offset as a tap does), `slide X Y` (out, the character a finger that has slid to there is
+ * on, read as a slide is: by place, the offset taken off, no prior). The three switches turn a part of the decoder off, to measure
+ * what each is worth; core=, weight=, sx=, sy= and oy= give the model another number (kd_model), for tuning.
+ * --kbsim groups [search] is the Groups keyboard's keys the same way (its keys' characters, a tap's key). */
 static int kbsim(int argc, char **argv) {
+    if (!strcmp(argv[0], "groups")) { /* the Groups keyboard's keys, read plainly: `keys` and `tap X Y` alone, a tap answered with its key's number */
+        kd_layout G;
+        kd_model gm;
+        const char *names[KD_KEYS];
+        char row[80];
+        float gx, gy;
+        int keys = kb_groups_layout(argc > 1 && !strcmp(argv[1], "search") ? ENTRY_SEARCH : ENTRY_NAME, &G, names);
+        kd_start(&gm);
+        while (fgets(row, sizeof row, stdin)) {
+            if (!strncmp(row, "keys", 4)) {
+                for (int k = 0; k < keys; ++k) printf("%s %.2f %.2f %.2f %.2f\n", *names[k] == ' ' ? "SPACE" : *names[k] ? names[k] : "-", G.cx[k], G.cy[k], G.hw[k], G.hh[k]);
+                puts("end");
+            } else if (sscanf(row, "tap %f %f", &gx, &gy) == 2) { /* the key plainly, and as the keyboard reads it */
+                int got = kd_decode(&G, &gm, gx, gy, 0);
+                kd_learn(&gm, &G, got, gx, gy);
+                printf("%d %d\n", kd_nearest(&G, gx, gy), got);
+            }
+            fflush(stdout);
+        }
+        return 0;
+    }
     int mode = !strcmp(argv[0], "search") ? ENTRY_SEARCH : !strcmp(argv[0], "name") ? ENTRY_NAME : !strcmp(argv[0], "number") ? ENTRY_NUMBER : ENTRY_PASSWORD;
     int use_prior = 1, use_offset = 1, use_learn = 1;
     for (int i = 1; i < argc; ++i) {
@@ -653,6 +676,8 @@ static int kbsim(int argc, char **argv) {
             if (use_learn && use_offset) kd_learn(&m, &L, got, x, y);
             if (chars[got] && len < ENTRY_MAX) text[len++] = chars[got], text[len] = 0;
             printf("%d %d\n", chars[plain], chars[got]);
+        } else if (sscanf(line, "slide %f %f", &x, &y) == 2) { /* a finger that slid here: read by where it is, the offset off (kb_qwerty.c slide_key) */
+            printf("%d\n", chars[kd_nearest(&L, x - m.ox - m.lx, y - m.oy - m.ly)]);
         }
         fflush(stdout);
     }

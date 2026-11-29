@@ -27,6 +27,27 @@
 #define KD_LEARN_RATE 0.02f /* a touch's share of the running mean, once the plain mean's share has fallen to it */
 #define KD_LEARN_WARM 6     /* touches the mean starts as if it had behind it, at no offset */
 
+/* The touch model's start: the spread 1.5 mm, FFitts' law's absolute precision of a finger (Bi, Li and Zhai, CHI
+ * 2013), a little more down than across; the offset 0.6 mm down, thumbs landing low (Azenkot and Zhai, MobileHCI
+ * 2012; Henze, Rukzio and Boll, MobileHCI 2011), none across until typing teaches one, since which side depends on
+ * the hand. All to be tuned from the owner's own taps (--kb-trace). The offset learnt is kept here from one text
+ * to the next, and from one keyboard to another (the thumb is the same), while q2ui runs. */
+#define PX_MM 9.3f
+#define SIGMA_X (1.5f * PX_MM)
+#define SIGMA_Y (1.6f * PX_MM)
+#define OFFSET_Y (0.6f * PX_MM)
+#define CORE 0.30f
+#define PRIOR_WEIGHT 1.0f
+static struct {
+    float x, y;
+    int n;
+} learnt;
+void kd_start(kd_model *m) {
+    *m = (kd_model){ .sx = SIGMA_X, .sy = SIGMA_Y, .ox = 0, .oy = OFFSET_Y, .core = CORE, .weight = PRIOR_WEIGHT,
+                     .lx = learnt.x, .ly = learnt.y, .ln = learnt.n };
+}
+void kd_keep(const kd_model *m) { learnt.x = m->lx, learnt.y = m->ly, learnt.n = m->ln; }
+
 /* the key whose box holds the touch, else the nearest box: plain hit testing, what the decoder is measured against */
 int kd_nearest(const kd_layout *L, float x, float y) {
     int best = -1;

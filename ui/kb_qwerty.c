@@ -10,6 +10,8 @@
  *   its character large, clear of the thumb; a finger that slides SLIDE px off where it came down picks by where it
  *   is from then on (no prior: the eye is on the bubble), and lifting types what the bubble shows. Sliding up off
  *   the keyboard types nothing.
+ * - A password's dots hide what was typed, so there the bubble stays ECHO_MS after the finger lifts, over the key it
+ *   typed: the one look at a character that will not be seen again.
  * - The wheel corrects: after a tap the key typed stays ringed, a tick steps the character just typed to the key
  *   beside it (on along the row, then the next row), and Centre, or the next touch, accepts it.
  *
@@ -51,6 +53,7 @@
 #define STICK 0.30f   /* ... and stays on its key until it is this share of a key past its edge */
 #define CANCEL_UP 56  /* px above the keyboard's top: let go here and nothing is typed */
 #define HOLD_MS 380   /* a letter held this long types its capital */
+#define ECHO_MS 450   /* a password's character stays in its bubble this long after the finger lifts */
 #define DOUBLE_MS 350 /* a second tap on the shift within this locks capitals */
 /* the erase key held: as Previous held erases (entry.c ERASE_*) */
 #define ERASE_HOLD_MS 450
@@ -61,17 +64,6 @@
 #define POP_W 50
 #define POP_H 44
 #define POP_R 12
-/* The touch model's start (kb_decode.c): the spread 1.5 mm, FFitts' law's absolute precision of a finger (Bi, Li and
- * Zhai, CHI 2013), a little more down than across; the offset 0.6 mm down, thumbs landing low (Azenkot and Zhai,
- * MobileHCI 2012; Henze, Rukzio and Boll, MobileHCI 2011), none across until typing teaches one, since which side
- * depends on the hand. All to be tuned from the owner's own taps (--kb-trace). */
-#define PX_MM 9.3f
-#define SIGMA_X (1.5f * PX_MM)
-#define SIGMA_Y (1.6f * PX_MM)
-#define OFFSET_Y (0.6f * PX_MM)
-#define CORE 0.30f
-#define PRIOR_WEIGHT 1.0f
-
 enum { K_CHAR, K_SPACE, K_SHIFT, K_ERASE, K_MODE, K_SYM, K_RETURN };
 enum { L_LETTERS, L_NUM, L_SYM, L_PAD }; /* the letters; 123; #+=; a number's pad */
 typedef struct {
@@ -99,17 +91,13 @@ typedef struct {
     int touch, press, down_x, down_y, slid, held;
     uint64_t down_at, erase_at;
     unsigned gap; /* the erase key held: the last erase's gap, ms; 0 before the first */
+    int echo, echo_ch; /* a password's key just typed, its bubble still up (-1 none), and the character in it */
+    uint64_t echo_until;
     /* the wheel: the lit key (-1 none), and whether it rings the key a tap just typed (a tick then steps that
      * character) or is the highlight the wheel walks */
     int sel, adjust;
     rect_t dirty; /* what the last event or step changed, for the entry to mark (qw_rect) */
 } qw_st;
-
-/* the offset typing has taught (kd_learn), kept from one text to the next while q2ui runs: two numbers and a count */
-static struct {
-    float x, y;
-    int n;
-} learnt;
 
 static uint64_t ms_us(unsigned ms) { return (uint64_t)ms * 1000u; }
 static rect_t whole(const qw_st *s) { return (rect_t){ 0, s->top - POP_H - 2, SCREEN_W, SCREEN_H - s->top + POP_H + 2 }; }
@@ -185,7 +173,8 @@ int kb_qwerty_layout(int mode, kd_layout *L, char chars[KD_KEYS], kd_model *m) {
     build(&s);
     *L = s.lay;
     for (int k = 0; k < s.n; ++k) chars[k] = s.key[k].kind == K_CHAR || s.key[k].kind == K_SPACE ? (char)s.key[k].ch : 0;
-    *m = (kd_model){ .sx = SIGMA_X, .sy = SIGMA_Y, .ox = 0, .oy = OFFSET_Y, .core = CORE, .weight = PRIOR_WEIGHT };
+    kd_start(m);
+    m->lx = m->ly = 0, m->ln = 0; /* a test's model starts with nothing learnt */
     return s.n;
 }
 
@@ -233,7 +222,7 @@ static int upper(const qw_st *s, int k, int held) {
 }
 
 static void layer_to(qw_st *s, int layer) {
-    s->layer = layer, s->sel = -1, s->adjust = 0;
+    s->layer = layer, s->sel = -1, s->adjust = 0, s->echo = -1;
     build(s);
 }
 
@@ -301,7 +290,8 @@ static int finger(qw_st *s, kb_host *h, const input_t *e) {
     uint64_t now = ui_time();
     if (e->type == IN_TOUCH_DOWN) {
         prior_step(s, h);
-        touched(s, s->sel), touched(s, s->press);
+        touched(s, s->sel), touched(s, s->press), touched(s, s->echo);
+        s->echo = -1;
         s->touch = 1, s->down_x = e->x, s->down_y = e->y, s->slid = s->held = 0, s->down_at = now ? now : 1;
         s->adjust = 0, s->sel = -1;
         s->press = kd_decode(&s->lay, &s->model, (float)e->x, (float)e->y, s->prior ? s->logp : 0);
@@ -328,6 +318,8 @@ static int finger(qw_st *s, kb_host *h, const input_t *e) {
     /* the touch teaches the offset when it was no slide and the key it typed is the one it came down on or beside */
     if (!s->slid && fabsf((float)s->down_x - s->lay.cx[k]) < 2 * s->lay.unit_hw) kd_learn(&s->model, &s->lay, k, (float)s->down_x, (float)s->down_y);
     trace_tap(s, k, s->key[k].kind == K_CHAR ? upper(s, k, held) : 0);
+    if (s->mode == ENTRY_PASSWORD && s->key[k].kind == K_CHAR)
+        s->echo = k, s->echo_ch = upper(s, k, held), s->echo_until = now + ms_us(ECHO_MS);
     ui_keytick(tick_of(s->key[k].kind), k);
     int did = act(s, h, k, held, 1);
     if (did != KB_CLOSED) touched(s, s->sel);
@@ -391,7 +383,16 @@ static uint64_t qw_step(void *k_, kb_host *h, uint64_t now) {
     uint64_t due = 0;
     prior_step(s, h);
     if (auto_shift(s, h)) kb_changed(h);
-    if (!s->touch || s->press < 0 || s->slid) return 0;
+    if (s->echo >= 0) { /* a password's bubble going */
+        if (now >= s->echo_until || s->echo >= s->n) {
+            s->dirty = (rect_t){ 0, 0, 0, 0 };
+            touched(s, s->echo);
+            s->echo = -1;
+            kb_changed(h);
+        } else
+            due = s->echo_until;
+    }
+    if (!s->touch || s->press < 0 || s->slid) return due;
     const qkey *q = &s->key[s->press];
     if (q->kind == K_CHAR && s->layer == L_LETTERS && !s->held) {
         if (now >= s->down_at + ms_us(HOLD_MS)) {
@@ -447,7 +448,8 @@ static void mark(int kind, int ret, float cx, float cy, float px, uint32_t rgb, 
 static void key_draw(const qw_st *s, int k) {
     const qkey *q = &s->key[k];
     float x = q->cw ? q->cx : q->x + GAP, w = q->cw ? q->cw : q->w - 2 * GAP, y = q->y + GAP + 1, hgt = q->h - 2 * GAP - 2;
-    int pressed = s->touch && s->press == k, lit = pressed || (s->sel == k && !s->adjust), ring = s->sel == k && s->adjust;
+    int pressed = (s->touch && s->press == k) || (!s->touch && s->echo == k), lit = pressed || (s->sel == k && !s->adjust),
+        ring = s->sel == k && s->adjust && !pressed;
     int plain = q->kind == K_CHAR || q->kind == K_SPACE, on = q->kind == K_SHIFT && s->shift;
     uint32_t cap = lit ? RGB_ACCENT : q->kind == K_RETURN ? RGB_ACCENT : on ? tok(TOK_PRIMARY) : plain ? tok(TOK_RAISED) : tok(TOK_RAISED_2);
     uint32_t ink = lit || q->kind == K_RETURN ? tok(TOK_ON_ACCENT) : on ? tok(TOK_CANVAS) : tok(TOK_PRIMARY);
@@ -472,14 +474,14 @@ static void key_draw(const qw_st *s, int k) {
 
 /* the bubble over the pressed key, a character's alone: the accent's head joined to the lit key under it */
 static void pop_draw(const qw_st *s) {
-    int k = s->press;
-    if (!s->touch || k < 0 || s->key[k].kind != K_CHAR) return;
+    int k = s->touch ? s->press : s->echo;
+    if (k < 0 || k >= s->n || s->key[k].kind != K_CHAR) return;
     const qkey *q = &s->key[k];
     float cx = q->x + q->w / 2, x = cx - POP_W / 2.0f, y = q->y - POP_H + GAP + 1;
     x = x < 2 ? 2 : x > SCREEN_W - POP_W - 2 ? SCREEN_W - POP_W - 2 : x;
     fill_round((rectf_t){ x, y, POP_W, POP_H }, POP_R, 0, RGB_ACCENT, 1, 0);
     fill_round((rectf_t){ q->x + GAP, y + POP_H - POP_R, q->w - 2 * GAP, POP_R + 4 }, 0, 0, RGB_ACCENT, 1, 0); /* the neck */
-    char c[2] = { (char)upper(s, k, s->held), 0 };
+    char c[2] = { s->touch ? (char)upper(s, k, s->held) : (char)s->echo_ch, 0 };
     label(c, FACE_MEDIUM, TYPE(30), x + POP_W / 2.0f, y + POP_H / 2.0f, tok(TOK_ON_ACCENT));
 }
 
@@ -507,26 +509,25 @@ static void *qw_open(kb_host *h) {
     qw_place(o->mode, &p);
     s->mode = o->mode, s->ret = o->ret, s->top = p.top, s->rh = (float)(QW_FOOT - p.top) / ROWS;
     s->layer = o->mode == ENTRY_NUMBER ? L_PAD : L_LETTERS;
-    s->press = s->sel = -1;
-    s->model = (kd_model){ .sx = SIGMA_X, .sy = SIGMA_Y, .ox = 0, .oy = OFFSET_Y, .core = CORE, .weight = PRIOR_WEIGHT,
-                           .lx = learnt.x, .ly = learnt.y, .ln = learnt.n };
+    s->press = s->sel = s->echo = -1;
+    kd_start(&s->model);
     build(s);
     auto_shift(s, h);
     return s;
 }
 static void qw_close(void *k_) {
     qw_st *s = k_;
-    learnt.x = s->model.lx, learnt.y = s->model.ly, learnt.n = s->model.ln;
+    kd_keep(&s->model);
     free(s);
 }
-/* "qlayer=L shift=S press=K qsel=K adjust=B held=B keys=N prior=B": the layer (L_*), the shift, the key a finger is
- * on and the wheel's (-1 none), whether that rings a tap's key, a held letter's capital, the keys, and whether the
- * text has a prior. Key numbers, never characters. */
+/* "qlayer=L shift=S press=K qsel=K adjust=B cap=B keys=N prior=B echo=K": the layer (L_*), the shift, the key a
+ * finger is on and the wheel's (-1 none), whether that rings a tap's key, a held letter's capital, the keys, whether
+ * the text has a prior, and the key a password's bubble is still up over. Key numbers, never characters. */
 static int qw_trace(const void *k_, const kb_host *h, char *out, size_t room) {
     const qw_st *s = k_;
     (void)h;
-    return snprintf(out, room, "qlayer=%d shift=%d press=%d qsel=%d adjust=%d cap=%d keys=%d prior=%d", s->layer, s->shift,
-                    s->touch ? s->press : -1, s->sel, s->adjust, s->held, s->n, s->prior);
+    return snprintf(out, room, "qlayer=%d shift=%d press=%d qsel=%d adjust=%d cap=%d keys=%d prior=%d echo=%d", s->layer, s->shift,
+                    s->touch ? s->press : -1, s->sel, s->adjust, s->held, s->n, s->prior, s->echo);
 }
 const kb_kind kb_qwerty = { .word = "qwerty",
                             .id = KB_KIND_QWERTY,

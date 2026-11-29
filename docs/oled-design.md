@@ -1562,6 +1562,13 @@ key a bubble 50 by 44 px with 12 px corners in the accent holds the character in
 joined to the key. The wheel's highlight is the same accent key; the key a tap just typed, which the wheel can still
 step, has the accent as a 2 px line round its grey cap, not a fill.
 
+**Groups** (`ui/kb_groups.c`): two rows of four keys over a bottom row, from y 104 to 312 (y 148 under Search), a
+key's cap its box less 3 px a side with 10 px corners in the raised grey, its two to four characters spaced along
+it in Inter Medium 22 Text Primary; the bottom row is the switch, the space, the erase key and the return key, as
+QWERTY's, inside the glass's corners. A pending character has a 2 px line in the accent under it in the text, at
+least 12 px wide, running out from its right over its 900 ms; on its key it alone stays at full strength and the
+group's other characters drop to 40%. The key under a finger or the wheel's highlight is the accent with white ink.
+
 Held, Return goes back (the user's, from `mock_hold_back.py` on 2026-11-17): 200 ms into the hold the page
 dims under black at 55% and a `#1C1C1E` card with 22 px corners, centered on y 160 and sized to its line with
 24 px sides and 20 px above and below, shows a 44 px ring (a 4 px `#3A3A3C` track the accent fills clockwise

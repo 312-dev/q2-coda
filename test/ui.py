@@ -8514,6 +8514,41 @@ def kb_sim(engine, kind, strings, db, sigma, offset, seed, *switches):
     return len(want), sum(g[0] != w for g, w in zip(got, want)), sum(g[1] != w for g, w in zip(got, want))
 
 
+# The corrective model (kb_decode): how often the thumb checks the bubble before it lifts, what a slide and a wheel
+# tick cost. Assumptions, not measurements: stated with the numbers they give.
+KB_FIX = {'see': 0.9, 'slide_s': 0.4, 'tick_s': 0.6}
+
+
+def kb_fix_sim(engine, kind, strings, db, sigma, offset, seed):
+    """kb_sim's touches again, each followed by the slide a thumb that saw the wrong bubble would make: to the key it
+    meant, landing with half the spread (the eye is on the bubble). (characters, the decoder's first-contact errors,
+    those of them the slide puts right, those that fell on the next key of the same row)."""
+    keys = subprocess.run([str(engine), '--kbsim', kind], input='keys\n', capture_output=True, text=True, timeout=30).stdout.split('\n')
+    where = {chr(int(f[0])): (float(f[1]), float(f[2]), float(f[3])) for f in (line.split() for line in keys) if len(f) == 5 and int(f[0])}
+    rng, slide_rng = random.Random(seed), random.Random(seed + 1000)
+    lines, want = [], []
+    for s in strings:
+        lines.append('new')
+        for c in s:
+            x, y, _ = where[c]
+            lines.append(f'tap {x + (offset[0] + rng.gauss(0, sigma)) * KB_PX_MM:.2f} {y + (offset[1] + rng.gauss(0, sigma)) * KB_PX_MM:.2f}')
+            lines.append(f'slide {x + (offset[0] + slide_rng.gauss(0, sigma / 2)) * KB_PX_MM:.2f} '
+                         f'{y + (offset[1] + slide_rng.gauss(0, sigma / 2)) * KB_PX_MM:.2f}')
+            want.append(c)
+    out = [line.split() for line in subprocess.run([str(engine), '--kbsim', kind, str(db)], input='\n'.join(lines) + '\n',
+                                                   capture_output=True, text=True, timeout=120).stdout.split('\n') if line.strip()]
+    wrong = slid = beside = 0
+    for i, c in enumerate(want):
+        got, slide = int(out[2 * i][1]), int(out[2 * i + 1][0])
+        if got == ord(c):
+            continue
+        wrong += 1
+        slid += slide == ord(c)
+        g = where.get(chr(got)) if got else None
+        beside += bool(g and abs(g[1] - where[c][1]) < 1 and abs(abs(g[0] - where[c][0]) - 2 * where[c][2]) < 1 and c != ' ' and chr(got) != ' ')
+    return len(want), wrong, slid, beside
+
+
 def kb_decode(engine, work):
     """The QWERTY keyboard's accuracy, measured (docs/ui-rewrite.md#text-entry, "Measured"): a simulated thumb types
     Search queries, names and passwords on the real keys through the real decoder (ui/kb_decode.c, ui/kb_prior.c;
@@ -8545,6 +8580,68 @@ def kb_decode(engine, work):
     for kind in ('search', 'name', 'password'):
         worse = [s for s in KB_SIGMAS if table[kind, s][2] > table[kind, s][1]]
         good &= check(f'the decoder is no worse than plain hit testing on a {kind} at any spread from 1.0 to 2.5 mm', not worse, worse)
+    # ---- what the bubble and the wheel buy, by a stated model over the same simulated touches (KB_FIX) ----
+    fixes = {}
+    for kind in ('search', 'name', 'password'):
+        strings = kb_strings(kind, names)
+        n = wrong = slid_ok = beside = 0
+        for i, offset in enumerate(KB_OFFSETS):
+            a, w, s, b = kb_fix_sim(engine, kind, strings, d/'kb.db', 1.5, offset, 100 + i)
+            n, wrong, slid_ok, beside = n + a, wrong + w, slid_ok + s, beside + b
+        e = wrong / n
+        slide = e * (1 - KB_FIX['see'] * (slid_ok / wrong if wrong else 1))
+        wheel = e * (1 - KB_FIX['see'] * (beside / wrong if wrong else 1))
+        fixes[kind] = (e, slide, e * KB_FIX['see'] * KB_FIX['slide_s'], wheel, e * KB_FIX['see'] * (beside / wrong if wrong else 0) * KB_FIX['tick_s'],
+                       slid_ok / wrong if wrong else 1, beside / wrong if wrong else 0)
+    print(f"     corrected, at 1.5 mm, by a model: the thumb checks the bubble before lifting {KB_FIX['see']:.0%} of the time and slides to "
+          f"the key it meant (the slide lands with half the spread; {KB_FIX['slide_s']} s a slide), or fixes a miss onto the next key "
+          f"of the row with one wheel tick ({KB_FIX['tick_s']} s):")
+    for kind, (e, slide, slide_s, wheel, wheel_s, ok, near) in fixes.items():
+        print(f'     {kind:9}  first contact {e * 100:4.1f}%  bubble and slide {slide * 100:4.1f}% (+{slide_s * 1000:.0f} ms a character; '
+              f'{ok:.0%} of slides land)  wheel alone {wheel * 100:4.1f}% (+{wheel_s * 1000:.0f} ms; {near:.0%} of misses are the next key)')
+    good &= check("by that model the bubble and slide bring a password's errors at 1.5 mm under 5%, a slide landing on the key "
+                  'meant at least 95% of the time', fixes['password'][1] < 0.05 and fixes['password'][5] >= 0.95,
+                  f"{fixes['password'][1] * 100:.1f}%, {fixes['password'][5]:.0%} land")
+    # ---- the Groups keyboard's keys under the same thumb: a character is one to four presses of one key ----
+    gtable = {}
+    sizes = {}
+    for kind in ('search', 'name', 'password'):
+        strings = kb_strings(kind, names)
+        sim = [str(engine), '--kbsim', 'groups'] + (['search'] if kind == 'search' else [])  # Search's keys are shorter
+        gkeys = [x.split() for x in subprocess.run(sim, input='keys\n', capture_output=True, text=True, timeout=30).stdout.split('\n')
+                 if len(x.split()) == 5]
+        group_of = {c: (i, k[0].index(c)) for i, k in enumerate(gkeys) if k[0] not in ('-', 'SPACE') for c in k[0]}
+        group_of[' '] = (next(i for i, k in enumerate(gkeys) if k[0] == 'SPACE'), 0)
+        sizes[kind] = (2 * float(gkeys[0][3]) / KB_PX_MM, 2 * float(gkeys[0][4]) / KB_PX_MM)
+        for sigma in KB_SIGMAS:
+            chars = wrong = plain = presses = 0
+            for i, offset in enumerate(KB_OFFSETS):
+                rng = random.Random(300 + i)
+                lines, plan = [], []
+                for c in ''.join(strings):
+                    key, idx = group_of[c]
+                    plan.append((key, idx + 1))
+                    for _ in range(idx + 1):
+                        lines.append(f'tap {float(gkeys[key][1]) + (offset[0] + rng.gauss(0, sigma)) * KB_PX_MM:.2f} '
+                                     f'{float(gkeys[key][2]) + (offset[1] + rng.gauss(0, sigma)) * KB_PX_MM:.2f}')
+                out = [tuple(int(v) for v in x.split()) for x in subprocess.run(
+                    sim, input='\n'.join(lines) + '\n', capture_output=True, text=True,
+                    timeout=120).stdout.split('\n') if x.strip()]
+                at = 0
+                for key, taps in plan:
+                    plain += any(k[0] != key for k in out[at:at + taps])
+                    wrong += any(k[1] != key for k in out[at:at + taps])
+                    at, chars, presses = at + taps, chars + 1, presses + taps
+            gtable[kind, sigma] = (wrong / chars, presses / chars, plain / chars)
+    print(f"     Groups (a key {sizes['name'][0]:.1f} by {sizes['name'][1]:.1f} mm, {sizes['search'][1]:.1f} mm tall under Search), character "
+          'error rate, plain hit testing -> with the learnt offset:')
+    for kind in ('search', 'name', 'password'):
+        print(f'     {kind:9}' + ''.join(f'  {s} mm: {gtable[kind, s][2] * 100:4.1f}% -> {gtable[kind, s][0] * 100:4.1f}%' for s in KB_SIGMAS)
+              + f'  ({gtable[kind, 1.5][1]:.2f} presses a character)')
+    good &= check("Groups' keys are missed by a 1.5 mm thumb for under 2% of a name's or a password's characters and under 7% of "
+                  "Search's, whose keys are shorter, at about two presses a character",
+                  all(gtable[k, 1.5][0] < (0.07 if k == 'search' else 0.02) and 1.5 < gtable[k, 1.5][1] < 2.6 for k in ('search', 'name', 'password')),
+                  {k: gtable[k, 1.5] for k in ('search', 'name', 'password')})
     # a number's pad: the digits and a point, an erase key and a return key, each key a quarter of the panel wide or so
     pad = [x.split() for x in subprocess.run([str(engine), '--kbsim', 'number'], input='keys\n', capture_output=True, text=True,
                                              timeout=30).stdout.split('\n') if len(x.split()) == 5]
@@ -8570,6 +8667,7 @@ def kb_types(binary, work):
                   bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
     good &= kb_qwerty(binary, work)
     good &= kb_cost(binary, work)
+    good &= kb_groups(binary, work)
     good &= kb_sounds(binary, work)
     good &= kb_settings(binary, work)
     return good
@@ -8581,7 +8679,8 @@ def kb_cost(binary, work):
     measure: a kind may cost more a frame, its keys being most of the screen, but not KB_COST_MOST times its worst."""
     good = True
     typing = {'strip': ['tick 1', 'run 60', 'key centre', 'run 60'] * 6,
-              'qwerty': [x for k in 'qwerty' for x in (f'touch {qw(k)}', 'run 60', 'lift', 'run 60')]}
+              'qwerty': [x for k in 'qwerty' for x in (f'touch {qw(k)}', 'run 60', 'lift', 'run 60')],
+              'groups': [x for k in 'adgjmp' for x in (f'touch {gr(k)}', 'run 60', 'lift', 'run 60')]}
     cost = {}
     for kind, lines in typing.items():
         strip_run(binary, work, 'cost-' + kind, TO_PASS + ['rest'] + lines + ['rest'], options=('--keyboard', kind))
@@ -8657,14 +8756,14 @@ def kb_settings(binary, work):
         _, pics, _, (_, _, d), said = script(binary, work, 20, to + lines, '--page', 'home', '--keyboard', 'auto', queue=True, ctl=True,
                                              before=before)
         return d, said, pics
-    d, said, pics = run(['rows @a.txt', 'shot @page.ppm', 'tick 1', 'rest', 'key centre', 'rest', 'rows @b.txt', 'tick 1', 'rest',
-                         'key centre', 'rest', 'rows @c.txt'])
-    rows = [dumped(d, f'{x}.txt') for x in 'abc']
-    names = [r.split('\t')[0] for r in rows[0]]
+    d, _, pics = run(['rows @a.txt', 'shot @page.ppm'])
+    names = [r.split('\t')[0] for r in dumped(d, 'a.txt')]
+    # the second kind picked, then Key Sounds, the last row, switched
+    d, said, _ = run(['tick 1', 'rest', 'key centre', 'rest', f'tick {len(names) - 2}', 'rest', 'key centre', 'rest'])
     good &= check("Keyboard's rows are the kinds q2ui has, QWERTY first and Strip last, then Key Sounds",
                   names[0] == 'QWERTY' and names[-2:] == ['Strip', 'Key Sounds'] and set(names[1:-2]) <= {'Groups', 'Ring'}, names)
     good &= check('a kind picked is sent as set keyboard N (its KB_KIND number) and Key Sounds as set keysound 0|1',
-                  len(said) == 2 and said[0].startswith('set keyboard ') and int(said[0].split()[2]) in (1, 2, 3) and said[1].startswith('set keysound '),
+                  len(names) > 2 and said == [f"set keyboard {['QWERTY', 'Groups', 'Ring', 'Strip'].index(names[1])}", 'set keysound 0'],
                   said)
     keep = os.environ.get('Q2UI_PAGES')
     if keep and 'page' in pics:
@@ -8687,6 +8786,78 @@ def kb_settings(binary, work):
         kinds.append(frames[-1]['kb'] if frames else None)
     good &= check('the setting is [Q2POD] KEYBOARD: QWERTY (0) with no key, the strip at 3, QWERTY again for a value out of range',
                   kinds == [0, 3, 0], kinds)
+    return good
+
+
+GR_X, GR_KEYS = (47, 141, 234, 328), ('abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz')
+
+
+def gr(key):
+    """Where a Groups key's middle is under a box or a field (ui/kb_groups.c build), as `X Y`: a group by one of its
+    letters, or mode, space, erase, return."""
+    named = {'mode': (51, 286), 'space': (155, 286), 'erase': (237, 286), 'return': (322, 286)}
+    if key in named:
+        return '%d %d' % named[key]
+    i = next(i for i, g in enumerate(GR_KEYS) if key in g)
+    return f'{GR_X[i % 4]} {143 + 78 * (i // 4)}'
+
+
+def gr_tap(*keys):
+    return [x for k in keys for x in (f'touch {gr(k)}', 'lift', 'run 30')]
+
+
+def kb_groups(binary, work):
+    """The Groups keyboard (ui/kb_groups.c), multi-tap as a phone's keypad: a press on a group types its first character
+    pending, another on the same group within 900 ms its next, round and round; the time running out or a press on
+    another key settles it. By touch, and by the wheel alone (the highlight moves between keys, never onto a letter;
+    Centre presses). A press held is a capital, a name's words start with one, the switch reaches the digits and every
+    symbol, the erase key takes the pending character, and a cursor moved under it settles it."""
+    good = True
+
+    def run(name, lines, to=TO_PASS):
+        return strip_run(binary, work, 'groups-' + name, to + lines, options=('--keyboard', 'groups'))
+
+    # abc twice is b; a second's pause settles it; abc once more a, then def settles the a and types d; abc four times
+    # comes round to a
+    pics, verbs, frames, _ = run('tap', gr_tap('a', 'a') + ['shot @pending.ppm', 'run 1000'] + gr_tap('a', 'd') + ['run 1000']
+                                 + gr_tap('a', 'a', 'a', 'a', 'return') + ['api', 'rest'])
+    good &= check('a group pressed again within its time is its next character, round to its first; its time up or another key '
+                  'settles it: abc twice, a pause, abc, def, a pause, abc four times types b, a, d, a',
+                  verbs == ['hotspot pass tulip-river-42bada'], verbs)
+    first = next((i for i, f in enumerate(frames) if f['pend'] == 0), None)
+    gone = next((i for i, f in enumerate(frames) if first is not None and i > first and f['pend'] == -1), None)
+    last = max((i for i, f in enumerate(frames[:gone]) if f['idx'] == 1), default=None) if gone else None
+    start = next((i for i, f in enumerate(frames) if f['idx'] == 1), None)
+    held = (frames[gone]['t'] - frames[start]['t']) / 1000 if gone and start is not None else -1
+    good &= check('the pending character settles 900 ms after the press that made it', last is not None and 880 <= held <= 940,
+                  f'{held:.0f} ms')
+    shot_ = pics.get('pending')
+    line = [x for x in range(40, 360) if shot_ and shot_.at(x, 94) == ACCENT]
+    good &= check('... shown meanwhile over a line in the accent under it in the text', 4 <= len(line) <= 14, line)
+    # the wheel alone: the highlight to abc, Centre twice (b), on to def, Centre (the b settled, d); round the other
+    # way to the return key and Centre commits. The wheel never chose a letter: only keys
+    _, verbs, frames, _ = run('wheel', ['tick 1', 'run 30', 'key centre', 'run 30', 'key centre', 'run 30', 'tick 1', 'run 30', 'key centre',
+                                        'run 30', 'tick -2', 'run 30', 'key centre', 'api', 'rest'])
+    good &= check('the wheel alone: ticks move the highlight from key to key, Centre presses the lit key (again on a group, its '
+                  'next character), Centre on the return key commits', verbs == ['hotspot pass tulip-river-42bd']
+                  and max(f['gsel'] for f in frames) == 11 and frames[-1]['keys'] == 12, verbs)
+    # capitals: a finger held on a group, and Centre held on the lit one
+    _, verbs, _, _ = run('caps', [f'touch {gr("g")}', 'run 500', 'lift', 'run 1000', 'tick 1', 'run 30', 'down centre', 'hold centre',
+                                  'let centre', 'run 1000'] + gr_tap('return') + ['api', 'rest'])
+    good &= check('a press held 380 ms makes the pending character a capital, a finger\'s or Centre\'s',
+                  verbs == ['hotspot pass tulip-river-42GA'], verbs)
+    # the switch: 123 (its first group pressed twice is 2), #+= (its third group is # %), abc again
+    _, verbs, frames, _ = run('layers', gr_tap('mode', 'a', 'a', 'mode', 'g', 'mode', 'w', 'return') + ['api', 'rest'])
+    good &= check('the switch goes round abc, 123 and #+=: 2, # and w typed', verbs == ['hotspot pass tulip-river-422%23w']
+                  and {f['glayer'] for f in frames} == {0, 1, 2}, verbs)
+    # the erase key takes the pending character; Previous moving the cursor settles it, and the same group pressed
+    # again then types a new character where the cursor is
+    _, verbs, frames, _ = run('erase', gr_tap('a', 'erase', 'd') + ['key prev', 'run 30'] + gr_tap('d', 'return') + ['api', 'rest'])
+    good &= check('the erase key takes the pending character, and a cursor moved from under it settles it: a erased, d, '
+                  'Previous, and d again is a second d before the first', verbs == ['hotspot pass tulip-river-42dd'], verbs)
+    # a name's words start with a capital: the name erased, jkl twice
+    _, verbs, _, _ = run('name', [f'touch {gr("erase")}', 'run 4000', 'lift', 'run 50'] + gr_tap('j', 'j', 'return') + ['api', 'rest'], TO_NAME)
+    good &= check("a name's first character is a capital by itself", verbs == ['name K'], verbs)
     return good
 
 
@@ -8771,6 +8942,13 @@ def kb_qwerty(binary, work):
     good &= check('a touch just on y\'s side of the line between y and u types u after Q in a name, where English makes it '
                   'likely, and y in a password, which is read by the touch alone',
                   verbs == ['name Qu'] and plain == ['hotspot pass tulip-river-42qy'] and primed[-1] == 1, f'{verbs} {plain}')
+    # a password's bubble stays 450 ms after the finger lifts, over the key typed; a name's goes with the finger
+    _, _, frames, _ = run('echo', TO_PASS + [f'touch {qw("g")}', 'run 30', 'lift', 'run 800'])
+    up = [f['t'] for f in frames if f['echo'] >= 0]
+    _, _, named, _ = run('noecho', TO_NAME + [f'touch {qw("g")}', 'run 30', 'lift', 'run 800'])
+    good &= check("a password's character stays in its bubble 450 ms after the finger lifts, the one look at it; a name's "
+                  'bubble goes with the finger', bool(up) and 430 <= (up[-1] - up[0]) / 1000 <= 480 and frames[-1]['echo'] == -1
+                  and all(f['echo'] == -1 for f in named), f'{(up[-1] - up[0]) / 1000 if up else None} ms')
     # --kb-trace: a name's touches are written for tuning the touch model, a password's never
     def traced(to):
         strip_run(binary, work, 'qwerty-trace', to + qw_tap('g', 'h') + ['run 50'], options=('--keyboard', 'qwerty', '--kb-trace', '@taps'))

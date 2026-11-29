@@ -1,7 +1,8 @@
 /* Text entry: one page for every text typed on the Q2 (docs/ui-rewrite.md#text-entry, docs/oled-design.md#text-entry),
  * q2ui's own of today's payload's (patch/search_strip.c) for a name's or a box's page, and for Search. The text is
  * typed where it lives, on the page it is for, and a keyboard sits low in the glass under it. This file is the text:
- * where it shows, its cursor, a password's dots, the selection and the loupe, the keys every keyboard shares, and
+ * where it shows, its cursor, a password's dots, a pending character's line, the selection and the loupe, the keys
+ * every keyboard shares, and
  * Search's form. The keyboard is one of several kinds behind one interface (ui/kb.h; kb_current picks it from the
  * Keyboard setting): it has the wheel, Centre and a finger on its own part of the screen, and types through
  * kb_type, kb_submit and the rest. Search's results and tabs are not here (ui/page_search.c): its form
@@ -96,6 +97,7 @@
 #define KEEP 10
 #define EDGE 16
 #define BLINK_MS 530
+#define PEND_MIN 12 /* a pending character's line is at least this wide, 2 px high, 1 px under the cursor's foot */
 #define GRAB_DX 12
 #define GRAB_DY 22
 /* A finger in the text (search_strip.c SS_LOUPE_*): held LOUPE_HOLD_MS, or moved TAP, it shows the
@@ -179,6 +181,11 @@ typedef struct entry_st {
     uint64_t turn_at;           /* the wheel's last tick */
     int cont;                   /* ... which came within GESTURE_MS of the one before */
     int committed;              /* done took the text: the close is no cancel */
+    /* a pending character (kb_pending), the one before the cursor: from when, for how long (0: none), and the share
+     * of its time left as last stepped */
+    uint64_t pend_at;
+    unsigned pend_ms;
+    float pend_left;
     int prev_down, erased;      /* Previous held: down, and erasing */
     unsigned gap;               /* ... the last erase's gap, ms */
     uint64_t erase_at;
@@ -560,7 +567,8 @@ static int finger(entry_st *s, const input_t *e) {
         s->down_x = e->x, s->down_y = e->y;
         s->from_edge = s->open && e->x < SWIPE_EDGE && (s->kb->edge_swipe || s->touch != 1);
         if (s->touch == 2) grab_down(s, e->x);
-        if (s->touch == 1) s->kb->event(s->k, s, e);
+        /* a keyboard that acts as the finger lands may have committed: the page is gone then */
+        if (s->touch == 1 && s->kb->event(s->k, s, e) == KB_CLOSED) return 1;
         return 0;
     }
     int dx = e->x - s->down_x, dy = e->y - s->down_y, tap = abs(dx) < TAP && abs(dy) < TAP;
@@ -741,6 +749,11 @@ static void entry_step(void *st) {
         }
         if (s->nudge) DUE(s->nudge_at);
     }
+    if (s->pend_ms) { /* a pending character's line, a frame at a time */
+        float left = clampf(1 - (float)(now - s->pend_at) / (float)ms_us(s->pend_ms), 0, 1);
+        if (left != s->pend_left) s->pend_left = left, ui_mark(text_rect(s));
+        if (left > 0) ui_again();
+    }
     if (s->kb->step) { /* the keyboard's own clock (a key's pop, a pending letter): when it is next due */
         uint64_t due = s->kb->step(s->k, s, now);
         if (due) DUE(due);
@@ -793,6 +806,12 @@ static void field_paint(const entry_st *s, rect_t r) {
             int k = chars_before(s, s->cur);
             float cx = k ? s->edge[k] + 1 : s->edge[0];
             fill_round((rectf_t){ cx, (float)top, 2, (float)s->ch }, 0, 0, tok(TOK_PRIMARY), 1, 0);
+        }
+        if (s->pend_ms && s->cur > 0 && s->pend_left > 0) { /* a pending character's line, running out from its right */
+            int k = chars_before(s, s->cur);
+            float x0 = s->edge[k - 1], x1 = s->edge[k];
+            if (x1 - x0 < PEND_MIN) x0 = (x0 + x1 - PEND_MIN) / 2, x1 = x0 + PEND_MIN;
+            fill_round((rectf_t){ x0, (float)(top + s->ch + 1), (x1 - x0) * s->pend_left, 2 }, 1, 0, RGB_ACCENT, 1, 0);
         }
         clip_set(r);
     }
@@ -937,6 +956,10 @@ void kb_type(kb_host *h, char c) { type(h, c); }
 int kb_submit(kb_host *h) { return submit(h); }
 void kb_changed(kb_host *h) { marks(h); }
 void kb_erase(kb_host *h) { erase(h); }
+void kb_pending(kb_host *h, uint64_t from, unsigned ms) {
+    h->pend_at = from, h->pend_ms = ms, h->pend_left = ms ? 1 : 0;
+    ui_mark(text_rect(h));
+}
 const char *kb_text(const kb_host *h, int *caret) {
     if (caret) *caret = h->cur;
     return h->text;
