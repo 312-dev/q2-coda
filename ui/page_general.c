@@ -26,7 +26,8 @@
  * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
  * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
  * while none is mounted (0 and 0). The songs are the Library's and the Wi-Fi address Q2NET/1 status's ip=. Stock's
- * Serial Number row is not shown: `about` serves `serial=`, but the row stays off until it is released. */
+ * Serial Number is the last row, as today's About ends, `about`'s serial=. It is the device's own: it is shown and
+ * kept in this page's rows alone, never written to a trace, a stats file or a log (the `rows` dump is a test script's). */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -41,7 +42,7 @@ const char *general_card = "/mnt/mmc";
 
 enum { A_PRODUCT, A_FIRMWARE, A_SONGS, A_CAPACITY, A_AVAILABLE, A_WIFI, A_ROWS };
 /* Vamp OS's rows, in their order */
-enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_ROWS };
+enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_SERIAL, V_ROWS };
 static struct {
     char product[32], value[V_ROWS][64];
     int vamp; /* the rows are Vamp OS's (V_*), from `about` */
@@ -86,6 +87,7 @@ void general_about(const char *line) {
     about_room(line, "card_total", "card_free", about.value[V_CAPACITY], about.value[V_AVAILABLE], sizeof about.value[0]);
     /* sysd.md says no "no card" for /mnt/data: 0 there is the image's own say */
     about_room(line, "data_total", "data_free", about.value[V_DATA_CAP], about.value[V_DATA_FREE], sizeof about.value[0]);
+    about_field(line, "serial", about.value[V_SERIAL], sizeof about.value[V_SERIAL]);
     list_rows_changed();
     ui_mark_all();
 }
@@ -121,7 +123,7 @@ static void about_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     static const char *const titles[] = { 0, "Firmware", "Songs", "Capacity", "Available", "Wi-Fi Address" };
     static const char *const vamp[] = { 0,           "Firmware",          "Build",          "Songs",        "Capacity",
-                                        "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address" };
+                                        "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address", "Serial Number" };
     out->title = !i ? about.product : about.vamp ? vamp[i] : titles[i];
     out->value = about.value[i];
 }
