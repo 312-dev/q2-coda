@@ -10,7 +10,8 @@
  * rows each frame; under Reduce Motion it stands or goes at once (a finger still pulls it). Drawn as demo's sheet is
  * (patch/control_center.c cc_paint, the numbers its CC_* are): under the status row, a block of
  * six circles two by three, each named under it (Wi-Fi, Bluetooth / AirPlay, Car / Smart Wi-Fi,
- * EQ); at the right Now Playing (the cover, title and artist over the transport), and under it the
+ * EQ; on Vamp OS no AirPlay, which VampOS has no receiver for, the circles after it closing up a cell each and the
+ * last cell empty); at the right Now Playing (the cover, title and artist over the transport), and under it the
  * Brightness and Volume pills; while a cable is in, the USB row under both; the grab bar on the
  * foot. Landing open, the blocks overshoot and settle (springs[], demo's cc_springs), still under
  * Reduce Motion.
@@ -28,7 +29,7 @@
  * one it is on. The ring is not there on opening: the first tick or Centre shows it without moving
  * or acting, and it goes RING_US after the last tick or key. Centre acts on the stop: a switch
  * flips; AirPlay and the USB row close the sheet and open demo's page for them (the gate,
- * ui_demo_page), the USB row q2ui's own picker on Vamp OS (page_usb.c); Now Playing closes it and opens q2ui's Now Playing; on a slider Centre gives it
+ * ui_demo_page), the USB row q2ui's own picker on Vamp OS (page_usb.c), where the wheel passes AirPlay's place by; Now Playing closes it and opens q2ui's Now Playing; on a slider Centre gives it
  * the wheel (an accent ring) and Centre or Return gives it back. A grabbed slider steps as a list's
  * inline slider does, by the wheel's speed (input.c wheel_steps, demo's volume curve): Brightness down the pipe ("set
  * bright N"), Volume down the player's queue ("volume N", as Now Playing sets it) up to demo's top
@@ -163,10 +164,15 @@ static int ring_on(const struct cc_st *s) { return s->seen && ui_time() - s->see
 static int loaded(void) { return now_get()->playing || now_get()->paused; }
 static int cable(void) { return told_int("cable", 0) == 1; }
 
+/* Whether stop i is on the sheet: on Vamp OS the AirPlay circle is not, VampOS having no AirPlay receiver
+ * (control_center.c's g_airplayflag), and the circles after it close up a cell each, the toggles block's last cell
+ * left empty (inferred: demo's sheet always has all six) */
+static int stop_shown(int i) { return !(i == AIRPLAY && api_vamp); }
 /* stop i's box: a circle's square, the Now Playing block, a slider, the USB row, a transport glyph's */
 static rect_t box(int i) {
     if (i <= EQ) {
-        int cx = X0 + BLOCK_W / 2 - PITCH / 2 + (i % 2) * PITCH, cy = Y0 + PAD + CIRCLE_R + (i / 2) * PITCH;
+        int c = i > AIRPLAY && api_vamp ? i - 1 : i; /* its cell, two by three */
+        int cx = X0 + BLOCK_W / 2 - PITCH / 2 + (c % 2) * PITCH, cy = Y0 + PAD + CIRCLE_R + (c / 2) * PITCH;
         return (rect_t){ cx - CIRCLE_R, cy - CIRCLE_R, 2 * CIRCLE_R, 2 * CIRCLE_R };
     }
     if (i == NOW) return (rect_t){ RIGHT_X, Y0, RIGHT_W, NOW_H };
@@ -309,7 +315,7 @@ static void adjust(struct cc_st *s, int i, int steps) { set_level(s, i, level(s,
 /* the stop under a finger at x, y: a transport glyph before the Now Playing block round it; -1 none */
 static int hit(int x, int y) {
     for (int i = 0; i <= NEXT; ++i) {
-        if (i == NOW || (i == USB && !cable())) continue;
+        if (i == NOW || (i == USB && !cable()) || !stop_shown(i)) continue;
         rect_t r = box(i);
         if (i >= PREV) r.x -= 8, r.y -= 8, r.w += 16, r.h += 16; /* a finger's room round a glyph */
         if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return i;
@@ -423,6 +429,7 @@ static void cc_event(void *st, const input_t *e) {
             return;
         }
         int next = s->focus + e->value;
+        if (!stop_shown(next)) next += e->value;
         if (next == NOW && !loaded()) next += e->value;
         if (next < 0 || next >= STOPS || (next == USB && !cable())) return; /* the ends are kept */
         s->focus = next;
@@ -556,7 +563,7 @@ static void paint(struct cc_st *s, rect_t r) {
         rect_t q = box(i);
         q.y += dy;
         int ring = i == s->focus && shown ? 1 + (s->grab == i) : 0;
-        if (i == NOW) continue; /* drawn under the rest, above */
+        if (i == NOW || !stop_shown(i)) continue; /* Now Playing drawn under the rest, above */
         if (i == USB) {
             if (!cable()) continue;
             int cy = q.y + q.h / 2, x1 = q.x + q.w;
@@ -658,7 +665,7 @@ static int cc_where(void *st, char *name, size_t room) {
     return ((struct cc_st *)st)->focus;
 }
 static void cc_select(void *st, int sel) {
-    if (sel >= 0 && sel < STOPS) ((struct cc_st *)st)->focus = sel;
+    if (sel >= 0 && sel < STOPS && stop_shown(sel)) ((struct cc_st *)st)->focus = sel;
 }
 static int cc_trace(void *st, char *out, size_t room) {
     struct cc_st *s = st;

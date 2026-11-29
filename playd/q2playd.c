@@ -139,6 +139,27 @@ static unsigned now_written_seq = ~0u;
 
 #define CAT_ID_BASE 0x40000000 /* server rows' ids (q2libd, patch/catalogue.c) */
 
+/* Songs queued by their card path (an app's .queue, play paths and play folder: docs/playd.md#an-apps-queue), which
+ * need not be the library's: in q.ids as -1 less their place here, so the queue keeps ids and Play Next, Up Next and
+ * Shuffle work on them as on the library's. A play of a new queue empties it (pq_reset), and it holds QUEUE_MAX. */
+static struct {
+    char **p;
+    int n;
+} pq;
+static void pq_reset(void) {
+    for (int i = 0; i < pq.n; ++i) free(pq.p[i]);
+    free(pq.p), pq.p = 0, pq.n = 0;
+}
+static int pq_add(const char *p) { /* its id, 0 with no room */
+    char **g = pq.n < QUEUE_MAX ? realloc(pq.p, (size_t)(pq.n + 1) * sizeof *g) : 0;
+    if (!g || !(g[pq.n] = strdup(p))) return pq.p = g ? g : pq.p, 0;
+    pq.p = g;
+    return -1 - pq.n++;
+}
+static const char *pq_path(int id) { return id < 0 && -1 - id < pq.n ? pq.p[-1 - id] : 0; }
+static int shown_id(int id) { return id < 0 ? 0 : id; } /* a song queued by its path is shown as id 0, as one played as a path */
+static void path_tags(const char *p);
+
 /* A server row's offline copy (servermeta's local, docs/libd.md#offline-copies) into out: 1 with one */
 static int copy_of(int id, char *out, size_t room) {
     sqlite3 *db;
@@ -160,9 +181,10 @@ static int copy_of(int id, char *out, size_t room) {
 static int song_lookup(int id) {
     sqlite3 *db;
     sqlite3_stmt *st;
-    int ok = 0, server = (unsigned)id >= CAT_ID_BASE;
+    int ok = 0, server = id >= CAT_ID_BASE;
     q.title[0] = q.artist[0] = q.album[0] = q.file[0] = q.row_url[0] = 0;
     q.cue_start = q.cue_end = 0;
+    if (id < 0) return pq_path(id) ? path_tags(pq_path(id)), 1 : 0;
     if (sqlite3_open_v2(server ? cat_path : db_path, &db, SQLITE_OPEN_READONLY, 0) != SQLITE_OK) {
         logf_("cannot read %s", server ? cat_path : db_path);
         sqlite3_close(db);
@@ -414,23 +436,23 @@ static int row_of(const char *db_file, const char *sql, const char *arg) {
 
 /* A played-as-paths song: its card row's title, artist and album; an offline copy's (servermeta's local) or a Stream
  * Cache copy's (by the sid in its name) its server row's; else the file's name as the title. */
-static int path_lookup(int at) {
-    const char *p = q.paths[at], *base = strrchr(p, '/');
+static void path_tags(const char *p) { /* a song queued by its path (pq) is named the same way */
+    const char *base = strrchr(p, '/');
     char app[64], sid[128], like[300];
     snprintf(q.file, sizeof q.file, "%s", p);
     q.row_url[0] = 0, q.cue_start = q.cue_end = 0;
-    if (row_of(db_path, "select name, songer, album, fileurl from songtable where fileurl = ?1", p)) return 1;
+    if (row_of(db_path, "select name, songer, album, fileurl from songtable where fileurl = ?1", p)) return;
     if (row_of(cat_path, "select s.name, s.songer, s.album, s.fileurl from servertable s join servermeta m on m.id = s.id"
                          " where m.local = ?1", p))
-        return 1;
+        return;
     if (stream_sid(p, app, sizeof app, sid, sizeof sid)) {
         snprintf(like, sizeof like, "/mnt/mmc/.%s/cat/%%/%s.%%", app, sid);
-        if (row_of(cat_path, "select name, songer, album, fileurl from servertable where fileurl like ?1", like)) return 1;
+        if (row_of(cat_path, "select name, songer, album, fileurl from servertable where fileurl like ?1", like)) return;
     }
     snprintf(q.title, sizeof q.title, "%s", base ? base + 1 : p);
     q.artist[0] = q.album[0] = 0;
-    return 1;
 }
+static int path_lookup(int at) { return path_tags(q.paths[at]), 1; }
 
 /* Now Playing while a grown answer waits for mq.want: that song, by its row as path_lookup finds it, nothing sent */
 static void path_lookup_want(void) {
@@ -1144,6 +1166,9 @@ static void stream_bytes(const char *e, long long *have, long long *total) {
     if (f) fclose(f);
 }
 
+static int music_rel(const char *rel, const char *app), resolved_ok(const char *p, const char *app);
+/* An entry is a path the answering app may name (docs/playd.md#an-apps-queue: its own folder, none of another app's or
+ * the firmware's), there or not yet; one there must resolve to such a path too. */
 static void m3u_read(void) {
     FILE *f = fopen(path(mq.file), "r");
     char line[1100], e[sizeof mq.want];
@@ -1154,9 +1179,10 @@ static void m3u_read(void) {
         if (!strncmp(l, "\xEF\xBB\xBF", 3)) l += 3; /* a BOM */
         l[strcspn(l, "\r\n")] = 0;
         if (!*l || *l == '#' || entry++ < mq.next) continue;
-        if (!card_path(l) || strlen(l) >= sizeof e) { ++mq.next; continue; } /* off the card, or too long to be a path here */
+        if (!card_path(l) || !music_rel(l + 9, mq.app) || strlen(l) >= sizeof e) { ++mq.next; continue; } /* not its to name, or too long to be a path here */
         memcpy(e, l, strlen(l) + 1);
         if (access(path(e), F_OK) || !grow_ready(e)) { memcpy(mq.want, e, strlen(e) + 1); break; }
+        if (!resolved_ok(e, mq.app)) { ++mq.next; continue; } /* a symlink to what it may not name */
         char **g = realloc(q.paths, (size_t)(q.np + 1) * sizeof *g);
         if (!g) break;
         q.paths = g, q.paths[q.np++] = strdup(e), ++mq.next;
@@ -1251,7 +1277,7 @@ static int play_offline(int at) {
     int n = 0, start = -1, copies = 0;
     char copy[1024];
     for (int i = 0; i < q.n; ++i) {
-        int server = (unsigned)q.ids[q.order[i]] >= CAT_ID_BASE;
+        int server = q.ids[q.order[i]] >= CAT_ID_BASE;
         if (!server || copy_of(q.ids[q.order[i]], copy, sizeof copy)) {
             if (i >= at && start < 0) start = n;
             q.order[n++] = q.order[i], copies += server;
@@ -1386,7 +1412,7 @@ static int unavailable(const int *ids, int at) {
     sqlite3 *db;
     sqlite3_stmt *st;
     char url[1024] = "", app[64], copy[1024];
-    if ((unsigned)ids[at] < CAT_ID_BASE) return 0;
+    if (ids[at] < CAT_ID_BASE) return 0;
     if (sqlite3_open_v2(cat_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
         sqlite3_prepare_v2(db, "select fileurl from servertable where id = ?", -1, &st, 0) == SQLITE_OK) {
         sqlite3_bind_int(st, 1, ids[at]);
@@ -1413,7 +1439,7 @@ static int catplay(int at) {
     char app[64] = "";
     int server = 0;
     for (int i = 0; i < q.n && !server; ++i)
-        if ((unsigned)q.ids[q.order[i]] >= CAT_ID_BASE && song_lookup(q.ids[q.order[i]]) && !app_of(q.file, app, sizeof app)) server = 1;
+        if (q.ids[q.order[i]] >= CAT_ID_BASE && song_lookup(q.ids[q.order[i]]) && !app_of(q.file, app, sizeof app)) server = 1;
     if (!server) return 0;
     snprintf(cp.app, sizeof cp.app, "%s", app);
     if (server_down(app)) {
@@ -1817,7 +1843,7 @@ static unsigned listen_key_at(const char *p, int cue) {
     return k | !k;
 }
 static unsigned listen_key(const char *p) { return listen_key_at(p, 0); }
-static int playing_id(void) { return q.n && !q.paths ? q.ids[q.order[q.at]] : 0; } /* the now file's id= */
+static int playing_id(void) { return q.n && !q.paths ? shown_id(q.ids[q.order[q.at]]) : 0; } /* the now file's id= */
 
 /* likes.db: myfav, the likes as coda-rc lists them, and waiting, likes not yet written through to stock's myfav
  * (fav_flush); 0 when it cannot be opened */
@@ -2073,7 +2099,7 @@ static int id_path(int id, char *out, size_t room, int *cue) {
     }
     sqlite3 *db;
     sqlite3_stmt *st;
-    int ok = 0, server = (unsigned)id >= CAT_ID_BASE;
+    int ok = 0, server = id >= CAT_ID_BASE;
     *out = 0;
     if (sqlite3_open_v2(server ? cat_path : db_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
         (sqlite3_prepare_v2(db, server ? "select fileurl, 0 from servertable where id = ?"
@@ -2865,8 +2891,9 @@ static unsigned queue_sig(void) { /* the ids in play order, or the paths and the
 
 /* id's path (a card song's, else a server row's fileurl) through the two statements */
 static int path_of(sqlite3_stmt *card, sqlite3_stmt *cat, int id, char *out, size_t room) {
-    sqlite3_stmt *st = (unsigned)id >= CAT_ID_BASE ? cat : card;
+    sqlite3_stmt *st = id >= CAT_ID_BASE ? cat : card;
     int ok = 0;
+    if (id < 0) return pq_path(id) && snprintf(out, room, "%s", pq_path(id)) < (int)room;
     if (!st) return 0;
     sqlite3_reset(st);
     sqlite3_bind_int(st, 1, id);
@@ -3592,6 +3619,7 @@ static int command(const char *verb, const int *ids, int n_ids) {
         if (n_ids > 0 && a >= 0 && a < n_ids && unavailable(ids, a)) return -1;
         if (n_ids > 0 && a >= 0 && a < n_ids && out_gate("play")) return NO_OUTPUT; /* nothing loaded: as it was */
         if (n_ids > 0 && a >= 0 && a < n_ids && src.on) source_drop();
+        if (n_ids > 0 && a >= 0 && a < n_ids) pq_reset(); /* the new queue's ids are the library's alone */
         return play_ids(ids, n_ids, a, b);
     }
     if (!strcmp(verb, "toggle")) return command(q.state == PLAYING ? "pause" : "resume", 0, 0);
@@ -3711,7 +3739,7 @@ static void ack(unsigned long seq, int code) {
  * not; else 3, the phone's queue stale. */
 static int jump(int line, int id) {
     int at = ql.start + line;
-    if (src.on || line < 0 || line >= ql.listed || at >= q.n || (q.paths ? 0 : q.ids[q.order[at]]) != id) return 3;
+    if (src.on || line < 0 || line >= ql.listed || at >= q.n || (q.paths ? 0 : shown_id(q.ids[q.order[at]])) != id) return 3;
     if (at == q.at && q.loaded) return q.state == PAUSED ? command("resume", 0, 0) : 0;
     if (out_gate("jump")) return 1; /* coda_rc_shim.c cr_jump's refusal */
     q.errors = 0, pn = 0;
@@ -3987,8 +4015,9 @@ static void queue_write(void) {
     size_t cap = 40;
     for (int i = 0; i < listed; ++i) {
         int id = q.paths ? 0 : q.ids[q.order[start + i]];
+        const char *p = q.paths ? q.paths[start + i] : pq_path(id);
         h = fnv(h, &id, sizeof id);
-        if (q.paths) h = fnv(h, q.paths[start + i], strlen(q.paths[start + i])), cap += strlen(q.paths[start + i]) + 4;
+        if (p) h = fnv(h, p, strlen(p)), cap += strlen(p) + 4;
         cap += 12;
     }
     ql.start = start, ql.listed = listed;
@@ -3997,12 +4026,13 @@ static void queue_write(void) {
     if (!b) return;
     size_t len = (size_t)snprintf(b, cap, "%u %d %d\n", ql.gen + 1, q.at - start, listed);
     for (int i = 0; i < listed; ++i) {
-        if (!q.paths) {
+        const char *p = q.paths ? q.paths[start + i] : pq_path(q.ids[q.order[start + i]]);
+        if (!p) {
             len += (size_t)snprintf(b + len, cap - len, "%d\n", q.ids[q.order[start + i]]);
             continue;
         }
         b[len++] = '0', b[len++] = '\t';
-        for (const char *c = q.paths[start + i]; *c; ++c) b[len++] = *c == '\t' || *c == '\n' || *c == '\r' ? ' ' : *c;
+        for (const char *c = p; *c; ++c) b[len++] = *c == '\t' || *c == '\n' || *c == '\r' ? ' ' : *c;
         b[len++] = '\t', b[len++] = '\t', b[len++] = '\n';
     }
     snprintf(tmp, sizeof tmp, "%s.q2playd", path(queue_rel));
@@ -4077,12 +4107,272 @@ static void now_write(void) {
 }
 
 /* want_ids: the ids still to come after a play (queue 0) or a queue next (1) or last (2) */
+/* ---- an app's queue and its local rows (docs/playd.md#an-apps-queue) ----
+ * Today's Vamp's Play Next and Play Last from an app's own page (addon.c queue_poll) and its local rows (addon.c's
+ * "local" kind, library_lists.c songs_open). What an app names is held to the card's music: card_path's rule, no
+ * segment led by a dot but the app's own folder first (.<id>, an id the firmware does not keep), and the same for the
+ * file it resolves to, so a symlink leads nowhere else; and a regular file of a kind the player plays. */
+
+/* The firmware's own card folders, never a card app's (patch/netupdate.c reserved[], the one list) */
+static const char *const reserved_ids[] = {"coverflow", "downpic", "q2", "q2muse", "q2pod", "sldp", "tidal", "vamp", 0};
+static int reserved_id(const char *id) {
+    for (int i = 0; reserved_ids[i]; ++i)
+        if (!strcmp(reserved_ids[i], id)) return 1;
+    return 0;
+}
+
+/* whether id may be a card app's: 1 to 15 of a-z0-9- (addon.c card_id), not one the firmware keeps */
+static int app_id_ok(const char *id) {
+    size_t k = strlen(id);
+    return k && k <= 15 && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == k && !reserved_id(id);
+}
+
+/* rel, a card path after its "/mnt/mmc/": no empty segment, none led by a dot but a first ".<app>" (app "" for none) */
+static int music_rel(const char *rel, const char *app) {
+    for (const char *s = rel;;) {
+        size_t k = strcspn(s, "/");
+        if (!k) return 0;
+        if (*s == '.' && (s != rel || !app_id_ok(app) || k != strlen(app) + 1 || strncmp(s + 1, app, k - 1))) return 0;
+        if (!s[k]) return 1;
+        s += k + 1;
+    }
+}
+
+/* What the player plays, by extension (q2libd's audio(): player/README's formats) */
+static int audio(const char *name) {
+    static const char *ext[] = {"flac", "mp3", "wav", "aif", "aiff", "m4a", "mp4", "alac", "ogg", "oga", "opus", "ape", "wv",
+                                "wma", "aac", "ac3", "dts", "dsf", "dff", "tak", 0};
+    const char *dot = strrchr(name, '.');
+    if (!dot || strchr(dot, '/')) return 0;
+    for (int i = 0; ext[i]; ++i)
+        if (!strcasecmp(dot + 1, ext[i])) return 1;
+    return 0;
+}
+
+/* whether p, there on the card, resolves to a regular file app ("" none) may name: a symlink leads nowhere else */
+static int resolved_ok(const char *p, const char *app) {
+    char real[PATH_MAX], card[PATH_MAX];
+    struct stat st;
+    if (!realpath(path(p), real) || !realpath(path("/mnt/mmc"), card)) return 0;
+    size_t k = strlen(card);
+    return !strncmp(real, card, k) && real[k] == '/' && music_rel(real + k + 1, app) && !stat(real, &st) && S_ISREG(st.st_mode);
+}
+
+/* whether app ("" none) may name p, a song on the card: the rule above, for p and for the file it resolves to; a path
+ * as long as an answer's may be (mq.want's room) */
+static int app_song(const char *p, const char *app) {
+    return strlen(p) < sizeof mq.want && card_path(p) && music_rel(p + 9, app) && audio(p) && resolved_ok(p, app);
+}
+
+static int hex_digit(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+/* A card path as Q2PLAY/1's play paths and play folder send it, one word: w's n bytes percent-decoded into a new string,
+ * as Q2LIB/1's folder PATH and m3u PATH are (q2libd.c ldec: %XX, either case of hex), before app_song's rule is put to
+ * the decoded bytes. 0 for a word that is empty or holds a space or control byte as it came, a % not followed by two
+ * hex digits (ldec would keep it as it is: a path is no place to guess), or a byte decoded to a control one (%00 and
+ * %0A among them). An encoded slash is a slash, so %2F and %2E%2E are held to the rule as the bytes they stand for. */
+static char *path_word(const char *w, size_t n) {
+    char *out = malloc(n + 1), *o = out;
+    for (size_t i = 0; out && i < n; ++i) {
+        unsigned char c = (unsigned char)w[i];
+        if (c <= 0x20 || c == 0x7f) return free(out), (char *)0; /* as sent: no space or control byte ends or hides in a word */
+        if (c == '%') {
+            int hi = i + 2 < n ? hex_digit(w[i + 1]) : -1, lo = hi >= 0 ? hex_digit(w[i + 2]) : -1;
+            if (lo < 0) return free(out), (char *)0;
+            c = (unsigned char)(hi << 4 | lo), i += 2;
+            if (c < 0x20 || c == 0x7f) return free(out), (char *)0; /* decoded: a space is a name's, a control byte no one's */
+        }
+        *o++ = (char)c;
+    }
+    if (!out || o == out) return free(out), (char *)0;
+    return *o = 0, out;
+}
+
+/* The app a Q2PLAY/1 caller plays for (a play's app=ID, want; "" none) into out: root (q2ui, for the app whose page it
+ * shows) any card app; a package's uid its own id alone, as /mnt/data/vamp/apps records it ("<id> <uid>" a line,
+ * docs/platform/packages.md#users-and-groups). -1 for an app it may not name. */
+static int caller_app(long uid, const char *want, char *out, size_t room) {
+    *out = 0;
+    if (!*want) return 0;
+    if (!app_id_ok(want)) return -1;
+    int mine = uid == 0;
+    FILE *f = mine ? 0 : fopen(path("/mnt/data/vamp/apps"), "r");
+    char line[128], id[64];
+    long u;
+    while (f && !mine && fgets(line, sizeof line, f)) mine = sscanf(line, "%63s %ld", id, &u) == 2 && u == uid && !strcmp(id, want);
+    if (f) fclose(f);
+    if (!mine) return -1;
+    snprintf(out, room, "%s", want);
+    return 0;
+}
+
+/* Q2PLAY/1 play paths: n songs by their card paths as a new queue from at, as play's ids are (a shuffle too); 0 played,
+ * -1 refused (a path app may not name, or no such song: nothing changes), NO_OUTPUT with nothing to play to */
+static int play_paths(char *const *paths, int n, int at, int shuffle, const char *app) {
+    if (n <= 0 || n > QUEUE_MAX || at < 0 || at >= n) return -1;
+    for (int i = 0; i < n; ++i)
+        if (!app_song(paths[i], app)) return logf_("play paths refused: %s", paths[i]), -1;
+    if (out_gate("play paths")) return NO_OUTPUT;
+    if (src.on) source_drop();
+    pq_reset();
+    static int ids[QUEUE_MAX];
+    for (int i = 0; i < n; ++i)
+        if (!(ids[i] = pq_add(paths[i]))) return -1;
+    return play_ids(ids, n, at, shuffle);
+}
+
+/* a folder's songs for play folder: a name and its mtime */
+struct dsong {
+    char *name;
+    long long mtime;
+};
+static int dsong_newer(const void *a, const void *b) { /* card_songs' td_newer: newest first; a tie by name */
+    const struct dsong *x = a, *y = b;
+    return x->mtime != y->mtime ? (y->mtime > x->mtime) - (y->mtime < x->mtime) : strcmp(x->name, y->name);
+}
+static int dsong_named(const void *a, const void *b) { /* td_named: by name, an album's track order */
+    return strcmp(((const struct dsong *)a)->name, ((const struct dsong *)b)->name);
+}
+
+/* Q2PLAY/1 play folder: a card app's local row's song (songs_open): its folder's songs, those app may name directly in
+ * it, newest first or (by_name, the row's album context) by name, played from it. -1 refused (a path app may not
+ * name, or the song not among them), NO_OUTPUT with nothing to play to */
+static int play_folder(const char *song, int by_name, const char *app) {
+    const char *slash = strrchr(song, '/');
+    if (!app_song(song, app) || !slash) return logf_("play folder refused: %s", song), -1;
+    char dir[360], one[360]; /* path()'s room, as mq.want's */
+    if (snprintf(dir, sizeof dir, "%.*s", (int)(slash - song), song) >= (int)sizeof dir) return -1;
+    DIR *d = opendir(path(dir));
+    struct dsong *v = 0;
+    int n = 0, at = -1, r = -1;
+    for (struct dirent *e; d && n < QUEUE_MAX && (e = readdir(d));) {
+        struct stat st;
+        if (snprintf(one, sizeof one, "%s/%s", dir, e->d_name) >= (int)sizeof one || !app_song(one, app) || stat(path(one), &st)) continue;
+        struct dsong *g = realloc(v, (size_t)(n + 1) * sizeof *v);
+        if (!g || !(g[n].name = strdup(e->d_name))) { v = g ? g : v; break; }
+        v = g, v[n++].mtime = (long long)st.st_mtime;
+    }
+    if (d) closedir(d);
+    if (n) qsort(v, (size_t)n, sizeof *v, by_name ? dsong_named : dsong_newer);
+    char **paths = n ? calloc((size_t)n, sizeof *paths) : 0;
+    for (int i = 0; paths && i < n; ++i) {
+        if (snprintf(one, sizeof one, "%s/%s", dir, v[i].name) >= (int)sizeof one) continue;
+        if (!strcmp(one, song)) at = i;
+        paths[i] = strdup(one);
+    }
+    int whole = paths != 0;
+    for (int i = 0; whole && i < n; ++i) whole = paths[i] != 0;
+    if (at >= 0 && whole) r = play_paths(paths, n, at, 0, app);
+    else logf_("play folder: %s is not among its folder's songs", song);
+    for (int i = 0; i < n; ++i) free(v[i].name), free(paths ? paths[i] : 0);
+    free(v), free(paths);
+    return r;
+}
+
+/* Today's toast (Q2UI/1, docs/platform/notices.md); text has no byte to encode but spaces */
+static void ui_toast(const char *text) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path("/run/vamp/ui.sock"));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return;
+    char say[128];
+    int k = snprintf(say, sizeof say, "Q2UI/1\ntoast ");
+    for (const char *c = text; *c && k < (int)sizeof say - 5; ++c) k += *c == ' ' ? snprintf(say + k, sizeof say - (size_t)k, "%%20") : (say[k] = *c, 1);
+    say[k++] = '\n';
+    if (!connect(fd, (struct sockaddr *)&a, sizeof a)) (void)!send(fd, say, (size_t)k, MSG_NOSIGNAL);
+    close(fd);
+}
+
+/* Play Next and Play Last from an app's own page (addon.c queue_poll, docs/internals.md#card-apps): the app names the
+ * song it fetched to the card in /tmp/q2-<id>.queue, written whole, a line a request, "<seq> next <card path>" or
+ * "<seq> last <card path>", seq a word of its own never reused. Each installed card app's (a .<id>/q2app on the card,
+ * an id the firmware does not keep) is read every APPQ_POLL_MS, to APPQ_RAW bytes (a line cut there left out whole),
+ * and taken again only when it changed. Each line is queued once, as Play Next and Play Last queue a library song
+ * (enqueue_ids); the seqs queued are kept (APPQ_KEEP of them), so a line the app keeps in its next write is not queued
+ * again, and what the file holds at the first look since q2playd started was there before: none of it is queued. A
+ * path the app may not name (app_song), a song not there, or a queue that takes none (an app's answer's, a source's)
+ * is "Queue unchanged"; one toast for the file, its last line's words. */
+#define APPQ_POLL_MS 500 /* addon.c ADDON_POLL_MS */
+#define APPQ_RAW 4096    /* addon.c QUEUE_RAW */
+#define APPQ_KEEP 16     /* addon.c QUEUE_KEEP */
+#define APPQ_APPS 32
+static struct {
+    struct {
+        char id[16];
+        unsigned hash, taken[APPQ_KEEP], next_taken;
+        int seen;
+    } a[APPQ_APPS];
+    unsigned long long looked;
+} aq;
+
+static unsigned fnv1a(const char *s) {
+    unsigned h = 2166136261u;
+    for (; *s; ++s) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+static int appq_taken(int slot, unsigned seq) { /* addon.c queue_taken: kept, or kept now */
+    for (int i = 0; i < APPQ_KEEP; ++i)
+        if (aq.a[slot].taken[i] == seq) return 1;
+    aq.a[slot].taken[aq.a[slot].next_taken++ % APPQ_KEEP] = seq;
+    return 0;
+}
+
+static void appq_read(int slot) {
+    char rel[64], raw[APPQ_RAW];
+    snprintf(rel, sizeof rel, "/tmp/q2-%s.queue", aq.a[slot].id);
+    FILE *f = fopen(path(rel), "rb");
+    size_t got = f ? fread(raw + 1, 1, sizeof raw - 2, f) : 0; /* addon.c's state_read: a newline first */
+    if (f) fclose(f);
+    raw[0] = '\n', raw[got + 1] = 0;
+    if (got >= sizeof raw - 2) strrchr(raw, '\n')[1] = 0; /* cut: its last line goes whole */
+    unsigned h = got ? fnv1a(raw) : 0;
+    int first = !aq.a[slot].seen;
+    if (!first && h == aq.a[slot].hash) return;
+    aq.a[slot].hash = h, aq.a[slot].seen = 1;
+    const char *said = 0;
+    for (char *line = got ? raw + 1 : 0, *end; line && *line; line = end) {
+        if ((end = strchr(line, '\n'))) *end++ = 0;
+        char *word = strchr(line, ' '), *song = word ? strchr(word + 1, ' ') : 0;
+        if (!song || word == line) continue;
+        *word++ = 0, *song++ = 0;
+        int next = !strcmp(word, "next");
+        if ((!next && strcmp(word, "last")) || appq_taken(slot, fnv1a(line)) || first) continue;
+        int id = app_song(song, aq.a[slot].id) ? pq_add(song) : 0;
+        int ok = id && !enqueue_ids(next, &id, 1);
+        if (!ok && !app_song(song, aq.a[slot].id)) logf_("%s's queue: %s refused", aq.a[slot].id, song);
+        said = !ok ? "Queue unchanged" : next ? "Playing Next" : "Playing Last";
+    }
+    if (said) ui_toast(said);
+}
+
+static void appq_poll(unsigned long long t) {
+    if (t < aq.looked + APPQ_POLL_MS) return;
+    aq.looked = t;
+    DIR *d = opendir(path("/mnt/mmc"));
+    for (struct dirent *e; d && (e = readdir(d));) {
+        char q2app[300];
+        if (e->d_name[0] != '.' || !app_id_ok(e->d_name + 1)) continue;
+        snprintf(q2app, sizeof q2app, "/mnt/mmc/%s/q2app", e->d_name);
+        if (access(path(q2app), F_OK)) continue;
+        int slot = -1;
+        for (int i = 0; i < APPQ_APPS && slot < 0; ++i)
+            if (!strcmp(aq.a[i].id, e->d_name + 1)) slot = i;
+        for (int i = 0; i < APPQ_APPS && slot < 0; ++i)
+            if (!*aq.a[i].id) slot = i, snprintf(aq.a[i].id, sizeof aq.a[i].id, "%s", e->d_name + 1);
+        if (slot >= 0) appq_read(slot);
+    }
+    if (d) closedir(d);
+}
+
 static struct client {
     int fd, hello, watch;
     char in[LINE];
     size_t n;
     int want_ids, got_ids, a, b, queue;
     char kind[sizeof qsrc.kind], name[sizeof qsrc.name]; /* a play's from=, while its ids are read (play_fields) */
+    long uid;                                            /* the caller's (SO_PEERCRED's), from its hello */
+    char **paths, app[16];                               /* a play paths' lines while they are read, and its app= */
+    int want_paths, got_paths;
 } cl[CLIENTS];
 #define SAY_MAX 2700 /* a line out: three encoded fields at most 3 x 255 x 3 bytes, and the rest */
 static void client_say(struct client *c, const char *fmt, ...);
@@ -4780,10 +5070,25 @@ static void upnext_list(struct client *c, int from, int n) {
     field(name, sizeof name, qsrc.name, 1);
     client_say(c, "queue at=%d total=%d next=%d wrap=%d from=%s%s%s", q.n ? q.at : 0, q.n, pn_now(), lap > 0, qsrc.kind,
                *qsrc.kind ? ":" : "", name);
-    for (int i = from; i < from + n && i < q.n + lap; ++i)
-        if (i < q.n) client_say(c, "song pos=%d id=%d", i, q.ids[q.order[i]]);
-        else client_say(c, "song pos=%d id=%d again=1", i - q.n, q.ids[q.order[i - q.n]]);
+    for (int i = from; i < from + n && i < q.n + lap; ++i) {
+        int id = q.ids[q.order[i < q.n ? i : i - q.n]];
+        char p[3 * 1024] = "";
+        if (pq_path(id)) field(p, sizeof p, pq_path(id), 1); /* a song queued by its path: id 0 and the path */
+        client_say(c, "song pos=%d id=%d%s%s%s", i < q.n ? i : i - q.n, shown_id(id), *p ? " path=" : "", p, i < q.n ? "" : " again=1");
+    }
     client_say(c, "ok");
+}
+
+/* the word after key (a field "key=WORD") among s's space-separated fields into out ("" with none, or too long) */
+static const char *word_field(const char *s, const char *key, char *out, size_t room) {
+    size_t kl = strlen(key);
+    *out = 0;
+    for (; *s; s += strcspn(s, " ")) {
+        while (*s == ' ') ++s;
+        size_t len = strcspn(s, " ");
+        if (len > kl && !strncmp(s, key, kl) && len - kl < room) memcpy(out, s + kl, len - kl), out[len - kl] = 0;
+    }
+    return out;
 }
 
 /* play's fields after N: from=KIND:NAME into the client's, until its ids are read (KIND 1 to 15 of a-z, NAME
@@ -4816,8 +5121,20 @@ static void client_line(struct client *c, char *line) {
             close(c->fd), c->fd = -1;
             return;
         }
-        c->hello = 1;
+        c->hello = 1, c->uid = q2perm_peer_uid(c->fd);
         client_say(c, "Q2PLAY/1 ok");
+        return;
+    }
+    if (c->want_paths) { /* a play paths' songs, one a line */
+        c->paths[c->got_paths++] = path_word(line, strlen(line)); /* 0 for a line that is no word: the play is refused */
+        if (c->got_paths < c->want_paths) return;
+        int whole = 1, r;
+        for (int i = 0; i < c->got_paths; ++i) whole &= c->paths[i] != 0;
+        r = whole ? play_paths(c->paths, c->got_paths, c->a, c->b, c->app) : -1;
+        for (int i = 0; i < c->got_paths; ++i) free(c->paths[i]);
+        free(c->paths), c->paths = 0, c->want_paths = c->got_paths = 0;
+        if (!r) memcpy(qsrc.kind, c->kind, sizeof qsrc.kind), memcpy(qsrc.name, c->name, sizeof qsrc.name);
+        client_say(c, !r ? "ok" : r == NO_OUTPUT ? "err nooutput" : "err play");
         return;
     }
     if (c->want_ids) { /* a play's ids, one a line */
@@ -4835,6 +5152,32 @@ static void client_line(struct client *c, char *line) {
     int a, b, n;
     char where[8];
     int end = 0;
+    if (sscanf(line, "play paths %d %d %d%n", &a, &b, &n, &end) == 3) { /* then N card paths, one a line */
+        char app[16];
+        if (n <= 0 || n > QUEUE_MAX || a < 0 || a >= n || play_fields(c, line + end) ||
+            caller_app(c->uid, word_field(line + end, "app=", app, sizeof app), c->app, sizeof c->app) ||
+            !(c->paths = calloc((size_t)n, sizeof *c->paths))) {
+            client_say(c, "err play");
+            return;
+        }
+        c->want_paths = n, c->got_paths = 0, c->a = a, c->b = b;
+        return;
+    }
+    if (!strncmp(line, "play folder ", 12)) { /* play folder SONG [order=name] [app=ID] [from=KIND:NAME] */
+        char song[1024], app[16], order[8], mine[16];
+        int k = (int)strcspn(line + 12, " "), r = -1;
+        char *dec = path_word(line + 12, (size_t)k); /* one percent-encoded word, decoded before the rule is put to it */
+        const char *rest = line + 12 + k;
+        if (dec && strlen(dec) < sizeof song && !play_fields(c, rest) &&
+            !caller_app(c->uid, word_field(rest, "app=", app, sizeof app), mine, sizeof mine)) {
+            snprintf(song, sizeof song, "%s", dec);
+            r = play_folder(song, !strcmp(word_field(rest, "order=", order, sizeof order), "name"), mine);
+        }
+        free(dec);
+        if (!r) memcpy(qsrc.kind, c->kind, sizeof qsrc.kind), memcpy(qsrc.name, c->name, sizeof qsrc.name);
+        client_say(c, !r ? "ok" : r == NO_OUTPUT ? "err nooutput" : "err play");
+        return;
+    }
     if (sscanf(line, "play %d %d %d%n", &a, &b, &n, &end) == 3) {
         if (n <= 0 || n > QUEUE_MAX || a < 0 || a >= n || play_fields(c, line + end)) { client_say(c, "err play"); return; }
         c->want_ids = n, c->got_ids = 0, c->a = a, c->b = b, c->queue = 0;
@@ -4872,7 +5215,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song play-paths play-folder");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -5315,6 +5658,7 @@ int main(int argc, char **argv) {
         words_poll();
         settings_poll();
         sleep_poll(now_ms());
+        appq_poll(now_ms());
         find_poll();
         dac_poll(now_ms());
         car_poll(now_ms());
@@ -5342,7 +5686,10 @@ int main(int argc, char **argv) {
             int i = 0;
             while (fd >= 0 && i < CLIENTS && cl[i].fd >= 0) ++i;
             if (fd >= 0 && i == CLIENTS) close(fd);
-            else if (fd >= 0) cl[i] = (struct client){.fd = fd};
+            else if (fd >= 0) {
+                for (int k = 0; cl[i].paths && k < cl[i].got_paths; ++k) free(cl[i].paths[k]); /* a play paths left unfinished */
+                free(cl[i].paths), cl[i] = (struct client){.fd = fd};
+            }
         }
         for (int i = 0; i < CLIENTS; ++i)
             if (cl[i].fd >= 0 && p[5 + i].fd == cl[i].fd && p[5 + i].revents) client_read(&cl[i]);

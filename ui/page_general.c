@@ -1,8 +1,9 @@
 /* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
  * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
- * page is today's rows in their order: USB (page_usb.c), Date & Time (page_datetime.c), Network
- * (page_network.c) and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
+ * page is today's rows in their order but Software Update, which no VampOS service serves: USB (page_usb.c), Date &
+ * Time (page_datetime.c), Network (page_network.c) and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has
+ * no words for toasts "Not on VampOS yet".
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
@@ -123,14 +124,16 @@ void about_push(void) {
 }
 
 /* ---- General: today's Vamp's About and demo's page; Vamp OS's, today's rows (patch/nav/rows_settings.c sysset_order,
- * then power_rows' Restart, Shut Down and Reset Settings, docs/ipod.md#settings), each a page of q2ui's where VampOS has
- * the words for it and else a toast ---- */
+ * then power_rows' Restart, Shut Down and Reset Settings, docs/ipod.md#settings) but Software Update, each a page of
+ * q2ui's where VampOS has the words for it and else a toast ---- */
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
 enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
 static int count(void *ctx) {
     (void)ctx;
-    return api_vamp ? G_ROWS : 2;
+    return api_vamp ? G_ROWS - 1 : 2;
 }
+/* Vamp OS's row i: today's but Software Update, which no VampOS service serves (its docs/platform has no update word) */
+static int vamp_row(int i) { return i >= G_UPDATE ? i + 1 : i; }
 static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     static const char *const titles[] = { "About",    "Software Update", "Storage",  "USB",       "Date & Time",
@@ -140,6 +143,7 @@ static void row(void *ctx, int i, ui_row *out) {
         return;
     }
     /* Reset Settings in Negative as today's destructive row (power_rows); selected, the danger card's gray */
+    i = vamp_row(i);
     out->title = titles[i], out->flags = i == G_RESET ? ROW_DANGER : ROW_CHEVRON;
 }
 static void chosen(void *ctx, int i) {
@@ -151,6 +155,7 @@ static void chosen(void *ctx, int i) {
             about_push();
         return;
     }
+    i = vamp_row(i);
     if (i == G_ABOUT)
         about_push();
     else if (i == G_DATETIME)

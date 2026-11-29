@@ -103,6 +103,11 @@
 #define TOAST_RISE 10
 #define TOAST_SINK 4
 #define TOAST_OUT_MS 150
+/* a glyph toast's, as patch/feedback.c toast_icon draws one: the glyph 15 px (PILL_GLYPH), 8 px before the words
+ * (PILL_GLYPH_GAP), up 1500 ms */
+#define GLYPH_PX 15
+#define GLYPH_GAP 8
+#define GLYPH_TOAST_MS 1500
 
 const char *notice_socket = "/run/vamp/ui.sock", *notice_apps = "/mnt/data/vamp/apps", *notice_card = "/mnt/mmc";
 void (*notice_said)(const char *line);
@@ -152,11 +157,13 @@ static struct {
 } card;
 
 static char toasts[TOASTS][TOAST_MAX + 1];
+static const image_t *toast_glyphs[TOASTS]; /* each waiting toast's glyph, 0 none */
 static int n_toasts;
 static struct {
     int on, leaving;
     uint64_t t0, until;
     char text[TOAST_MAX + 1];
+    const image_t *glyph;
     run_t run;
     int made;
 } toast;
@@ -346,22 +353,28 @@ static void card_answer(const char *answer) {
 
 static rect_t toast_rect(void) {
     float w = toast.made ? toast.run.w : text_width(FACE_REGULAR, TYPE(16), toast.text);
-    int pill = (int)(w + 2 * TOAST_SIDE + 0.999f);
+    int pill = (int)(w + 2 * TOAST_SIDE + (toast.glyph ? GLYPH_PX + GLYPH_GAP : 0) + 0.999f);
     if (pill > SCREEN_W - 2 * TOAST_SIDE) pill = SCREEN_W - 2 * TOAST_SIDE;
     return (rect_t){ (SCREEN_W - pill) / 2 - 2, TOAST_MID - TOAST_H / 2 - 2, pill + 4, TOAST_H + TOAST_RISE + 4 };
 }
 static void toast_show(void) {
     snprintf(toast.text, sizeof toast.text, "%s", toasts[0]);
+    toast.glyph = toast_glyphs[0];
     memmove(toasts, toasts + 1, (size_t)(n_toasts - 1) * sizeof *toasts);
+    memmove(toast_glyphs, toast_glyphs + 1, (size_t)(n_toasts - 1) * sizeof *toast_glyphs);
     --n_toasts;
     toast.on = 1, toast.leaving = 0, toast.made = 0, toast.t0 = ui_time();
-    toast.until = toast.t0 + (uint64_t)TOAST_MS * 1000u;
+    toast.until = toast.t0 + (uint64_t)(toast.glyph ? GLYPH_TOAST_MS : TOAST_MS) * 1000u;
     ui_mark(toast_rect()), ui_again();
     changed();
 }
 /* q2ui's own toast, as a connection's: queued behind one showing, dropped when the queue is full */
-void notice_toast(const char *text) {
+void notice_toast(const char *text) { notice_toast_glyph(0, text); }
+/* the same with a glyph before its words, the payload's toast_icon: glyph an icon() name, loaded here so the draw
+ * reads no file */
+void notice_toast_glyph(const char *glyph, const char *text) {
     if (n_toasts == TOASTS - (toast.on ? 1 : 0)) return;
+    toast_glyphs[n_toasts] = glyph ? icon(glyph) : 0;
     snprintf(toasts[n_toasts++], TOAST_MAX + 1, "%s", text);
     if (!toast.on && !card.on) toast_show();
     else changed();
@@ -380,6 +393,7 @@ static void command(int c, char *line) {
         if (n != 2) REPLY(c, "err toast");
         if (decode(w[1], text, sizeof text)) REPLY(c, "err text");
         if (n_toasts == TOASTS - (toast.on ? 1 : 0)) REPLY(c, "err busy");
+        toast_glyphs[n_toasts] = 0;
         snprintf(toasts[n_toasts++], TOAST_MAX + 1, "%s", text);
         if (!toast.on && !card.on) /* a toast waits while a question is on the card */
             toast_show();
@@ -665,9 +679,13 @@ static void toast_draw(rect_t r) {
     }
     if (!toast.made || run_stale(&toast.run))
         run_make(&toast.run, FACE_REGULAR, TYPE(16), toast.text, SCREEN_W - 4 * TOAST_SIDE), toast.made = 1;
-    float w = toast.run.w + 2 * TOAST_SIDE, x = (SCREEN_W - w) / 2, y = TOAST_MID - TOAST_H / 2 + dy;
+    float glyph = toast.glyph ? GLYPH_PX + GLYPH_GAP : 0;
+    float w = toast.run.w + 2 * TOAST_SIDE + glyph, x = (SCREEN_W - w) / 2, y = TOAST_MID - TOAST_H / 2 + dy;
     fill_round((rectf_t){ x, y, w, TOAST_H }, TOAST_R, 0, tok(TOK_RAISED), a, 0);
-    run_draw(&toast.run, x + TOAST_SIDE, y + (TOAST_H - TYPE(16)) / 2.0f, tok(TOK_PRIMARY), (unsigned)(a * 256));
+    if (toast.glyph) /* at the pill's left on whole pixels, its words after it (feedback_toast_paint) */
+        image_draw(toast.glyph, (rectf_t){ floorf(x) + TOAST_SIDE, floorf(y) + (TOAST_H - GLYPH_PX) / 2, GLYPH_PX, GLYPH_PX },
+                   0, 0, (unsigned)(a * 256), -1);
+    run_draw(&toast.run, x + TOAST_SIDE + glyph, y + (TOAST_H - TYPE(16)) / 2.0f, tok(TOK_PRIMARY), (unsigned)(a * 256));
 }
 
 static void card_draw_in(rect_t r) {
