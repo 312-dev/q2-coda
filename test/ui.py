@@ -3281,7 +3281,7 @@ def streaming_vamp(binary, work):
             if k1 == '>' and k2 == '<' and t1.startswith('start '):
                 starts[t1] = [t2]
     good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
-                  caps == 'caps start stop status streaming front' and starts.get('start navi') == ['ok']
+                  caps == 'caps start stop status streaming front uicaps watch' and starts.get('start navi') == ['ok']
                   and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
     good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
                   "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
@@ -3634,7 +3634,7 @@ def card_app_wire(binary, work):
 # The open of a card app's page on Vamp OS (ui/page_app.c app_open): Q2NET/1's link, Q2PKG/1's front, then Q2SPOT/1
 OPEN_NET_DOWN = 'status state=searching ssid= ip= smart=1 held=0'
 OPEN_NET_UP = 'status state=connected ssid=Home ip=10.0.0.9 smart=1 held=1800'
-OPEN_PKG_CAPS = 'caps start stop status streaming front'  # packages.md's at the pin
+OPEN_PKG_CAPS = 'caps start stop status streaming front uicaps watch'  # packages.md's at the pin
 
 
 class OpenRig:
@@ -9609,7 +9609,7 @@ def np_more(binary, work):
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
            'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear '
-           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song')
+           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song play-paths play-folder')
 
 
 def np_now(**over):
