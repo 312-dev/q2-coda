@@ -1544,6 +1544,24 @@ it) and erases on as before; a press of Previous or Next puts the cursor at its 
 A password is dots, the character just typed shown for a second, in whichever form. A box holding a number opens
 on 123. Submitting a box is its own OK, as the keyboard's Enter was: the box takes the text and acts.
 
+**Other keyboards** (the user's order of 2026-11-28: a QWERTY, the default, a Groups keyboard, a Ring and this
+strip, chosen in Settings; `ui-rewrite.md#text-entry` has how each is read). What is above holds under all of them:
+the text, its cursor, a password's dots, the loupe, the selection and Return held are drawn by the same code
+(`ui/entry.c`), and the accent stays the selection's alone. Under a keyboard that takes most of the glass the row's
+own place would be under the keys, so the text shows in the row form's box (the raised grey, 8 px corners, the 2 px
+accent line, the label in Text Secondary before the text) in one slot from y 62 to 98, and Search's query line
+moves into the status row's place, the row hidden while the keys show.
+
+**QWERTY** (`ui/kb_qwerty.c`): four rows from y 104 to 312 (y 148 under Search), the panel's whole width. A key's
+cap is its box less 2 px a side, 8 px corners: a letter's and the space's in the raised grey `#1C1C1E` with its
+character Inter Regular 22 in Text Primary, a key that types nothing (the shift, the erase key, 123, #+=) in the
+second raised grey `#2C2C2E`, the return key in the accent with the strip's mark in white (the check or the arrow,
+by the field). The shift while on is white with its arrow in black, as a lit toggle; the bottom row's caps run from
+x 40 to 335, inside the glass's corners. The key under a finger is the accent with white ink, and over a character's
+key a bubble 50 by 44 px with 12 px corners in the accent holds the character in Inter Medium 30 white, its foot
+joined to the key. The wheel's highlight is the same accent key; the key a tap just typed, which the wheel can still
+step, has the accent as a 2 px line round its grey cap, not a fill.
+
 Held, Return goes back (the user's, from `mock_hold_back.py` on 2026-11-17): 200 ms into the hold the page
 dims under black at 55% and a `#1C1C1E` card with 22 px corners, centered on y 160 and sized to its line with
 24 px sides and 20 px above and below, shows a 44 px ring (a 4 px `#3A3A3C` track the accent fills clockwise

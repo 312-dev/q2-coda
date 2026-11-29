@@ -69,7 +69,7 @@
 #define SIGMA_X (1.5f * PX_MM)
 #define SIGMA_Y (1.6f * PX_MM)
 #define OFFSET_Y (0.6f * PX_MM)
-#define CORE 0.42f
+#define CORE 0.30f
 #define PRIOR_WEIGHT 1.0f
 
 enum { K_CHAR, K_SPACE, K_SHIFT, K_ERASE, K_MODE, K_SYM, K_RETURN };
@@ -104,6 +104,12 @@ typedef struct {
     int sel, adjust;
     rect_t dirty; /* what the last event or step changed, for the entry to mark (qw_rect) */
 } qw_st;
+
+/* the offset typing has taught (kd_learn), kept from one text to the next while q2ui runs: two numbers and a count */
+static struct {
+    float x, y;
+    int n;
+} learnt;
 
 static uint64_t ms_us(unsigned ms) { return (uint64_t)ms * 1000u; }
 static rect_t whole(const qw_st *s) { return (rect_t){ 0, s->top - POP_H - 2, SCREEN_W, SCREEN_H - s->top + POP_H + 2 }; }
@@ -258,7 +264,7 @@ static int act(qw_st *s, kb_host *h, int k, int held, int from_touch) {
         break;
     case K_SHIFT: {
         uint64_t now = ui_time();
-        int twice = s->shift_at && now - s->shift_at < ms_us(DOUBLE_MS);
+        int twice = s->shift == 1 && !s->auto_shift && s->shift_at && now - s->shift_at < ms_us(DOUBLE_MS);
         s->shift = twice ? 2 : s->shift ? 0 : 1, s->auto_shift = 0;
         s->shift_at = twice ? 0 : now ? now : 1;
         s->dirty = whole(s);
@@ -502,10 +508,16 @@ static void *qw_open(kb_host *h) {
     s->mode = o->mode, s->ret = o->ret, s->top = p.top, s->rh = (float)(QW_FOOT - p.top) / ROWS;
     s->layer = o->mode == ENTRY_NUMBER ? L_PAD : L_LETTERS;
     s->press = s->sel = -1;
-    s->model = (kd_model){ .sx = SIGMA_X, .sy = SIGMA_Y, .ox = 0, .oy = OFFSET_Y, .core = CORE, .weight = PRIOR_WEIGHT };
+    s->model = (kd_model){ .sx = SIGMA_X, .sy = SIGMA_Y, .ox = 0, .oy = OFFSET_Y, .core = CORE, .weight = PRIOR_WEIGHT,
+                           .lx = learnt.x, .ly = learnt.y, .ln = learnt.n };
     build(s);
     auto_shift(s, h);
     return s;
+}
+static void qw_close(void *k_) {
+    qw_st *s = k_;
+    learnt.x = s->model.lx, learnt.y = s->model.ly, learnt.n = s->model.ln;
+    free(s);
 }
 /* "qlayer=L shift=S press=K qsel=K adjust=B held=B keys=N prior=B": the layer (L_*), the shift, the key a finger is
  * on and the wheel's (-1 none), whether that rings a tap's key, a held letter's capital, the keys, and whether the
@@ -526,4 +538,4 @@ const kb_kind kb_qwerty = { .word = "qwerty",
                             .draw = qw_draw,
                             .rect = qw_rect,
                             .trace = qw_trace,
-                            .close = free };
+                            .close = qw_close };

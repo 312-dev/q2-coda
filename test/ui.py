@@ -6982,8 +6982,10 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
                                                                                       'kind= codec= battery=-1 output=dac']})
         held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]})
         held['d'] = d
-    _, pics, _ = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
-                        code=None)[:3]
+    _, pics, stats = script(binary, work, 20, lines, '--page', 'home', '--api-dir', '@vamp', *options, now=PLAY_FILE, before=start,
+                            code=None)[:3]
+    strip_run.stats = stats  # the run's stats, for a check of its cost (kb_cost)
+    strip_run.dir = held['d']  # ... and its folder
     for k in ('guest', 'bt', 'play'):
         held[k].close()
     if keep:
@@ -8239,7 +8241,7 @@ KB_NAMES = ('kitchen speaker', 'living room', 'road songs', 'morning run', 'car 
 KB_PX_MM = 375 / 40.0  # the panel: 375 px across about 40 mm (docs/hardware.md's 2.09 in panel)
 KB_SIGMAS = (1.0, 1.5, 2.0, 2.5)  # a touch's spread, mm; 1.5 is FFitts' law's finger (Bi, Li and Zhai, CHI 2013)
 KB_OFFSETS = ((0.5, 0.9), (-0.5, 0.9))  # where a thumb lands from where it aims, mm: low, and to its own side
-KB_MARGIN = {'search': 0.60, 'name': 0.80, 'password': 0.92}  # the decoder's errors over plain hit testing's, at most, at 1.5 mm
+KB_MARGIN = {'search': 0.50, 'name': 0.72, 'password': 0.88}  # the decoder's errors over plain hit testing's, at most, at 1.5 mm
 
 
 def kb_library(path, n=3000, seed=7):
@@ -8347,6 +8349,12 @@ def kb_decode(engine, work):
     for kind in ('search', 'name', 'password'):
         worse = [s for s in KB_SIGMAS if table[kind, s][2] > table[kind, s][1]]
         good &= check(f'the decoder is no worse than plain hit testing on a {kind} at any spread from 1.0 to 2.5 mm', not worse, worse)
+    # a number's pad: the digits and a point, an erase key and a return key, each key a quarter of the panel wide or so
+    pad = [x.split() for x in subprocess.run([str(engine), '--kbsim', 'number'], input='keys\n', capture_output=True, text=True,
+                                             timeout=30).stdout.split('\n') if len(x.split()) == 5]
+    typed = sorted(chr(int(k[0])) for k in pad if int(k[0]))
+    good &= check("a number's keys are the digits and a point alone, on a pad of keys 84 px wide, with an erase and a return key",
+                  ''.join(typed) == '.0123456789' and len(pad) == 13 and all(float(k[3]) > 40 for k in pad), f'{typed} {len(pad)}')
     # a deliberate press: a touch at a key's own middle (the offset learnt or not) types that key whatever is likely
     n, plain, decoded = kb_sim(engine, 'search', kb_strings('password', names), d/'kb.db', 0.05, (0, 0), 5, 'learn=0', 'offset=0')
     good &= check("a touch on a key's middle types that key whatever the library makes likely (letters at random, in Search)",
@@ -8364,6 +8372,154 @@ def kb_types(binary, work):
     _, _, frames, _ = strip_run(binary, work, 'kinds', TO_NAME + ['run 100'], options=('--keyboard', 'strip'))
     good &= check("a name's entry under --keyboard strip opens the letter strip: kb=3 in its trace, the highlight on a",
                   bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
+    good &= kb_qwerty(binary, work)
+    good &= kb_cost(binary, work)
+    return good
+
+
+def kb_cost(binary, work):
+    """What each keyboard costs to draw (docs/ui-rewrite.md#text-entry, "Cost"): six characters typed on Guest Play's
+    password under each kind, the frames' draw time from q2ui's own stats on this machine. The letter strip is the
+    measure: a kind may cost more a frame, its keys being most of the screen, but not KB_COST_MOST times its worst."""
+    good = True
+    typing = {'strip': ['tick 1', 'run 60', 'key centre', 'run 60'] * 6,
+              'qwerty': [x for k in 'qwerty' for x in (f'touch {qw(k)}', 'run 60', 'lift', 'run 60')]}
+    cost = {}
+    for kind, lines in typing.items():
+        strip_run(binary, work, 'cost-' + kind, TO_PASS + ['rest'] + lines + ['rest'], options=('--keyboard', kind))
+        s = strip_run.stats
+        cost[kind] = (s.get('draw_us_per_frame', 0), s.get('draw_us_max', 0), s.get('frames', 0))
+    print('     draw time a frame on this machine, mean and worst, typing six characters: '
+          + '; '.join(f'{k} {v[0]:.0f} and {v[1]:.0f} us over {v[2]} frames' for k, v in cost.items()))
+    for kind in cost:
+        if kind != 'strip':
+            good &= check(f"{kind}'s worst frame draws in at most {KB_COST_MOST} times the letter strip's worst",
+                          0 < cost[kind][1] <= KB_COST_MOST * cost['strip'][1], f'{cost[kind][1]:.0f} us against {cost["strip"][1]:.0f}')
+    return good
+
+
+KB_COST_MOST = 3
+QW_ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
+
+
+def qw(key, top=104, foot=312):
+    """Where a QWERTY key's middle is (ui/kb_qwerty.c build), as `X Y`: a letter, or shift, erase, mode, space, return;
+    top is the keyboard's (104 under a box or a field, 148 under Search)."""
+    rh = (foot - top) / 4
+    named = {'shift': (28, 2), 'erase': (347, 2), 'mode': (51, 3), 'space': (187, 3), 'return': (322, 3)}
+    if key in named:
+        x, row = named[key]
+    else:
+        row = next(i for i, r in enumerate(QW_ROWS) if key in r)
+        x = (375 - len(QW_ROWS[row]) * 37.5) / 2 + (QW_ROWS[row].index(key) + 0.5) * 37.5
+    return f'{round(x)} {round(top + (row + 0.5) * rh)}'
+
+
+def qw_tap(*keys, **where):
+    return [x for k in keys for x in (f'touch {qw(k, **where)}', 'lift', 'run 30')]
+
+
+def kb_qwerty(binary, work):
+    """The QWERTY keyboard (ui/kb_qwerty.c) on Guest Play's Name, Rename and hotspot password: typed by touch (a name's
+    capitals, the layers, the erase key held), a finger sliding to another key before it lifts, the wheel stepping the
+    character a tap typed, the wheel alone, a letter held for its capital, and the decoder reading a touch near two
+    keys by what is likely where the text has a prior and by the touch alone in a password. Pictures to
+    $Q2UI_PAGES/strip when set."""
+    good = True
+
+    def run(name, lines, answers=None):
+        return strip_run(binary, work, 'qwerty-' + name, lines, answers, options=('--keyboard', 'qwerty'))
+
+    # a name by touch: the erase key held clears "Test Q2"; a name's words start with capitals by themselves; 123
+    # for the digit; the return key commits
+    pics, verbs, frames, _ = run('name', TO_NAME + ['shot @open.ppm', f'touch {qw("erase")}', 'run 4000', 'lift', 'run 50']
+                                 + qw_tap('k', 'i', 't', 'space', 'q', 'mode') + ['touch 56 130', 'lift', 'run 30', 'shot @typed.ppm']
+                                 + qw_tap('return') + ['api', 'rest'])
+    good &= check("QWERTY by touch: the erase key held clears the name, a name's words start with capitals, 123 has the "
+                  'digits, the return key commits: name Kit Q2 sent', verbs == ['name Kit%20Q2'], verbs)
+    good &= check('... the page is the entry under kind 0, its keys 31 and then 123\'s 30, the text in the box over them',
+                  bool(frames) and frames[0]['kb'] == 0 and frames[0]['keys'] == 31 and any(f['keys'] == 30 and f['qlayer'] == 1 for f in frames),
+                  frames[:1])
+    # a finger slides before it lifts: down on g, across to h: h; down on a, up off the keyboard: nothing
+    _, verbs, frames, _ = run('slide', TO_PASS + [f'touch {qw("g")}', 'run 30', f'move {qw("h")}', 'run 30', 'lift', 'run 30',
+                                                  f'touch {qw("a")}', 'run 30', 'move 40 150', 'move 40 40', 'run 30', 'lift', 'run 30']
+                              + qw_tap('return') + ['api', 'rest'])
+    good &= check('a finger that slides to another key types the key it lifts on, and one that slides up off the keyboard '
+                  'types nothing', verbs == ['hotspot pass tulip-river-42h'], verbs)
+    # the wheel corrects a tap: g typed, a tick on makes it h, two back f; Centre accepts, and the next tick is the
+    # wheel's own highlight, typing nothing
+    _, verbs, frames, _ = run('wheelfix', TO_PASS + qw_tap('g') + ['tick 1', 'run 30', 'tick -2', 'run 30', 'key centre', 'tick 1',
+                                                                   'run 30'] + qw_tap('return') + ['api', 'rest'])
+    ring = [f['adjust'] for f in frames]
+    good &= check('after a tap the wheel steps the character typed to the key beside it (g, h, then f) and Centre accepts it',
+                  verbs == ['hotspot pass tulip-river-42f'] and 1 in ring and ring[-1] == 0, f'{verbs} {ring[-5:]}')
+    # the wheel alone: the highlight from q, three keys on to r, Centre types it; round the other way to the return
+    # key, Centre commits. Centre held on a letter types its capital
+    _, verbs, frames, _ = run('wheel', TO_PASS + ['tick 4', 'run 30', 'key centre', 'run 30', 'down centre', 'hold centre',
+                                                  'let centre', 'run 30', 'tick -4', 'run 30', 'key centre', 'api', 'rest'])
+    good &= check('the wheel alone types: the highlight walks the keys, Centre presses the lit one, Centre held types its '
+                  'capital, and Centre on the return key commits', verbs == ['hotspot pass tulip-river-42rR'], verbs)
+    # a letter held under the finger turns to its capital; the shift's one tap is one capital, two taps lock
+    _, verbs, frames, _ = run('caps', TO_PASS + [f'touch {qw("a")}', 'run 500', 'lift', 'run 30'] + qw_tap('shift', 'b', 'b')
+                              + [f'touch {qw("shift")}', 'lift', 'run 30', f'touch {qw("shift")}', 'lift', 'run 30'] + qw_tap('c', 'c', 'return')
+                              + ['api', 'rest'])
+    good &= check('a letter held 380 ms is its capital; the shift tapped once is one capital, twice capitals until tapped again',
+                  verbs == ['hotspot pass tulip-river-42ABbCC'], verbs)
+    # every symbol is two switches away: 123, then #+=, then # (the fifth key of its first row)
+    _, verbs, frames, _ = run('symbols', TO_PASS + qw_tap('mode') + [f'touch {qw("shift")}', 'lift', 'run 30', 'touch 169 130', 'lift',
+                                                                     'run 30'] + qw_tap('mode', 'z', 'return') + ['api', 'rest'])
+    good &= check('123 and then #+= reach the symbols, abc comes back to the letters', verbs == ['hotspot pass tulip-river-42%23z'], verbs)
+    # the decoder: a touch 4 px on y's side of the line between y and u. After Q, English says u; in a password
+    # nothing is likely and the touch alone says y. On u's own middle a touch is u either way
+    edge = '221 130'
+    _, verbs, frames, _ = run('prior', TO_NAME + [f'touch {qw("erase")}', 'run 4000', 'lift', 'run 50'] + qw_tap('q')
+                              + [f'touch {edge}', 'lift', 'run 30'] + qw_tap('return') + ['api', 'rest'])
+    primed = [f['prior'] for f in frames]
+    _, plain, _, _ = run('noprior', TO_PASS + qw_tap('q') + [f'touch {edge}', 'lift', 'run 30'] + qw_tap('return') + ['api', 'rest'])
+    good &= check('a touch just on y\'s side of the line between y and u types u after Q in a name, where English makes it '
+                  'likely, and y in a password, which is read by the touch alone',
+                  verbs == ['name Qu'] and plain == ['hotspot pass tulip-river-42qy'] and primed[-1] == 1, f'{verbs} {plain}')
+    # --kb-trace: a name's touches are written for tuning the touch model, a password's never
+    def traced(to):
+        strip_run(binary, work, 'qwerty-trace', to + qw_tap('g', 'h') + ['run 50'], options=('--keyboard', 'qwerty', '--kb-trace', '@taps'))
+        f = strip_run.dir/'taps'
+        return f.read_text().splitlines() if f.exists() else []
+    named, secret = traced(TO_NAME), traced(TO_PASS)
+    good &= check("--kb-trace writes each touch a name's keyboard commits (where it landed, the key read) and nothing at all "
+                  'while a password is typed', len(named) == 2 and all(x.startswith('tap mode=1 ') and ' x=' in x for x in named)
+                  and secret == [], f'{named} {secret}')
+    # Search under QWERTY: the status row gives its place to the query line while the keys show, the results between it
+    # and the keys; "ha" typed by touch lists what holds it, each letter asking again
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['d'] = d
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}, ()), threads=True)
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+    top = {'top': 148}
+    _, pics, _ = script(binary, work, 60, TO_SEARCH + ['shot @empty.ppm'] + qw_tap('h', **top) + ['api', 'rest'] + qw_tap('a', **top)
+                        + ['api', 'rest', 'shot @typed.ppm', f'touch {qw("mode", **top)}', 'lift', 'rest', 'shot @digits.ppm',
+                           'key return', 'rest', 'shot @shut.ppm'],
+                        '--page', 'home', '--api-dir', '@vamp', '--keyboard', 'qwerty', before=start, code=None)[:3]
+    asked = [urllib.parse.unquote(x.split(' ')[1]) for x in held['lib'].lines if x.startswith('search ')]
+    for s in ('lib', 'play'):
+        held[s].close()
+    text = (held['d']/'trace').read_text().splitlines()
+    typed = next((x for x in reversed(text) if 'qlayer=0' in x and 'len=2' in x), '')
+    found = dict(p.split('=') for p in typed.split()) if typed else {}
+    good &= check('Search under QWERTY: h and then a typed by touch ask the library for h and for ha, and its results show',
+                  asked[-2:] == ['h', 'ha'] and int(found.get('results', 0)) > 0 and found.get('kb') == '0', f'{asked} {typed[-120:]}')
+    keep = os.environ.get('Q2UI_PAGES')
+    if keep:
+        for pic in pics:
+            save_png(pics[pic], pathlib.Path(keep)/'strip'/f'qwerty-search-{pic}.png')
+    shot_, shut = pics.get('typed'), pics.get('shut')
+    rows = lambda pic: sum(1 for y in range(60, 146) if any(max(pic.at(x, y)) > 150 for x in range(24, 200)))  # noqa: E731
+    good &= check('... the status row hidden while the keys show (the query line in its place) with the results between it '
+                  'and the keys, and back when Return shuts the keyboard',
+                  bool(shot_ and shut) and max(shot_.at(70, 22)) < 60 and max(max(shut.at(x, 22)) for x in range(55, 105)) > 150
+                  and rows(shot_) > 30, f'{shot_.at(70, 22) if shot_ else None} {rows(shot_) if shot_ else None}')
     return good
 
 

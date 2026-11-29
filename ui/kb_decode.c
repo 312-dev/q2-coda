@@ -18,14 +18,14 @@
  *
  * The offset is learnt as typing goes (kd_learn): each accepted touch's miss from its key's middle moves a running
  * mean, kept within KD_OFFSET_MAX, added to the model's starting offset. It holds two numbers and a count, never a
- * character. */
+ * character, and the keyboard keeps them from one text to the next while q2ui runs (kb_qwerty.c), in memory alone. */
 #include <math.h>
 
 #include "kb.h"
 
 #define KD_OFFSET_MAX 14.0f /* px either way, about 1.5 mm: a learnt offset past it is a run of errors, not a thumb */
-#define KD_LEARN_RATE 0.08f /* a touch's share of the running mean once it has KD_LEARN_WARM behind it */
-#define KD_LEARN_WARM 6
+#define KD_LEARN_RATE 0.02f /* a touch's share of the running mean, once the plain mean's share has fallen to it */
+#define KD_LEARN_WARM 6     /* touches the mean starts as if it had behind it, at no offset */
 
 /* the key whose box holds the touch, else the nearest box: plain hit testing, what the decoder is measured against */
 int kd_nearest(const kd_layout *L, float x, float y) {
@@ -59,7 +59,11 @@ int kd_decode(const kd_layout *L, const kd_model *m, float x, float y, const flo
 void kd_learn(kd_model *m, const kd_layout *L, int key, float x, float y) {
     if (key < 0 || key >= L->n || L->hw[key] > L->unit_hw * 1.01f || L->hh[key] > L->unit_hh * 1.01f) return; /* a letter-sized key's alone */
     float rx = x - m->ox - L->cx[key], ry = y - m->oy - L->cy[key];
-    float rate = m->ln < KD_LEARN_WARM ? 1.0f / (float)(m->ln + KD_LEARN_WARM) : KD_LEARN_RATE;
+    /* only a touch inside the key's own box, as the offset so far places it: one read onto a key by the prior from a
+     * neighbour's box would teach the miss, not the thumb */
+    if (fabsf(rx - m->lx) > L->unit_hw || fabsf(ry - m->ly) > L->unit_hh) return;
+    float rate = 1.0f / (float)(m->ln + KD_LEARN_WARM);
+    if (rate < KD_LEARN_RATE) rate = KD_LEARN_RATE;
     m->lx += (rx - m->lx) * rate, m->ly += (ry - m->ly) * rate;
     m->lx = m->lx > KD_OFFSET_MAX ? KD_OFFSET_MAX : m->lx < -KD_OFFSET_MAX ? -KD_OFFSET_MAX : m->lx;
     m->ly = m->ly > KD_OFFSET_MAX ? KD_OFFSET_MAX : m->ly < -KD_OFFSET_MAX ? -KD_OFFSET_MAX : m->ly;

@@ -611,14 +611,14 @@ static void ctl_lines(void) {
 }
 
 /* --kbsim MODE [LIBRARY_DB] [prior=0] [offset=0] [learn=0]: the QWERTY keyboard's reading of touches, alone, for
- * test/ui.py kbdecode (docs/ui-rewrite.md#text-entry, "Measured"). MODE is search, name or password. Lines in:
+ * test/ui.py kbdecode (docs/ui-rewrite.md#text-entry, "Measured"). MODE is search, name, password or number (a number's pad in place of the letters). Lines in:
  * `keys` (each key of the letters out: its character's code, 0 for a key that types none, its middle and half
- * size), `new` (a new text: empty, the offset's learning started over), `tap X Y` (a touch there: out, the
+ * size), `new` (a new text: empty, the offset learnt so far kept), `tap X Y` (a touch there: out, the
  * character's code plain hit testing gives and the decoder's; the decoder's is typed, a key that types none typing
  * nothing, and teaches the offset as a tap does). The three switches turn a part of the decoder off, to measure
  * what each is worth; core=, weight=, sx=, sy= and oy= give the model another number (kd_model), for tuning. */
 static int kbsim(int argc, char **argv) {
-    int mode = !strcmp(argv[0], "search") ? ENTRY_SEARCH : !strcmp(argv[0], "name") ? ENTRY_NAME : ENTRY_PASSWORD;
+    int mode = !strcmp(argv[0], "search") ? ENTRY_SEARCH : !strcmp(argv[0], "name") ? ENTRY_NAME : !strcmp(argv[0], "number") ? ENTRY_NUMBER : ENTRY_PASSWORD;
     int use_prior = 1, use_offset = 1, use_learn = 1;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "prior=0")) use_prior = 0;
@@ -646,7 +646,7 @@ static int kbsim(int argc, char **argv) {
             for (int k = 0; k < n; ++k) printf("%d %.2f %.2f %.2f %.2f\n", chars[k], L.cx[k], L.cy[k], L.hw[k], L.hh[k]);
             puts("end");
         } else if (!strncmp(line, "new", 3)) {
-            m = start, len = 0, text[0] = 0;
+            len = 0, text[0] = 0; /* the offset learnt stays, as the keyboard keeps it from one text to the next */
         } else if (sscanf(line, "tap %f %f", &x, &y) == 2) {
             int prior = use_prior && kb_qwerty_prior(mode, text, len, chars, n, logp);
             int plain = kd_nearest(&L, x, y), got = kd_decode(&L, &m, x, y, prior ? logp : 0);

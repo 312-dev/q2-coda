@@ -161,6 +161,14 @@ license (`docs/ipod.md`).
 
 The Evening Puzzle's masks are packed by `tools/game_art.py` from the font files (`FONTS` names each and its SHA-256), which stay out of the repository ([games-engine](games-engine.md#evening-puzzle)); Cabin Solitaire's are in its art file, written by the design's `src/export.py`.
 
+## Data
+
+Data that ships in the firmware, made from someone else's compilation.
+
+| Source | License | Files | Used for |
+| ------ | ------- | ----- | -------- |
+| Webster's Second International word list (`web2`, 1934; 235,976 lines, SHA-256 `be41ad97963bf8da...`), as BSD systems and macOS ship it in `/usr/share/dict` | Public domain: its README says "The 1934 copyright has lapsed, according to the supplier" | `ui/kb_ngram.inc`, a table of 19,683 bytes made from it by `tools/kbngram.py`; the list itself is not in the repository or the firmware | The QWERTY keyboard's English prior: how likely each letter is after the two before it ([ui-rewrite: Text entry](ui-rewrite.md#text-entry)) |
+
 ## What the scan still finds
 
 `tools/scan.py --only firmware` on a stock-library build and on one with these replacements (November 2026):
