@@ -550,6 +550,8 @@ void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (a
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
+void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */

@@ -52,6 +52,8 @@ const ui_named ui_pages[] = {
     { "datetime", settings_route, 1, 0 },
     { "timezone", settings_route, 1, "datetime" },
     { "reset", settings_route, 1, 0 },
+    { "network", settings_route, 1, 0 },
+    { "localsend", settings_route, 1, "network" },
     { "playback", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
     { "controls", settings_route, 1, 0 },

@@ -1931,6 +1931,49 @@ def reset_vamp(binary, work):
     return good
 
 
+# General > Network on Vamp OS (ui/page_network.c): stock's netservice rows VampOS has words for, AirPlay's hidden
+NETWORK_ROWS = ['DLNA', 'LocalSend']
+LOCALSEND_ROWS = ['Ready to Receive', 'Send songs from LocalSend on a phone or computer while this page is open.']
+
+
+def network_vamp(binary, work):
+    """General > Network on Vamp OS (ui/page_network.c): DLNA, stock's [SYSSET] DLNA switch (on only at 1), down q2ui's
+    pipe as `set dlna 0|1`; AirPlay's switch hidden, not toasted (VampOS has no AirPlay receiver: gate.md, Not here
+    yet); LocalSend, its page sending `localsend 1` as it opens and `localsend 0` as it closes (q2sendd up meanwhile)."""
+    good = True
+    try:
+        page = VampGeneral(binary, work).into('Network')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Network is reached by its rows' titles", False, str(e))
+    _, stats, d, said, _, _ = page.run(['rows @rows.txt', 'captions @caps.txt'])
+    good &= check("Network on Vamp OS is q2ui's own: DLNA and LocalSend, no AirPlay row (hidden, not toasted), no captions, "
+                  'nothing sent, no toast', dumped(d, 'rows.txt') == NETWORK_ROWS and dumped(d, 'caps.txt') == ['', '']
+                  and not said and not stats.get('toast_text') and not (d/'ask').exists(), f"{dumped(d, 'rows.txt')} {said}")
+    for config, a, b in (('', 1, 0), ('[SYSSET]\nDLNA=1\n', 0, 1), ('[SYSSET]\nDLNA=2\n', 1, 0)):
+        _, stats, _, said, _, _ = page.run(row_ticks(NETWORK_ROWS, 'DLNA') + ['key centre', 'run 50', 'key centre', 'run 50'],
+                                           config=config)
+        good &= check(f"DLNA with {config.strip().replace(chr(10), ' ') or 'no key'}: Centre sends `set dlna {a}`, then "
+                      f'`set dlna {b}`, shown at once, no toast', said == [f'set dlna {a}', f'set dlna {b}']
+                      and not stats.get('toast_text'), str(said))
+    to = row_ticks(NETWORK_ROWS, 'LocalSend') + ['key centre', 'rest']
+    _, stats, d, said, _, _ = page.run(to + ['rows @ls.txt'])
+    good &= check("LocalSend opens its page, receive-only as q2sendd is, saying `localsend 1` as it opens, no toast",
+                  dumped(d, 'ls.txt') == LOCALSEND_ROWS and said == ['localsend 1'] and not stats.get('toast_text'),
+                  f"{dumped(d, 'ls.txt')} {said}")
+    _, _, d, said, _, _ = page.run(to + ['key return', 'rest', 'rows @back.txt'])
+    good &= check('Return closes it with `localsend 0`, back on Network', said == ['localsend 1', 'localsend 0']
+                  and dumped(d, 'back.txt') == NETWORK_ROWS, f"{said} {dumped(d, 'back.txt')}")
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    services = git('show', f'{vamp_pin()}:docs/vamp-os-services.md').stdout
+    if gate:
+        good &= check("gate.md has `set dlna` and `localsend 1`/`localsend 0`, and AirPlay's switch among what is not here; "
+                      "vamp-os-services.md has q2sendd receive-only (the send side not here yet)",
+                      '`set dlna` (0, 1)' in gate and '`localsend 1`, `localsend 0`' in gate
+                      and "General > Network's AirPlay switch" in gate.split('## Not here yet', 1)[1]
+                      and 'Not here yet: the send side and the page' in services, '')
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -9199,6 +9242,8 @@ def main():
             good &= about_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
             good &= reset_vamp(binary, work)
+        if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS
+            good &= network_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

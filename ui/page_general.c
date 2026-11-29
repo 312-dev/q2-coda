@@ -1,8 +1,8 @@
 /* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
  * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
- * page is today's rows in their order: Date & Time (page_datetime.c) and Reset Settings
- * (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
+ * page is today's rows in their order: Date & Time (page_datetime.c), Network (page_network.c)
+ * and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
@@ -157,6 +157,8 @@ static void chosen(void *ctx, int i) {
         datetime_push();
     else if (i == G_RESET)
         reset_push();
+    else if (i == G_NETWORK)
+        network_push();
     else
         notice_toast(NOT_YET);
 }
