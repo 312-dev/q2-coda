@@ -4618,6 +4618,27 @@ static int rated_cmp(const void *pa, const void *pb) { /* most stars first, then
     return a->first - b->first;
 }
 
+/* the catalogue online, as q2libd's song lines judge a server song away (docs/libd.md#songs-that-cannot-play, today's
+ * catalogue.c path_unavailable): an app of servermeta's whose server is not down, and a link (link_state 1 or 2) */
+static int plays_online(void) {
+    sqlite3 *db;
+    sqlite3_stmt *st = 0;
+    int up = 0;
+    if (sqlite3_open_v2(cat_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "select distinct app from servermeta", -1, &st, 0) == SQLITE_OK)
+        while (!up && sqlite3_step(st) == SQLITE_ROW) up = sqlite3_column_text(st, 0) && !server_down((const char *)sqlite3_column_text(st, 0));
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return up && link_state() != 0;
+}
+/* " away=1" for a played or rated line's song that cannot play now, else "": a server song with no offline copy while
+ * the catalogue is not online, *online asked at the first such song of a listing (-1 not yet) */
+static const char *song_away(int id, int *online) {
+    char copy[300] = "";
+    return id >= CAT_ID_BASE && !(copy_of(id, copy, sizeof copy) && *copy) && !(*online < 0 ? (*online = plays_online()) : *online)
+               ? " away=1" : "";
+}
+
 /* rated stars=LO-HI, rated liked=1, rated albums (docs/platform/playback.md): albums 1, else the songs liked alone
  * (liked) of stars lo to hi */
 static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
@@ -4692,9 +4713,10 @@ static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
         for (size_t i = 0; i < n; ++i) v[i].first = (int)i; /* a tie of name: the order met */
     }
     if (!bad) qsort(v, n, sizeof *v, rated_cmp);
+    int online = -1;
     for (size_t i = 0; !bad && i < n && c->fd >= 0; ++i)
         if (albums) client_say(c, "album first=%d hearts=%d", v[i].id, v[i].stars);
-        else client_say(c, "rated id=%d stars=%d liked=%d", v[i].id, v[i].stars, v[i].liked);
+        else client_say(c, "rated id=%d stars=%d liked=%d%s", v[i].id, v[i].stars, v[i].liked, song_away(v[i].id, &online));
     free(v);
     if (c->fd >= 0) client_say(c, bad ? "err rated" : "ok");
 }
@@ -4706,19 +4728,6 @@ static void rated_say(struct client *c, int lo, int hi, int liked, int albums) {
  * plays min N: the same order, every song with N plays or more and no cap (a slot each at most): Caller Ten's Deep cuts
  * (patch/game_callerten.c) leaves the songs played twice or more out of its contest. */
 #define PLAYS_TOP 100
-/* the catalogue online, as q2libd's song lines judge a server song away (docs/libd.md#songs-that-cannot-play, today's
- * catalogue.c path_unavailable): an app of servermeta's whose server is not down, and a link (link_state 1 or 2) */
-static int plays_online(void) {
-    sqlite3 *db;
-    sqlite3_stmt *st = 0;
-    int up = 0;
-    if (sqlite3_open_v2(cat_path, &db, SQLITE_OPEN_READONLY, 0) == SQLITE_OK &&
-        sqlite3_prepare_v2(db, "select distinct app from servermeta", -1, &st, 0) == SQLITE_OK)
-        while (!up && sqlite3_step(st) == SQLITE_ROW) up = sqlite3_column_text(st, 0) && !server_down((const char *)sqlite3_column_text(st, 0));
-    sqlite3_finalize(st);
-    sqlite3_close(db);
-    return up && link_state() != 0;
-}
 static void plays_say(struct client *c, int want, unsigned min) { /* want at most PLAYS_SLOTS; min 0 for any count */
     static unsigned short ix[2 * PLAYS_SLOTS]; /* the table's keys by hash, each its slot + 1 (library_lists.c plays_index) */
     static int idv[PLAYS_SLOTS];
@@ -4756,12 +4765,8 @@ static void plays_say(struct client *c, int want, unsigned min) { /* want at mos
         sqlite3_close(db);
     }
     int online = -1; /* the catalogue's, asked at the first server song with no copy */
-    for (int i = 0; i < top && c->fd >= 0; ++i) {
-        char copy[300] = "";
-        int away = idv[i] >= CAT_ID_BASE && !(copy_of(idv[i], copy, sizeof copy) && *copy) &&
-                   !(online < 0 ? (online = plays_online()) : online);
-        client_say(c, "played id=%d plays=%u%s", idv[i], (score[i] - 1) / PLAYS_SLOTS, away ? " away=1" : "");
-    }
+    for (int i = 0; i < top && c->fd >= 0; ++i)
+        client_say(c, "played id=%d plays=%u%s", idv[i], (score[i] - 1) / PLAYS_SLOTS, song_away(idv[i], &online));
     if (c->fd >= 0) client_say(c, "ok");
 }
 

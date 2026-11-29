@@ -2623,6 +2623,34 @@ def test_q2play1_plays_marks_a_server_song_that_cannot_play_away(run, state, cop
         net.s.close()
 
 
+@pytest.mark.parametrize('state, copy, link, away', [
+    ('server=down\n', False, None, True),                                 # its app's server down, no copy
+    ('server=down\n', True, None, False),                                 # an offline copy plays
+    ('', False, 'state=off ssid= ip= smart=0 held=0', True),              # no link
+    ('', False, 'state=off ssid= ip= smart=1 held=0', False),             # Smart Wi-Fi's radio off: a press brings it back
+    ('', False, 'state=connected ssid=x ip=10.0.0.2 smart=0 held=0', False)])
+def test_q2play1_rated_marks_a_server_song_that_cannot_play_away(run, state, copy, link, away):
+    """a rated line ends away=1 as a played line does (today's Ratings lists grey the row, catalogue.c
+    path_unavailable): a server song with no offline copy while no app's server is up or there is no link; a card
+    song never"""
+    root, pl = run
+    card_in(root)
+    catalogue(root, listening=False, copies={SERVER + 2: '/mnt/mmc/.navi/off/s2.flac'} if copy else None)
+    (root/'tmp').mkdir(exist_ok=True)
+    (root/'tmp/q2-navi.state').write_text(state)
+    net = FakeNet(root, link) if link else None
+    a = Api(root)
+    assert a.line() == 'Q2PLAY/1 ok'
+    for cmd in ('rate 5 1', f'rate 4 {SERVER + 2}'):
+        a.say(cmd)
+        assert a.line() == 'ok', cmd
+    a.say('rated stars=1-5')
+    got = [a.line() for _ in range(3)]
+    assert got == ['rated id=1 stars=5 liked=0', f'rated id={SERVER + 2} stars=4 liked=0' + (' away=1' if away else ''), 'ok'], got
+    if net:
+        net.s.close()
+
+
 def test_q2play1_rated_is_today_s_ratings_lists_in_their_order(run):
     """patch/ratings.c rated_open: every card and server song (a podcast too) of the list's stars, Loved's the liked,
     most stars first, then the library's title order (stock's 0x5cc870 with ringnav_sort_key: the article skipped, a
