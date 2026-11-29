@@ -339,13 +339,21 @@ RADIOFETCH_LIBS = ['lib/libc-2.28.so', 'lib/libm-2.28.so', 'usr/lib/libcurl.so.4
 RADIO_DATA = 'usr/share/q2radio'
 RADIO_TABLES = ('stations.bin', 'zcta.bin')
 # The engine games' art (docs/games-engine.md#games), read once when a game opens, and their rows' icons in
-# Games' list: each file's path under GAMES_DATA, from its path under assets/
+# Games' list: each file's path under GAMES_DATA, from its path under assets/. Beside each file, the licence of
+# every font its glyphs are drawn from, as the font's upstream ships it (docs/third-party.md#artwork; the Evening
+# Puzzle's masks are in the payload, so theirs are in GAMES_DATA itself); test/unit/test_font_notices.py holds the
+# record of which fonts each file is drawn from and fails on a licence missing here.
 GAMES_DATA = 'usr/share/q2games'
 GAMES_ART = {'solitaire.bin': 'games/solitaire.bin', 'popstall/art.bin': 'popstall/art.bin',
-             'popstall/Bungee-OFL.txt': 'popstall/Bungee-OFL.txt', 'callerten.bin': 'games/callerten.bin',
-             'callerten-fonts.txt': 'games/callerten-fonts.txt', 'embergarden.bin': 'games/embergarden.bin',
+             'callerten.bin': 'games/callerten.bin', 'embergarden.bin': 'games/embergarden.bin',
              # made by each game's design folder's src/icon.py (patch/games.c game_row, GAMES_ICONS/SLUG.png)
-             **{f'icons/{n}.png': f'games/icons/{n}.png' for n in ('popstall', 'solitaire', 'sudoku', 'callerten', 'embergarden')}}
+             **{f'icons/{n}.png': f'games/icons/{n}.png' for n in ('popstall', 'solitaire', 'sudoku', 'callerten', 'embergarden')},
+             'popstall/Bungee-OFL.txt': 'fonts/Bungee-OFL.txt',  # Pop Stall
+             **{n: f'fonts/{n}' for n in ('Bungee-OFL.txt', 'Righteous-OFL.txt',  # Caller Ten
+                                          'LibreBaskerville-OFL.txt', 'PlayfairDisplay-OFL.txt',  # Cabin Solitaire, the Evening Puzzle
+                                          'Baloo2-OFL.txt',  # Ember Garden
+                                          'PatrickHand-OFL.txt', 'SpecialElite-LICENSE.txt')},  # the Evening Puzzle
+             'icons/LibreBaskerville-OFL.txt': 'fonts/LibreBaskerville-OFL.txt'}  # the Evening Puzzle's icon
 GAMES_DIRS = sorted({f'{GAMES_DATA}/{n.rpartition("/")[0]}' for n in GAMES_ART if '/' in n})
 # Card apps the firmware carries (docs/internals.md#bundled-apps): id -> (version, release zip, its size, its
 # SHA-256, builtin), each the zip its release ships, read from --apps (APPS_DIR). Its .<id>/ files go

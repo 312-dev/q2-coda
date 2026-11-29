@@ -22,7 +22,7 @@ that bound real-time behaviour or read the host's /tmp, each tried again (TRIES 
 machine starved (Stalls). Each line gives the test's seconds, and the run ends with the side-by-side part's and the
 whole run's, the last line also counting what failed, and what failed side by side and passed alone, by name.
 """
-import array, concurrent.futures, functools, math, multiprocessing, os, pathlib, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time
+import array, cmath, concurrent.futures, functools, math, multiprocessing, os, pathlib, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -3537,13 +3537,26 @@ def test_uac_sink_is_the_song(player, songs, tmp):
 
 
 def test_uac_sink_resamples_to_the_computer_s_rate(player, songs, tmp):
-    """At 48 kHz the card is given the 44.1 kHz song resampled: as many sounding frames as 48/44.1 makes, within 1%."""
+    """At 48 kHz the card is given the 44.1 kHz song resampled: the song's 441 Hz tone, at the start of what sounds,
+    is still 441 Hz at the card's rate (not 480, as it is read when passed on unresampled), and no more frames come
+    than 48/44.1 makes. The frames' count is not the check for the rate: a player held back for a moment (a loaded
+    machine) has its buffer of at most MAX_MS drop the oldest, as player/uac.c's header says, so the card gets fewer
+    than 48/44.1 makes (1.0455 of the song's under a player stopped three times for 0.6 s, and 1.0774 in the gate's
+    first run), whatever the resampler does; it only has to be most of the song."""
     pcm, card, log = uac_play(player, songs, tmp/'uac48', 48000)
-    sounding = sum(1 for i in range(0, len(card) - 1, 2) if card[i] or card[i + 1])
+    left = [card[i] for i in range(0, len(card) - 1, 2) if card[i] or card[i + 1]]
     song = sum(1 for i in range(0, len(pcm) // 2 - 1, 2) if array.array('h', pcm[2 * i:2 * i + 4]) != array.array('h', [0, 0]))
-    ratio = sounding / song if song else 0
-    assert abs(ratio - 48000 / 44100) < 0.01, f'{sounding} frames at the card for {song}: {ratio:.4f}'
-    return f'{sounding} for {song} frames, {ratio:.4f}'
+    want = song * 48000 / 44100
+    assert song and len(left) > 16384, f'{len(left)} sounding frames at the card for {song} of the song'
+    assert want / 2 < len(left) < want * 1.01, f'{len(left)} sounding frames at the card for {song} of the song: {len(left) / want:.4f} of what 48/44.1 makes'
+    x = [v / 2**31 for v in left[:16384]]
+    def power(hz):
+        z, acc = cmath.exp(-2j * math.pi * hz / 48000), 0j
+        for v in x: acc = acc * z + v
+        return abs(acc)
+    peak = max(range(380, 521), key=power)
+    assert abs(peak - 441) <= 2, f'the song\'s 441 Hz tone is {peak} Hz at the card'
+    return f'{len(left)} frames for {len(left) / want:.4f} of what 48/44.1 makes of the song\'s {song}, its tone at {peak} Hz'
 
 
 def test_uac_sink_off_without_the_flag(player, songs, tmp):

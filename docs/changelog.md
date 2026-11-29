@@ -10,6 +10,7 @@
   - New UI (preview): on VampOS, Retry on a card app that is running but not answering stops it and starts it again, as on today's Vamp.
   - New UI (preview): on VampOS, a card app's local songs and folders play again from its page, and Up Next shows a song a card app queued by its file name.
   - New UI (preview): on VampOS, a card app's page stops holding Wi-Fi once its app has stopped, and Retry then just starts it again.
+  - The games now carry the licence of every font their lettering is drawn from, each as its makers publish it: Cabin Solitaire's, the Evening Puzzle's and Ember Garden's are new, and Pop Stall's and Caller Ten's are now their fonts' own unedited files.
   - An App Store source can no longer take the name of the card's VampOS folder (`.vamp`), so removing such an app can never delete the VampOS image.
   - New UI (preview): on VampOS, the toast after pairing a phone with Car Remote comes from Car Remote itself, so it also shows when pairing fails.
   - New UI (preview): a choice whose words are too long to pass on (a very long name) now says "Too long to send" instead of sending part of it.
