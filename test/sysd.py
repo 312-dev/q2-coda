@@ -2059,6 +2059,40 @@ def test_find_plays_the_jingle_with_the_screen_lit_and_the_toast(binary, tree, t
     assert f.end()[0] == 0
 
 
+def buzzer_free(tree):
+    """the buzzer's mark (/run/vamp/buzzer.lock, docs/sysd.md#find-my-vamp) not held: an exclusive flock taken and let go"""
+    import fcntl
+    with open(tree/'run/vamp/buzzer.lock', 'a+') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+
+def test_the_jingle_holds_the_buzzer_s_mark_from_its_first_call_to_its_release(binary, tree, tools, pwm_shim):
+    """q2gate's key ticks keep off the channel while this flock is held, so the jingle is never cut: held while it
+    plays, let go once it has released the channel; a tick holding it first (a stand-in here) waits the jingle's start"""
+    f = Pwm(binary, tree, pwm_shim)
+    assert buzzer_free(tree), 'no jingle: free'
+    assert ask_sys(tree, 'find') == 'ok'
+    assert until(lambda: 'level 1 50' in f.calls()), f.calls()
+    assert not buzzer_free(tree), 'held while it plays'
+    assert ask_sys(tree, 'find stop') == 'ok'
+    assert until(lambda: f.calls()[-2:] == ['level 1 0', 'release 1'] and buzzer_free(tree)), 'let go after the release'
+    import fcntl
+    tick = open(tree/'run/vamp/buzzer.lock', 'a+')
+    fcntl.flock(tick, fcntl.LOCK_EX)
+    n = len(f.calls())
+    assert ask_sys(tree, 'find') == 'ok'
+    time.sleep(0.3)  # absence: nothing on the channel while the stand-in tick holds the mark
+    assert f.calls()[n:] == [], f.calls()[n:]
+    tick.close()
+    assert until(lambda: 'level 1 50' in f.calls()[n:]), 'the jingle once the tick is done'
+    assert ask_sys(tree, 'find stop') == 'ok'
+    assert f.end()[0] == 0
+
+
 def test_with_no_backlight_device_the_screen_is_stock_s_pwm_on_pc00(binary, tree, tools, pwm_shim):
     """The Q2 has no /sys/class/backlight: stock's toolSetBackLight (model 23) on /dev/jz_pwm, read on the owner's Q2
     (docs/sysd.md#the-backlight): PC00 taken at the first use, level 0 then CONFIG at 10 kHz over 111 steps; off is
