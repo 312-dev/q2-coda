@@ -860,6 +860,8 @@ def test_q2lib_refuses_a_caller_without_the_library_permission(binary, card):
         if os.getuid() == 0:
             pytest.skip('root may use every socket')
         assert lines(s.sock, 'Q2LIB/1') == ['err permission']
+        if not conformance.socket_mode_kept(s.sock.parent):
+            pytest.skip(conformance.MODE_NOT_KEPT)
         assert oct(s.sock.stat().st_mode & 0o777) == '0o660'
     finally:
         s.stop()

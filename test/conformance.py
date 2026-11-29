@@ -29,6 +29,30 @@ def accounts(root, perms=PERMISSIONS, uid=None, name='tester'):
                                   ''.join(f'{p}:x:{g}:{name if p in perms else ""}\n' for p, g in gids.items()))
 
 
+def socket_mode_kept(folder):
+    """whether folder's file system keeps a Unix socket's mode, asked of the file system itself: a probe socket bound
+    there and made 0640. A shared folder of the Mac's in its container (tools/mac/q2env, a --basetemp there) refuses
+    a socket's chmod (EINVAL, which the services' chmod passes over) and shows every socket 0666, so a suite's
+    socket-mode assert has nothing to check there"""
+    probe = pathlib.Path(folder)/f'.mode{os.getpid()}'
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(str(probe))
+        try:
+            os.chmod(probe, 0o640)
+        except OSError:
+            return False
+        return os.stat(probe).st_mode & 0o777 == 0o640
+    finally:
+        s.close()
+        if os.path.lexists(probe):
+            os.unlink(probe)
+
+
+MODE_NOT_KEPT = ('NOT CHECKED: this file system does not keep a socket\'s mode (conformance.socket_mode_kept\'s probe '
+                 'socket, made 0640, reads otherwise), so the socket\'s 0660 cannot be seen here; run with pytest\'s '
+                 'default --basetemp to check it')
+
 
 # Commands whose transcript is not replayed, a block each: each ends the service under test (test/os_image.py's image
 # among them), so test/sysd.py runs them against stand-in commands instead. Nothing else may be held back.

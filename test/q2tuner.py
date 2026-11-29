@@ -22,6 +22,7 @@ import time
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+import conformance  # noqa: E402  test/'s, beside this file (pytest's rootdir and a script's own folder)
 SOURCE = pathlib.Path(os.environ.get('Q2TUNER_SOURCE') or ROOT/'tuner/q2tuner.c')
 
 # The contract's stand-ins: 99.9 WXYZ (Example 99, Springfield, a stream) and 101.1 WABC (no stream); an AM row the
@@ -429,6 +430,8 @@ def test_a_caller_without_playback_is_refused(run):
 
 def test_the_socket_is_mode_0660(run):
     r = run()
+    if not conformance.socket_mode_kept(r.root/'run/vamp'):
+        pytest.skip(conformance.MODE_NOT_KEPT)
     assert stat.S_IMODE(os.stat(r.root/'run/vamp/radio.sock').st_mode) == 0o660
 
 
