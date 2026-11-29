@@ -82,7 +82,7 @@ while :; do sleep 0.05; done
 
 
 class Q2:
-    def __init__(self, build, tmp, on=True, answer=None, net='connected', player=True, ui_timeout=59000, iroh=()):
+    def __init__(self, build, tmp, on=True, answer=None, net='connected', player=True, ui_timeout=59000, iroh=(), icons=True):
         self.out, self.root = build, tmp
         self.socks = tmp/'run/vamp'
         for d in ('tmp', 'run/vamp', 'mnt/data', 'mnt/mmc', 'dev'):
@@ -97,6 +97,9 @@ class Q2:
             if line.startswith('ask '):
                 self.asks.append(line)
                 return ['ok'] + ([f'answer {line.split()[1]} {self.answer}'] if self.answer is not None else [])
+            if line.startswith('toast '):  # ui/notice.c's words: TEXT, or with icons icon=NAME TEXT (an older q2ui's err toast)
+                w = line.split()
+                return ['ok' if len(w) == 2 or (icons and len(w) == 3 and w[1].startswith('icon=')) else 'err toast']
             return ['ok']
         self.ui = Stand(self.socks/'ui.sock', 'Q2UI/1', ui_reply)
         self.net_state = net
@@ -192,7 +195,7 @@ def test_a_phone_pairs_off_the_card_browses_plays_and_follows_now_playing(q2, tm
     phone = client.connect('127.0.0.1', q.port(), tmp_path/'keys', name='Pixel 10', ask=q.code)
     ask = q.asks[-1].split()
     assert urllib.parse.unquote(ask[2]) == 'Pixel 10' and ask[4:] == ['Cancel'], q.asks
-    assert wait(lambda: 'Pixel 10 paired' in [urllib.parse.unquote(l[6:]) for l in q.ui.lines if l.startswith('toast ')]), q.ui.lines
+    assert wait(lambda: 'toast icon=positive Pixel%2010%20paired' in q.ui.lines), q.ui.lines
     tracks = phone.browse('tracks')
     assert [i['title'] for i in tracks['items']] == ['Alpha', 'Bravo', 'Charlie']
     assert [i.get('duration_ms') for i in tracks['items']] == [200000, 150000, 90000]
@@ -264,6 +267,52 @@ def test_the_pairing_s_end_is_toasted_and_the_card_withdrawn(q2):
     assert wait(lambda: f'withdraw {q.asks[0].split()[1]}' in q.ui.lines), q.ui.lines
     assert wait(lambda: 'toast Pairing%20failed' in q.ui.lines), q.ui.lines
     assert not (q.root/'tmp/coda-rc.pair-end').exists()
+    assert toasts(q) == ['toast Pairing%20failed'], 'a failure has no glyph'
+
+
+def toasts(q):
+    return [line for line in q.ui.lines if line.startswith('toast ')]
+
+
+def paired(q, outcome, name='Pixel 9'):
+    """a pairing card for name, then its end with outcome written as coda-rc writes it"""
+    (q.root/'tmp/coda-rc.pair').write_text(f'654321\n{name}\n')
+    assert wait(lambda: q.asks), q.ui.lines
+    (q.root/'tmp/coda-rc.pair').unlink()
+    (q.root/'tmp/coda-rc.pair-end').write_text(f'{outcome}\n')
+
+
+def test_a_pairing_is_toasted_with_the_positive_glyph(q2):
+    """outcome 1: `toast icon=positive NAME%20paired` (docs/platform/notices.md), the name percent-encoded, taken at
+    once by a q2ui that has the form, so no plain toast after it (a failure toasted next shows nothing came between)"""
+    q = q2(player=False)
+    q.port()
+    paired(q, 1, 'Pixel 9 a=b')
+    assert wait(lambda: toasts(q)), q.ui.lines
+    assert wait(lambda: not (q.root/'tmp/coda-rc.pair-end').exists()), 'q2carrd took the end'
+    (q.root/'tmp/coda-rc.pair-end').write_text('0\n')
+    assert wait(lambda: 'toast Pairing%20failed' in q.ui.lines), q.ui.lines
+    assert toasts(q) == ['toast icon=positive Pixel%209%20a%3Db%20paired', 'toast Pairing%20failed'], q.ui.lines
+
+
+def test_an_older_q2ui_is_given_the_plain_paired_toast(q2):
+    """a q2ui without the icon form answers it `err toast` (notice.c's count of words): the plain toast follows"""
+    q = q2(player=False, icons=False)
+    q.port()
+    paired(q, 1)
+    assert wait(lambda: len(toasts(q)) == 2), q.ui.lines
+    assert toasts(q) == ['toast icon=positive Pixel%209%20paired', 'toast Pixel%209%20paired'], q.ui.lines
+
+
+def test_a_pairing_that_ended_unfinished_is_not_toasted(q2):
+    """outcome -1 is nothing; a 1 after it, toasted, shows the -1 was read first and said nothing"""
+    q = q2(player=False)
+    q.port()
+    paired(q, -1)
+    assert wait(lambda: not (q.root/'tmp/coda-rc.pair-end').exists()), 'q2carrd took the end'
+    (q.root/'tmp/coda-rc.pair-end').write_text('1\n')
+    assert wait(lambda: 'toast icon=positive Pixel%209%20paired' in q.ui.lines), q.ui.lines
+    assert toasts(q) == ['toast icon=positive Pixel%209%20paired'], q.ui.lines
 
 
 def test_a_cover_s_app_is_started_only_when_its_manifest_says_covers(q2):

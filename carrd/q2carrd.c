@@ -11,7 +11,8 @@
  *     titled with the phone's name, the code and Cancel, as the shim's pair_prompt card; Cancel or Return writes
  *     /tmp/coda-rc.pair-cancel. Q2UI/1's own 60 s answer 0 is asked again while the file stands, so the card is up for
  *     the pairing's 120 s as stock's is; the card is withdrawn once the file goes, and /tmp/coda-rc.pair-end then
- *     toasted as the shim does ("NAME paired" for 1, "Pairing failed" for 0, nothing for -1);
+ *     toasted as the shim does ("NAME paired" with the Positive glyph for 1, `toast icon=positive`, or the words
+ *     alone from a q2ui that answers that `err toast`; "Pairing failed" for 0; nothing for -1);
  *   - a card app for a car's cover: the id in /tmp/coda-rc.wake started over Q2PKG/1 when its q2app says covers=1
  *     (addon.c addon_cover_wake);
  *   - the radio: Smart Wi-Fi's held over Q2NET/1 (hold, renewed before it lapses) while Car Remote is in use and Wi-Fi
@@ -185,9 +186,17 @@ static int ask_once(const char *name, const char *hello, const char *line, char 
     return ok ? 0 : -1;
 }
 
-static void toast(const char *text) {
-    char enc[300], line[320], got[64];
+/* a Q2UI/1 toast, with icon its glyph before the words (`toast icon=NAME TEXT`); a q2ui without that form answers it
+ * `err toast` (its caps have no word for it), and is then sent the words alone */
+static void toast(const char *icon, const char *text) {
+    char enc[300], line[340], got[64] = "";
     encode(enc, sizeof enc, text);
+    if (icon) {
+        snprintf(line, sizeof line, "toast icon=%s %s", icon, enc);
+        int asked = !ask_once("ui.sock", "Q2UI/1", line, got, sizeof got);
+        if (asked && !strcmp(got, "ok")) return;
+        if (!asked || strcmp(got, "err toast")) return say("toast not shown: %s", text);
+    }
     snprintf(line, sizeof line, "toast %s", enc);
     if (ask_once("ui.sock", "Q2UI/1", line, got, sizeof got) || strcmp(got, "ok")) say("toast not shown: %s", text);
 }
@@ -403,7 +412,8 @@ static void look_pair(void) {
         int outcome = atoi(raw);
         char text[64];
         snprintf(text, sizeof text, "%s paired", pc.name[0] ? pc.name : "Phone");
-        if (outcome >= 0) toast(outcome ? text : "Pairing failed");
+        if (outcome > 0) toast("positive", text); /* the Positive check-circle, as the shim's (carremote_paired) */
+        else if (outcome == 0) toast(0, "Pairing failed");
     }
 }
 
