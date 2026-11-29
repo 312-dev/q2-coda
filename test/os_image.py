@@ -22,7 +22,8 @@ ubiattach) are stand-ins that record their arguments; the framebuffer is a file 
 in the emulator (~/q2-emu). The boot passes when the record shows rcS's order (file systems, mdev, the data
 partition, every module of Shanling's script in its order with its parameters, the framebuffer) before
 either service starts, q2ui draws a frame, q2player connects to q2playd, and a song asked for over Q2PLAY/1
-reaches q2player and its end comes back; then adb over Wi-Fi's key rules, q2playd's and q2sysd's toasts reaching q2ui's
+reaches q2player and its end comes back, q2ui running with /mnt/data/q2ui.args's touch options and leaving the file as
+it was; then adb over Wi-Fi's key rules, q2playd's and q2sysd's toasts reaching q2ui's
 Q2UI/1 socket (a play refused with both jacks out, In-Vehicle Mode with no cable), and q2sysd's battery file, a press of the
 power key turning the screen off and on, and its hold starting init's shutdown; and Car Remote, nothing on TCP
 7720 while off, a phone paired and browsing the library while on (docs/carrd.md).
@@ -35,7 +36,7 @@ must be left alone.
 --perturb breaks one thing in the unpacked copy, to show the check that should catch it goes red: `stock-file`
 (a vendor file inside the base image), `abi` (one program's NaN bit cleared), `order` (rcS says it is done
 before the modules), `module` (the framebuffer's insmod dropped from the copy's module script), `adb-open` (the
-Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation), `drop-source` (q2ui's package taken out of contents.tsv: its files unaccounted for), `demo-start` (a service that runs stock's demo: the image check and, booted, the running-process check), `notice-off` (q2ui serving Q2UI/1 on another path: q2playd's and q2sysd's toasts never reach it). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
+Wi-Fi adbd started with no key check), `adb-off` (no Wi-Fi adbd), `playd-off` (no q2playd), `sysd-off` (no q2sysd), `ui-slow` (q2ui's finish waiting 10 s after any end), `libd-off` (no q2libd), `netd-off` (no q2netd), `netd-card` (q2netd not told of a card boot), `adb-marker` (the adb services yielding on any card boot), `rescue-late` (rcS without the rescue restore), `dac-up` (the DAC loop started at boot), `pkgd-off` (no `q2pkgd serve`), `heat-card` (q2sysd not told of a card boot), `zone-off` (no zone table: the time zone never set), `light-dark` (with --card-boot: Light Mode saved dark), `accent-blue` (with --card-boot: the accent saved Blue), `carrd-off` (no q2carrd), `carrd-card` (with --card-boot: q2carrd's run script waiting on any card boot), `seed-off` (rcS without the random seed's mix-in), `lo-off` (rcS without the loopback interface), `lo-card` (with --card-boot: lo brought up over today's Vamp's network), `gconv-off` (no GB18030 gconv module: q2libd's GB18030 lyrics go as their bytes), `splash-nowait` (q2ui's run script not waiting for the boot animation), `drop-source` (q2ui's package taken out of contents.tsv: its files unaccounted for), `demo-start` (a service that runs stock's demo: the image check and, booted, the running-process check), `notice-off` (q2ui serving Q2UI/1 on another path: q2playd's and q2sysd's toasts never reach it), `args-unknown` (/mnt/data/q2ui.args with option names q2ui does not know: its touch options not in effect). --no-outer-adbd, with --card-boot: today's Vamp has no adbd running, so the image's must start on USB and Wi-Fi.
 """
 import argparse
 import hashlib
@@ -509,6 +510,34 @@ def accent_check(fb):
     check(red >= 1000 and blue < 100, f"q2ui: the accent never chosen is Arterial (#B8141C: {red} px, Blue #2060D8: {blue} px)")
 
 
+UI_ARGS = '--touch-catchup on --edge-give 0\n'  # the owner's trial file: one line, ui/main.c parse_file
+
+
+def args_check(fs, data, log):
+    """q2ui's options file, /mnt/data/q2ui.args (ui/main.c parse_file, read before its arguments): q2ui comes up with
+    the file's touch options in effect (its stats file's touch_catchup 1 and edge_give 0, touch_slop the default 10),
+    keeps its pid for 5 s (no restart from an option it refuses) and leaves the file byte for byte"""
+    import json
+    end, got = time.monotonic() + 20, {}
+    while time.monotonic() < end:
+        try:
+            got = json.loads((fs/'tmp/q2ui-stats.json').read_text())
+        except (OSError, ValueError):
+            got = {}
+        if 'touch_catchup' in got:
+            break
+        time.sleep(0.5)
+    pids, starts = ui_pids(), log.read_bytes().count(b'q2ui: start')
+    time.sleep(5)
+    want = {'touch_slop': 10, 'touch_catchup': 1, 'edge_give': 0.0}
+    check({k: got.get(k) for k in want} == want,
+          f"q2ui: /mnt/data/q2ui.args's touch options in effect ({ {k: got.get(k) for k in want} })")
+    check(len(pids) == 1 and ui_pids() == pids and log.read_bytes().count(b'q2ui: start') == starts,
+          f'q2ui with the options file keeps its pid for 5 s ({pids} then {ui_pids()})')
+    f = data/'q2ui.args'
+    check(f.exists() and f.read_bytes() == UI_ARGS.encode(), 'q2ui leaves /mnt/data/q2ui.args byte for byte')
+
+
 def ui_toast(fs):
     """the text of q2ui's last toast, from its stats file (/tmp/q2ui-stats.json, ui/notice.c notice_stats), or None"""
     import json
@@ -964,6 +993,8 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
             os.mkfifo(inp/f'event{n}')
     import sqlite3
     (fs/'mnt/data/q2ui-stats.json').write_text('{}\n')  # a stale stats file, which q2ui removes (stats_check)
+    ui_args = '--touch-catchupp on --edge-gives 0\n' if perturb == 'args-unknown' else UI_ARGS
+    (fs/'mnt/data/q2ui.args').write_text(ui_args)  # args_check
     db = sqlite3.connect(fs/'mnt/data/database.db')
     db.execute('create table songtable (name text, songer text, id integer, album text, track integer, fileurl text)')
     db.executemany('insert into songtable values (?, ?, ?, ?, ?, ?)',
@@ -1005,6 +1036,7 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
         (emu/'data').mkdir(exist_ok=True)
         (emu/'data/database.db').write_bytes((fs/'mnt/data/database.db').read_bytes())
         (emu/'data/q2ui-stats.json').write_text('{}\n')  # a stale stats file, which q2ui removes (stats_check)
+        (emu/'data/q2ui.args').write_text(ui_args)  # args_check
         (emu/'data/wpa_supplicant.conf').write_text('network={\n\tssid="Home"\n\tpsk="secret123"\n}\n')  # networks saved
         # a zone chosen, Light Mode and the accent never: the zone's clock at midday, so Auto is light (light_check), and
         # the accent the default (accent_check)
@@ -1037,6 +1069,8 @@ def boot(composed, qemu, keep=None, wait_s=90, logs=None, perturb=None, card=Fal
         while time.monotonic() < deadline and proc.poll() is None and not drew:
             time.sleep(0.5)
             drew = any(fb.read_bytes())
+        if proc.poll() is None:
+            args_check(fs, emu/'data' if card else fs/'mnt/data', emu/'record')
         if proc.poll() is None:
             played = play_check(fs, fs/'run/vamp/services.log', deadline, emu/'record', emu/'data' if card else fs/'mnt/data')
         if adb and not card and proc.poll() is None:
@@ -1197,7 +1231,7 @@ def main():
     ap.add_argument('--qemu', type=pathlib.Path)
     ap.add_argument('--keep', type=pathlib.Path)
     ap.add_argument('--no-boot', action='store_true')
-    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait', 'drop-source', 'demo-start', 'notice-off'])
+    ap.add_argument('--perturb', choices=['stock-file', 'abi', 'order', 'module', 'adb-open', 'adb-off', 'playd-off', 'sysd-off', 'ui-slow', 'libd-off', 'netd-off', 'netd-card', 'adb-marker', 'rescue-late', 'dac-up', 'pkgd-off', 'player-bounce', 'heat-card', 'zone-off', 'light-dark', 'accent-blue', 'carrd-off', 'carrd-card', 'seed-off', 'lo-off', 'lo-card', 'gconv-off', 'splash-nowait', 'drop-source', 'demo-start', 'notice-off', 'args-unknown'])
     ap.add_argument('--card-boot', action='store_true', help='boot as patch/q2vampos.sh starts it: /mnt/data mounted, modules loaded')
     ap.add_argument('--no-outer-adbd', action='store_true', help='with --card-boot: today\'s Vamp has no adbd running')
     a = ap.parse_args()
