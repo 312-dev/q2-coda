@@ -519,16 +519,17 @@ def token_header():
 
 def ui_accents():
     """tokens.h's accents for q2ui (ui/theme.c): the one built-in theme's accent key, its default, and per value
-    the accent offers its { selection, pressed, text on black, text on white, caption } (accent_set); a value it
-    does not offer is a zero row, which q2ui reads as the default."""
+    the accent offers its { selection, pressed, text on black, text on white, caption } (accent_set) and, last, the
+    scheme's light tone, the payload's accent_tone(2) (the EQ curve and band rings, patch/peq_ui.c; a coloured
+    accent keeps it in Light Mode); a value it does not offer is a zero row, which q2ui reads as the default."""
     t = builtins()[0]
     rows = []
     for v, sc in enumerate(t['schemes']):
         if not t['accents'] >> v & 1:
             rows.append('{0}')
             continue
-        top = (sc.get('tones') or ACCENT_TONES[sc.get('base', v)])[0]
-        rows.append('{' + ', '.join(f'{c:#08x}' for c in (top, *accent_set(top))) + '}')
+        tones = sc.get('tones') or ACCENT_TONES[sc.get('base', v)]
+        rows.append('{' + ', '.join(f'{c:#08x}' for c in (tones[0], *accent_set(tones[0]), tones[2])) + '}')
     return [f'#define UI_ACCENT_KEY {json.dumps(t["accent_key"])}', f'#define UI_ACCENT_N {len(rows)}',
             f'#define UI_ACCENT_DEFAULT {accent_default(t)}', '#define UI_ACCENTS {' + ', '.join(rows) + '}']
 

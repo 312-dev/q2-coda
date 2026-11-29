@@ -374,11 +374,12 @@ void ui_stats_reset(void);
 #include "../patch/tokens.h"
 extern int ui_light;         /* Light Mode */
 uint32_t tok(int token);     /* the token's colour in the half in use */
-/* the accent chosen: { selection, pressed, text on black, text on white, caption on it } */
+/* the accent chosen: { selection, pressed, text on black, text on white, caption on it, light tone } */
 extern const uint32_t *ui_accent;
 int accent_set_value(int v); /* [IPOD] UI_ACCENT_KEY's value; 1 when the accent changed */
 #define RGB_ACCENT (ui_accent[0])
 #define RGB_ACCENT_PRESSED (ui_accent[1])
+#define RGB_ACCENT_LIGHT (ui_accent[5]) /* the scheme's light tone: the payload's accent_tone(2) */
 /* A size in em px as the design states it (docs/oled-design.md#type) to the line height text.c
  * takes: Inter's line is 1.21 em. */
 #define TYPE(px) ((int)((px) * 1.21f + 0.5f))

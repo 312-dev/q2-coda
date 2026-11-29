@@ -177,7 +177,7 @@ On today's Vamp they stay `demo`'s: its gate keeps them (`patch/q2ui_gate.c` `q2
 
 ### Themes, Light Mode, Night Shift
 
-- **Themes.** Colours are `tools/theme.py`'s tokens (`patch/tokens.h`, which q2ui includes as the payload does; `tok()` in `ui/theme.c`). The accent is the Accent setting's, `[IPOD] OLED_ACCENT` read with the rest of `config.ini` (`ui/config.c`): `tools/theme.py` `ui_accents` writes each value's selection, pressed step, accent text and caption into `patch/tokens.h` (`UI_ACCENTS`), and a value the theme does not offer is the default, Arterial. The list's geometry is OLED's as constants in `ui/list.c`; reading it from `theme.xml`'s table (`themes.inc`), so that a second theme is data, is to do.
+- **Themes.** Colours are `tools/theme.py`'s tokens (`patch/tokens.h`, which q2ui includes as the payload does; `tok()` in `ui/theme.c`). The accent is the Accent setting's, `[IPOD] OLED_ACCENT` read with the rest of `config.ini` (`ui/config.c`): `tools/theme.py` `ui_accents` writes each value's selection, pressed step, accent text, caption and the scheme's light tone (the payload's `accent_tone(2)`: the EQ curve and band rings draw in it, `RGB_ACCENT_LIGHT`) into `patch/tokens.h` (`UI_ACCENTS`), and a value the theme does not offer is the default, Arterial. The list's geometry is OLED's as constants in `ui/list.c`; reading it from `theme.xml`'s table (`themes.inc`), so that a second theme is data, is to do.
 - **Light Mode** (`--light`) is the tokens' other half. With one writer of pixels, paper and ink are chosen where a colour is used; nothing flips colours after the fact.
 - **Night Shift** is `demo`'s ([Night Shift](internals.md#night-shift)) done in the turn: each pixel of a changed rect is warmed as it goes to the panel (`ui/fb.c` `fb_warm`), so the canvas stays unwarmed and the `0xf7` alpha mark that tells stock's already-warmed pixels apart is not needed.
 - **Window animations and snapshots.** A page slide is two pictures moving ([Motion](#motion)): both pages drawn once into canvases of their own (480 KB each, held only for the slide) and placed by rows each frame, which is what AWTK's `htranslate` does, without the offline canvases and without painters having to know they are being snapshotted (`slides()` in the payload exists for that).
@@ -286,6 +286,19 @@ Kept short on purpose, and each with what removes it, so q2ui can move to a base
 | `demo`'s command queue and its files in `/tmp`       | `ui/player.c`, `ui/now.c`                         | On Vamp OS (`/run/vamp` there, `--api auto`), `ui/api.c` speaks Q2PLAY/1: what plays is its `now` and `rating`, and play, transport, seek, volume and the heart go on its socket. Play Next, Play Last and the play mode still go down the FIFO, and shuffle and repeat come from the now file, both q2playd's own on Vamp OS, until Q2PLAY/1's caps name `queue` and `mode` |
 | The kernel's `jzfb` and input drivers                | `ui/fb.c`, `ui/input.c`                           | Stays: the kernel is Shanling's in Vamp OS too. The interfaces used are the stock Linux ones (fbdev, evdev)           |
 | `demo` to light the dark screen for a question (`wake` down its pipe) and for Now Playing's screen off (`screenoff`) | `ui/main.c`, `ui/page_now.c`, `patch/q2ui_gate.c` | Done on Vamp OS: Q2SYS/1's `screen on` and `screen off` (`ui/api.c` `api_screen`); `demo`'s pipe where there is no q2sysd |
+
+### Rendering a payload page
+
+Parity checks against today's page need a picture of it. `tools/ci/page_shot.py` draws the patched stock UI on a [pooled emulator](building.md#emulator-pool) (qemu-user running the real `demo` and the payload, no device) and saves the screen as a PNG:
+
+```sh
+B=$(cd ~/.cache/q2-builds/vamp-dev-dev && python3 -c 'import os; print(os.path.realpath("cur"))')
+tools/mac/q2env python3 tools/ci/page_shot.py "$B" ~/.cache/q2-xfer/pages-ref --light 0 [--page eq-advanced]
+```
+
+- **The command is one q2env call.** The emulator exists only inside `q2env` (a pool copy dies with its container), so the tool leases a copy (`smoke-PID`, never slot 2), boots the build, walks Home by the rows' places the way `tools/ci/smoke.py` does, shoots each page and returns the lease, whatever happens. About two minutes; run it detached and wait on it. `--page` names the last page wanted; a page is one step on from the one before, so `eq-advanced` also writes `eq-simple` (Home > Settings > Playback > EQ, then up to the tabs and on to Advanced). A new page is a step function in `PAGES`.
+- **A fixture is the emulator's state.** The pool's card (`~/.cache/q2-emu-pool/card`, songs and art) and settings (`~/.cache/q2-emu-pool/data/config.ini`, a clean default) at each lease, so the EQ is off and flat, nothing queued. What the tool adds is the theme, `--light 0` (dark) or `1` (Light Mode) as `[IPOD] LIGHT`; left out it is Auto, light from 7:00 to 19:00 by the clock, which is why a picture taken by day came out in Light Mode. The copy's `config.ini` is put back after. A page that needs other state (a playing song, a band set) takes it from `prepare` in the tool, written into the copy's `state/data` before the boot; today none does.
+- **Where pictures go.** 375x320 PNGs, `NAME.png` in the OUTDIR given; the references are `~/.cache/q2-xfer/pages-ref/` (`eq-simple.png`, `eq-advanced.png`). They show Shanling's UI: never commit or publish them. q2ui's side of a comparison is `test/ui.py`'s `script` with `shot @x.ppm` and `save_png`, under the same theme (`[IPOD] LIGHT` in the stand-in's `config.ini`) and the stand-in's default state (`EqStandIn()`); the status bar differs by fixture (the emulator's clock and battery against q2ui's stand-in).
 
 ## Notices
 
