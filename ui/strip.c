@@ -12,6 +12,10 @@
  * than GESTURE_MS) stops at either end, the switcher or the return key; a new turn goes on round to
  * the other.
  *
+ * A number (strip_opts.numbers, an EQ band's Frequency or Q): the 123 set alone, its digits and a point, with no
+ * space and no switch (the switcher shows 123 and Centre on it does nothing), the text selected as it opens so the
+ * first key replaces it, as the payload's keyboard opens on its 123 page (patch/peq_ui.c numbers).
+ *
  * Keys: Centre types the highlighted character at the text's cursor, cycles the set on the switcher
  * (the highlight stays there) and submits on the return key; Play/Pause submits from anywhere.
  * Return shuts the strip, never a submit: the strip goes, the text and its cursor stay, the wheel
@@ -203,6 +207,7 @@ enum { SET_LOWER, SET_UPPER, SET_DIGITS, SET_SYMBOLS, SETS };
 static const char *const sets[SETS] = { "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
                                         "!@#$%&*-_.?/+=:;,'\"()[]{}<>^~`\\|" };
 static const char *const set_names[SETS] = { "abc", "ABC", "123", "#+=" };
+#define NUMBER_SET "0123456789." /* a number's run (strip_opts.numbers), named 123 */
 enum { FORM_ROW, FORM_CELL, FORM_FIELD, FORM_QUERY }; /* where the text shows */
 
 typedef struct {
@@ -251,11 +256,13 @@ typedef struct {
     rect_t lbox;
 } strip_st;
 
-static int run_len(const strip_st *s) { return (int)strlen(sets[s->set]) + 1; } /* the set's characters, then the space */
+static const char *run_chars(const strip_st *s) { return s->o.numbers ? NUMBER_SET : sets[s->set]; }
+/* the set's characters, then the space (none in a number) */
+static int run_len(const strip_st *s) { return (int)strlen(run_chars(s)) + !s->o.numbers; }
 static int stops(const strip_st *s) { return run_len(s) + 2; } /* the switcher (0), the run's entries (1 on), the return key */
 static int on_ret(const strip_st *s) { return s->stop == stops(s) - 1; }
 static int in_run(const strip_st *s) { return s->stop > 0 && !on_ret(s); }
-static char char_of(const strip_st *s, int e) { return e < run_len(s) - 1 ? sets[s->set][e] : ' '; }
+static char char_of(const strip_st *s, int e) { return e < (int)strlen(run_chars(s)) ? run_chars(s)[e] : ' '; }
 static int cell_x(const strip_st *s, int e) { return RUN_L + PAD + (e - s->off) * CELL; }
 static uint64_t ms_us(unsigned ms) { return (uint64_t)ms * 1000u; }
 /* when Return's hold closed the strip, for that hold's IN_KEY_HOLD (strip_hold); 0 none. Never the
@@ -499,8 +506,9 @@ static int submit(strip_st *s) {
 /* Centre on the strip: the switcher's next set, the highlight staying on it; the return key's submit
  * (1: the page closed); the character typed. */
 static int centre(strip_st *s) {
-    if (!s->stop)
-        s->set = (s->set + 1) % SETS, s->off = 0;
+    if (!s->stop) {
+        if (!s->o.numbers) s->set = (s->set + 1) % SETS, s->off = 0; /* a number's set stays */
+    }
     else if (on_ret(s))
         return submit(s);
     else
@@ -1113,6 +1121,7 @@ static void *strip_open(void *arg) {
     snprintf(s->text, (size_t)s->max + 1, "%s", o->text ? o->text : "");
     s->cur = (int)strlen(s->text);
     s->open = 1, s->stop = 1, s->lit = 1;
+    if (o->numbers) s->set = SET_DIGITS, s->mark = *s->text ? 1 : 0; /* 123, the text selected: the first key replaces it */
     s->form = o->body ? FORM_QUERY : o->row_h <= 0 ? FORM_FIELD : o->label ? FORM_CELL : FORM_ROW;
     memcpy(s->said, s->text, sizeof s->said);
     s->row_y = o->row_y, s->row_h = o->row_h, s->under = t->under;
