@@ -5113,13 +5113,12 @@ static void air_poll(void) {
 
 /* ---- setup ---- */
 
-/* A socket at where: with perm, Vamp API 1's, 0660 and perm's group (perm/q2perm.h q2perm_bind); else 0600, root's */
+/* A socket at where: with perm, Vamp API 1's, 0660 and perm's group (perm/q2perm.h q2perm_bind); else 0600, owner's
+ * alone from its bind (q2perm_bind_private) */
 static int listen_unix(const char *where, int type, int backlog, const char *perm) {
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", where);
     unlink(where);
     int fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
-    if (fd < 0 || (perm ? q2perm_bind(fd, where, path("/etc/group"), perm) : bind(fd, (struct sockaddr *)&a, sizeof a)) ||
+    if (fd < 0 || (perm ? q2perm_bind(fd, where, path("/etc/group"), perm) : q2perm_bind_private(fd, where)) ||
         (type == SOCK_STREAM && listen(fd, backlog))) {
         logf_("%s: %s", where, strerror(errno));
         if (fd >= 0) close(fd);

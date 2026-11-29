@@ -1588,14 +1588,28 @@ def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(run, pau
     """perm/q2perm.h q2perm_bind: q2playd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
     play.sock already owner-only there, then 0660"""
     root, _ = run
-    (where, mode), = pause.seen()
     sock = root/'run/vamp/play.sock'
-    assert where == str(sock)
+    mode = pause.seen(sock)
+    where = str(sock)
     api(root)  # its hello answered: listened on, past the chmod
     if not conformance.socket_mode_kept(sock.parent):
         pytest.skip(conformance.MODE_NOT_KEPT)
     assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
     assert stat.S_IMODE(sock.stat().st_mode) == 0o660
+
+
+@pytest.mark.parametrize('pause', [True], indirect=True)
+@pytest.mark.parametrize('rel', ['tmp/sock_play', 'tmp/q2player.push'])
+def test_the_players_sockets_are_never_open_to_all_between_their_bind_and_their_chmod(run, pause, rel):
+    """perm/q2perm.h q2perm_bind_private: q2playd started under umask 0 and held after each bind (Q2PERM_BIND_PAUSE),
+    /tmp/sock_play and /tmp/q2player.push already owner-only there, then 0600"""
+    root, _ = run
+    sock = root/rel
+    mode = pause.seen(sock)
+    if not conformance.socket_mode_kept(sock.parent):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{sock} was {oct(mode)} between its bind and its chmod'
+    assert stat.S_IMODE(sock.stat().st_mode) == 0o600
 
 
 def test_source_pcm_plays_the_fifo_the_holder_writes(run):

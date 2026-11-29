@@ -9,6 +9,7 @@ import pathlib
 import re
 import socket
 import threading
+import time
 
 PERM = pathlib.Path(os.environ.get('Q2PERM_DIR') or pathlib.Path(__file__).resolve().parents[1]/'perm')  # q2perm.h's folder; another, to show a gap fails
 DOCS = pathlib.Path(os.environ.get('Q2API_DOCS') or pathlib.Path(__file__).resolve().parents[1]/'docs/platform')  # another copy, to show a gap fails
@@ -54,7 +55,7 @@ class BindPause:
     """perm/q2perm.h q2perm_bind's Q2PERM_BIND_PAUSE from a suite's end. A service started with popen's keywords and
     env's variable runs under umask 0 and holds after its bind; a thread here reads the node's mode while it holds,
     then lets it go, so the suite's own wait for the socket goes on as ever. seen() is [(PATH, mode)], one per bind,
-    once the first has come"""
+    once the first has come; seen(PATH) is PATH's mode, once its bind has come (a service that binds several)"""
     def __init__(self):
         self.ours, theirs = socket.socketpair()
         self.popen = {'umask': 0, 'pass_fds': (theirs.fileno(),)}
@@ -69,9 +70,17 @@ class BindPause:
             self._first.set()
             self.ours.send(b'k')
 
-    def seen(self, timeout=20):
+    def seen(self, where=None, timeout=20):
         assert self._first.wait(timeout), 'no "bound" from the service: it does not hold at Q2PERM_BIND_PAUSE'
-        return list(self._seen)
+        if where is None:
+            return list(self._seen)
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for p, mode in list(self._seen):
+                if p == str(where):
+                    return mode
+            time.sleep(0.02)
+        raise AssertionError(f'no "bound {where}" from the service')
 
 
 MODE_NOT_KEPT = ('NOT CHECKED: this file system does not keep a socket\'s mode (conformance.socket_mode_kept\'s probe '
