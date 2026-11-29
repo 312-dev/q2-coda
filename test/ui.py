@@ -8617,7 +8617,7 @@ SYS_BATTERY = 'battery level=73 mv=3912 status=Discharging cable=0'  # docs/plat
 BT_BUDS = ('status power=1 state=connected device=AA:BB:CC:DD:EE:01 name=Fixture%20Buds kind=headphones codec=SBC rate=48000 kbps=0 '
            'battery=80 output=bluetooth relay=0 alias=Vamp')  # docs/platform/bt.md's stand-in
 BT_OFF = 'status power=0 state=off device= name= kind= codec= battery=-1 output=dac'
-NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 smart=1 held=0'
+NET_HOME = 'status state=connected ssid=Home ip=192.168.1.5 mac=AA:BB:CC:DD:EE:FF smart=1 held=0'
 SYS_CAPS = 'caps screen awake brightness usb usb-dac usb-car standby power-off reboot sleep heat jack battery battery-history time find click hold about reset watch'
 BT_CAPS = 'caps status power scan devices pair connect disconnect forget codec alias rename relay limit curve watch'
 NET_CAPS = 'caps status scan networks add forget join wake hold off smart time watch'
@@ -12544,7 +12544,8 @@ def years_vamp(binary, work):
         block = page.split('> songs decade=1990\n', 1)[1].split('\n> ', 1)[0].splitlines() if '> songs decade=1990\n' in page else []
         doc_song = [x[2:] for x in block if x.startswith('< song ')]
         keys = lambda line: [w.split('=', 1)[0] for w in line.split(' ')]  # noqa: E731
-        stand = decade_songs_answer({1990: [folder_song(1, 'a', 1, 1)]})
+        # the doc's song line is a server song's, which ends sync=0; a card song's has no such word
+        stand = decade_songs_answer({1990: [folder_song(1, 'a', 1, 1).replace('source=card', 'source=subsonic sync=0')]})
         good &= check("The songs decade=D stand-in answers as library.md's: song lines with the doc's fields in order, then "
                       "ok; err argument for 1995 and with another filter",
                       len(doc_song) == 1 and keys(doc_song[0]) == keys(stand('songs decade=1990')[0])
@@ -12973,7 +12974,7 @@ def radio_follow(binary, work):
 
 
 # library.md's caps
-LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan'
+LIB_CAPS = 'caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan search-next playlist-otg offline'
 TO_SEARCH = ['api', 'rest', 'tick 5', 'rest', 'key centre', 'api', 'rest']  # Home's sixth row with nothing playing
 SEARCH_COUNT = 500  # Q2LIB/1's most songs a page (ui/page_search.c asks this many)
 
