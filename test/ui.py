@@ -8515,6 +8515,60 @@ def frame_log(binary, work):
     return good
 
 
+def stats_window(binary, work):
+    """A measurement's own window (docs/ui-rewrite.md#the-frame): the stats' maxima, counters and frame log start
+    again at the script verb `stats reset` and at SIGUSR2, and with --frame-log a frame over a refresh says which
+    phase of the loop ran long and its page faults, minor as well as major."""
+    stats = lambda *lines: script(binary, work, 400, ['tick 6', 'rest', *lines], '--frame-log', '64')[2]
+    ran = stats()
+    ended = stats('stats reset')
+    again = stats('stats reset', 'tick 3', 'rest')
+    good = check('a script that ends right after `stats reset` has no frame, tick, maximum or log entry left, where without it the '
+                 'run had them', ran['frames'] > 0 and ran['ticks'] == 6 and ran['work_us_max'] > 0 and len(ran['frame_log_dt_us']) > 0 and
+                 ended['frames'] == 0 and ended['ticks'] == 0 and ended['work_us_max'] == 0 and ended['draw_us_max'] == 0 and
+                 sum(ended['work_hist_ms'].values()) == 0 and sum(ended['gap_hist_refreshes'].values()) == 0 and
+                 ended['frame_log_dt_us'] == [] and ended['frame_log_slow'] == [],
+                 f"ran {ran['frames']} frames {ran['ticks']} ticks, ended {ended['frames']} frames {ended['ticks']} ticks")
+    good &= check('the window after a reset is its own: three ticks counted, the frames of the three alone in the log and the histogram',
+                  again['ticks'] == 3 and 0 < again['frames'] < ran['frames'] and len(again['frame_log_dt_us']) == again['frames'] and
+                  sum(again['work_hist_ms'].values()) == again['frames'],
+                  f"{again['ticks']} ticks {again['frames']} frames of {ran['frames']}, log {len(again['frame_log_dt_us'])}")
+    run = Run(binary, work, 400, '--frame-log', '256')
+    try:
+        run.ticks(8, 0.05)
+        before = run.rest()
+        run.proc.send_signal(signal.SIGUSR2)
+        cleared = run.settle(lambda s: s['ticks'] == 0)  # the once-a-second write after the signal: the stats start again
+        run.ticks(3, 0.1)
+        after = run.settle(lambda s: s['ticks'] == 3 and s.get('resting') == 1)
+        good &= check('SIGUSR2 starts the stats again while q2ui runs: its ticks before are gone, the three after counted, and it lives',
+                      run.proc.poll() is None and before['ticks'] >= 8 and cleared['ticks'] == 0 and cleared['frames'] < before['frames'] and
+                      cleared['work_us_max'] < before['work_us_max'] and after['ticks'] == 3 and after['frames'] < before['frames'],
+                      f"before {before['ticks']} ticks {before['frames']} frames, cleared {cleared['ticks']}, after {after['ticks']} ticks {after['frames']} frames")
+    finally:
+        run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    phases = {'loop': 1, 'input': 2, 'step': 3, 'draw': 4, 'swap': 5}
+    for name, code in phases.items():
+        run = Run(binary, work, 400, '--frame-log', '256', '--stall', name, '30')
+        try:
+            run.ticks(6, 0.1)
+            s = run.settle(lambda st: st['ticks'] >= 6)
+            slow, own = s.get('frame_log_slow', []), s.get('frame_log_work_us', [])
+            pan, loop = s.get('frame_log_pan_us', []), s.get('frame_log_loop_us', [])
+            minor, major = s.get('frame_log_minflt', []), s.get('frame_log_faults', [])
+            named = [c for c in slow if c]
+            good &= check(f'a frame made {name}-slow on purpose (30 ms in that phase) says so in its log entry, and is the cause named every time',
+                          len(slow) == len(own) == len(minor) == len(major) > 0 and len(named) >= 3 and set(named) == {code},
+                          f'{len(named)} slow frames, causes {sorted(set(named))}, expected {code}')
+            good &= check('a frame named slow cost more than a refresh outside the pan or the loop, and a frame not named did not',
+                          all((w - min(p, w) > 16700 or l > 16700) == bool(c) for w, p, l, c in zip(own, pan, loop, slow)),
+                          f'{sum(1 for c in slow if c)} of {len(slow)} named')
+            good &= check('each frame logged has its minor faults, and the run made some', sum(minor) > 0, f'{sum(minor)} minor, {sum(major)} major')
+        finally:
+            run.proc.kill(), run.proc.wait(timeout=5), os.close(run.queue)
+    return good
+
+
 def wheel_scroll(binary, work):
     """A steady turn of the wheel scrolls the list evenly, frame by frame, at the finger's speed between ticks
     (--wheel-scroll follow, the default), where tick has it surge at each tick and ease out before the next (the
@@ -12899,6 +12953,7 @@ def main():
             good &= stats_default(binary, work)
             good &= stats_rests(binary, work)
             good &= frame_log(binary, work)
+            good &= stats_window(binary, work)
             good &= fallback_readahead(binary, work)
             good &= input_log(binary, work)
             good &= lcd_site(binary, work)
@@ -13022,6 +13077,7 @@ def main():
             good &= fallback_readahead(binary, work)
         if 'framelog' in only:  # --frame-log alone ('live' runs it too)
             good &= frame_log(binary, work)
+            good &= stats_window(binary, work)
         if 'btdevices' in only:  # demo's Bluetooth devices alone ('pages' runs it too)
             good &= bt_devices(binary, work, ('--page', 'home'))
         if 'danger' in only:  # the danger card alone ('pages' runs it too)
