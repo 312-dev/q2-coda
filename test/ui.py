@@ -76,7 +76,7 @@ def base_args(binary, d):
     return [str(binary), '--page', 'songs', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
             '--stats', d/'stats.json', '--state', d/'state', '--cmdq', d/'cmdq', '--playlist', d/'list', '--backlight', d/'backlight',
             '--now', d/'now', '--cover', d/'cover.jpg', '--ask', d/'ask', '--power', d/'power', '--wifi', d/'wifi',
-            '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--config', d/'config.ini',
+            '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
             '--library-order', d/'library-order', '--durations', d/'durations', '--home-order', d/'home-order',
             '--notices', d/'ui.sock', '--apps', d/'apps', '--app-card', d,
             '--living', '0']  # the plain platter, which the checks read; living() turns the cells on (a later option wins)
@@ -736,9 +736,10 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page'}  # their Vamp
-                 # OS runs are their groups' (playset_page's is playset's, sysset_page's General's datetime,
-                 # equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's)
+                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page',
+                 'carremote_page'}  # their Vamp OS runs are their groups' (playset_page's is playset's, sysset_page's
+                 # General's datetime, equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's,
+                 # carremote_page's carvamp's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -752,9 +753,8 @@ def vamp_missing(binary, work):
     def svc(d):
         (d/'vamp').mkdir()
         held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' sixth, Car Remote
-    settings = ['tick 7', 'rest', 'key centre', 'rest']
-    for lead, ticks, row in ((settings, 5, 'Car Remote'), ([], 3, 'Games')):
+    # Home with a song playing: Now Playing, Library, Radio, Games (the fourth)
+    for lead, ticks, row in (([], 3, 'Games'),):
         held = []
         try:
             trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
@@ -2161,7 +2161,8 @@ class VampGeneral:
         return VampGeneral(self.binary, self.work, self.sys, self.net,
                            self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
 
-    def run(self, lines, config='', code=0, opts=(), sys=None):
+    def run(self, lines, config='', code=0, opts=(), sys=None, files=None):
+        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`)"""
         held = []
         answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
                    'watch': ['ok'], **self.sys, **(sys or {})}
@@ -2169,6 +2170,8 @@ class VampGeneral:
         def svc(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            for name, text in (files or {}).items():
+                (d/name).write_text(text)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
             if self.net:
@@ -2198,14 +2201,16 @@ def zone_table():
     return [rules.get(tz, tz) for _, tz in table], [label.split(' ', 1)[1] for label, _ in table]
 
 
-USB_ROWS = ['Automatic', 'Transfer Files', 'USB Audio', 'Charge Only', 'Ask Every Time']  # patch/usb_ui.c usb_pick_order
+USB_ROWS = ['Automatic', 'Transfer Files', 'USB Audio', 'Charge Only', 'Ask Every Time', 'USB Debugging']  # usb_pick_order
 
 
 def usb_vamp(binary, work):
-    """General > USB on Vamp OS, q2ui's own (ui/page_usb.c): today's picker's five rows (patch/usb_ui.c, a release
-    build's), the status file's `usb` (from [Q2POD] USBPICK) ticked and selected as it opens, that choice's note under
+    """General > USB on Vamp OS, q2ui's own (ui/page_usb.c): today's picker's six rows (patch/usb_ui.c, USB Debugging
+    shown as a --dev build shows it: VampOS has no release and dev images), the status file's `usb` (from [Q2POD] USBPICK) ticked and selected as it opens, that choice's note under
     the rows, a pick `set usbpick N` down q2ui's pipe in VampOS's docs/gate.md numbering, ticked at once; with a cable
-    in, leaving Transfer Files asks first on the card (Cancel sends nothing, Switch the pick); Control Center's USB
+    in and Q2SYS/1's `usb` saying storage, leaving Transfer Files asks first on the card (Cancel sends nothing, Switch
+    the pick), as usb_pick_click asks while the computer has the card, and with the cable on adb it asks nothing;
+    Control Center's USB
     stop opens the same page."""
     good = True
     try:
@@ -2214,23 +2219,23 @@ def usb_vamp(binary, work):
         return check("On Vamp OS Home > Settings > General > USB is reached by its rows' titles", False, str(e))
     trace, stats, d, said, _, _ = page.run(['rows @rows.txt'])
     rows = dumped(d, 'rows.txt')
-    good &= check("USB on Vamp OS is q2ui's own: today's five rows, Automatic ticked and selected with no key, its note "
+    good &= check("USB on Vamp OS is q2ui's own: today's six rows, Automatic ticked and selected with no key, its note "
                   'under them, nothing sent, no toast', rows == USB_ROWS + ['A car plays the Q2 through its speakers.', 'A computer opens the SD card.'] and trace[-1].get('checked') == 0
                   and trace[-1]['sel'] == 0 and not said and not stats.get('toast_text'), f'{rows} {trace[-1:]} {said}')
     trace, _, d, said, _, _ = page.run(['rows @rows.txt'], config='[Q2POD]\nUSBPICK=2\n')
     good &= check('USBPICK 2 opens on Transfer Files ticked and selected, its note shown on its two lines',
-                  trace[-1].get('checked') == 2 and trace[-1]['sel'] == 1 and not said and dumped(d, 'rows.txt')[5:] ==
+                  trace[-1].get('checked') == 2 and trace[-1]['sel'] == 1 and not said and dumped(d, 'rows.txt')[6:] ==
                   ['A computer opens the SD card on every cable.', 'Stop on its page goes back to Automatic.'], f'{dumped(d, "rows.txt")} {trace[-1:]}')
-    for label, n in (('USB Audio', 3), ('Charge Only', 1), ('Ask Every Time', 5), ('Transfer Files', 2)):
+    for label, n in (('USB Audio', 3), ('Charge Only', 1), ('Ask Every Time', 5), ('Transfer Files', 2), ('USB Debugging', 4)):
         trace, stats, _, said, _, _ = page.run(row_ticks(USB_ROWS, label) + ['key centre', 'run 100', 'key centre', 'run 100'])
         good &= check(f'{label} picked says set usbpick {n}, ticked at once, the page stays; picked again it says nothing',
                       said == [f'set usbpick {n}'] and trace[-1].get('checked') == n and not stats.get('toast_text'),
                       f'{said} {trace[-1:]}')
     _, _, _, said, _, _ = page.run(['key centre', 'run 100'])
     good &= check('Automatic, already the choice, picked says nothing', said == [], str(said))
-    cable = {'battery': [SYS_BATTERY.replace('cable=0', 'cable=1')]}
+    cable = {'battery': [SYS_BATTERY.replace('cable=0', 'cable=1')], 'usb': ['usb storage']}
     files = '[Q2POD]\nUSBPICK=2\n'
-    to_audio = ['tick 1', 'rest']  # from Transfer Files' row, where the page opens
+    to_audio = ['api', 'tick 1', 'rest']  # Q2SYS/1's usb answered, then from Transfer Files' row, where the page opens
     _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'rest'], config=files, sys=cable)
     good &= check('A cable in, Transfer Files the choice: USB Audio asks on the card first and sends nothing yet',
                   bool(stats.get('card')) and said == [], f"{stats.get('card')!r} {said}")
@@ -2240,10 +2245,14 @@ def usb_vamp(binary, work):
                                        config=files, sys=cable)
     good &= check("The card's Switch sends set usbpick 3, ticked", said == ['set usbpick 3'] and trace[-1].get('checked') == 3,
                   f'{said} {trace[-1:]}')
-    _, stats, _, said, _, _ = page.run(['tick -1', 'rest', 'key centre', 'run 100'],
+    _, stats, _, said, _, _ = page.run(['api', 'tick -1', 'rest', 'key centre', 'run 100'],
                                        config=files, sys=cable)
     good &= check("Automatic (the next cable's) from Transfer Files with a cable in asks nothing: set usbpick 0",
                   said == ['set usbpick 0'] and not stats.get('card'), f"{said} {stats.get('card')!r}")
+    _, stats, _, said, sys_lines, _ = page.run(to_audio + ['key centre', 'run 100'], config=files, sys={**cable, 'usb': ['usb adb']})
+    good &= check("A cable in on adb (Q2SYS/1's usb, asked as the page opens), Transfer Files remembered: USB Audio asks "
+                  'nothing, set usbpick 3', said == ['set usbpick 3'] and not stats.get('card') and 'usb' in sys_lines,
+                  f"{said} {stats.get('card')!r} {sys_lines}")
     _, stats, _, said, _, _ = page.run(to_audio + ['key centre', 'run 100'], config=files)
     good &= check('No cable: USB Audio from Transfer Files asks nothing, set usbpick 3', said == ['set usbpick 3']
                   and not stats.get('card'), str(said))
@@ -2252,10 +2261,160 @@ def usb_vamp(binary, work):
         trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
             ['hold return', 'rest', 'tick 1', 'run 50', 'tick 9', 'run 50', 'key centre', 'run 500', 'rows @rows.txt'], sys=cable)
         good &= check("Control Center's USB stop with a cable in opens q2ui's picker, nothing asked of demo",
-                      dumped(d, 'rows.txt')[:5] == USB_ROWS and not (d/'ask').exists() and not stats.get('toast_text'),
+                      dumped(d, 'rows.txt')[:6] == USB_ROWS and not (d/'ask').exists() and not stats.get('toast_text'),
                       f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
     except (RuntimeError, ValueError) as e:
         good &= check("Control Center's USB stop opens q2ui's picker", False, str(e))
+    return good
+
+
+# Car Remote's fixture values: a pairing code and a q2-iroh endpoint id that are no device's (the real ones are the
+# owner's secrets and appear in no test)
+CAR_CODE, CAR_IROH, CAR_ADDR = '123456', 'A' * 64, '10.0.0.5'
+CAR_ONE, CAR_TWO = '0102030405060708', '1112131415161718'
+CAR_PAIRED = 1700000000
+
+
+def car_text(on=1, ble=0, code='-', iroh='-', relay='-', addr='-', phones=()):
+    """q2gate's /tmp/q2ui.car as VampOS's docs/gate.md (Car Remote) words it at the pin: the six state lines, then a
+    phone a line (id, connected, link, paired, last connected, the name escaped)"""
+    head = [f'on {on}', f'ble {ble}', f'code {code}', f'iroh {iroh}', f'relay {relay}', f'addr {addr}']
+    return '\n'.join(head + [' '.join(str(x) for x in p) for p in phones]) + '\n'
+
+
+def car_vamp(binary, engine, work):
+    """Settings > Car Remote on Vamp OS, q2ui's own (ui/page_carremote.c, today's patch/carremote_page.c) over q2gate's
+    car file and words (VampOS's docs/gate.md at the pin): the switch alone while off (`set car 0|1`, shown at once), its
+    caption; on, Pair a Phone and a row a phone with its state, or with none the note and Pair a Phone selected; a
+    phone's page (Status, Paired, Last Connected, Rename, Forget Phone) opening on Rename, Rename sending `carrename ID
+    NAME` escaped and Forget asking first and sending `carforget ID`; Pair a Phone sending `carpair` and `carpairend`
+    and showing the QR code, the code alone or the steps by what the file says, its QR code the payload's text module for
+    module; the pages following the file as it changes; Control Center's Car held opening the page; and the fixture's
+    code and id in no trace or stats file."""
+    import time as _time
+    good = True
+    now = int(_time.time())
+    yesterday = now - 86400
+    wifi_phone = (CAR_ONE, 1, 0, CAR_PAIRED, 0, 'Test Phone')
+    bt_phone = (CAR_TWO, 0, 1, CAR_PAIRED, yesterday, 'Back\\\\slash')  # the name Back\slash, escaped
+    two = car_text(phones=(wifi_phone, bt_phone))
+    paired = _time.localtime(CAR_PAIRED)
+    paired_said = f"{_time.strftime('%b', paired)} {paired.tm_mday}" + (
+        f', {paired.tm_year}' if paired.tm_year != _time.localtime(now).tm_year else '')
+    dot = '·'
+    try:
+        page = VampGeneral(binary, work, lead=['api', 'rest']).into('Settings').into('Car Remote')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Car Remote is reached by its rows' titles", False, str(e))
+
+    def run(lines, car, files=None, **kw):
+        trace, stats, d, said, _, pics = page.run(lines, files={'car': car, **(files or {})}, **kw)
+        return trace, stats, d, said, pics
+
+    def secret_free(d):
+        text = (d/'trace').read_text() + ((d/'stats.json').read_text() if (d/'stats.json').exists() else '')
+        return CAR_CODE not in text and CAR_IROH not in text
+
+    trace, stats, d, said, _ = run(['rows @rows.txt', 'captions @caps.txt'], car_text(on=0))
+    good &= check("Car Remote on Vamp OS is q2ui's own: off, the switch alone with today's caption, nothing sent, no toast",
+                  dumped(d, 'rows.txt') == ['Car Remote'] and trace[-1].get('cpage') == 1 and trace[-1].get('con') == 0
+                  and dumped(d, 'caps.txt')[:1] == ['Control your Vamp from Android Auto with the Vamp app.']
+                  and not said and not stats.get('toast_text') and not (d/'ask').exists(),
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'caps.txt')} {trace[-1:]} {said} {stats.get('toast_text')!r}")
+    trace, _, d, said, _ = run(['key centre', 'run 100', 'rows @rows.txt'], car_text(on=0))
+    good &= check('Centre on the switch while off sends set car 1, and the page shows the on rows at once',
+                  said == ['set car 1'] and trace[-1].get('con') == 1 and dumped(d, 'rows.txt')[-1] == 'Pair a Phone',
+                  f"{said} {dumped(d, 'rows.txt')} {trace[-1:]}")
+    trace, _, d, said, _ = run(['rows @rows.txt'], car_text())
+    good &= check('On with none paired: the note, then Pair a Phone, selected as the page opens',
+                  dumped(d, 'rows.txt') == ['Car Remote', 'No Paired Phones', 'Open the Vamp app on your phone to pair',
+                                            'Pair a Phone'] and trace[-1]['sel'] == 2 and not said,
+                  f"{dumped(d, 'rows.txt')} {trace[-1:]} {said}")
+    trace, _, d, said, _ = run(['rows @rows.txt'], two)
+    want_rows = ['Car Remote', 'Pair a Phone', f'Test Phone\tConnected {dot} Wi-Fi', 'Back\\slash\tLast seen Yesterday']
+    good &= check('On with two phones: Pair a Phone, then each phone in the file\'s order with its state, the switch '
+                  'selected, its name unescaped', dumped(d, 'rows.txt') == want_rows and trace[-1]['sel'] == 0
+                  and trace[-1].get('phones') == 2, f"{dumped(d, 'rows.txt')} {trace[-1:]}")
+    trace, _, d, said, _ = run(['key centre', 'run 100', 'rows @rows.txt'], two)
+    good &= check('Centre on the switch while on sends set car 0, the phones gone at once',
+                  said == ['set car 0'] and dumped(d, 'rows.txt') == ['Car Remote'] and trace[-1].get('con') == 0,
+                  f"{said} {dumped(d, 'rows.txt')}")
+
+    # a phone's page
+    trace, _, d, said, _ = run(['tick 2', 'run 300', 'key centre', 'run 400', 'rows @rows.txt'], two)
+    good &= check("A phone's page: Status, Paired, Last Connected, Rename with its name, Forget Phone, opening on Rename",
+                  dumped(d, 'rows.txt') == [f'Status\tConnected {dot} Wi-Fi', f'Paired\t{paired_said}', 'Last Connected\tNow',
+                                            'Rename\tTest Phone', 'Forget Phone'] and trace[-1].get('cpage') == 2
+                  and trace[-1]['sel'] == 3 and not said, f"{dumped(d, 'rows.txt')} {trace[-1:]} {said}")
+    trace, _, d, _, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'rows @rows.txt'], two)
+    good &= check("The Bluetooth phone not connected: Not connected, last connected Yesterday",
+                  dumped(d, 'rows.txt')[:3] == ['Status\tNot connected', f'Paired\t{paired_said}', 'Last Connected\tYesterday'],
+                  str(dumped(d, 'rows.txt')))
+    trace, stats, d, said, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300'], two)
+    good &= check("Rename opens the letter strip on the name; submitted it sends carrename ID NAME, the backslash escaped",
+                  said == [f'carrename {CAR_TWO} Back\\\\slash'] and not stats.get('toast_text'), f"{said} {stats.get('toast_text')!r}")
+    to_forget = ['tick 2', 'run 300', 'key centre', 'run 400', 'tick 1', 'run 300', 'key centre', 'run 400']
+    trace, stats, d, said, _ = run(to_forget, two)
+    good &= check('Forget Phone asks on the card first and sends nothing yet', bool(stats.get('card')) and said == [],
+                  f"{stats.get('card')!r} {said}")
+    trace, stats, d, said, _ = run(to_forget + ['key centre', 'run 400'], two)
+    good &= check("The card's Cancel, lit as it opens, sends nothing and stays on the phone's page",
+                  said == [] and not stats.get('card') and trace[-1].get('cpage') == 2, f"{said} {trace[-1:]}")
+    trace, stats, d, said, _ = run(to_forget + ['tick 1', 'run 300', 'key centre', 'run 600'], two)
+    good &= check("The card's Forget Phone sends carforget ID and goes back to Car Remote",
+                  said == [f'carforget {CAR_ONE}'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+    gone = car_text(phones=(bt_phone,))
+    trace, _, d, said, _ = run(['tick 2', 'run 300', 'key centre', 'run 400', 'carfile @gone', 'run 700', 'rows @rows.txt'],
+                               two, files={'gone': gone})
+    good &= check("A phone gone from the file (forgotten elsewhere) closes its page, back on Car Remote's rows without it",
+                  trace[-1].get('cpage') == 1 and dumped(d, 'rows.txt') == ['Car Remote', 'Pair a Phone',
+                                                                             'Back\\slash\tLast seen Yesterday'],
+                  f"{trace[-1:]} {dumped(d, 'rows.txt')}")
+    trace, _, d, _, _ = run(['carfile @two', 'run 700', 'rows @rows.txt'], car_text(), files={'two': two})
+    good &= check('A phone paired while the page is open shows at the next look', dumped(d, 'rows.txt') == want_rows,
+                  str(dumped(d, 'rows.txt')))
+
+    # Pair a Phone: its words, the mode by what the file says
+    pair = ['tick 1', 'run 300', 'key centre', 'run 400']
+    for name, car, mode in (('neither link', car_text(phones=(wifi_phone,), code=CAR_CODE), 0),
+                            ('the Wi-Fi', car_text(phones=(wifi_phone,), code=CAR_CODE, addr=CAR_ADDR), 1),
+                            ('Bluetooth', car_text(phones=(wifi_phone,), ble=1), 1),
+                            ('q2-iroh with no address or relay', car_text(phones=(wifi_phone,), code=CAR_CODE,
+                                                                          iroh=CAR_IROH, ble=1), 1),
+                            ('q2-iroh and the Wi-Fi', car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH,
+                                                               addr=CAR_ADDR), 2)):
+        trace, _, d, said, _ = run(pair, car)
+        good &= check(f'Pair a Phone with {name}: carpair sent, its mode {("the steps", "the code", "the QR code")[mode]}',
+                      said == ['carpair'] and trace[-1].get('cpage') == 3 and trace[-1].get('mode') == mode
+                      and (trace[-1].get('qr', 0) > 0) == (mode == 2) and secret_free(d), f"{said} {trace[-1:]}")
+    qr_car = car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH.lower(), addr=CAR_ADDR)
+    _, _, d, said, pics = run(pair + ['shot @pair.ppm', 'key return', 'run 400'], qr_car)
+    text = f'Q2MUSE:1:{CAR_CODE}:{CAR_IROH}:{CAR_ADDR}:'
+    ok, why = qr_sampled(engine, pics['pair'], text, 20, 58, 180) if pics.get('pair') else (False, 'no picture')
+    good &= check("Its QR code is the payload's text in capitals (Q2MUSE:1:CODE:IROH:ADDR:RELAY), module for module, on "
+                  "the 180 px plate at (20, 58); Return closes it with carpairend", ok and said == ['carpair', 'carpairend']
+                  and secret_free(d), f'{why} {said}')
+    later = car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH, addr=CAR_ADDR)
+    trace, _, d, _, _ = run(pair + ['carfile @later', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR),
+                            files={'later': later})
+    modes = [t.get('mode') for t in trace if t.get('cpage') == 3]
+    good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
+                  'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
+    trace, _, d, said, _ = run(pair + ['carfile @paired', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE),
+                               files={'paired': two})
+    good &= check('A phone added to the file while Pair a Phone is up has paired: the page closes with carpairend',
+                  said == ['carpair', 'carpairend'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+
+    # Control Center's Car stop held opens the same page, nothing asked of demo
+    try:
+        trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
+            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 3', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
+            files={'car': two})
+        good &= check("Control Center's Car held opens q2ui's Car Remote, nothing asked of demo",
+                      dumped(d, 'rows.txt') == want_rows and not (d/'ask').exists() and not stats.get('toast_text'),
+                      f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+    except (RuntimeError, ValueError) as e:
+        good &= check("Control Center's Car held opens q2ui's Car Remote", False, str(e))
     return good
 
 
@@ -9688,66 +9847,103 @@ def ascii_fold(s):
     return ''.join(c.lower() if c.isascii() else c for c in s)
 
 
-class Library(dict):
-    """A stand-in Q2LIB/1's answers (docs/platform/library.md) over the fixture's library.db: `search TEXT [count=N]`,
-    the songs whose title, artist, album artist or album holds TEXT, ASCII case aside, in its order (album artist,
-    album, disc, track, title, id), as `song` lines; any other command its fixed answer."""
+def title_key(title):
+    """A title in the Library's title order as library.md's `search` says it: ASCII case aside, a leading "the", "a"
+    or "an" passed over, and a run of digits by its value ("Track 9" before "Track 10")."""
+    t = ascii_fold(title)
+    t = re.sub('^(the|a|an) ', '', t)
+    return [(0, int(x), '') if x.isdigit() else (1, 0, x) for x in re.findall('[0-9]+|[^0-9]+', t)]
 
-    def __init__(self, db, fixed):
+
+class Library(dict):
+    """A stand-in Q2LIB/1's answers (docs/platform/library.md) over the fixture's library.db: `search TEXT`, the songs
+    whose title, artist or album holds TEXT (not the album artist), ASCII case aside, in the Library's title order (equal
+    titles in its album order: album artist, album, disc, track, title, id), as `song` lines; `artists name=TEXT`, each
+    song artist holding it once a name, A to Z, as `artist name=A albums=N songs=N`; `albums name=TEXT`, each album name
+    holding it once a name, A to Z, as `album name=AL artist=AA year=Y songs=N first=ID` over all its songs (`first` and
+    `artist` its first song's in the album order); each with `from=N` and `count=N` (100 not given). A song in away (a
+    stand-in's choice of ids) ends ` away=1`, as a server song that cannot play does. Any other command its fixed
+    answer."""
+
+    def __init__(self, db, fixed, away=()):
         super().__init__(fixed)
+        self.away = set(away)
         with sqlite3.connect(db) as c:
             self.songs = c.execute('select id, name, songer, albumsonger, album, style, year, track, cd_num from songtable').fetchall()
+        self.songs.sort(key=lambda s: (ascii_fold(s[3] or s[2]), ascii_fold(s[4]), s[8], s[7], ascii_fold(s[1]), s[0]))
 
     @staticmethod
-    def line(s):
+    def line(s, away=False):
         q = lambda v: urllib.parse.quote(str(v), safe='')  # noqa: E731
         i, title, artist, aa, album, genre, year, track, disc = s
         return (f'song id={i} title={q(title)} artist={q(artist)} albumartist={q(aa)} album={q(album)} genre={q(genre)} composer= '
-                f'year={year} track={track} disc={disc} time=0 source=card')
+                f'year={year} track={track} disc={disc} time=0 source=card' + (' away=1' if away else ''))
+
+    @staticmethod
+    def named(lines, field, text):
+        """The rows of a field (2 the artist, 4 the album) holding text, once a name case aside, A to Z: (name, songs)"""
+        names = {}
+        for s in lines:
+            if text in ascii_fold(s[field]):
+                names.setdefault(ascii_fold(s[field]), (s[field], []))[1].append(s)
+        return [names[k] for k in sorted(names, key=lambda k: k.encode())]
+
+    def answer(self, line):
+        """The command's rows, from= and count= aside, as the lines it answers"""
+        q = lambda v: urllib.parse.quote(str(v), safe='')  # noqa: E731
+        word, rest = line.split(' ', 1)
+        text = ascii_fold(urllib.parse.unquote(rest.split(' ')[0].removeprefix('name=')))
+        if word == 'search':
+            hit = [s for s in self.songs if any(text in ascii_fold(f) for f in (s[1], s[2], s[4]))]
+            return [self.line(s, s[0] in self.away) for s in sorted(hit, key=lambda s: title_key(s[1]))]  # stable: equal titles in album order
+        if word == 'artists':
+            return [f'artist name={q(name)} albums={len({ascii_fold(s[4]) for s in songs if s[4]})} songs={len(songs)}'
+                    for name, songs in self.named(self.songs, 2, text)]
+        return [f'album name={q(name)} artist={q(songs[0][3] or songs[0][2])} year={max(s[6] for s in songs)} songs={len(songs)} '
+                f'first={songs[0][0]}' for name, songs in self.named(self.songs, 4, text)]
 
     def get(self, line, default=None):
-        if not line.startswith('search '):
+        words = line.split(' ')
+        if words[0] not in ('search', 'artists', 'albums') or len(words) < 2 or \
+                words[0] != 'search' and not words[1].startswith('name='):
             return super().get(line, default)
-        words = line.split(' ')[1:]
         count = int(next((w[6:] for w in words if w.startswith('count=')), 100))
-        text = ascii_fold(urllib.parse.unquote(next(w for w in words if not w.startswith('count='))))
-        hit = [s for s in self.songs if any(text in ascii_fold(f) for f in (s[1], s[2], s[3], s[4]))]
-        hit.sort(key=lambda s: (ascii_fold(s[3] or s[2]), ascii_fold(s[4]), s[8], s[7], ascii_fold(s[1]), s[0]))
-        return [self.line(s) for s in hit[:count]] + ['ok']
+        start = int(next((w[5:] for w in words if w.startswith('from=')), 0))
+        return self.answer(' '.join(w for w in words if not w.startswith(('count=', 'from='))))[start:start + count] + ['ok']
 
 
-def search_expected(db, text, tab=0, group=32):
-    """Search's rows for text as patch/search_strip.c ss_filter lists them (All, tab 0: 32 at most of each): the songs
-    whose title, artist or album holds it, by title then id; then the artists, then the albums, whose name holds it,
-    one row a name, in the order their songs come (a group's own tab: all of them, A to Z). (kind, title, id) each."""
-    with sqlite3.connect(db) as c:
-        songs = c.execute('select id, name, songer, album from songtable').fetchall()
+def search_expected(lib, text, tab=0, group=32):
+    """Search's rows for text from the stand-in's answers, as ui/page_search.c lists them (patch/search_strip.c
+    ss_filter's groups): the songs as `search` sends them, then the artists, then the albums, as `artists name=` and
+    `albums name=` send them; All (tab 0) the first 32 of each, a group's own tab all of it. (kind, title, id, away)
+    each, an album's id its first song's."""
     t = ascii_fold(text)
-    songs.sort(key=lambda s: (ascii_fold(s[1]).encode(), s[0]))
-    hit = [s for s in songs if t in ascii_fold(s[1]) or t in ascii_fold(s[2]) or t in ascii_fold(s[3])]
-    out = [('song', s[1], s[0]) for s in hit[:group if tab == 0 else len(hit)]] if tab in (0, 1) else []
-    for kind, field in (('artist', 2), ('album', 3)):
-        if tab not in (0, 2 if kind == 'artist' else 3):
+    out = []
+    for k, (kind, word) in enumerate((('song', 'search'), ('artist', 'artists name='), ('album', 'albums name='))):
+        if tab not in (0, k + 1):
             continue
-        names, seen = [], set()
-        for s in hit:
-            if t in ascii_fold(s[field]) and ascii_fold(s[field]) not in seen:
-                seen.add(ascii_fold(s[field]))
-                names.append((kind, s[field], s[0]))
-        if tab:
-            names.sort(key=lambda r: ascii_fold(r[1]).encode())
-        out += names[:group] if tab == 0 else names
+        rows = lib.answer(f'{word.split("=")[0]} {t}' if kind == 'song' else f'{word.split(" ")[0]} name={t}')
+        got = []
+        for r in rows:
+            f = dict(w.split('=', 1) for w in r.split(' ')[1:])
+            got.append((kind, urllib.parse.unquote(f.get('title', f.get('name', ''))), int(f.get('id', f.get('first', 0))),
+                        f.get('away') == '1'))
+        out += got[:group] if tab == 0 else got
     return out
 
 
 def search_page(binary, work):
-    """Search on Vamp OS (ui/page_search.c over Q2LIB/1's `search`, docs/platform/library.md; patch/search_strip.c's
-    rules): Home's Search row opening q2ui's own page on the letter strip, demo asked for nothing; each character typed
-    asking Q2LIB/1 again and the results following it, songs by title, then artists, then albums, 32 of each; the
-    return key or Play/Pause handing the wheel to the results; Centre playing the song results from the one chosen with
-    Now Playing over them; Centre held on a song opening its hold menu; an artist's result opening its songs; the tabs
-    a turn up from the first result, each picked as the wheel reaches it; No Matches; Return shutting the strip and the
-    next leaving; off Vamp OS the row still asking demo for its page. Pictures to $Q2UI_PAGES/search when set."""
+    """Search on Vamp OS (ui/page_search.c over Q2LIB/1's `search`, `artists name=` and `albums name=`,
+    docs/platform/library.md; patch/search_strip.c's rules): Home's Search row opening q2ui's own page on the letter
+    strip, demo asked for nothing; each character typed asking Q2LIB/1 the three again, a page at a time to the end, and
+    the results following it, the songs as `search` sends them, then the artists, then the albums A to Z, 32 of each;
+    the last results staying while a new answer is held, and an answer for older text never landing; a song whose line
+    ends away=1 dimmed, Centre on it toasting "Not available offline" and playing nothing, and left out of the queue
+    Centre on another plays; the return key or Play/Pause handing the wheel to the results; Centre playing the song
+    results from the one chosen with Now Playing over them; Centre held on a song opening its hold menu; an artist's
+    result opening its songs; the tabs a turn up from the first result, each picked as the wheel reaches it, a tab its
+    whole list; No Matches; Return shutting the strip and the next leaving; off Vamp OS the row still asking demo for
+    its page. Pictures to $Q2UI_PAGES/search when set."""
     good = True
     page = vamp_page('library')
     if page:
@@ -9757,11 +9953,21 @@ def search_page(binary, work):
         good &= check("The stand-in's caps and song lines are library.md's, its fields in its order",
                       LIB_CAPS in said and keys(doc_song) == keys(Library.line((1, 'a', 'b', 'c', 'd', 'e', 0, 0, 0))),
                       keys(doc_song))
+        # the answers to the page's own `artists name=s` and `albums name=s`, against the stand-in's over a library of one
+        lines = page.splitlines()
+        named = {w: next((x[2:] for x in lines[lines.index(f'> {w} name=s') + 1:] if x.startswith('< ')), '')
+                 if f'> {w} name=s' in lines else '' for w in ('artists', 'albums')}
+        with tempfile.TemporaryDirectory() as t:
+            fixture.make(1, pathlib.Path(t)/'one.db')
+            one = Library(pathlib.Path(t)/'one.db', {})
+            mine = {w: one.get(f'{w} name={ascii_fold(one.songs[0][2 if w == "artists" else 4])[:1]}')[0] for w in named}
+        good &= check("... and its artist and album lines, answering artists name= and albums name=, are library.md's, their "
+                      "fields in its order", all(named[w] and keys(named[w]) == keys(mine[w]) for w in named), (named, mine))
     else:
         print('  (no pinned Vamp OS docs here: the stand-in is not checked against library.md)')
     keep = os.environ.get('Q2UI_PAGES')
 
-    def run(name, lines, vamp=True):
+    def run(name, lines, vamp=True, n=60, away=(), hold=None, on=None):
         held = {}
 
         def start(d):
@@ -9769,10 +9975,12 @@ def search_page(binary, work):
             if not vamp:
                 return
             (d/'vamp').mkdir()
-            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}))
+            lib = Library(d/'library.db', {'caps': [LIB_CAPS]}, away(lib0(d)) if callable(away) else away)
+            held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', lib, hold={k: str(d/v) for k, v in (hold or {}).items()},
+                                  on={k: (lambda f=f: f(d)) for k, f in (on or {}).items()}, threads=True)
             held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
         opts = ('--page', 'home', '--api-dir', '@vamp') if vamp else ('--page', 'home')
-        _, pics, stats = script(binary, work, 60, lines, *opts, before=start, code=None)[:3]
+        _, pics, stats = script(binary, work, n, lines, *opts, before=start, code=None)[:3]
         for k in ('lib', 'play'):
             if k in held:
                 held[k].close()
@@ -9783,11 +9991,16 @@ def search_page(binary, work):
                 save_png(pics[pic], pathlib.Path(keep)/'search'/f'{name}-{pic}.png')
         raw = (d/'trace').read_text()
         frames = [{k: int(v) for k, v in (p.split('=', 1) for p in f.split()[2:])} for f in raw.splitlines() if ' search=' in f]
-        asked = [g for g in held['lib'].lines[1:] if g.split(' ')[0] == 'search'] if 'lib' in held else []
+        asked = [g for g in held['lib'].lines[1:] if g.split(' ')[0] == 'search' or g.split(' ')[1:2] and
+                 g.split(' ')[1].startswith('name=')] if 'lib' in held else []
         rows = {p.stem: p.read_text().splitlines() for p in d.glob('*.txt')}
         plays = held['play'].lines if 'play' in held else []
+        run.released = held['lib'].released if 'lib' in held else []
         return frames, asked, stats, pics, rows, plays, raw, d
 
+    lib0 = lambda d: Library(d/'library.db', {})  # noqa: E731  the stand-in's answers, for the rows expected
+    asks = lambda t: [f'search {t} count={SEARCH_COUNT}', f'artists name={t} count={SEARCH_COUNT}',  # noqa: E731
+                      f'albums name={t} count={SEARCH_COUNT}']
     H, A = ['key centre'], ['tick 17', 'run 400', 'key centre']  # a, then r, from the strip's a
     fr, asked, stats, pics, rows, plays, raw, d = run('type', TO_SEARCH + ['shot @open.ppm'] + H + ['api', 'rest', 'rows @a.txt'] + A
                                                      + ['api', 'rest', 'shot @typed.ppm', 'rows @ar.txt', 'key play', 'rest',
@@ -9795,12 +10008,13 @@ def search_page(binary, work):
     good &= check("On Vamp OS Home's Search row opens q2ui's Search on the letter strip, no toast and demo asked for nothing",
                   bool(fr) and fr[0]['strip'] == 1 and fr[0]['results'] == 0 and 'toast=on' not in raw and not (d/'ask').exists(),
                   (fr[:1], 'toast=on' in raw))
-    good &= check('Each character typed asks Q2LIB/1 again for the text so far (search a, then search ar, each count=500)',
-                  asked == [f'search a count={SEARCH_COUNT}', f'search ar count={SEARCH_COUNT}'], asked)
-    want_h, want = search_expected(d/'library.db', 'a'), search_expected(d/'library.db', 'ar')
+    good &= check('Each character typed asks Q2LIB/1 again for the text so far: search, artists name= and albums name=, '
+                  'each count=500, for a and then for ar', asked == asks('a') + asks('ar'), asked)
+    want_h, want = search_expected(lib0(d), 'a'), search_expected(lib0(d), 'ar')
     kinds = {k: sum(1 for r in want if r[0] == k) for k in ('song', 'artist', 'album')}
-    good &= check(f'The results follow the text: for "ar" the songs by title, then the artists, then the albums '
-                  f'({kinds["song"]}, {kinds["artist"]} and {kinds["album"]}), 32 of each at most, one row a name',
+    good &= check(f'The results follow the text: for "ar" the songs as search sends them, then the artists and the albums '
+                  f'A to Z as artists name= and albums name= send them ({kinds["song"]}, {kinds["artist"]} and '
+                  f'{kinds["album"]}), 32 of each at most, one row a name',
                   rows.get('a') == [r[1] for r in want_h] and rows.get('ar') == [r[1] for r in want] and all(kinds.values()),
                   (rows.get('ar', [])[:4], [r[1] for r in want][:4]))
     good &= check('... the trace counts them by kind', bool(fr) and (fr[-1]['songs'], fr[-1]['artists'], fr[-1]['albums'])
@@ -9810,6 +10024,52 @@ def search_page(binary, work):
     good &= check('Play/Pause hands the wheel to the results; Centre on the first plays the song results from it (Q2PLAY/1 '
                   'play with their ids) and opens Now Playing', len(at) == 1 and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
                   and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
+
+    # an answer held: the last results stay until it comes; an answer for older text, let go after the newer text's, never
+    # lands
+    _, _, _, _, rows, _, _, d = run('held', TO_SEARCH + H + ['api', 'rest', 'rows @a.txt'] + A
+                                    + ['rest', 'run 200', 'rest', 'rows @mid.txt', 'told @go.txt', 'api', 'rest', 'rows @ar.txt'],
+                                    hold={f'search ar count={SEARCH_COUNT}': 'go.txt'})
+    good &= check("While the answer for ar is held the results for a stay; once it comes they are ar's",
+                  rows.get('a') == rows.get('mid') == [r[1] for r in want_h] and rows.get('ar') == [r[1] for r in want],
+                  (rows.get('mid', [])[:3], rows.get('ar', [])[:3]))
+    def let_go(d):  # a's answer let go as ar's last question comes, and given 200 ms to go before ar's answer does
+        (d/'go.txt').write_text('')
+        time.sleep(0.2)
+    _, asked, _, _, rows, _, _, d = run('stale', TO_SEARCH + H + A + ['api', 'rest', 'run 400', 'rest', 'rows @ar.txt'],
+                                        hold={f'search a count={SEARCH_COUNT}': 'go.txt'}, on={'albums': let_go})
+    good &= check("The answer for a, let go before ar's has come, never lands: the results are ar's",
+                  len(run.released) == 1 and rows.get('ar') == [r[1] for r in want], (len(run.released), rows.get('ar', [])[:3]))
+
+    # songs away=1: the first and third of ar's dimmed; Centre on the first toasts and plays nothing, on the second plays
+    # the song results less the dimmed
+    def away(lib):
+        songs = [r[2] for r in search_expected(lib, 'ar') if r[0] == 'song']
+        return {songs[0], songs[2]}
+    fr, _, stats, _, _, plays, _, d = run('away', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'key centre', 'rest'],
+                                          away=away)
+    good &= check('A song whose line ends away=1 is dimmed (the first and third song rows, and no other) and Centre on it '
+                  'toasts "Not available offline" and plays nothing',
+                  bool(fr) and fr[-1].get('dim') == 0b101 and stats.get('toast_text') == 'Not available offline'
+                  and not any(x.startswith('play ') for x in plays) and stats.get('top') == 'search',
+                  (fr[-1:], stats.get('toast_text'), stats.get('top')))
+    _, _, stats, _, _, plays, _, d = run('away2', TO_SEARCH + H + A + ['api', 'rest', 'key play', 'rest', 'tick 1', 'rest',
+                                                                     'key centre', 'api', 'rest'], away=away)
+    gone = away(lib0(d))
+    ids = [str(r[2]) for r in search_expected(lib0(d), 'ar') if r[0] == 'song' and r[2] not in gone]
+    at = [i for i, x in enumerate(plays) if x.startswith('play ')]
+    good &= check('Centre on the second song plays the song results less the dimmed ones, from it (play 0 0 N)',
+                  len(at) == 1 and plays[at[0]] == f'play 0 0 {len(ids)}' and plays[at[0] + 1:at[0] + 1 + len(ids)] == ids
+                  and stats.get('top') == 'now', (plays[at[0]] if at else None, stats.get('top')))
+
+    # a tab its whole list: 600 songs, a page of 500 and the rest asked for, the Songs tab all of them
+    fr, asked, _, _, rows, _, _, d = run('pages', TO_SEARCH + H + ['api', 'rest', 'key play', 'rest', 'tick -1', 'rest', 'tick 1',
+                                                                  'rest', 'rows @songs.txt'], n=600)
+    whole = [r[1] for r in search_expected(lib0(d), 'a', 1)]
+    good &= check(f'A tab lists all it holds: with {len(whole)} songs holding a, search a is asked from=500 after its first '
+                  'page and the Songs tab lists them all',
+                  len(whole) > SEARCH_COUNT and f'search a from={SEARCH_COUNT} count={SEARCH_COUNT}' in asked
+                  and rows.get('songs') == whole, (asked[:3], len(rows.get('songs', []))))
 
     # Centre held on the second song: its hold menu; on the first artist (under the Artists tab, Next twice from All, then
     # Centre back to the results): its songs
@@ -9835,8 +10095,8 @@ def search_page(binary, work):
                                                                      'rows @artists.txt', 'tick 3', 'rest'])
     good &= check('A turn up from the first result lands on the tabs; the wheel picks Songs (its rows the songs alone), Next '
                   'Artists (A to Z), and a turn down past Albums goes back to the results',
-                  rows.get('songs') == [r[1] for r in search_expected(d/'library.db', 'ar', 1)]
-                  and rows.get('artists') == [r[1] for r in search_expected(d/'library.db', 'ar', 2)]
+                  rows.get('songs') == [r[1] for r in search_expected(lib0(d), 'ar', 1)]
+                  and rows.get('artists') == [r[1] for r in search_expected(lib0(d), 'ar', 2)]
                   and bool(fr) and fr[-1]['tab'] == 3 and fr[-1]['search'] == 2,
                   (rows.get('songs', [])[:2], rows.get('artists', [])[:2], fr[-1:]))
 
@@ -10320,6 +10580,8 @@ def main():
             good &= datetime_vamp(binary, work)
         if not only or 'usbvamp' in only:  # General > USB on Vamp OS
             good &= usb_vamp(binary, work)
+        if not only or 'carvamp' in only:  # Settings > Car Remote on Vamp OS
+            good &= car_vamp(binary, engine, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)

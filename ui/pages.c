@@ -25,6 +25,8 @@ static int open_guest_trust(const char *n) { return (void)n, guest_trust_push(0)
 static int open_hotspot(const char *n) { return (void)n, guest_hotspot_push(), 1; }
 static int open_guest_connect(const char *n) { return (void)n, guest_connect_push(), 1; }
 static int open_strip(const char *n) { return (void)n, guest_name_edit(), 1; }
+static int open_car_phone(const char *n) { return (void)n, carremote_phone_push(0); }
+static int open_car_pair(const char *n) { return (void)n, carremote_pair_push(); }
 static int open_radio(const char *n) { return (void)n, radio_push(), 1; }
 static int open_radio_list(const char *n) { return (void)n, radio_list_push(), 1; }
 static int open_search(const char *n) { return (void)n, search_push(), 1; }
@@ -59,6 +61,9 @@ const ui_named ui_pages[] = {
     { "localsend", settings_route, 1, "network" },
     { "streaming", settings_route, 1, 0 }, /* Settings' Streaming on Vamp OS (page_stream.c) and its Configuration */
     { "streamconf", settings_route, 1, "streaming" },
+    { "carremote", settings_route, 1, 0 }, /* Settings' Car Remote on Vamp OS (page_carremote.c) */
+    { "carphone", open_car_phone, 0, "carremote" }, /* ... a phone's page, which no route reopens */
+    { "carpair", open_car_pair, 0, "carremote" },   /* ... Pair a Phone, the same */
     { "playback", settings_route, 1, 0 },
     { "playmode", settings_route, 1, 0 }, /* Playback's Play Mode and Memory Playback, on Vamp OS */
     { "memplay", settings_route, 1, 0 },
@@ -107,7 +112,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
  * that becomes q2ui's own on Vamp OS moves to ui_demo_today while today's Vamp still opens demo's, and leaves both
  * once its row stops naming demo's. */
 const char *const ui_demo_missing[] = {
-    "carremote_page", "coverflow_page", "games_page",
+    "coverflow_page", "games_page",
     "playermore_page", "searchstrip_page",
     "tuner_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
@@ -130,6 +135,7 @@ const char *const ui_demo_today[] = {
     "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
     "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
     "usbpick_page", /* General's USB and Control Center's USB stop: page_usb.c */
+    "carremote_page", /* Settings' Car Remote and Control Center's Car held: page_carremote.c over q2gate's car words */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
