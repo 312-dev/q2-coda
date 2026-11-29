@@ -1860,6 +1860,77 @@ def about_vamp(binary, work):
     return good
 
 
+# General > Reset Settings on Vamp OS (ui/page_reset.c): stock's reset_page's three rows
+RESET_ROWS = ['Reset Settings Only', 'Reset Database', 'Full Factory Reset']
+CANT_RESET = "Can't reset while running from the card"
+
+
+def reset_vamp(binary, work):
+    """General > Reset Settings on Vamp OS (ui/page_reset.c), against a stand-in Q2SYS/1 only (no check here or anywhere
+    sends `reset` to a Q2): each row asks on the danger card first, opening on Cancel, so Centre at once sends nothing;
+    the verb chosen sends `reset settings`, `reset database` or `reset all`; `err reset card` is the toast "Can't reset
+    while running from the card", any other err "Couldn't reset"; a Q2SYS/1 without `reset` toasts and sends nothing.
+    The card's look as the owner ruled: the lit answer gray whichever it is, red only the unlit verb, never the accent."""
+    good = True
+    try:
+        page = VampGeneral(binary, work).into('Reset Settings')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Reset Settings is reached by its rows' titles", False, str(e))
+    _, stats, d, said, sys_lines, _ = page.run(['rows @rows.txt'])
+    good &= check("Reset Settings on Vamp OS is q2ui's own: stock's three rows, nothing sent, no toast",
+                  dumped(d, 'rows.txt') == RESET_ROWS and not said and not stats.get('toast_text')
+                  and not any(x.startswith('reset') for x in sys_lines), f"{dumped(d, 'rows.txt')} {sys_lines}")
+    for label, word in zip(RESET_ROWS, ('reset settings', 'reset database', 'reset all')):
+        to = row_ticks(RESET_ROWS, label) + ['key centre', 'rest']
+        _, stats, _, said, sys_lines, _ = page.run(to + ['key centre', 'rest'])
+        good &= check(f'{label}: the card opens on Cancel, so Centre at once resets nothing and the card goes',
+                      not any(x.startswith('reset') for x in sys_lines) and not stats.get('card') and not said, str(sys_lines))
+        _, stats, _, said, sys_lines, _ = page.run(to + ['tick 1', 'rest', 'key centre', 'api', 'rest'])
+        good &= check(f'{label}: the verb chosen sends Q2SYS/1 `{word}` once, nothing down the pipe, no toast at its ok',
+                      [x for x in sys_lines if x.startswith('reset')] == [word] and not said and not stats.get('toast_text'),
+                      f"{sys_lines} {stats.get('toast_text')!r}")
+    verb = row_ticks(RESET_ROWS, 'Full Factory Reset') + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']
+    for answer, toast in (('err reset card', CANT_RESET), ('err reset', "Couldn't reset")):
+        _, stats, _, _, sys_lines, _ = page.run(verb, sys={'reset all': [answer]})
+        good &= check(f'`{answer}` to `reset all` is the toast "{toast}"', stats.get('toast_text') == toast and 'reset all' in sys_lines,
+                      repr(stats.get('toast_text')))
+    _, stats, _, _, sys_lines, _ = page.run(verb, sys={'caps': [SYS_CAPS.replace(' reset', '')]})
+    good &= check(f'A Q2SYS/1 without `reset` in its caps: the verb toasts "{NOT_YET}" and sends nothing',
+                  stats.get('toast_text') == NOT_YET and not any(x.startswith('reset') for x in sys_lines), str(sys_lines))
+
+    # the card's look, Dark: Cancel lit on the gray platter as it opens, the verb under it in Negative; the verb lit on
+    # the same gray in Text Primary, no Negative and no accent (ui/notice.c, docs/oled-design.md#confirmation-card)
+    negative, platter, primary = (0xff, 0x45, 0x3a), (0x3a, 0x3a, 0x3c), (255, 255, 255)
+    try:
+        pics = page.run(row_ticks(RESET_ROWS, 'Reset Settings Only') + ['key centre', 'rest', 'shot @ask.ppm', 'tick 1', 'rest',
+                                                                      'shot @lit.ppm'])[5]
+        ask, lit = pics['ask'], pics['lit']
+        cancel = [y for y in range(44, 302) if ask.at(55, y) == platter]
+        top = cancel[-1] + 1 if cancel else 0
+
+        def band(pic, y0, y1):
+            return {pic.at(x, y) for y in range(y0, y1) for x in range(60, 316)}
+
+        def inked(colours, ink):
+            return any(sum(abs(a - b) for a, b in zip(c, ink)) <= 24 for c in colours)
+        unlit, lit_row, cancel_row = band(ask, top + 2, top + 30), band(lit, top + 2, top + 30), band(ask, top - 30, top - 2)
+        good &= check('The card opens on Cancel, lit on the gray platter in Text Primary, never the accent; the verb under '
+                      'it unlit in Negative', len(cancel) >= 28 and inked(cancel_row, primary) and ACCENT not in cancel_row | unlit
+                      and inked(unlit, negative), f'{len(cancel)} gray rows, negative {inked(unlit, negative)}')
+        good &= check('The verb lit is on the same gray in Text Primary: no Negative ink, no accent',
+                      lit.at(55, top + 16) == platter and inked(lit_row, primary) and not inked(lit_row, negative)
+                      and ACCENT not in lit_row, f'{lit.at(55, top + 16)}')
+    except (RuntimeError, KeyError) as e:
+        good &= check("The reset card's look", False, str(e))
+
+    sysp = vamp_page('system')
+    if sysp:
+        good &= check("system.md has the three words, `err reset card` and the `reset` capability the page uses",
+                      '`reset settings`, `reset database`, `reset all`' in sysp and '`err reset card`' in sysp
+                      and 'capability word `reset`' in sysp and ' reset ' in SYS_CAPS + ' ', '')
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -9126,6 +9197,8 @@ def main():
             good &= datetime_vamp(binary, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
+        if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
+            good &= reset_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

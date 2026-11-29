@@ -549,6 +549,8 @@ void about_push(void);           /* General > About (page_general.c) */
 void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (api.c) */
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
+void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
 extern const char *wifi_networks_file; /* demo's list of the networks for it (--networks) */

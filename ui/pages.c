@@ -51,6 +51,7 @@ const ui_named ui_pages[] = {
     { "about", settings_route, 1, 0 },
     { "datetime", settings_route, 1, 0 },
     { "timezone", settings_route, 1, "datetime" },
+    { "reset", settings_route, 1, 0 },
     { "playback", settings_route, 1, 0 },
     { "display", settings_route, 1, 0 },
     { "controls", settings_route, 1, 0 },

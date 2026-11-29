@@ -1,8 +1,8 @@
 /* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
  * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
- * page is today's rows in their order: Date & Time is q2ui's (page_datetime.c), and a row VampOS
- * has no words for toasts "Not on VampOS yet".
+ * page is today's rows in their order: Date & Time (page_datetime.c) and Reset Settings
+ * (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
@@ -139,7 +139,8 @@ static void row(void *ctx, int i, ui_row *out) {
         out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
         return;
     }
-    out->title = titles[i], out->flags = ROW_CHEVRON;
+    /* Reset Settings in Negative as today's destructive row (power_rows); selected, the danger card's gray */
+    out->title = titles[i], out->flags = i == G_RESET ? ROW_DANGER : ROW_CHEVRON;
 }
 static void chosen(void *ctx, int i) {
     (void)ctx;
@@ -154,6 +155,8 @@ static void chosen(void *ctx, int i) {
         about_push();
     else if (i == G_DATETIME)
         datetime_push();
+    else if (i == G_RESET)
+        reset_push();
     else
         notice_toast(NOT_YET);
 }

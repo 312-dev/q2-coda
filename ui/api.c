@@ -10,8 +10,8 @@
  * the now file's shuffle and repeat while `now` has no such fields. A word the service gains later is used at once.
  *
  * Q2SYS/1's Battery History (`battery history`'s rows and the watch's `history` lines) and In-Vehicle Mode's countdown
- * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c, and `about`'s answer to General's About
- * (ui/page_general.c general_about).
+ * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c, `about`'s answer to General's About
+ * (ui/page_general.c general_about) and a `reset`'s ok or err to Reset Settings (ui/page_reset.c).
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
@@ -149,7 +149,7 @@ static int bt_answers(const char *line) {
     return strncmp(line, "device ", 7) && strncmp(line, "found ", 6) && strncmp(line, "pair-request ", 13);
 }
 /* Q2SYS/1's commands answered `ok` or `err` whose answers have not come, oldest first: 'h' `battery history` (its row
- * lines, then ok), 'k' any other; a command answered by a line of its own (`battery`, `jack`, `screen` and the rest,
+ * lines, then ok), 'r' a `reset` (its ok or err to page_reset.c), 'k' any other; a command answered by a line of its own (`battery`, `jack`, `screen` and the rest,
  * whose words a watch's events share) is not kept, so an ok is known for the history's end */
 static char sys_owed[32];
 static int sys_owing;
@@ -157,7 +157,8 @@ static void sys_owe(const char *cmd) {
     static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps", "about" };
     for (unsigned i = 0; i < sizeof valued / sizeof *valued; ++i)
         if (!strcmp(cmd, valued[i])) return;
-    if (sys_owing < (int)sizeof sys_owed) sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : 'k';
+    if (sys_owing < (int)sizeof sys_owed)
+        sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : !strncmp(cmd, "reset ", 6) ? 'r' : 'k';
 }
 static char sys_paid(void) {
     char head = sys_owing ? sys_owed[0] : 0;
@@ -393,7 +394,9 @@ static void play_line(char *line) {
  * the screen's (`screen`'s answer and the watch's events have the same words) */
 static void sys_line(char *line) {
     if (!strcmp(line, "ok") || !strncmp(line, "err", 3)) { /* a command's end: `battery history`'s, page_battery.c's */
-        if (sys_paid() == 'h') battery_history_done(line[0] == 'o');
+        char paid = sys_paid();
+        if (paid == 'h') battery_history_done(line[0] == 'o');
+        else if (paid == 'r') reset_answered(line);
     } else if (!strncmp(line, "row ", 4)) {
         if (sys_owing && sys_owed[0] == 'h') battery_history_row(line);
         return;
