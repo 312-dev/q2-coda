@@ -5242,3 +5242,272 @@ def test_now_says_which_source_holds_the_player(run):
     assert a.line() == 'ok'
     a.say('now')
     assert fields(a.line())['source'] == ''
+
+
+# ---- an app's Play Next and Play Last, and its local rows (docs/playd.md#an-apps-queue) ----
+
+def card_app(root, app):
+    """an installed card app: its folder on the card with a q2app"""
+    (root/f'mnt/mmc/.{app}').mkdir(parents=True, exist_ok=True)
+    (root/f'mnt/mmc/.{app}/q2app').write_text(f'name={app}\n')
+
+
+def app_queue(root, app, *lines):
+    """the app's /tmp/q2-<id>.queue, written whole as an app writes it"""
+    (root/f'tmp/q2-{app}.queue.new').write_text(''.join(l + '\n' for l in lines))
+    os.replace(root/f'tmp/q2-{app}.queue.new', root/f'tmp/q2-{app}.queue')
+
+
+def toasts(ui, n, secs=4.0):
+    """q2playd's toasts to q2ui, once there are n of them (or what came in secs)"""
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        got = [l for l in ui.pump() if l.startswith('toast ')]
+        if len(got) >= n:
+            return got
+        time.sleep(0.05)
+    return [l for l in ui.lines if l.startswith('toast ')]
+
+
+def up_next(a):
+    """Up Next's rows, each its id or, for a song queued by its path, the path"""
+    a.say('queue list 0 50')
+    head = a.line()
+    assert head.startswith('queue at='), head
+    rows = []
+    while (line := a.line()) != 'ok':
+        w = dict(x.split('=', 1) for x in line.split()[1:])
+        rows.append(urllib.parse.unquote(w['path']) if 'path' in w else int(w['id']))
+    return int(dict(x.split('=') for x in head.split()[1:])['at']), rows
+
+
+NEXT, LAST, SAME = 'toast Playing%20Next', 'toast Playing%20Last', 'toast Queue%20unchanged'
+
+
+def downloads(root):
+    """deezer, an installed card app, and songs landed where a card app may name them"""
+    card_app(root, 'deezer'), card_app(root, 'other')
+    land(root, '/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', '/mnt/mmc/Dl/old.flac', '/mnt/mmc/.deezer/own.flac')
+
+
+def downloads_queued(root):
+    downloads(root)
+    app_queue(root, 'deezer', '7 next /mnt/mmc/Dl/old.flac')  # there before q2playd's first look
+
+
+@pytest.mark.parametrize('prepare', [downloads_queued])
+def test_an_app_s_queue_file_queues_each_new_line_once_and_none_that_was_there_at_the_first_look(run):
+    """addon.c queue_poll: a line a request, '<seq> next|last <card path>', each seq queued once (the seqs kept), what
+    the file held at the first look never, and one toast for the file's lines, its last line's words"""
+    root, pl = run
+    ui = FakeUi(root)
+    a = api(root)
+    a.say('play 0 0 2'), a.say('1'), a.say('2')
+    assert a.line() == 'ok'
+    app_queue(root, 'deezer', '7 next /mnt/mmc/Dl/old.flac', '8 next /mnt/mmc/Dl/one.flac')
+    assert toasts(ui, 1) == [NEXT]
+    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', 2]), 'the line there before is not queued'
+    app_queue(root, 'deezer', '8 next /mnt/mmc/Dl/one.flac', '9 last /mnt/mmc/Dl/two.mp3')
+    assert toasts(ui, 2) == [NEXT, LAST]
+    assert up_next(a) == (0, [1, '/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', 2]), 'seq 8 kept, not queued again'
+    app_queue(root, 'deezer', '10 last /mnt/mmc/Dl/one.flac', '11 next /mnt/mmc/Dl/gone.flac')
+    assert toasts(ui, 3) == [NEXT, LAST, SAME], 'the last line not there: Queue unchanged'
+    pl.pump()
+    pl.say('player-status', 'exit')
+    pl.pump()
+    assert pl.songs()[-1] == ('set-songurl', '/mnt/mmc/Dl/one.flac'), 'a song queued by its path plays'
+    a.say('now')
+    assert fields(a.line())['id'] == '0', 'id 0, as for a song played as a path'
+
+
+@pytest.mark.parametrize('prepare', [downloads])
+def test_an_app_s_queue_with_nothing_queued_loads_its_song_and_a_song_not_there_changes_nothing(run):
+    root, pl = run
+    ui = FakeUi(root)
+    a = api(root)
+    app_queue(root, 'deezer', '1 next /mnt/mmc/Dl/missing.flac')
+    assert toasts(ui, 1) == [SAME]
+    (root/'mnt/mmc/Dl/notes.txt').write_text('no song')
+    app_queue(root, 'deezer', '2 last /mnt/mmc/Dl/notes.txt')
+    assert toasts(ui, 2) == [SAME, SAME], 'not a song'
+    app_queue(root, 'deezer', '3 last /mnt/mmc/Dl/one.flac', 'x', '4 sideways /mnt/mmc/Dl/two.mp3')
+    assert toasts(ui, 3) == [SAME, SAME, LAST], 'lines of another shape are passed over'
+    pl.pump()
+    assert pl.songs() == [] and up_next(a) == (0, ['/mnt/mmc/Dl/one.flac']), 'loaded, not started'
+
+
+@pytest.mark.parametrize('prepare', [downloads])
+def test_an_app_s_queue_read_to_4_kb_leaves_a_cut_line_out(run):
+    root, pl = run
+    ui = FakeUi(root)
+    a = api(root)
+    pad = '/mnt/mmc/Dl/' + 'x' * 987 + '.flac'  # not there: Queue unchanged, a line of 1012 bytes
+    lines = [f'{i} last {pad}' for i in range(4)] + ['9 last /mnt/mmc/Dl/two.mp3', '10 last /mnt/mmc/Dl/one.flac']
+    assert len(''.join(l + '\n' for l in lines[:5])) < 4094 < len(''.join(l + '\n' for l in lines))
+    app_queue(root, 'deezer', *lines)
+    assert toasts(ui, 1) == [LAST]
+    assert up_next(a) == (0, ['/mnt/mmc/Dl/two.mp3']), 'the line cut at 4 KB is left out whole'
+
+
+@pytest.mark.parametrize('prepare', [downloads])
+def test_while_an_app_s_answer_plays_its_queue_takes_none(run):
+    """a stream's queue takes none (queue_add): Queue unchanged"""
+    root, pl = run
+    ui = FakeUi(root)
+    sock = catalogue(root)
+    play_list(root, [1, SERVER + 1], 1)
+    assert wait_for(root/'tmp/q2-navi.catplay')
+    land(root, '/mnt/mmc/.navi/cache/s1.flac')
+    answer(root, '/mnt/mmc/.navi/cache/s1.flac')
+    pl.pump(1.0)
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/.navi/cache/s1.flac')]
+    app_queue(root, 'deezer', '1 next /mnt/mmc/Dl/one.flac')
+    assert toasts(ui, 1) == [SAME]
+    sock.close()
+
+
+def hostile(root):
+    """files a hostile line would reach, each there, so only the path's rule refuses it"""
+    downloads(root)
+    land(root, '/mnt/mmc/.other/s.flac', '/mnt/mmc/.q2pod/s.flac', '/mnt/mmc/Dl/.hidden/s.flac', '/tmp/s.flac',
+         '/mnt/mmc/.vamp/s.flac')
+    os.symlink(root/'tmp/s.flac', root/'mnt/mmc/Dl/out.flac')
+    os.symlink(root/'mnt/mmc/.other/s.flac', root/'mnt/mmc/Dl/into.flac')
+
+
+HOSTILE = [
+    ('a .. segment', '/mnt/mmc/Dl/../.other/s.flac'),
+    ('a dot folder', '/mnt/mmc/Dl/.hidden/s.flac'),
+    ('off the card', '/tmp/s.flac'),
+    ("another app's folder", '/mnt/mmc/.other/s.flac'),
+    ('a firmware-owned folder', '/mnt/mmc/.q2pod/s.flac'),
+    ('the VampOS folder', '/mnt/mmc/.vamp/s.flac'),
+    ('a symlink off the card', '/mnt/mmc/Dl/out.flac'),
+    ("a symlink into another app's folder", '/mnt/mmc/Dl/into.flac'),
+]
+
+
+@pytest.mark.parametrize('prepare', [hostile])
+@pytest.mark.parametrize('why,bad', HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_an_app_s_queue_refuses_a_path_outside_the_card_s_music_and_its_own_folder(run, why, bad):
+    root, pl = run
+    ui = FakeUi(root)
+    a = api(root)
+    app_queue(root, 'deezer', f'1 next {bad}')
+    assert toasts(ui, 1) == [SAME], why
+    app_queue(root, 'deezer', f'1 next {bad}', '2 last /mnt/mmc/.deezer/own.flac')
+    assert toasts(ui, 2) == [SAME, LAST], 'its own folder is its own'
+    assert up_next(a) == (0, ['/mnt/mmc/.deezer/own.flac']), why
+
+
+@pytest.mark.parametrize('prepare', [hostile])
+def test_a_firmware_owned_id_s_queue_file_is_never_read(run):
+    """an app id the firmware keeps (netupdate.c reserved[]: q2pod) is no card app's, so its .queue is nobody's"""
+    root, pl = run
+    card_app(root, 'q2pod')
+    ui = FakeUi(root)
+    a = api(root)
+    app_queue(root, 'q2pod', '1 next /mnt/mmc/.q2pod/s.flac')
+    app_queue(root, 'deezer', '1 next /mnt/mmc/Dl/one.flac')
+    assert toasts(ui, 1) == [NEXT]
+    app_queue(root, 'deezer', '2 last /mnt/mmc/Dl/two.mp3')  # a pass that began after q2pod's write has ended
+    assert toasts(ui, 2) == [NEXT, LAST], ui.lines
+    assert up_next(a) == (0, ['/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3'])
+
+
+def play_paths(a, at, shuffle, *paths, fields=''):
+    a.say(f'play paths {at} {shuffle} {len(paths)}{fields}')
+    for p in paths:
+        a.say(p)
+    return a.line()
+
+
+@pytest.mark.parametrize('prepare', [downloads])
+def test_play_paths_plays_card_songs_by_path_as_a_queue_that_takes_play_next(run):
+    """a card app's local rows: the songs as a queue from AT, as play's ids are; Play Next and Last still work"""
+    root, pl = run
+    a = api(root)
+    assert play_paths(a, 1, 0, '/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', fields=' from=page:Downloads') == 'ok'
+    pl.pump()
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/Dl/two.mp3')]
+    a.say('queue next 1'), a.say('5')
+    assert a.line() == 'ok'
+    assert up_next(a) == (1, ['/mnt/mmc/Dl/one.flac', '/mnt/mmc/Dl/two.mp3', 5])
+    a.say('queue list 0 1')
+    assert a.line().endswith(' from=page:Downloads')
+    while a.line() != 'ok':
+        pass
+    for head in ('play paths 0 0 0', 'play paths 2 0 1', 'play paths 0 0 1 from=Bad'):  # refused, no lines read
+        a.say(head)
+        assert a.line() == 'err play', head
+    assert play_paths(a, 0, 0, '/mnt/mmc/Dl/missing.flac') == 'err play', 'not there'
+
+
+@pytest.mark.parametrize('prepare', [hostile])
+@pytest.mark.parametrize('why,bad', HOSTILE, ids=[h[0] for h in HOSTILE])
+def test_play_paths_refuses_a_path_outside_the_card_s_music(run, why, bad):
+    root, pl = run
+    a = api(root)
+    assert play_paths(a, 0, 0, '/mnt/mmc/Dl/one.flac', bad) == 'err play', why
+    pl.pump()
+    assert pl.songs() == [], 'nothing played'
+
+
+@pytest.mark.parametrize('prepare', [downloads])
+def test_play_paths_takes_an_app_s_own_folder_only_for_that_app(run):
+    """app=ID: the caller plays for that app; a package's uid may name only its own id (/mnt/data/vamp/apps)"""
+    root, pl = run
+    (root/'mnt/data/vamp').mkdir(parents=True, exist_ok=True)
+    (root/'mnt/data/vamp/apps').write_text(f'other 10001\ndeezer {os.getuid()}\n')
+    a = api(root)
+    assert play_paths(a, 0, 0, '/mnt/mmc/.deezer/own.flac') == 'err play', 'no app named'
+    for app in ('other', 'q2pod', 'Bad'):  # another uid's app, a firmware-owned id, no id: refused, no lines read
+        a.say(f'play paths 0 0 1 app={app}')
+        assert a.line() == 'err play', app
+    assert play_paths(a, 0, 0, '/mnt/mmc/.deezer/own.flac', fields=' app=deezer') == 'ok'
+    pl.pump()
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/.deezer/own.flac')]
+
+
+def folder(root):
+    """a card app's downloads folder: three songs a minute apart, a file that is no song and a folder"""
+    downloads(root)
+    land(root, '/mnt/mmc/Dl2/b.flac', '/mnt/mmc/Dl2/a.flac', '/mnt/mmc/Dl2/c.mp3', '/mnt/mmc/Dl2/sub/d.flac')
+    (root/'mnt/mmc/Dl2/notes.txt').write_text('no song')
+    t = time.time()
+    for name, age in (('a.flac', 300), ('b.flac', 120), ('c.mp3', 60)):
+        os.utime(root/'mnt/mmc/Dl2'/name, (t - age, t - age))
+
+
+@pytest.mark.parametrize('prepare', [folder])
+def test_play_folder_plays_a_song_s_folder_from_it_newest_first_or_by_name(run):
+    """library_lists.c songs_open: a local row's song plays its folder's songs from it (card_songs: songs alone, newest
+    first, or with the row's album context by name, in track order)"""
+    root, pl = run
+    a = api(root)
+    a.say('play folder /mnt/mmc/Dl2/b.flac')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/Dl2/b.flac')]
+    assert up_next(a) == (1, ['/mnt/mmc/Dl2/c.mp3', '/mnt/mmc/Dl2/b.flac', '/mnt/mmc/Dl2/a.flac'])
+    a.say('play folder /mnt/mmc/Dl2/b.flac order=name from=page:Album')
+    assert a.line() == 'ok'
+    assert up_next(a) == (1, ['/mnt/mmc/Dl2/a.flac', '/mnt/mmc/Dl2/b.flac', '/mnt/mmc/Dl2/c.mp3'])
+    for bad in ('/mnt/mmc/Dl2/gone.flac', '/mnt/mmc/Dl2/notes.txt', '/mnt/mmc/Dl2/', '/mnt/mmc/Dl2/sub',
+                '/mnt/mmc/.other/s.flac', '/mnt/mmc/Dl2/../.other/s.flac'):
+        a.say(f'play folder {bad}')
+        assert a.line() == 'err play', bad
+
+
+@pytest.mark.parametrize('prepare', [hostile])
+def test_an_app_s_answer_passes_over_what_it_may_not_name(run):
+    """an answer's m3u (.play) is held to the same rule: navi's own folder, none of another app's or the firmware's"""
+    root, pl = run
+    sock = catalogue(root)
+    play_list(root, [SERVER + 1], 0)
+    assert wait_for(root/'tmp/q2-navi.catplay')
+    land(root, '/mnt/mmc/.navi/cache/s1.flac')
+    answer(root, *[bad for _, bad in HOSTILE], '/mnt/mmc/.navi/cache/s1.flac')
+    pl.pump(1.0)
+    assert pl.songs() == [('set-songurl', '/mnt/mmc/.navi/cache/s1.flac')], pl.songs()
+    sock.close()
