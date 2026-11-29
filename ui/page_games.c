@@ -218,6 +218,6 @@ void games_push(void) {
             snprintf(path, sizeof path, "%s/%s.png", games_icons, games[i]->slug);
             icons[i] = image_load(path);
         }
-    ui_source src = { .count = c_count, .row = c_row, .chosen = c_chosen, .name = "games", .row_h = 64 };
+    ui_source src = { .count = c_count, .row = c_row, .chosen = c_chosen, .name = "games", .row_h = 52 };
     ui_push(&list_page, &src);
 }
