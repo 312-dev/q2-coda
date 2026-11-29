@@ -9567,6 +9567,7 @@ def kb_matrix(binary, work, engine=None):
     print(f'     kbmatrix: {runs} runs of q2ui in {time.time() - start:.0f} s')
     return good
 
+def stats_default(binary, work):
     """With no --stats the stats file is on tmpfs (/tmp/q2ui-stats.json), never the internal flash: /mnt/data is UBIFS
     mounted sync on a Q2, where a write each second wore it. A stats file a q2ui before left on /mnt/data, and its
     half-written .new, are removed at the start: checked where /mnt/data can be written (a Q2, an emulator), not on a
