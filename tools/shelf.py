@@ -4,7 +4,7 @@
 Each app's line pins the exact zip a Q2 installs, `owner/repo TAG ASSET SIZE SHA256 [Name]`: the release's tag, its
 asset's name, size and SHA-256. `serial N` numbers the list, and a Q2 takes no list numbered below the one it has.
 The last line, `signature <128 hex>`, is the q2-coda release key's signature of everything before it
-(tools/signing.py). The Q2 parses the list itself (patch/netupdate.c shelf_sources); this is the maintainer's side.
+(tools/signing.py). The Q2 parses the list itself (patch/shelf_rules.c shelf_sources); this is the maintainer's side.
 
   python3 tools/shelf.py pin [OWNER/REPO ...]   each app's (or these apps') latest release: fetched, hashed, pinned
   python3 tools/shelf.py digest [--env NAME]   the command that signs the list, for a secret broker (stdout)

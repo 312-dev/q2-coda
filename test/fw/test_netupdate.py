@@ -1,4 +1,4 @@
-"""patch/netupdate.c: GitHub's redirects and release JSON, sources.list, unzip's listing, and installing,
+"""patch/netupdate.c and its rules, shelf_rules.c: GitHub's redirects and release JSON, sources.list, unzip's listing, and installing,
 removing and checking apps, with the card and the network stubbed; then System Update's online row and the App
 Store's jobs end to end, a press to the toast, on a card whose busybox runs on its files."""
 import ctypes as C
@@ -117,7 +117,7 @@ def test_q2_pods_own_apps(fw, name, yes):
 
 
 def test_the_bytes_each_kind_allows(fw):
-    only = fw.fn('netupdate__only', C.c_int, C.c_char_p, C.c_uint, C.c_int)
+    only = fw.fn('shelf_rules__only', C.c_int, C.c_char_p, C.c_uint, C.c_int)
     id_ = set(b'abcdefghijklmnopqrstuvwxyz0123456789-')
     owner = id_ | set(b'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     repo = owner | set(b'._')
@@ -128,7 +128,7 @@ def test_the_bytes_each_kind_allows(fw):
 
 
 def test_only_looks_at_n_bytes_and_none_is_not_enough(fw):
-    only = fw.fn('netupdate__only', C.c_int, C.c_char_p, C.c_uint, C.c_int)
+    only = fw.fn('shelf_rules__only', C.c_int, C.c_char_p, C.c_uint, C.c_int)
     assert only(b'abc!', 3, 0) == 1 and only(b'abc!', 4, 0) == 0 and only(b'abc', 0, 0) == 0
 
 

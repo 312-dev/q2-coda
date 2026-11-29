@@ -2325,7 +2325,7 @@ void *read_all(const char *path, unsigned max, unsigned *size) { /* scrobble.c's
 def netupdate_check(tmp):
     """Network Update (netupdate.c): the latest tag from GitHub's releases/latest redirect."""
     (tmp/'shelf_shim.c').write_text(SHELF_SHIM)
-    lib = compile_host(tmp, 'netupdate.so', ROOT/'patch/netupdate.c', tmp/'shelf_shim.c')
+    lib = compile_host(tmp, 'netupdate.so', ROOT/'patch/netupdate.c', ROOT/'patch/shelf_rules.c', tmp/'shelf_shim.c')
     lib.netupdate_tag.restype = C.c_char_p
     tag = lib.netupdate_tag
     assert tag(b'https://github.com/DiamondBond/q2-pod/releases/tag/1.3.5') == b'1.3.5'
@@ -2337,9 +2337,9 @@ def netupdate_check(tmp):
 
 
 def shelf_check(tmp, lib):
-    """Q2 Shelf (netupdate.c): sources.list's pinned lines, the unzip listing's checks, and an install and
-    remove of Rockbox, its themes, Spotify and the card apps on a scratch card, host unzip (Info-ZIP)
-    for busybox's."""
+    """Q2 Shelf (netupdate.c, its rules shelf_rules.c's): sources.list's pinned lines, the unzip listing's
+    checks, and an install and remove of Rockbox, its themes, Spotify and the card apps on a scratch card,
+    host unzip (Info-ZIP) for busybox's."""
     import shutil, zipfile
     def unpacked(text, cap=1 << 30):
         total = C.c_uint(); n = lib.shelf_unpacked(text.encode(), cap, C.byref(total))
@@ -2394,8 +2394,8 @@ def shelf_check(tmp, lib):
     assert [a[2] for a in sources('a/q2\nb/q2-tidal\nc/downpic\nd/q2-tidal2\n', scratch)] == ['tidal2']  # never the firmware's folders
     own = {m for f in (ROOT/'patch').glob('**/*') if f.suffix in ('.c', '.h', '.sh')  # its C and the scripts it runs
            for m in re.findall(r'(?:mmc/|CARD "/)\.([a-z0-9-]+)["/]', f.read_text())} - {'rockbox', 'spotify', 'groovebox'}  # card apps the firmware knows by path
-    reserved = set(re.findall(r'"([a-z0-9-]+)"', re.search(r'reserved\[\] = \{([^}]*)\}', (ROOT/'patch/netupdate.c').read_text())[1]))
-    assert own <= reserved, own - reserved  # netupdate.c's one list names every card folder of the firmware's
+    reserved = set(re.findall(r'"([a-z0-9-]+)"', re.search(r'reserved\[\] = \{([^}]*)\}', (ROOT/'patch/shelf_rules.c').read_text())[1]))
+    assert own <= reserved, own - reserved  # shelf_rules.c's one list names every card folder of the firmware's
     assert own and not [x for x in reserved if sources(f'a/q2-{x}\n', scratch)], reserved  # and refuses each
     unpinned = sources('me/q2-foo Foo\n', scratch, pin=False)
     assert unpinned == [] and sources('-me/q2-foo Foo\n', scratch, pin=False)[0][2] == 'foo'  # only a dropped app needs no pin
