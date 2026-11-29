@@ -753,6 +753,7 @@ int api_radio_send(const char *verb) {
 static void lib_line(char *line) {
     if (!strcmp(line, "changed library") || !strcmp(line, "changed catalogue")) lib_reload();
     else if (!strncmp(line, "scan state=", 11)) storage_scan_line(line);
+    else if (!strncmp(line, "offline ", 8)) offline_told(line); /* a Sync Offline request's outcome (page_upnext.c) */
     else common(&lib, line);
 }
 /* the Q2LIB/1 watch connected, and every line it has sent taken, for a script's wait (main.c's `library N`): its

@@ -27,8 +27,9 @@
  * as the page opens and shown as its answer comes (general_about): the product and this build's version, the stock
  * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
  * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
- * while none is mounted (0 and 0). The songs are the Library's; the Wi-Fi Address is the adapter's MAC, "Unknown" until Q2NET/1 status says it
- * (a device's identifier: never logged), and the IP Address after it (today's About's order) Q2NET/1 status's ip=, "Not
+ * while none is mounted (0 and 0). The songs are the Library's; the Wi-Fi Address is the adapter's MAC, Q2NET/1 status's
+ * mac= (network.md: upper-case hex with colons), "Unknown" for `mac=-` (no interface), none or another shape (a device's
+ * identifier: never logged), and the IP Address after it (today's About's order) Q2NET/1 status's ip=, "Not
  * connected" without one (the payload's wording for 0.0.0.0). Stock's
  * Serial Number is the last row, as today's About ends, `about`'s serial=. It is the device's own: it is shown and
  * kept in this page's rows alone, never written to a trace, a stats file or a log (the `rows` dump is a test script's). */
@@ -99,6 +100,13 @@ void general_about(const char *line) {
     list_rows_changed();
     ui_mark_all();
 }
+/* network.md's mac=: six upper-case hex pairs with colons between (`-`, none or another shape is no address) */
+static int mac_ok(const char *m) {
+    if (strlen(m) != 17) return 0;
+    for (int i = 0; i < 17; ++i)
+        if (i % 3 == 2 ? m[i] != ':' : !strchr("0123456789ABCDEF", m[i]) || !m[i]) return 0;
+    return 1;
+}
 static void about_read(void) {
     struct statvfs fs;
     memset(&about, 0, sizeof about);
@@ -108,8 +116,10 @@ static void about_read(void) {
         snprintf(about.product, sizeof about.product, "Vamp");
         snprintf(about.value[V_SONGS], sizeof about.value[V_SONGS], "%d", lib_songs());
         api_field(api_net_status(), "ip", ip, sizeof ip);
-        /* the Wi-Fi Address is the MAC, which no service says yet (not read from /sys: services own the hardware): Unknown */
-        snprintf(about.value[V_WIFI], sizeof about.value[V_WIFI], "Unknown");
+        /* the Wi-Fi Address is the MAC as q2netd says it (not read from /sys: services own the hardware) */
+        char mac[24] = "";
+        api_field(api_net_status(), "mac", mac, sizeof mac);
+        snprintf(about.value[V_WIFI], sizeof about.value[V_WIFI], "%s", mac_ok(mac) ? mac : "Unknown");
         snprintf(about.value[V_IP], sizeof about.value[V_IP], "%s", *ip ? ip : "Not connected"); /* "Not connected" for 0.0.0.0, as the payload's about_words */
         api_sys_send("about");
         return;

@@ -35,8 +35,12 @@
  *   liked=1 (`like 1 ID` or `like 0 ID`, toasting "Added to Favorites" or "Removed from Favorites"); Sync Offline for
  *   a server song; Go to Album and Go to Artist (the Library's pages of them); Go to Folder for a card song (Q2LIB/1's
  *   `about ID`, then Folder view of the folder its path is in); Move on a Playing Next song's; Remove from Queue last,
- *   the danger card's row. Add to On-The-Go and Sync Offline have no VampOS word and toast "Not on VampOS yet"; so does
- *   any row whose word the service's caps do not name. Remove sends `queue remove POS`, its err toasting today's
+ *   the danger card's row. Add to On-The-Go sends Q2LIB/1 `playlist add otg ID`, toasting today's "Added to
+ *   On-The-Go", "Already in On-The-Go" for `err had`, "Could not save playlist" for another err. A server song's row
+ *   is Sync Offline or Stop Syncing Offline as its `song ID` line's sync= says (none: no row, as today's), sending
+ *   `offline add|remove ID`; its outcome is the library watch's `offline` line (offline_told), an err "Couldn't reach
+ *   the app". A song queued by its path, and any row whose word the service's caps do not name, toasts "Not on
+ *   VampOS yet". Remove sends `queue remove POS`, its err toasting today's
  *   "Queue unchanged". Move lifts the row onto the raised card (list_lift, as Edit Library's): the wheel carries it
  *   among Playing Next's rows, Centre puts it down and sends `queue move FROM TO` (none when it did not move), Return
  *   puts it back. A finger meanwhile only scrolls the rows (list.c), as no finger drags today's lifted row.
@@ -49,7 +53,7 @@
  * The page's draw reads only what its open and step asked. Off Vamp OS (or without queue-list in Q2PLAY/1's caps) More
  * has no Queue row; the page opened anyway (a route, the engine's walk) asks nothing it cannot and lists nothing.
  * ponytail: no pending rows of a card app's session (Q2PLAY/1 lists none), and UN_PAST played songs at most. The hold menu has no gap before Remove from Queue (page_menu.c draws none),
- * Sync Offline never reads Stop Syncing Offline (q2ui cannot tell a song kept offline), and Go to Album, Go to Artist
+ * and Go to Album, Go to Artist
  * and Go to Folder show even when that page is open beneath (today's leave them out). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,7 +92,8 @@ static struct {
     int rows, kind[UN_ROWS + 4], place[UN_ROWS + 4];
     int lifted, lift_from, lift_ids[UN_ROWS]; /* the carried row's Playing Next place when lifted; the ids then */
     int menu_place, menu_id, menu_liked;      /* the place the hold menu was opened on, its song, rating's liked= */
-    int menu_asking;                          /* its rating asked, the menu not yet up */
+    int menu_asking;                          /* its rating (or song line) asked, the menu not yet up */
+    int menu_sync;                            /* a server song's sync= (Q2LIB/1 `song ID`): 0, 1, -1 no row */
     int menu_kind[HM_KINDS];
     menu_t menu, lists;
     menu_row menu_rows[HM_KINDS], to[1 + Q2LISTS_MAX];
@@ -369,6 +374,37 @@ static void lists_ready(int ok) { /* Add to Playlist…'s picker, as Now Playing
     un.lists = (menu_t){ un.menu_title, un.menu_line, un.menu.cover, un.to, k, list_picked, 0, 0, 0 };
     menu_push(&un.lists);
 }
+/* Add to On-The-Go's answer: today's toasts (patch/nav/hold_menu.c QA_OTG) */
+static int otg_said(void *ctx, const char *l) {
+    (void)ctx;
+    notice_toast(l && !strcmp(l, "added otg") ? "Added to On-The-Go"
+                 : l && !strcmp(l, "err had") ? "Already in On-The-Go"
+                                              : "Could not save playlist");
+    return 1;
+}
+/* Sync Offline's ask: its ok says the app was asked, the outcome comes on the library's watch (offline_told); an err is
+ * today's "Couldn't reach the app" (patch/offline.c) */
+static int offline_said(void *ctx, const char *l) {
+    (void)ctx;
+    if (!l || strcmp(l, "ok")) notice_toast("Couldn't reach the app");
+    return 1;
+}
+/* A Q2LIB/1 watch's `offline id=ID app=APP state=answered|noanswer|unreachable [text=T]` (library.md's Sync Offline,
+ * api.c lib_line), the outcome of an offline request q2ui made: today's toasts (patch/addon.c offline_read): the app's
+ * own words, "<name> didn't answer", "Couldn't reach the app" */
+void offline_told(const char *line) {
+    char state[16], text[200], app[32], name[64];
+    if (!api_field(line, "state", state, sizeof state)) return;
+    if (!strcmp(state, "answered") && api_field(line, "text", text, sizeof text) && *text)
+        notice_toast(text);
+    else if (!strcmp(state, "noanswer")) {
+        if (!api_field(line, "app", app, sizeof app) || !card_app_name(app, name, sizeof name))
+            snprintf(name, sizeof name, "%s", *app ? app : "The app");
+        snprintf(text, sizeof text, "%s didn't answer", name);
+        notice_toast(text);
+    } else if (!strcmp(state, "unreachable"))
+        notice_toast("Couldn't reach the app");
+}
 static void menu_picked(void *ctx, int i) {
     (void)ctx;
     char cmd[48];
@@ -397,7 +433,13 @@ static void menu_picked(void *ctx, int i) {
         lift();
     else if (kind == HM_REMOVE)
         act(ACT_REMOVE, "queue remove", real_place(un.menu_place), 0);
-    else /* Add to On-The-Go, Sync Offline: no Q2PLAY/1 or Q2LIB/1 word does either */
+    else if (kind == HM_OTG && id > 0 && lib_has("playlist-otg")) { /* library.md: playlist add otg ID */
+        snprintf(cmd, sizeof cmd, "playlist add otg %d", id);
+        if (lib_ask(cmd, otg_said, 0)) notice_toast("Could not save playlist");
+    } else if (kind == HM_OFFLINE && un.menu_sync >= 0) { /* library.md: offline add|remove ID, its outcome a watch line */
+        snprintf(cmd, sizeof cmd, "offline %s %d", un.menu_sync ? "remove" : "add", id);
+        if (lib_ask(cmd, offline_said, 0)) notice_toast("Couldn't reach the app");
+    } else /* a song queued by its path (no id), or a Q2LIB/1 without the word */
         notice_toast(NOT_YET);
 }
 static void menu_rowed(void *ctx, int i, ui_row *out) {
@@ -418,7 +460,8 @@ static void menu_open(void) {
     HM(HM_PLAYLIST, "Add to Playlist\xe2\x80\xa6", "menu_list-plus");
     if (un.menu_liked == 1) HM(HM_FAV, "Unfavorite", "menu_heart-fill");
     else HM(HM_FAV, "Favorite", "menu_heart");
-    if (id >= LIB_SERVER_ID) HM(HM_OFFLINE, "Sync Offline", "menu_cloud-arrow-down");
+    if (id >= LIB_SERVER_ID && (un.menu_sync >= 0 || !lib_has("offline"))) /* sync= said, or no word: NOT_YET */
+        HM(HM_OFFLINE, un.menu_sync == 1 ? "Stop Syncing Offline" : "Sync Offline", "menu_cloud-arrow-down");
     if (song >= 0 && lib_group_of(LIB_ALBUM, song) >= 0) HM(HM_ALBUM, "Go to Album", "menu_vinyl-record");
     if (song >= 0 && lib_group_of(LIB_ARTIST, song) >= 0) HM(HM_ARTIST, "Go to Artist", "menu_microphone-stage");
     if (id > 0 && id < LIB_SERVER_ID) HM(HM_FOLDER, "Go to Folder", "menu_folder");
@@ -433,12 +476,28 @@ static void menu_open(void) {
                         0, menu_rowed, 0 };
     menu_push(&un.menu);
 }
-/* rating ID's one line: its liked= says Favorite or Unfavorite; then the menu */
-static int rated(void *ctx, const char *l) {
+/* a server song's `song ID` answer, its one line (library.md: no ok after it) or an err: its sync= says Sync Offline
+ * (0) or Stop Syncing Offline (1), none no row; then the menu */
+static int song_said(void *ctx, const char *l) {
     char v[8];
+    (void)ctx;
+    if (l && !strncmp(l, "song ", 5))
+        un.menu_sync = api_field(l, "sync", v, sizeof v) && (*v == '0' || *v == '1') && !v[1] ? *v - '0' : -1;
+    un.menu_asking = 0;
+    if (un.open && !un.lifted && !strcmp(ui_top_name(), "upnext")) menu_open();
+    return 1;
+}
+/* rating ID's one line: its liked= says Favorite or Unfavorite; then a server song's line, then the menu */
+static int rated(void *ctx, const char *l) {
+    char v[8], cmd[32];
     (void)ctx;
     un.menu_asking = 0;
     un.menu_liked = l && !strncmp(l, "rating ", 7) && api_field(l, "liked", v, sizeof v) ? atoi(v) : -1;
+    snprintf(cmd, sizeof cmd, "song %d", un.menu_id);
+    if (un.menu_id >= LIB_SERVER_ID && lib_has("offline") && !lib_ask(cmd, song_said, 0)) {
+        un.menu_asking = 1;
+        return 1;
+    }
     if (un.open && !un.lifted && !strcmp(ui_top_name(), "upnext")) menu_open();
     return 1;
 }
@@ -448,10 +507,10 @@ static void u_held(void *ctx, int i) {
     char cmd[32];
     int k = un.kind[i];
     if (un.lifted || un.menu_asking || (k != K_PLAYED && k != K_NEXT && k != K_REST)) return;
-    un.menu_place = un.place[i], un.menu_id = place_id(un.place[i]), un.menu_liked = -1;
+    un.menu_place = un.place[i], un.menu_id = place_id(un.place[i]), un.menu_liked = -1, un.menu_sync = -1;
     snprintf(cmd, sizeof cmd, "rating %d", un.menu_id);
     if (un.menu_id > 0 && api_play_has("rating") && !play_ask(cmd, rated, 0)) un.menu_asking = 1;
-    else menu_open();
+    else rated(0, 0); /* no rating to ask: a server song's line still, then the menu */
 }
 /* the carried row a row on, among Playing Next's alone */
 static void carry(int dir) {
