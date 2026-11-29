@@ -736,7 +736,8 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page'}  # their Vamp OS runs are their groups' (playset_page's is playset's)
+                 'playset/playset_page', 'systemset/sysset_page'}  # their Vamp OS runs are their groups' (playset_page's
+                 # is playset's, sysset_page's General's datetime)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1768,6 +1769,366 @@ def display_keys(binary, work):
             ok = first is None and all(a == 0 for a, _ in bars)
         good &= check(f"CFPOSITION {stored}: {'the Position Bar shows as the covers move, its thumb along with them, and fades' if stored == '1' else 'no Position Bar'}",
                       ok, f'{bars[:2]} {bars[-2:]} {first}')
+    return good
+
+
+# Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
+# then power_rows' Restart, Shut Down and Reset Settings), with no demo page behind them
+GENERAL_VAMP = ['About', 'Software Update', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down',
+                'Reset Settings']
+GENERAL_NOT_YET = ['Software Update', 'Storage', 'USB', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
+# General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
+DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
+
+
+def dumped(d, name):
+    """A script's dump (rows, captions) as its lines; none when it was not written"""
+    return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+
+def row_ticks(rows, label):
+    """the wheel's ticks from a page's first row to the row of that title (a dump's line, its title before a tab), one
+    at a time past a few, slow enough that none accelerates (patch/wheel_accel.h WA_RUN_MS)"""
+    n = [r.split(chr(9))[0] for r in rows].index(label)
+    return ([f'tick {n}'] if n <= 8 else [x for _ in range(n) for x in ('tick 1', 'run 250')]) + ['rest']
+
+
+class VampGeneral:
+    """q2ui on Vamp OS at Settings > General, or a page under it, each step on the way chosen by its row's title in a
+    dump of the page before. run(lines) gives (trace, stats, folder, what went down q2ui's pipe to q2gate, Q2SYS/1's
+    lines, the pictures saved). sys maps Q2SYS/1 commands to their answers over the stand-in's own; net, given, is a
+    Q2NET/1 status line for a stand-in of it."""
+
+    def __init__(self, binary, work, sys=None, net=None, lead=None):
+        self.binary, self.work, self.sys, self.net = binary, work, dict(sys or {}), net
+        self.lead = list(lead) if lead is not None else None
+        if self.lead is None:
+            self.lead = ['api', 'rest']
+            for label in ('Settings', 'General'):
+                self.lead = self.into(label).lead
+
+    def into(self, label, config=''):
+        """the same, one page further: the row of that title on the page this one is at"""
+        d = self.run(['rows @walk.txt'], config=config)[2]
+        return VampGeneral(self.binary, self.work, self.sys, self.net,
+                           self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
+
+    def run(self, lines, config='', code=0, opts=(), sys=None):
+        held = []
+        answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
+                   'watch': ['ok'], **self.sys, **(sys or {})}
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
+            if self.net:
+                held.append(Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': [self.net], 'watch': ['ok']}))
+        try:
+            trace, pics, stats, (_, _, d), said = script(self.binary, self.work, 60, self.lead + lines, '--page', 'home',
+                                                          '--api-dir', '@vamp', *opts, code=code, queue=True, ctl=True,
+                                                          before=svc)
+            return trace, stats, d, said, list(held[1].lines), pics
+        finally:
+            for s in held:
+                s.close()
+
+
+def zone_table():
+    """Today's zone table (tools/build.py TIMEZONES, read as a literal) as VampOS names its zones at the pin
+    (tools/vampos.py ZONE_FOR_RULE: a POSIX rule for a zone stock's tzdata had wrong takes its name): (zones, cities),
+    or None when the pin is not in this repository"""
+    import ast
+    tree = ast.parse((ROOT/'tools/build.py').read_text())
+    table = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == 'TIMEZONES' for t in n.targets))
+    vampos = git('show', f'{vamp_pin()}:tools/vampos.py')
+    if vampos.returncode:
+        return None
+    rules = ast.literal_eval(re.search(r'^ZONE_FOR_RULE = (\{.*?\})', vampos.stdout, re.S | re.M).group(1))
+    return [rules.get(tz, tz) for _, tz in table], [label.split(' ', 1)[1] for label, _ in table]
+
+
+def datetime_vamp(binary, work):
+    """Settings > General on Vamp OS, today's rows in their order with no demo page behind them, each VampOS has no word
+    for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
+    24-Hour Time down q2ui's pipe as VampOS's docs/gate.md (The pipe) words them (`set autotime`, `set clock24`), the
+    second the same setting the status row's clock follows; Automatic Time Zone shown and toasting, as nothing on
+    VampOS honours it; Time Zone, today's zone page (`set timezone N`, the index into today's table), a pick turning
+    Automatic Time Zone off at once as q2gate does in the file."""
+    good = True
+    try:
+        gen = VampGeneral(binary, work)
+        dt = gen.into('Date & Time')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Date & Time is reached by its rows' titles", False, str(e))
+
+    _, stats, d, said, _, _ = gen.run(['rows @rows.txt'])
+    good &= check("On Vamp OS Settings > General is today's rows in their order, nothing asked of demo, no toast",
+                  dumped(d, 'rows.txt') == GENERAL_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    for label in GENERAL_NOT_YET:
+        _, stats, d, said, sys_lines, _ = gen.run(row_ticks(GENERAL_VAMP, label) + ['key centre', 'run 50'])
+        good &= check(f'General\'s {label} (no word on VampOS) toasts "{NOT_YET}", sends nothing and asks demo for nothing',
+                      stats.get('toast_text') == NOT_YET and said == [] and not (d/'ask').exists()
+                      and not any(x.startswith(('set ', 'reset', 'about')) for x in sys_lines), f"{stats.get('toast_text')!r} {said}")
+
+    _, stats, d, said, _, _ = dt.run(['rows @rows.txt'])
+    good &= check("Date & Time on Vamp OS is q2ui's own: Set Time Automatically, 24-Hour Time, Automatic Time Zone and Time "
+                  'Zone (UTC with no key), nothing sent, no toast', dumped(d, 'rows.txt') == DATETIME_ROWS
+                  and not stats.get('toast_text') and not said and not (d/'ask').exists(),
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    for config, zone in (('[SYSSET]\nTIMEZONE=7\n', 'New York'), ('[SYSSET]\nTIMEZONE=44\n', 'Shanghai'),
+                         ('[SYSSET]\nTIMEZONE=-1\n', 'Shanghai')):
+        _, _, d, _, _, _ = dt.run(['rows @rows.txt'], config=config)
+        good &= check(f'{config.split(chr(10))[1]} shows Time Zone {zone} (an index past the table, or under 0, is 22, as q2sysd '
+                      'takes it)', dumped(d, 'rows.txt')[3:] == [f'Time Zone\t{zone}'], str(dumped(d, 'rows.txt')))
+    # the switches: each Centre its gate.md word, from the file's value (a switch's state is in no dump: the word says it)
+    for label, word, config, a, b in (('Set Time Automatically', 'autotime', '', 0, 1),
+                                      ('Set Time Automatically', 'autotime', '[SYSSET]\nAUTOSYNCTIME=0\n', 1, 0),
+                                      ('Set Time Automatically', 'autotime', '[SYSSET]\nAUTOSYNCTIME=2\n', 1, 0),
+                                      ('24-Hour Time', 'clock24', '', 0, 1), ('24-Hour Time', 'clock24', '[SYSSET]\nTIME24H=0\n', 1, 0)):
+        _, stats, _, said, _, _ = dt.run(row_ticks(DATETIME_ROWS, label) + ['key centre', 'run 50', 'key centre', 'run 50'],
+                                         config=config)
+        good &= check(f"{label} with {config.strip().replace(chr(10), ' ') or 'no key'}: Centre sends `set {word} {a}`, then `set {word} {b}`, "
+                      'shown at once, no toast', said == [f'set {word} {a}', f'set {word} {b}'] and not stats.get('toast_text'),
+                      str(said))
+    _, stats, d, said, sys_lines, _ = dt.run(row_ticks(DATETIME_ROWS, 'Automatic Time Zone') + ['key centre', 'run 50'])
+    good &= check(f'Automatic Time Zone\'s Centre toasts "{NOT_YET}" and sends nothing: nothing on VampOS looks the zone up',
+                  stats.get('toast_text') == NOT_YET and said == [] and not any(x.startswith('set ') for x in sys_lines),
+                  f"{stats.get('toast_text')!r} {said}")
+    _, _, d, _, _, _ = dt.run(row_ticks(DATETIME_ROWS, 'Automatic Time Zone') + ['captions @caps.txt'])
+    good &= check("No caption carries over from today's Vamp (its Automatic Time Zone names a lookup VampOS has not got)",
+                  dumped(d, 'caps.txt') == ['', '', '', ''], str(dumped(d, 'caps.txt')))
+
+    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0
+    at = 1700000000
+    t = time.localtime(at)
+    h12, h24 = f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}', f'{t.tm_hour:02d}:{t.tm_min:02d}'
+    to24 = row_ticks(DATETIME_ROWS, '24-Hour Time')
+
+    def band(pic):
+        return [pic.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+    refs = {}
+    try:
+        for form in (h12, h24):
+            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock', form))[5]['row'])
+        for stored, on in ((None, 1), ('0', 0), ('1', 1), ('2', 1)):
+            config = f'[SYSSET]\nTIME24H={stored}\n' if stored else ''
+            _, _, _, said, _, pics = dt.run(to24 + ['shot @row.ppm', 'key centre', 'run 50'], config=config,
+                                            opts=('--clock-at', str(at)))
+            form = h24 if on else h12
+            good &= check(f"With {config.strip().replace(chr(10), ' ') or 'no TIME24H'} 24-Hour Time reads {'on' if on else 'off'} (its Centre "
+                          f"`set clock24 {1 - on}`) and the status row's clock agrees, {form}",
+                          said == [f'set clock24 {1 - on}'] and band(pics['row']) == refs[form] and refs[h12] != refs[h24],
+                          f"{said} {sum(p != q for p, q in zip(band(pics['row']), refs[form]))} px differ")
+    except (RuntimeError, KeyError) as e:
+        good &= check("24-Hour Time and the status row's clock agree", False, str(e))
+
+    # the zone page: today's, the saved zone first and ticked, every zone its city and its offset now
+    table = zone_table()
+    into = row_ticks(DATETIME_ROWS, 'Time Zone') + ['key centre', 'rest']
+    trace, _, d, said, _, _ = dt.run(into + ['rows @zones.txt'], config='[SYSSET]\nTIMEZONE=7\n')
+    zones = [r.split('\t') for r in dumped(d, 'zones.txt')]
+    marks = [(t['sel'], t['checked']) for t in trace if 'checked' in t]
+    good &= check("Time Zone opens today's zone page: New York (TIMEZONE 7) first, ticked and selected, then every other "
+                  "zone of today's table once, each with its offset now (UTC-5, UTC+5:30), nothing sent",
+                  table is not None and zones[:1] and zones[0][0] == 'New York' and marks[-1:] == [(0, 7)]
+                  and sorted(z[0] for z in zones) == sorted(table[1])
+                  and all(len(z) == 2 and re.fullmatch(r'UTC[+-]\d{1,2}(:\d\d)?', z[1]) for z in zones) and not said,
+                  f'{zones[:2]} {marks[-1:]} {len(zones)} {said}')
+    rows = [z[0] for z in zones]
+    try:
+        trace, _, _, said, _, _ = dt.run(into + row_ticks(rows, 'Tokyo') + ['key centre', 'run 100'], config='[SYSSET]\nTIMEZONE=7\n')
+        marks = [t['checked'] for t in trace if 'checked' in t]
+        good &= check('Tokyo picked says `set timezone 23` (its index in the table), ticked at once, the page stays',
+                      said == ['set timezone 23'] and marks[-1:] == [23] and 'checked' in trace[-1], f'{said} {marks[-1:]}')
+        # a zone picked by hand turns Automatic Time Zone off at once, as q2gate writes AUTOZONE 0 first: the page
+        # after the pick is the one the file with both says
+        back = into + row_ticks(rows, 'Tokyo') + ['key centre', 'run 100', 'key return', 'rest', 'rows @rows.txt', 'shot @after.ppm']
+        _, _, d, said, _, pics = dt.run(back, config='[SYSSET]\nTIMEZONE=7\n')
+        off = dt.run(row_ticks(DATETIME_ROWS, 'Time Zone') + ['shot @after.ppm'], config='[SYSSET]\nTIMEZONE=23\n[Q2POD]\nAUTOZONE=0\n')[5]
+        on = dt.run(row_ticks(DATETIME_ROWS, 'Time Zone') + ['shot @after.ppm'], config='[SYSSET]\nTIMEZONE=23\n')[5]
+        good &= check('Back on Date & Time after the pick, Time Zone reads Tokyo and Automatic Time Zone is off, the page as '
+                      'the file q2gate writes (TIMEZONE 23, AUTOZONE 0) shows it',
+                      dumped(d, 'rows.txt')[3:] == ['Time Zone\tTokyo'] and pics['after'].rgb == off['after'].rgb
+                      and off['after'].rgb != on['after'].rgb, f"{dumped(d, 'rows.txt')} {said}")
+    except (RuntimeError, ValueError, KeyError) as e:
+        good &= check('A zone picked on the zone page', False, str(e))
+
+    # the table and the words against the trees they come from: today's tools/build.py and VampOS's docs at the pin
+    src = (ROOT/'ui/page_datetime.c').read_text()
+
+    def c_list(name):
+        return re.findall(r'"([^"]*)"', src.split(f'{name}[] = {{', 1)[1].split('};', 1)[0])
+    good &= check("ui/page_datetime.c's zones and cities are today's table (tools/build.py TIMEZONES), its zones named as "
+                  "VampOS's tools/vampos.py names them at the pin", table is not None and (c_list('zones'), c_list('cities')) == table,
+                  '' if table is None else f'{len(c_list("zones"))} {len(table[0])}')
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    sysd = git('show', f'{vamp_pin()}:docs/sysd.md').stdout
+    if gate:
+        good &= check('gate.md has the words the page sends, and sysd.md the defaults it shows (43 UTC, 22 past the table)',
+                      '`set autotime`, `clock24`, `autozone` (0, 1), `timezone`' in gate and 'honoured by none' in gate
+                      and 'is 22, Asia/Shanghai' in sysd and '43 (UTC' in sysd, '')
+    return good
+
+
+# Q2SYS/1 `about`'s answer as docs/platform/system.md shapes it: a beta's version, a commit, a card and /mnt/data
+SYS_ABOUT = ('about product=Vamp version=9.8.7%20beta%202 firmware=V1.36 commit=0123456789abcdef0123456789abcdef01234567 '
+             'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600 serial=FIXTURE0001')
+ABOUT_VAMP = ['Vamp\t9.8.7 beta 2', 'Firmware\tV1.36', 'Build\t0123456789ab', 'Songs\t60', 'Capacity\t64.00 GB',
+              'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', 'Wi-Fi Address\t10.0.0.2']
+
+
+def about_vamp(binary, work):
+    """General > About on Vamp OS (ui/page_general.c): Q2SYS/1 `about` asked as it opens, its answer shown (the product
+    and version, the stock firmware, the commit as Build, the card's room and /mnt/data's as Internal), "Unknown" where
+    the image says none and "No Card" for a card not mounted; the songs the Library's and the Wi-Fi address Q2NET/1
+    status's ip=; no Serial Number row (`about` serves none, and it stays off until released)."""
+    good = True
+    try:
+        about = VampGeneral(binary, work, sys={'about': [SYS_ABOUT]}, net=NET_ON).into('About')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > About is reached by its rows' titles", False, str(e))
+    _, stats, d, said, sys_lines, _ = about.run(['api', 'rest', 'rows @rows.txt'])
+    good &= check("About on Vamp OS asks Q2SYS/1 `about` once and shows its answer: Vamp and its version, Firmware, Build "
+                  "(the commit's first 12), Songs, the card's Capacity and Available, Internal Capacity and Available "
+                  "(/mnt/data), Wi-Fi Address from Q2NET/1; nothing else sent, no toast",
+                  dumped(d, 'rows.txt') == ABOUT_VAMP and sys_lines.count('about') == 1 and not said
+                  and not stats.get('toast_text'), f"{dumped(d, 'rows.txt')} {sys_lines.count('about')} {said}")
+    good &= check('No Serial Number row, though `about` serves its serial (held off until it is released)',
+                  not any(r.lower().startswith('serial') for r in dumped(d, 'rows.txt')), str(dumped(d, 'rows.txt')))
+    plain = SYS_ABOUT.replace('version=9.8.7%20beta%202', 'version=none') \
+        .replace('commit=0123456789abcdef0123456789abcdef01234567', 'commit=none') \
+        .replace('card_total=64000000000 card_free=12345678901', 'card_total=0 card_free=0')
+    _, _, d, _, _, _ = VampGeneral(binary, work, sys={'about': [plain]}, lead=about.lead).run(['api', 'rest', 'rows @rows.txt'])
+    rows = dumped(d, 'rows.txt')
+    good &= check('Where the image says none the row reads Unknown, a card not mounted (0 and 0) No Card, '
+                  'and with no Q2NET/1 address Wi-Fi Address reads Not connected',
+                  rows == ['Vamp\tUnknown', 'Firmware\tV1.36', 'Build\tUnknown', 'Songs\t60', 'Capacity\tNo Card',
+                           'Available\tNo Card', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB',
+                           'Wi-Fi Address\tNot connected'], str(rows))
+    page = vamp_page('system')
+    if page:
+        shape = re.search(r'^< ~ (about .*)$', page, re.M)
+        good &= check("The stand-in's answer has system.md's shape (its example's pattern, serial= at its end) and `about` "
+                      'is among SYS_CAPS', shape is not None and re.fullmatch(shape.group(1), SYS_ABOUT) is not None
+                      and re.fullmatch(shape.group(1), plain) is not None and ' about ' in SYS_CAPS + ' ', '')
+    return good
+
+
+# General > Reset Settings on Vamp OS (ui/page_reset.c): stock's reset_page's three rows
+RESET_ROWS = ['Reset Settings Only', 'Reset Database', 'Full Factory Reset']
+CANT_RESET = "Can't reset while running from the card"
+
+
+def reset_vamp(binary, work):
+    """General > Reset Settings on Vamp OS (ui/page_reset.c), against a stand-in Q2SYS/1 only (no check here or anywhere
+    sends `reset` to a Q2): each row asks on the danger card first, opening on Cancel, so Centre at once sends nothing;
+    the verb chosen sends `reset settings`, `reset database` or `reset all`; `err reset card` is the toast "Can't reset
+    while running from the card", any other err "Couldn't reset"; a Q2SYS/1 without `reset` toasts and sends nothing.
+    The card's look as the owner ruled: the lit answer gray whichever it is, red only the unlit verb, never the accent."""
+    good = True
+    try:
+        page = VampGeneral(binary, work).into('Reset Settings')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Reset Settings is reached by its rows' titles", False, str(e))
+    _, stats, d, said, sys_lines, _ = page.run(['rows @rows.txt'])
+    good &= check("Reset Settings on Vamp OS is q2ui's own: stock's three rows, nothing sent, no toast",
+                  dumped(d, 'rows.txt') == RESET_ROWS and not said and not stats.get('toast_text')
+                  and not any(x.startswith('reset') for x in sys_lines), f"{dumped(d, 'rows.txt')} {sys_lines}")
+    for label, word in zip(RESET_ROWS, ('reset settings', 'reset database', 'reset all')):
+        to = row_ticks(RESET_ROWS, label) + ['key centre', 'rest']
+        _, stats, _, said, sys_lines, _ = page.run(to + ['key centre', 'rest'])
+        good &= check(f'{label}: the card opens on Cancel, so Centre at once resets nothing and the card goes',
+                      not any(x.startswith('reset') for x in sys_lines) and not stats.get('card') and not said, str(sys_lines))
+        _, stats, _, said, sys_lines, _ = page.run(to + ['tick 1', 'rest', 'key centre', 'api', 'rest'])
+        good &= check(f'{label}: the verb chosen sends Q2SYS/1 `{word}` once, nothing down the pipe, no toast at its ok',
+                      [x for x in sys_lines if x.startswith('reset')] == [word] and not said and not stats.get('toast_text'),
+                      f"{sys_lines} {stats.get('toast_text')!r}")
+    verb = row_ticks(RESET_ROWS, 'Full Factory Reset') + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest']
+    for answer, toast in (('err reset card', CANT_RESET), ('err reset', "Couldn't reset")):
+        _, stats, _, _, sys_lines, _ = page.run(verb, sys={'reset all': [answer]})
+        good &= check(f'`{answer}` to `reset all` is the toast "{toast}"', stats.get('toast_text') == toast and 'reset all' in sys_lines,
+                      repr(stats.get('toast_text')))
+    _, stats, _, _, sys_lines, _ = page.run(verb, sys={'caps': [SYS_CAPS.replace(' reset', '')]})
+    good &= check(f'A Q2SYS/1 without `reset` in its caps: the verb toasts "{NOT_YET}" and sends nothing',
+                  stats.get('toast_text') == NOT_YET and not any(x.startswith('reset') for x in sys_lines), str(sys_lines))
+
+    # the card's look, Dark: Cancel lit on the gray platter as it opens, the verb under it in Negative; the verb lit on
+    # the same gray in Text Primary, no Negative and no accent (ui/notice.c, docs/oled-design.md#confirmation-card)
+    negative, platter, primary = (0xff, 0x45, 0x3a), (0x3a, 0x3a, 0x3c), (255, 255, 255)
+    try:
+        pics = page.run(row_ticks(RESET_ROWS, 'Reset Settings Only') + ['key centre', 'rest', 'shot @ask.ppm', 'tick 1', 'rest',
+                                                                      'shot @lit.ppm'])[5]
+        ask, lit = pics['ask'], pics['lit']
+        cancel = [y for y in range(44, 302) if ask.at(55, y) == platter]
+        top = cancel[-1] + 1 if cancel else 0
+
+        def band(pic, y0, y1):
+            return {pic.at(x, y) for y in range(y0, y1) for x in range(60, 316)}
+
+        def inked(colours, ink):
+            return any(sum(abs(a - b) for a, b in zip(c, ink)) <= 24 for c in colours)
+        unlit, lit_row, cancel_row = band(ask, top + 2, top + 30), band(lit, top + 2, top + 30), band(ask, top - 30, top - 2)
+        good &= check('The card opens on Cancel, lit on the gray platter in Text Primary, never the accent; the verb under '
+                      'it unlit in Negative', len(cancel) >= 28 and inked(cancel_row, primary) and ACCENT not in cancel_row | unlit
+                      and inked(unlit, negative), f'{len(cancel)} gray rows, negative {inked(unlit, negative)}')
+        good &= check('The verb lit is on the same gray in Text Primary: no Negative ink, no accent',
+                      lit.at(55, top + 16) == platter and inked(lit_row, primary) and not inked(lit_row, negative)
+                      and ACCENT not in lit_row, f'{lit.at(55, top + 16)}')
+    except (RuntimeError, KeyError) as e:
+        good &= check("The reset card's look", False, str(e))
+
+    sysp = vamp_page('system')
+    if sysp:
+        good &= check("system.md has the three words, `err reset card` and the `reset` capability the page uses",
+                      '`reset settings`, `reset database`, `reset all`' in sysp and '`err reset card`' in sysp
+                      and 'capability word `reset`' in sysp and ' reset ' in SYS_CAPS + ' ', '')
+    return good
+
+
+# General > Network on Vamp OS (ui/page_network.c): stock's netservice rows VampOS has words for, AirPlay's hidden
+NETWORK_ROWS = ['DLNA', 'LocalSend']
+LOCALSEND_ROWS = ['Ready to Receive', 'Send songs from LocalSend on a phone or computer while this page is open.']
+
+
+def network_vamp(binary, work):
+    """General > Network on Vamp OS (ui/page_network.c): DLNA, stock's [SYSSET] DLNA switch (on only at 1), down q2ui's
+    pipe as `set dlna 0|1`; AirPlay's switch hidden, not toasted (VampOS has no AirPlay receiver: gate.md, Not here
+    yet); LocalSend, its page sending `localsend 1` as it opens and `localsend 0` as it closes (q2sendd up meanwhile)."""
+    good = True
+    try:
+        page = VampGeneral(binary, work).into('Network')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Network is reached by its rows' titles", False, str(e))
+    _, stats, d, said, _, _ = page.run(['rows @rows.txt', 'captions @caps.txt'])
+    good &= check("Network on Vamp OS is q2ui's own: DLNA and LocalSend, no AirPlay row (hidden, not toasted), no captions, "
+                  'nothing sent, no toast', dumped(d, 'rows.txt') == NETWORK_ROWS and dumped(d, 'caps.txt') == ['', '']
+                  and not said and not stats.get('toast_text') and not (d/'ask').exists(), f"{dumped(d, 'rows.txt')} {said}")
+    for config, a, b in (('', 1, 0), ('[SYSSET]\nDLNA=1\n', 0, 1), ('[SYSSET]\nDLNA=2\n', 1, 0)):
+        _, stats, _, said, _, _ = page.run(row_ticks(NETWORK_ROWS, 'DLNA') + ['key centre', 'run 50', 'key centre', 'run 50'],
+                                           config=config)
+        good &= check(f"DLNA with {config.strip().replace(chr(10), ' ') or 'no key'}: Centre sends `set dlna {a}`, then "
+                      f'`set dlna {b}`, shown at once, no toast', said == [f'set dlna {a}', f'set dlna {b}']
+                      and not stats.get('toast_text'), str(said))
+    to = row_ticks(NETWORK_ROWS, 'LocalSend') + ['key centre', 'rest']
+    _, stats, d, said, _, _ = page.run(to + ['rows @ls.txt'])
+    good &= check("LocalSend opens its page, receive-only as q2sendd is, saying `localsend 1` as it opens, no toast",
+                  dumped(d, 'ls.txt') == LOCALSEND_ROWS and said == ['localsend 1'] and not stats.get('toast_text'),
+                  f"{dumped(d, 'ls.txt')} {said}")
+    _, _, d, said, _, _ = page.run(to + ['key return', 'rest', 'rows @back.txt'])
+    good &= check('Return closes it with `localsend 0`, back on Network', said == ['localsend 1', 'localsend 0']
+                  and dumped(d, 'back.txt') == NETWORK_ROWS, f"{said} {dumped(d, 'back.txt')}")
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    services = git('show', f'{vamp_pin()}:docs/vamp-os-services.md').stdout
+    if gate:
+        good &= check("gate.md has `set dlna` and `localsend 1`/`localsend 0`, and AirPlay's switch among what is not here; "
+                      "vamp-os-services.md has q2sendd receive-only (the send side not here yet)",
+                      '`set dlna` (0, 1)' in gate and '`localsend 1`, `localsend 0`' in gate
+                      and "General > Network's AirPlay switch" in gate.split('## Not here yet', 1)[1]
+                      and 'Not here yet: the send side and the page' in services, '')
     return good
 
 
@@ -9042,6 +9403,14 @@ def main():
             good &= playset_vamp(binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
             good &= display_keys(binary, work)
+        if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
+            good &= datetime_vamp(binary, work)
+        if not only or 'aboutvamp' in only:  # General > About on Vamp OS
+            good &= about_vamp(binary, work)
+        if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
+            good &= reset_vamp(binary, work)
+        if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS
+            good &= network_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
