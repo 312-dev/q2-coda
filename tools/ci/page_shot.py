@@ -10,7 +10,7 @@ only inside q2env on the Mac (docs/building.md#building-on-macos), so this is on
 
 A fixture is the emulator's state when the picture is taken: the pool's card (~/.cache/q2-emu-pool/card) and
 settings (~/.cache/q2-emu-pool/data, a clean config.ini) at each lease, plus what this adds to config.ini
-(--light: [IPOD] LIGHT, 0 dark or 1 light; unset it is Auto, light 7:00 to 19:00 by the clock). The EQ pages show
+(--light: [IPOD] LIGHT, 0 dark or 1 light, at any hour, with THEME=3 so OLED's first-boot preset leaves it; unset it is Auto, light 7:00 to 19:00 by the clock). The EQ pages show
 the defaults: EQ off, flat. The config.ini written is put back after. card-app also puts a stand-in app on the
 copy's card (tools/ci/spot_standin.c, built for the Q2 here) and shows today's page of it over its menu's reply; it
 starts from Home, so asked for alone it walks no page before it. storage (Settings > General > Storage) and downloads
@@ -203,15 +203,22 @@ def walk(asked):
     return list(PAGES[start:last + 1])
 
 
-def light_config(ini, light):
-    """config.ini's text with [IPOD] LIGHT=light (a section is added when there is none)."""
-    if light is None:
-        return ini
-    text, n = re.subn(r'(?m)^LIGHT=.*$', f'LIGHT={light}', ini)
+def ipod_key(ini, key, value):
+    """config.ini's text with [IPOD] key=value (a section is added when there is none)."""
+    text, n = re.subn(rf'(?m)^{key}=.*$', f'{key}={value}', ini)
     if n:
         return text
-    text, n = re.subn(r'(?m)^\[IPOD\]\s*$', f'[IPOD]\nLIGHT={light}', ini, count=1)
-    return text if n else ini.rstrip('\n') + f'\n[IPOD]\nLIGHT={light}\n'
+    text, n = re.subn(r'(?m)^\[IPOD\]\s*$', f'[IPOD]\n{key}={value}', ini, count=1)
+    return text if n else ini.rstrip('\n') + f'\n[IPOD]\n{key}={value}\n'
+
+
+def light_config(ini, light):
+    """config.ini's text with [IPOD] LIGHT=light and THEME=3 (OLED, patch/nav/theme_titles_paint.c theme_boot). A
+    copy with no THEME is a unit an older build left on another theme, so demo's first boot applies OLED's preset,
+    which writes LIGHT=0 over any stored value but Auto's 2: LIGHT=1 alone would boot dark."""
+    if light is None:
+        return ini
+    return ipod_key(ipod_key(ini, 'LIGHT', light), 'THEME', 3)
 
 
 def main(argv=None):

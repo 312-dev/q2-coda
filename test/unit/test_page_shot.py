@@ -102,9 +102,10 @@ def test_card_app_files_build_the_stand_in_with_the_toolchain(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('ini,light,want', [
-    ('[IPOD]\nLIGHT=2\n', 1, '[IPOD]\nLIGHT=1\n'),
-    ('[IPOD]\nX=1\n', 0, '[IPOD]\nLIGHT=0\nX=1\n'),
-    ('[SYSSET]\nA=1\n', 1, '[SYSSET]\nA=1\n[IPOD]\nLIGHT=1\n'),
+    ('[IPOD]\nLIGHT=2\n', 1, '[IPOD]\nTHEME=3\nLIGHT=1\n'),
+    ('[IPOD]\nX=1\n', 0, '[IPOD]\nTHEME=3\nLIGHT=0\nX=1\n'),
+    ('[IPOD]\nTHEME=1\nLIGHT=0\n', 1, '[IPOD]\nTHEME=3\nLIGHT=1\n'),
+    ('[SYSSET]\nA=1\n', 1, '[SYSSET]\nA=1\n[IPOD]\nTHEME=3\nLIGHT=1\n'),
     ('[IPOD]\nLIGHT=2\n', None, '[IPOD]\nLIGHT=2\n'),
 ])
 def test_light_config(ini, light, want):
