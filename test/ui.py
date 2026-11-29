@@ -8004,9 +8004,11 @@ def np_doc_keys():
 
 
 def np_more_rows(binary, work):
-    """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
-    while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
-    Repeat while caps name ab, Speed, Queue while caps name queue-list. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
+    """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open; patch/onlinematch.c more_rows and
+    patch/menu_modal.c modal_more over stock's PLAYMORE_ROWS, kinds 2, 3, 4, 5, 6, 7, 0, 1 by place): AirPlay while a
+    speaker plays (now's speaker=, its value), Queue while caps name queue-list (stock's first row, kind 2), Get Lyrics,
+    Get Album Lyrics, Look up Album, Look up Artist, AB Repeat while caps name ab, Speed (stock's last, kind 1). AB
+    Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
     Centre turns it on, and then each scrub's end marks a point (ab a at the second playing, then ab b S at the second
     the scrub moved to), the points drawn on the bar as stock's repeat_dot (3 by 10 px, #4D4519); Centre on the row
     again sends ab off. Look up Album opens the song's album."""
@@ -8018,10 +8020,10 @@ def np_more_rows(binary, work):
     more = rows(d, 'more.txt')
     names = [r.split('\t')[0] for r in more]
     first = names
-    good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
-                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed, Queue',
-                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed',
-                            'Queue']
+    good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Queue, Get Lyrics, Get Album '
+                  'Lyrics, Look up Album, Look up Artist, AB Repeat (a switch), Speed',
+                  names == ['AirPlay', 'Queue', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat',
+                            'Speed']
                   and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat' in more, str(more))
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
     names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
@@ -8092,7 +8094,8 @@ def lib_home(binary, work, path, lib):
 
 def np_playlists(binary, work):
     """Add to Playlist on Vamp OS (ui/page_now.c, ui/q2lists.c over Q2LIB/1's playlists and playlist add, patch/
-    playlists.c's words): More's row, first with no speaker, while caps name playlist-add; its picker New Playlist and
+    playlists.c's words): More's row, under Queue with no speaker (today's stock rows, Queue first), while caps name
+    playlist-add, reached by its label; its picker New Playlist and
     the Q2's own playlists by name (not the card's or a server's); a pick sends playlist add q2=N ID or new ID once and
     toasts "Added to Gym", "Already in Gym", "Could not save playlist" for err unwritable, never asking again. The
     Library's Playlists shows the Q2's own after the card's, and Gym opens its songs (playlist q2=0)."""
@@ -8104,14 +8107,15 @@ def np_playlists(binary, work):
     lib = {'caps': [LIB_CAPS], 'playlists': LIB_PLAYLISTS}
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, dict(lib))
     names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
-    good &= check('More has Add to Playlist first (no speaker) while Q2LIB/1 caps name playlist-add',
-                  names[:2] == ['Add to Playlist', 'Get Lyrics'], str(names))
+    good &= check('More has Add to Playlist under Queue (no speaker) while Q2LIB/1 caps name playlist-add',
+                  names[:3] == ['Queue', 'Add to Playlist', 'Get Lyrics'], str(names))
+    to_add = [f'tick {names.index("Add to Playlist") if "Add to Playlist" in names else 0}', 'rest']
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NP_CAPS]}, {'caps': ['caps songs']})
     good &= check('... and none without it', 'Add to Playlist' not in [r.split('\t')[0] for r in rows(d, 'more.txt')],
                   str(rows(d, 'more.txt')))
     for answer, toast in ((['added q2=0 name=Gym'], 'Added to Gym'), (['err had'], 'Already in Gym'),
                           (['err unwritable'], 'Could not save playlist')):
-        lines = held + ['key centre', 'rest', 'api', 'rest', 'rows @pick.txt', 'tick 1', 'rest', 'run 1000', 'key centre',
+        lines = held + to_add + ['key centre', 'rest', 'api', 'rest', 'rows @pick.txt', 'tick 1', 'rest', 'run 1000', 'key centre',
                         'rest', 'api', 'rest']
         _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]}, dict(lib, **{'playlist add q2=0 2': answer}))
         stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
@@ -8120,7 +8124,7 @@ def np_playlists(binary, work):
         good &= check(f'{answer[0]}: the picker is New Playlist and the Q2\'s Gym, Gym sends playlist add q2=0 2 once, '
                       f'toast "{toast}"', pick == ['New Playlist', 'Gym'] and adds == ['playlist add q2=0 2'] and
                       stats.get('toast_text') == toast, f'{pick} {adds} {stats.get("toast_text")}')
-    lines = held + ['key centre', 'rest', 'api', 'rest', 'key centre', 'rest', 'api', 'rest']
+    lines = held + to_add + ['key centre', 'rest', 'api', 'rest', 'key centre', 'rest', 'api', 'rest']
     _, _, _, said, d = ns_run(binary, work, np_now(), lines, {'caps': [NP_CAPS]},
                               dict(lib, **{'playlist add new 2': ['added q2=1 name=New%20Playlist%202']}))
     stats = json.loads((d/'stats.json').read_text()) if (d/'stats.json').exists() else {}
@@ -8912,18 +8916,20 @@ def up_next_doc(work):
 
 def up_next(binary, work):
     """Up Next on Vamp OS (ui/page_upnext.c, today's patch/upnext.c) over Q2PLAY/1's queue words (playback.md's Up
-    Next at the pin), against the PlayQueue stand-in: More's Queue row while caps name queue-list; its rows the playing
-    song (never selected), Playing Next with Clear, its songs, Next in Queue and the rest, titled from the library;
+    Next at the pin), against the PlayQueue stand-in: More's Queue row, first, while caps name queue-list; its rows the
+    playing song (never selected), Playing Next's heading with its Clear pill (one wheel stop, lit alone), its songs,
+    Next in Queue and the rest, titled from the library;
     Centre on a song sends queue play POS once and closes onto Now Playing, err nooutput staying with no toast of
     q2ui's; Clear sends queue clear; a song's held menu (Move, Remove from Queue); Remove sends queue remove POS, its err
     "Queue unchanged"; Play/Pause held bumps a Playing Next song past the first (queue move K 0); Move lifts the row and
     Centre puts it down with queue move FROM TO; a watch's now lists again; the places asked 100 at a time."""
     good = up_next_doc(work)
     held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
-    names = {}
+    names, shots = {}, {}
 
     def run(model, lines, caps=NP_CAPS):
         box = {}
+        shots.clear()
 
         def start(d):
             (d/'vamp').mkdir()
@@ -8935,8 +8941,9 @@ def up_next(binary, work):
             box['play'] = model.service(d/'vamp/play.sock', caps)
             box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS]})
         try:
-            trace, _, stats, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', queue=True,
-                                                now=PLAY_FILE, before=start, code=None)
+            trace, pics, stats, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', queue=True,
+                                                   now=PLAY_FILE, before=start, code=None)
+            shots.update(pics)
             rows = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
             said = list(box['play'].lines)
             return trace, stats, rows, [x for x in said if x.startswith('queue')], said
@@ -8946,8 +8953,10 @@ def up_next(binary, work):
 
     _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'])
     more = [r.split('\t')[0] for r in rows('more.txt')]
-    good &= check("More has Queue, today's Queue row, after Speed while Q2PLAY/1's caps name queue-list",
-                  'Queue' in more and 'Speed' in more and more.index('Queue') == more.index('Speed') + 1, str(more))
+    good &= check("More has Queue, today's Queue row, first (under AirPlay alone) while Q2PLAY/1's caps name queue-list, "
+                  "and Speed after it", 'Queue' in more and 'Speed' in more and
+                  more.index('Queue') == (1 if more[:1] == ['AirPlay'] else 0) and more.index('Speed') > more.index('Queue'),
+                  str(more))
     _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'], caps=NP_CAPS.replace(' queue-list', ''))
     good &= check('... and none without queue-list', 'Queue' not in [r.split('\t')[0] for r in rows('more.txt')],
                   str(rows('more.txt')))
@@ -8970,6 +8979,23 @@ def up_next(binary, work):
     good &= check('... opened on the first row after the playing song (Playing Next\'s), and a tick up stays there: the '
                   'playing song is never selected', opened == 1 and bool(trace) and trace[-1]['sel'] == 1,
                   f"{opened} {trace[-1]['sel'] if trace else None}")
+    # Clear is today's pill on Playing Next's heading (patch/upnext.c UN_PILL_*): 22 px tall, its right end 16 px in from
+    # the screen's right, lit in the accent alone while the wheel is on it (no platter across the row), and at rest
+    # Raised 2 behind its word
+    run(PlayQueue(nxt=2), into + ['run 600', 'shot @lit.ppm', 'tick 1', 'rest', 'run 600', 'shot @rest.ppm'])
+    lit, rest = shots.get('lit'), shots.get('rest')
+    lit_ys = [y for y in range(H) if lit and sum(lit.platter(x, y) for x in range(290, W)) >= 30]
+    mid = lit_ys[len(lit_ys) // 2] if lit_ys else 0
+    ends = [x for x in range(290, W) if lit and lit.platter(x, mid)]
+    wide = [y for y in lit_ys if sum(lit.platter(x, y) for x in range(24, 280))]
+    good &= check('Clear lit: a pill 21 to 23 px tall ending at x 358 (16 px from the right), 40 to 80 px wide, no accent '
+                  'across the rest of its row', bool(lit_ys) and 21 <= len(lit_ys) <= 23 and lit_ys == list(range(lit_ys[0], lit_ys[-1] + 1))
+                  and ends[-1:] in ([357], [358]) and 40 <= ends[-1] - ends[0] + 1 <= 80 and not wide,
+                  f"rows {lit_ys[:1]}..{lit_ys[-1:]} ({len(lit_ys)}) x {ends[:1]}..{ends[-1:]} wide {len(wide)}")
+    grey = [x for x in range(290, W) if rest and all(abs(a - b) <= 8 for a, b in zip(rest.at(x, mid), (0x2c, 0x2c, 0x2e)))]
+    good &= check('... at rest (the wheel a row on): Raised 2 (#2C2C2E) behind Clear on that row, no platter there',
+                  bool(rest) and len(grey) >= 15 and sum(rest.platter(x, mid) for x in range(290, W)) < 30,
+                  f'{len(grey)} grey px at y {mid}')
     trace, _, rows, asked, _ = run(PlayQueue(at=3, shuffle=1), into + ['rows @un.txt'])
     good &= check('Under Shuffle the songs it played stand above the playing song, most recent last, and the list opens on '
                   'the first row after it', rows('un.txt') == t[:4] + ['Next in Queue'] + t[4:] and asked == ['queue list 0 100']

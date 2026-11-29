@@ -5,9 +5,10 @@
  * today's takes its rows again once a second, and after each action's answer.
  *
  * The rows, as today's in a list: the playing song first (its place P, `at=`), in the accent and never selected, as
- * today's header; then Playing Next (the K places after it, `next=`) under a "Playing Next" row whose value, Clear, is
- * a wheel stop as today's pill is; then the rest of the queue under "Next in Queue" (today's heading when it knows no
- * source); Repeat One lists no rest, as today's playback_upcoming has none. Under Shuffle the places before P are the
+ * today's header; then Playing Next (the K places after it, `next=`) under its heading, whose Clear is today's pill
+ * (list.c ROW_PILL: UN_PILL_H tall, ending as the platter does, the heading's one wheel stop, lit alone); then the rest
+ * of the queue under "Next in Queue" (today's heading when it knows no source); Repeat One lists no rest, as today's
+ * playback_upcoming has none. Under Shuffle the places before P are the
  * songs it played, most recent last, and stand above the playing song, the list opening on the first row after it. A
  * song row is the song's cover, its title over its artist, titled from q2ui's library by its id ("Unknown Song" for one
  * the library does not hold).
@@ -16,7 +17,7 @@
  * - Centre on a song: `queue play POS`; on its ok the page closes onto Now Playing, as today's sheet falls away. An
  *   `err nooutput` leaves the page as it is and toasts nothing: q2playd itself shows "Connect headphones or Bluetooth
  *   to play" (playback.md, any start).
- * - Centre on Playing Next's row: `queue clear`, no confirm, as today's Clear.
+ * - Centre on Clear's pill: `queue clear`, no confirm, as today's Clear.
  * - Play/Pause held on a Playing Next song past the first (sidekeys.c through list_song_hold, upnext_hold): the bump,
  *   `queue move K 0`; on any other row the hold is no bump and the release plays or pauses.
  * - Centre held on a song: its menu sheet, Move (a Playing Next song's) and Remove from Queue. Remove sends
@@ -217,7 +218,7 @@ static void u_row(void *ctx, int i, ui_row *out) {
         return;
     }
     if (k == K_CLEAR) {
-        out->title = "Playing Next", out->value = "Clear";
+        out->title = "Playing Next", out->value = "Clear", out->flags = ROW_PILL;
         return;
     }
     if (k == K_REST_HEAD) {
