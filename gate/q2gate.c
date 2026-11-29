@@ -550,12 +550,14 @@ static int hex16(const char *s) { return strspn(s, "0123456789abcdefABCDEF") == 
 /* Key Tone (clicker.c clicker_route, docs/gate.md#key-tone): Off ([SYSSET] KEYTONE not 1) nothing; [IPOD] CLICKER 0
  * Both, the click mixed into what q2player plays (Q2PLAY/1 click) and the buzzer (Q2SYS/1 click); 1 Speaker, the
  * buzzer alone and only while nothing listens (no jack plugged and the music on the DAC); 2 Headphones, the player's
- * alone. A press is a button's click, a turn the wheel's. */
+ * alone. kind 0 is a turn's (the wheel's click), 1 a press's (a button's), 2 a game's alert (engine.c eng_sfx's
+ * ENG_SFX_ALERT, clicker.c's beep); the buzzer has one sound, its click, for all three. */
 static int listening; /* a jack plugged or another output: the tick's */
-static void click(int button) {
+static void click(int kind) {
+    static const char *const sound[] = {"click wheel", "click button", "click beep"};
     if (ini_get("SYSSET", "KEYTONE", 0) != 1) return;
     int mode = ini_get("IPOD", "CLICKER", 0);
-    if (mode == 0 || mode == 2) ask_ok(PLAY, button ? "click button" : "click wheel", 1);
+    if (mode == 0 || mode == 2) ask_ok(PLAY, sound[kind], 1);
     if (mode == 0 || (mode == 1 && !listening)) ask_ok(SYS, "click", 1);
 }
 
@@ -613,7 +615,7 @@ static void line(char *l) {
     } else if (sscanf(l, "set %15s %d", word, &v) == 2) {
         if (set(word, v)) say("set %s %d refused", word, v);
     } else if (sscanf(l, "click %d", &v) == 1) {
-        click(v != 0);
+        click(v == 2 ? 2 : v != 0);
     } else if (!strcmp(l, "scan")) {
         pthread_mutex_lock(&mu);
         int start = !wifi_scanning;

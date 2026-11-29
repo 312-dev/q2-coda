@@ -586,6 +586,26 @@ def test_a_click_takes_the_clicker_s_route(gate, tone, clicker, jack, out, play,
     assert [l for l in s['sys'].asked() if l.startswith('click')] == sys_
 
 
+@pytest.mark.parametrize('clicker, play, sys_', [
+    (0, ['click beep'], ['click']),  # Both: the alert mixed in and the buzzer
+    (1, [], ['click']),              # Speaker with nothing listening: the buzzer
+    (2, ['click beep'], []),         # Headphones: the player's alone
+])
+def test_a_game_s_alert_takes_the_clicker_s_route_as_a_beep(gate, clicker, play, sys_):
+    """engine.c eng_sfx(ENG_SFX_ALERT): the Clicker's third sound, clicker.c's {mcl-click\\beep}, by the same route as
+    a click; the buzzer has one sound, so its click"""
+    root, s, ctl = gate
+    keytone(root, 1, clicker)
+    s['sys'].answers['jack'] = 'jack po=0 bal=0'
+    s['play'].answers['output'] = 'output dac'
+    s['play'].answers['click beep'] = 'ok'
+    time.sleep(1.3)  # a tick: what listens
+    send(ctl, 'click 2')
+    time.sleep(1.0)
+    assert [l for l in s['play'].asked() if l.startswith('click')] == play
+    assert [l for l in s['sys'].asked() if l.startswith('click')] == sys_
+
+
 def test_folder_root_takes_a_top_level_card_folder_or_the_card(gate):
     """Playback > Library > Folders' Folder Root ([Q2POD] FOLDERROOT, patch/nav/rows_settings.c root_next and root_dir):
     a folder at the card's top that exists, not a dot-name, no '/', no space at either end, at most ROOT_MAX 200 bytes;
