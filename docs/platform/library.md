@@ -68,6 +68,7 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `playlist id=N`, `playlist q2=N` or `playlist app=APP pid=P` `[from=N] [count=N]` | the playlist's songs in its order, a `song` line each (a song the library does not have is left out), then `ok`; `err none` for no such playlist |
 | `playlist add q2=N ID`, `playlist add new ID` | song ID added to the Q2's playlist N, or to a new one, "New Playlist K" (K the Q2's playlists' count and one, or the first free after it), as today's Add to Playlist adds it: `added q2=N name=T`; `err had` when it is in the playlist already (today's "Already in T"), `err none` for no such song or playlist (or 100 playlists made), `err permission` without `library-write`, `err unwritable` when `database.db` cannot be written |
 | `search TEXT [from=N] [count=N]` | today's Search's songs ([q2libd: Search](../libd.md#search)): the music whose title, artist or album holds TEXT (percent-encoded; ASCII case aside; not the album artist, as today), in the Library's title order (a leading "the", "a" or "an" passed over, "Track 9" before "Track 10"), then `ok` |
+| `search next TEXT` | Search's letter strip ([q2libd: Search next](../libd.md#search-next)): each character that can follow TEXT (percent-encoded, empty for none) and still find a song under `search TEXT`'s rule, `next c=CHAR n=COUNT` a line, CHAR percent-encoded as Vamp API 1 encodes text (a space `%20`, UTF-8 past ASCII as it is) and A to Z given as a to z, COUNT the songs `search` finds for TEXT and CHAR together (title, artist or album holding them, ASCII case aside, the music alone), a song counted once however many fields and places offer CHAR; most songs first, ties by CHAR's bytes, then `ok`. An empty TEXT gives every character the music's titles, artists and albums hold. A CHAR is one UTF-8 character, its case kept past ASCII. At most 20,000 songs holding TEXT are walked, the card's then the servers'; with more, `cut walked=20000` comes before `ok` and the counts are those songs'. `err argument` for more than one word. The word `next` itself is searched for in another case (`search Next`, the same songs) |
 | `about ID` | `about id=ID path=P format=F bits=N rate=N kbps=N size=N copy=P`, Now Playing More's About beside the song's `song` line (`patch/np_about.c` is the reference): `path` the file (a server song's row's name, **Paths** above), `format` its extension as it is (`flac`, `mp3`), `bits` and `rate` the bit depth and sample rate the scan read, `size` the file's bytes, `kbps` the average bit rate from the size and the length, and `copy` a server song's offline copy on the card, whose size it then is (empty: it streams); 0 for what is not known (a server song's depth and rate, the size of one with no copy, a CUE track's bit rate, its size being its file's). `err none` for no such song |
 | `art ID` | `art id=ID file=PATH`, the song's cover on the card (`/mnt/mmc/.vamp/covers/...`, JPEG or PNG), or `err none` |
 | `lyrics ID` | the song's lyrics, `lyrics id=ID kind=word\|line\|plain source=file\|tag\|server lines=N`, then `line at=MS text=T words=MS:BYTE,...` a line in time order, then `ok`; `err none` for a song with no lyrics or an unknown id; for a server song asked of its server, the answer when the server's comes ([below](#lyrics-from-a-server)), `err offline` when it never does |
@@ -117,7 +118,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan search-next
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
@@ -203,6 +204,13 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > search b
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
 < song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic
+< ok
+> search next b
+< next c=- n=1
+< next c=e n=1
+< next c=o n=1
+< ok
+> search next bz
 < ok
 > art 1
 < ~ art id=1 file=/mnt/mmc/\.vamp/covers/[0-9a-f]{8}\.jpg

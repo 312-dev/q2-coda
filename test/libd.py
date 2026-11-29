@@ -9,6 +9,7 @@ python3 test/libd.py (pytest). Q2LIBD_SOURCE builds another copy, to show a brok
 import os
 import pathlib
 import platform
+import re
 import signal
 import sqlite3
 import subprocess
@@ -1592,6 +1593,136 @@ def test_q2lib_search_is_today_s_search_in_the_library_s_title_order(binary, car
         ids = dict(sqlite3.connect(card/'mnt/data/vamp/library.db').execute('select name, id from songtable'))
         got = lines(s.sock, 'Q2LIB/1', 'albums name=LOVE', 'albums name=pod', 'albums name=x artist=Zed', 'artists name=', want=6)[1:]
         assert got == [f'album name=love%20album artist=Yan year=0 songs=2 first={ids["Uvw"]}', 'ok', 'ok', 'err argument', 'err argument'], got
+    finally:
+        s.stop()
+
+
+def answer(sock, line):
+    """line's answer, its lines up to and with its ok or err"""
+    import socket
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    c.connect(str(sock))
+    c.settimeout(20)
+    f = c.makefile('rw')
+    f.write(f'Q2LIB/1\n{line}\n')
+    f.flush()
+    try:
+        assert f.readline() == 'Q2LIB/1 ok\n'
+        got = []
+        while not got or not (got[-1] == 'ok' or got[-1].startswith('err')):
+            got.append(f.readline().rstrip('\n'))
+            assert got[-1], f'{line}: the connection ended: {got}'
+        return got
+    finally:
+        c.close()
+
+
+def offered(got):
+    """search next's next lines as [(CHAR decoded to bytes, n)], checked in their order (most first, ties by CHAR)"""
+    assert got[-1] == 'ok', got
+    out = [(urllib.parse.unquote_to_bytes(re.fullmatch(r'next c=(\S+) n=(\d+)', g)[1]), int(g.split('n=')[1])) for g in got[:-1]]
+    assert out == sorted(out, key=lambda e: (-e[1], e[0])), got
+    return out
+
+
+def found(sock, text):
+    """the songs `search TEXT` finds, every page"""
+    got = answer(sock, f'search {urllib.parse.quote(text, safe="")} count=500')
+    assert got[-1] == 'ok', got
+    return len(got) - 1
+
+
+def test_q2lib_search_next_offers_each_character_that_still_finds_a_song(binary, card):
+    """Search's letter strip: after TEXT, each character with which `search` would still find a song, its count those
+    songs, a to z for A to Z, a space among them; by title, artist and album only (Pqr's album artist Lovejoy offers
+    no j), music only (the podcast's Love Host and Love Pod offer no more spaces), TEXT itself case aside"""
+    search_card(card)
+    s = Served(binary, card)
+    try:
+        want = ['next c=%20 n=3', 'next c=b n=2', 'next c=r n=1', 'next c=s n=1', 'ok']
+        assert answer(s.sock, 'search next love') == want
+        assert answer(s.sock, 'search next LoVe') == want
+        assert answer(s.sock, 'search next love%20') == ['next c=a n=2', 'next c=s n=1', 'ok']
+        assert answer(s.sock, 'search next lovej') == ['ok'], 'an album artist is not searched'
+        assert answer(s.sock, 'search next love song') == ['err argument']
+        for text in ('', 'lov', 'love', 'o', 't'):
+            got = offered(answer(s.sock, f'search next {urllib.parse.quote(text, safe="")}'))
+            assert got, text
+            for ch, n in got:
+                assert found(s.sock, text + ch.decode()) == n, (text, ch, n)
+            for ch in {chr(i) for i in range(0x20, 0x7f)} - {c.decode() for c, _ in got} - set('ABCDEFGHIJKLMNOPQRSTUVWXYZ'):
+                assert found(s.sock, text + ch) == 0, f'{text!r} then {ch!r} finds a song and is not offered'
+    finally:
+        s.stop()
+
+
+def test_q2lib_search_next_every_place_once_a_song_and_whole_utf8(binary, card):
+    """each place the text is, not the first alone (Mama Mia: m and a space), a song counted once however many of its
+    fields offer a character (Zo Love Song's title and album: a space), a UTF-8 character whole and its case kept (é, É)"""
+    m = card/'mnt/mmc/Music/N'
+    for n, tags in enumerate([{'title': 'Mama Mia'}, {'title': 'Café'}, {'title': 'CAFÉ Noir'},
+                              {'title': 'Zo Love Song', 'album': 'Zo Love Two', 'artist': 'Zo Lovelace'}]):
+        song(m/f'{n}.flac', **tags)
+    song(card/'mnt/mmc/Podcasts/mama.mp3', title='Mama Pod')
+    s = Served(binary, card)
+    try:
+        assert answer(s.sock, 'search next ma') == ['next c=%20 n=1', 'next c=m n=1', 'ok']
+        assert answer(s.sock, 'search next caf') == ['next c=É n=1', 'next c=é n=1', 'ok']  # Vamp API 1's encoding leaves UTF-8 as it is
+        assert answer(s.sock, 'search next zo%20love') == ['next c=%20 n=1', 'next c=l n=1', 'ok']
+        assert found(s.sock, 'zo love ') == 1 and found(s.sock, 'café') == 1
+    finally:
+        s.stop()
+
+
+def test_q2lib_search_next_walks_a_bounded_number_of_songs_and_says_so(binary, card):
+    """--next-max 2: two of the nine songs holding love walked, the answer's cut line saying so before its ok; a text
+    fewer songs hold than that has none"""
+    search_card(card)
+    s = Served(binary, card, args=('--next-max', '2'))
+    try:
+        got = answer(s.sock, 'search next love')
+        assert got[-2:] == ['cut walked=2', 'ok'], got
+        assert all(int(g.split('n=')[1]) <= 2 for g in got[:-2]) and 0 < len(got) - 2 <= 2 * 3, got
+        assert answer(s.sock, 'search next love%20s') == ['next c=o n=1', 'ok']
+    finally:
+        s.stop()
+
+
+def test_q2lib_search_next_over_ten_thousand_songs(binary, card):
+    """the cost (docs/libd.md#search-next): 10,000 generated songs added to the library, each answer what a count of
+    the songs' fields gives, and the time per call printed (pytest -s) and held under a second"""
+    import random
+    s = Served(binary, card)
+    try:
+        rng = random.Random(7)
+        words = [''.join(rng.choice('abcdefghijklmnoprstuvwy') for _ in range(rng.randint(2, 8))).capitalize() for _ in range(600)]
+        name = lambda k: ' '.join(rng.choice(words) for _ in range(k))
+        artists, albums = [name(2) for _ in range(500)], [name(3) for _ in range(1000)]
+        made = [(100000 + i, name(rng.randint(1, 4)), rng.choice(artists), rng.choice(albums)) for i in range(10000)]
+        db = sqlite3.connect(card/'mnt/data/vamp/library.db')
+        db.executemany("insert into songtable(id, name, songer, album, fileurl, time, time_end) values (?, ?, ?, ?, ?, 0, 1)",
+                       [(i, t, a, al, f'/mnt/mmc/Gen/{i}.flac') for i, t, a, al in made])
+        db.commit()
+        rows = [r for r in db.execute("select name, songer, album, fileurl from songtable") if not r[3].lower().startswith(('/mnt/mmc/podcasts/', '/mnt/mmc/audiobooks/')) and not r[3].lower().endswith('.m4b')]
+        db.close()
+        rows += [(n, a, al, '') for n, a, al in sqlite3.connect(card/'mnt/mmc/.vamp/catalogue.db').execute('select name, songer, album from servertable')]
+        for text in ('', 'a', 'ra', 'ka '):
+            want = {}
+            for r in rows:
+                seen = set()
+                for f in r[:3]:
+                    f = (f or '').lower()
+                    seen |= {f[i + len(text)] for i in range(len(f) - len(text)) if f.startswith(text, i)}
+                for ch in seen:
+                    want[ch] = want.get(ch, 0) + 1
+            times = []
+            for _ in range(5):
+                t0 = time.monotonic()
+                got = answer(s.sock, f'search next {urllib.parse.quote(text, safe="")}')
+                times.append(time.monotonic() - t0)
+            assert {c.decode(): n for c, n in offered(got)} == want, text
+            print(f'search next {text!r}: {len(got) - 1} characters, {sorted(times)[2] * 1000:.1f} ms a call (the median of 5)')
+            assert sorted(times)[2] < 1.0, times
     finally:
         s.stop()
 
