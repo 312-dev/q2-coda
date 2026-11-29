@@ -315,7 +315,10 @@ with tempfile.TemporaryDirectory(prefix="q2-remote-") as td:
         else: raise AssertionError("timeout ignored")
         # A timeout leaves the command running (it may be writing a file); kill stops its group.
         assert subprocess.run(["pgrep", "-f", "sleep 37"], capture_output=True).returncode == 0, "timed-out command killed"
-        assert q.run(f"kill -- -{group}")[1] == 0; time.sleep(.3)
+        assert q.run(f"kill -- -{group}")[1] == 0
+        for _ in range(400):  # the signal is delivered after kill returns: up to 20 s on a loaded host
+            if subprocess.run(["pgrep", "-f", "sleep 37"], capture_output=True).returncode == 1: break
+            time.sleep(.05)
         assert subprocess.run(["pgrep", "-f", "sleep 37"], capture_output=True).returncode == 1, "process group survived kill"
         # A job left in the background holding the output doesn't hold the reply; nor is a big script too big.
         started = time.monotonic()

@@ -531,11 +531,14 @@ def test_bmw_buttons(probe, tmp_path):
     try:
         car.send(bytes([0x40, 0x40, 0, 6 + len(BMW_START_HID), 0x68, 0x00]) + BMW_START_HID)
         seen = []
-        for press in (0x01, 0x08, 0x04, 0x10):
+
+        def said():
+            return files['cmd'].read_text().split(' ', 1)[1].strip() if files['cmd'].exists() else ''
+        for press, verb in zip((0x01, 0x08, 0x04, 0x10), ('resume', 'previous', 'next', 'mode 1 2')):
             for b in (press, 0x00):
                 car.send(message(0x6802, prm(0, b'\x00\x01'), prm(1, bytes([b]))))
-                time.sleep(0.15)
-            seen.append(files['cmd'].read_text().split(' ', 1)[1].strip())
+            until(lambda: said() == verb)  # the verb is the release's: the file holds the press before's until then
+            seen.append(said())
         assert seen == ['resume', 'previous', 'next', 'mode 1 2'], seen
         assert oct(files['cmd'].stat().st_mode & 0o777) == '0o600'
     finally:
@@ -563,7 +566,7 @@ def test_bmw_hold_to_scan(probe, tmp_path):
             time.sleep(gap)
             assert not files['cmd'].exists() or verb not in files['cmd'].read_text(), 'nothing until the release'
             hid(0x00)
-            time.sleep(0.15)
+            until(lambda: files['cmd'].exists() and files['cmd'].read_text().count('\n'))
             assert files['cmd'].read_text().split(' ', 1)[1].strip() == verb
             files['cmd'].unlink()
         hid(0x04)                                    # Next held 2.2 s
@@ -591,18 +594,18 @@ def test_bmw_audio_and_seek(probe, tmp_path):
         car.send(message(0xDA00))
         mid, ps = car.msg()
         assert mid == 0xDA01 and ps[0] == b'\x07'
-        time.sleep(0.1)
+        until(lambda: files['car'].exists() and files['car'].read_text().count('\n') == 2 and not files['relink'].exists())
         assert files['car'].read_text() == 'hw:CARD=UAC1Gadget,0\n44100\n'
         assert not files['relink'].exists(), "the car's audio back: the relink over"
         car.send(message(0x5003, prm(0, (125300).to_bytes(4, 'big'))))
-        time.sleep(0.15)
+        until(lambda: files['cmd'].exists() and files['cmd'].read_text().count('\n'))
         assert files['cmd'].read_text().split(' ', 1)[1] == 'seek 125\n'
         car.send(message(0xDA02))
-        time.sleep(0.15)
+        until(lambda: not files['car'].exists())
         assert not files['car'].exists(), 'the car file goes with StopUSBDeviceModeAudio'
         car.send(message(0xDA00))
         car.msg()
-        time.sleep(0.1)
+        until(files['car'].exists)
         assert files['car'].exists()
     finally:
         stop(p, fd)
@@ -619,6 +622,17 @@ def log_wait(log, ok, timeout=3.0):
         if ok(text) or time.time() > end:
             return text
         time.sleep(0.02)
+
+
+def until(ok, timeout=20.0):
+    """True once ok() holds, False after timeout: a test waits for what q2-iap did (a file it wrote, a state it kept)
+    rather than a fixed time after the car's message, which a loaded machine can overrun."""
+    end = time.time() + timeout
+    while not ok():
+        if time.time() > end:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def put_whole(path, text):
@@ -642,7 +656,7 @@ def test_bmw_audio_rate_follows_the_player(probe, tmp_path):
         car.send(message(0xDA00))
         mid, ps = car.msg()
         assert mid == 0xDA01 and ps[0] == b'\x08' and ps[1] == ps[2] == bytes(4), (hex(mid), ps)
-        time.sleep(0.1)
+        until(lambda: files['car'].exists() and files['car'].read_text().count('\n') == 2)
         assert files['car'].read_text() == 'hw:CARD=UAC1Gadget,0\n48000\n'
         seen = []
         for rate, index in (('44100', 7), ('96000', 8), ('192000', 8), ('88200', 7), ('32000', 6), ('junk', 7),
@@ -934,7 +948,7 @@ def test_the_car_s_audio_health(probe, tmp_path):
         car.msg()
         time.sleep(1.2)
         put_whole(counters/'in_sent', '2000\n')
-        time.sleep(1.2)
+        until(lambda: verdict(state)['flowing'] == '1')  # the next second's look
         v = verdict(state)
         assert (v['audio'], v['flowing'], v['trouble'], v['troubles']) == ('1', '1', '', '0')
         put_whole(counters/'in_sent', '2990\n')
@@ -943,12 +957,12 @@ def test_the_car_s_audio_health(probe, tmp_path):
         assert verdict(state)['troubles'] == '0', '1% is not over 1%'
         put_whole(counters/'in_sent', '3970\n')
         put_whole(counters/'in_missed', '37\n')       # 20 of 1000
-        time.sleep(1.2)
+        until(lambda: verdict(state)['trouble'] == 'dropouts')
         v = verdict(state)
         assert (v['trouble'], v['troubles']) == ('dropouts', '1')
         put_whole(counters/'in_sent', '4970\n')
         put_whole(tmp_path/'under', '1\n')
-        time.sleep(1.2)
+        until(lambda: verdict(state)['trouble'] == 'underruns')
         v = verdict(state)
         assert (v['trouble'], v['troubles']) == ('underruns', '2')
     finally:
@@ -980,7 +994,7 @@ def test_the_car_s_stream_a_line_a_second(probe, tmp_path):
                          in_gaps2=1, in_alt_on=3, in_alt_off=2, rate_sets=2, in_pkt_min=176, in_pkt_max=180,
                          in_gap_max=332031).items():
             put_whole(c/k, f'{v}\n')
-        time.sleep(1.1)
+        log_wait(log, lambda t: 'gapmax=339.9ms' in t, 20)  # the line is the next second's
     finally:
         stop(p, fd)
     lines = [l.split(' car ', 1)[1] for l in log.read_text().splitlines() if ' car usb ' in l]

@@ -66,7 +66,7 @@ class Daemon:
         env = dict(os.environ, Q2BIP_NOW=str(self.now), Q2BIP_TMP=str(tmp / 'out.jpg'), Q2BIP_FFMPEG=str(ffmpeg or fake))
         with open(self.err, 'wb') as err:  # demo's stderr file on a Q2, which q2guard reads into its logs
             self.proc = subprocess.Popen([binary, self.sock], env=env, stderr=err)
-        for _ in range(100):
+        for _ in range(1500):  # 30 s: the file is there from bind(), listen() follows (connect below retries)
             if self.sock.exists():
                 break
             time.sleep(0.02)
@@ -85,10 +85,18 @@ class Daemon:
         return out
 
     def connect(self):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        s.settimeout(20)
-        s.connect(str(self.sock))
-        return s
+        end = time.monotonic() + 30
+        while True:  # the socket's file appears at bind(), before listen(): a connect in between is refused
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            s.settimeout(20)
+            try:
+                s.connect(str(self.sock))
+                return s
+            except (ConnectionRefusedError, FileNotFoundError):
+                s.close()
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.02)
 
     def runs(self):
         return self.log.read_text().splitlines() if self.log.exists() else []

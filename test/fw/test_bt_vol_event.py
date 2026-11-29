@@ -308,10 +308,21 @@ def test_a_real_bus_takes_the_login_and_the_match_and_delivers_the_signal(fw):
     daemon = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--nopidfile', f'--address=unix:path={path}'],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        for _ in range(100):
-            if path.exists():
-                break
+        for _ in range(600):  # 30 s, until the bus answers its authentication: the file is there from bind(), before
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # listen() and the daemon's loop
+            probe.settimeout(0.5)
+            try:
+                probe.connect(str(path))
+                probe.sendall(b'\0AUTH EXTERNAL ' + str(os.getuid()).encode().hex().encode() + b'\r\n')
+                if probe.recv(64).startswith(b'OK '):
+                    break
+            except OSError:
+                pass
+            finally:
+                probe.close()
             time.sleep(0.05)
+        else:
+            pytest.fail('dbus-daemon never answered its authentication')
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(5)  # a wait that hangs fails instead
         fw.mock('fw_getuid', lambda *_: os.getuid())
