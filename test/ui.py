@@ -1794,7 +1794,7 @@ class EqStandIn:
 
 # Settings > Playback > EQ on Vamp OS (ui/page_eq.c) as the stand-in's default state shows it: Simple's rows, then Advanced's
 # (the other tab)
-EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0', 'Mid\t0', 'High\t0']
+EQ_SIMPLE = ['Enabled', 'Presets', 'Reset']  # its rows; Low, Mid and High are vertical sliders under them
 EQ_STOPS = ['Enabled', 'Presets', 'Reset', 'Low', 'Mid', 'High']  # Simple's wheel stops under the tabs; it opens on Low
 EQ_ADVANCED = (['Reset to defaults', 'Enabled', 'EQ per Output\tOff', 'Balance\tCenter', 'Preamp\tAuto', 'Presets']
                + [f'{i + 1}  Peaking {f} Hz\tOff' for i, f in enumerate([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 1000])])
@@ -1886,13 +1886,14 @@ def eq_vamp(binary, work):
                       'tick 1', 'rest', 'tick -1', 'rest', 'tick -1', 'rest', 'rows @rs.txt'])
     s, b, a = (out['pics'].get(k) for k in 'sba')
     good &= check("Simple opens on Low under today's tabs: Simple's segment raised (Off) at x 100, the track (Raised) at x 270, "
-                  'black above y 65 and left of x 20, the selection on Low at y 202 to 234',
+                  "black above y 65 and left of x 20, Low's knob ringed in the accent (x 62, y 226), no row lit",
                   s is not None and near(s.at(100, 69), 0x3a3a3c) and near(s.at(270, 69), 0x1c1c1e) and near(s.at(100, 62), 0)
-                  and near(s.at(12, 82), 0) and s.platter(40, 218) and not s.platter(40, 186),
-                  s and f'{s.at(100, 69)} {s.at(270, 69)} {s.at(100, 62)} {s.at(12, 82)} {s.platter(40, 218)} {s.platter(40, 186)}')
+                  and near(s.at(12, 82), 0) and s.platter(70, 226) and near(s.at(62, 226), 0xffffff) and not s.platter(40, 186)
+                  and not s.platter(40, 122),
+                  s and f'{s.at(100, 69)} {s.at(270, 69)} {s.at(100, 62)} {s.at(12, 82)} {s.at(70, 226)} {s.at(62, 226)}')
     good &= check("Up past Enabled the wheel is on the tabs: Simple's segment in the accent, no row lit; on to Advanced its "
                   "segment is, Advanced's rows under it; then into its first row, and up twice back on Simple's tabs and rows",
-                  b is not None and a is not None and b.platter(100, 69) and not b.platter(40, 218) and not b.platter(40, 122)
+                  b is not None and a is not None and b.platter(100, 69) and not b.platter(70, 226) and not b.platter(40, 122)
                   and a.platter(270, 69) and near(a.at(100, 69), 0x1c1c1e) and out['rows'].get('ra') == EQ_ADVANCED
                   and out['rows'].get('rs') == EQ_SIMPLE and out['trace'] and out['trace'][-1].get('eqtab') == 0
                   and out['trace'][-1].get('eqbar') == 1, f"{out['rows'].get('ra')} {out['rows'].get('rs')} "
@@ -1917,8 +1918,9 @@ def eq_vamp(binary, work):
                '11  Peaking 1000 Hz\tOff', '12  Notch 50 Hz\tOn', '13  Peaking 1000 Hz\tOff'])
     good &= check("`eq state`'s values shown: Simple's Presets the PEQ playing (Rock) and its gains, Advanced's Balance R 1, "
                   'Preamp -3.5, EQ per Output On, the bands to one past the 12 in use',
-                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1', 'Mid\t0', 'High\t-1.5']
-                  and out['rows'].get('ra') == want_a, f"{out['rows'].get('rs')} {out['rows'].get('ra')}")
+                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset'] and out['rows'].get('ra') == want_a
+                  and [out['trace'][-1].get(k) for k in ('low', 'mid', 'high')] == [2, 0, -3],
+                  f"{out['rows'].get('rs')} {out['rows'].get('ra')} {out['trace'][-1] if out['trace'] else None}")
 
     # the switches: Simple's on (the 3EQ), Advanced's on (the PEQ) and off
     out = run(lead + on_simple('Enabled') + ['key centre', 'run 100'] + advanced('Enabled') + to('Enabled', EQ_ADVANCED)
@@ -1933,7 +1935,35 @@ def eq_vamp(binary, work):
     good &= check('Low grabbed and turned 2 then -1 says eq 3eq 0.5 0 5.5, eq 3eq 1 0 5.5, eq 3eq 0.5 0 5.5; High at 5.5 turned 3 '
                   'says eq 3eq 0.5 0 6 alone, showing +6',
                   out['words'][1:] == ['eq 3eq 0.5 0 5.5', 'eq 3eq 1 0 5.5', 'eq 3eq 0.5 0 5.5', 'eq 3eq 0.5 0 6']
-                  and 'High\t+6' in out['rows'].get('rs', []), f"{out['words']} {out['rows'].get('rs')}")
+                  and out['trace'] and out['trace'][-1].get('high') == 12, f"{out['words']} {out['trace'][-1] if out['trace'] else None}")
+
+    # Simple's vertical sliders (patch/slider_page.c eq_rows_paint, in the page under the status row's 58 px): columns at
+    # x 62, 187 and 312, a 4 px Track line from y 208 to 244, 0 dB at y 226 and 3 px a dB; the fill from 0 dB to the gain
+    # in the accent (Text Tertiary while no EQ plays), a 14 px white knob, ringed 2 px in the accent on the wheel's; the
+    # name centred on y 258 and the gain on 274 in 15 px, Text Tertiary, Text Primary on the wheel's band (its gain while held)
+    def ink(pic, x0, x1, y0, y1):
+        return max(max(pic.at(x, y)) for x in range(x0, x1) for y in range(y0, y1))
+
+    on = run(lead + ['shot @v.ppm', 'key centre', 'rest', 'shot @g.ppm'], eq=EqStandIn(mode='3eq', eq3=[3, 0, -6]))
+    off = run(lead + ['shot @v.ppm'], eq=EqStandIn(eq3=[3, 0, -6]))
+    v, g, o = on['pics'].get('v'), on['pics'].get('g'), off['pics'].get('v')
+    good &= check("Simple's sliders as today's: Low at +3 its knob at y 217 ringed, Mid's at 226 on the Track line (y 210), "
+                  "High at -6 filled down to 244 in the accent (grey with the EQ off), names and gains Text Tertiary but "
+                  "Low's name, Low's gain Text Primary once Centre holds it",
+                  v is not None and g is not None and o is not None and near(v.at(62, 217), 0xffffff) and v.platter(70, 217)
+                  and near(v.at(187, 226), 0xffffff) and near(v.at(187, 210), 0x333333) and v.platter(311, 231)
+                  and near(o.at(311, 231), 0x858585) and ink(v, 30, 95, 250, 266) > 230 and 110 < ink(v, 155, 220, 250, 266) < 150
+                  and 110 < ink(v, 20, 105, 266, 282) < 150 and ink(g, 20, 105, 266, 282) > 230,
+                  v and f'{v.at(62, 217)} {v.at(70, 217)} {v.at(187, 226)} {v.at(187, 210)} {v.at(311, 231)} {o.at(311, 231)} '
+                  f'{ink(v, 30, 95, 250, 266)} {ink(v, 155, 220, 250, 266)} {ink(v, 20, 105, 266, 282)} {ink(g, 20, 105, 266, 282)}')
+    out = run(lead + ['tick 1', 'rest', 'tick 2', 'rest', 'tick -3', 'rest', 'rows @rs.txt', 'touch 62 214', 'rest',
+                      'move 62 232', 'rest', 'lift', 'rest'])
+    t = out['trace']
+    good &= check('The wheel goes Low, Mid, High and stops there, then up onto Reset; a finger on Low sets it to its height '
+                  '(y 214 +4 dB, y 232 -2 dB), a word each: eq 3eq 4 0 0, eq 3eq -2 0 0',
+                  out['words'][1:] == ['eq 3eq 4 0 0', 'eq 3eq -2 0 0'] and t and t[-1].get('low') == -4
+                  and any(f.get('eqstop') == 2 for f in t) and any(f.get('eqstop') == -1 and f.get('sel') == 2 for f in t),
+                  f"{out['words']} {t[-1] if t else None}")
     out = run(lead + on_simple('Reset') + ['key centre', 'run 100', 'key centre', 'run 100'], eq=EqStandIn(eq3=[2, 0, 0]))
     good &= check("Simple's Reset with Low at 2 says eq 3eq 0 0 0 once, and again with all at 0 nothing",
                   out['words'][1:] == ['eq 3eq 0 0 0'], str(out['words']))
