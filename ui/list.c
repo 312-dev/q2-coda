@@ -231,7 +231,7 @@ static void get_row(ui_list *l, int i, ui_row *r) {
 static int selectable(ui_list *l, int i) {
     ui_row r = { 0 };
     get_row(l, i, &r);
-    return !(r.flags & (ROW_GREY | ROW_HEADER | ROW_NOTE));
+    return !(r.flags & (ROW_GREY | ROW_HEADER | ROW_NOTE | ROW_STILL));
 }
 /* How far row i reaches below its own height now: the caption it is growing to or shrinking from. */
 static float cap_full(const ui_list *l) { return l->cap_lines ? (float)(l->cap_lines * CAP_LINE + CAP_FOOT) : 0; }
@@ -1495,6 +1495,7 @@ struct list_page_st {
  * held as Centre held holds it (a song's hold menu). 1 when it is (and with go, was held). */
 int list_song_hold(int go) {
     if (!strcmp(ui_top_name(), "search")) return search_song_hold(go); /* its results' list (page_search.c) */
+    if (!strcmp(ui_top_name(), "upnext")) return upnext_hold(go); /* its bump (page_upnext.c) */
     if (strcmp(ui_top_name(), "list")) return 0;
     struct list_page_st *p = ui_top();
     ui_list *l = p ? p->list : 0;

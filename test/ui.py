@@ -736,8 +736,8 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page', 'systemset/sysset_page'}  # their Vamp OS runs are their groups' (playset_page's
-                 # is playset's, sysset_page's General's datetime)
+                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page'}  # their Vamp OS runs are
+                 # their groups' (playset_page's is playset's, sysset_page's General's datetime, equalizer_page's eq's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1503,8 +1503,8 @@ def playset_vamp(binary, work):
     inline sliders, Default Volume, Mono Audio and Swap L/R as switches, each value from config.ini where VampOS keeps
     it and each choice down q2ui's pipe in VampOS's docs/gate.md words (The pipe: set playmode, memplay, resumemin,
     maxvol, bootvol, bootlevel, mono, swaplr, gapless, xfade), shown at once; Gain, ReplayGain, Balance, Digital
-    Filters and DSD Output (no word yet) showing their value and toasting on Centre, sending nothing; EQ and the Sleep
-    Timer (demo's pages) toasting; no USB Audio row. Now Playing's volume stops at Max Volume there too."""
+    Filters and DSD Output (no word yet) showing their value and toasting on Centre, sending nothing; the Sleep Timer
+    (demo's page) and EQ with no eq-state in caps toasting (eq runs EQ's page); no USB Audio row. Now Playing's volume stops at Max Volume there too."""
     good = True
     held = []
     base = '[IPOD]\nLIGHT=0\n'
@@ -1617,7 +1617,8 @@ def playset_vamp(binary, work):
     good &= check('Smart Crossfade on (set xfade 1) shows Gapless on with it, as q2gate writes it: Gapless then says set gapless 0',
                   said == ['set xfade 1', 'set gapless 0'], str(said))
 
-    # stock's rows with no word yet, and demo's pages: a toast, nothing sent or asked
+    # stock's rows with no word yet, demo's Sleep Timer, and EQ under caps with no eq-state (SIDE_CAPS; the eq group
+    # runs its page): a toast, nothing sent or asked
     for label in ('Gain', 'ReplayGain', 'Balance', 'Digital Filters', 'DSD Output', 'EQ', 'Sleep Timer'):
         _, stats, d, said, _ = run(lead + to(label) + ['key centre', 'run 100'])
         good &= check(f"{label}'s Centre toasts \"{NOT_YET}\", sends nothing and asks demo for nothing",
@@ -1643,6 +1644,352 @@ def playset_vamp(binary, work):
     good &= check('On Vamp OS six ticks up from 30 on Now Playing stop at Max Volume (33) on Q2PLAY/1, the fill with them, '
                   'and one back down goes under it', vols == [31, 32, 33, 33, 33, 33, 32] and pics and most < top + 4,
                   f'{vols}, the fill at most {most:.1f} px (33 is {top:.1f})')
+    return good
+
+
+EQ_STOCK = ['Pop', 'Rock', 'Dance', 'Blues', 'Metal', 'Vocal', 'Classical', 'Jazz']  # playback.md's `eq preset list`
+
+
+class EqStandIn:
+    """Q2PLAY/1's EQ words as docs/platform/playback.md (at test/vamp_docs.pin) gives them, as a Service answer for
+    the word `eq`: the state `eq state` reads back, each change kept to the ranges the page names (an `err` and the
+    whole line otherwise, nothing changed), and the presets: card None is no card (a save and a rename then err, as
+    the page's transcript has them), else the card's names; bad maps a card name to (line, why), skipped to (N, what);
+    hidden names a file the card has that no listing gave (a save of it is `err exists`)."""
+
+    def __init__(self, card=None, bad=None, skipped=None, hidden=(), **state):
+        self.card, self.bad, self.skipped, self.hidden = (list(card) if card is not None else None), bad or {}, skipped or {}, set(hidden)
+        self.reset()
+        self.mode, self.name = state.pop('mode', 'off'), state.pop('name', '')
+        for k, v in state.items():
+            setattr(self, k, v)
+
+    def reset(self):
+        self.preamp, self.auto, self.balance, self.count, self.name = 0, 1, 0, 10, ''
+        freqs = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] + [1000] * 20
+        self.bands = [dict(on=0, type=0, freq=f, gain=0, q=1.41) for f in freqs]
+        self.eq3 = getattr(self, 'eq3', [0, 0, 0])
+
+    @staticmethod
+    def num(v):
+        return f'{v:.15g}'
+
+    @staticmethod
+    def halves(v, lo, hi):  # a 0.5 dB step in range, else None
+        try:
+            f = float(v)
+        except ValueError:
+            return None
+        return f if lo <= f <= hi and f * 2 == int(f * 2) else None
+
+    def state(self):
+        n = self.num
+        out = [f"eq on={int(self.mode != 'off')} mode={self.mode} preamp={n(self.preamp)} auto={self.auto} "
+               f'balance={n(self.balance)} bands={self.count} name={urllib.parse.quote(self.name, safe="")}']
+        out += [f"band i={i} on={b['on']} type={b['type']} freq={n(b['freq'])} gain={n(b['gain'])} q={n(b['q'])}"
+                for i, b in enumerate(self.bands[:self.count])]
+        return out + [f'eq3 low={n(self.eq3[0])} mid={n(self.eq3[1])} high={n(self.eq3[2])} preamp=0', 'ok']
+
+    def band(self, line, w):
+        try:
+            i = int(w[2])
+        except (IndexError, ValueError):
+            return ['err ' + line]
+        if not 0 <= i < 30 or (i >= 10 and i > self.count):
+            return ['err ' + line]
+        b = dict(self.bands[i])
+        for part in w[3:]:
+            k, _, v = part.partition('=')
+            try:
+                if k == 'on' and v in '0123' and v:
+                    b['on'] = int(v)
+                elif k == 'type' and v in '01234567' and v:
+                    b['type'] = int(v)
+                    b['q'] = min(b['q'], 30 if b['type'] == 6 else 10)
+                elif k == 'freq':
+                    b['freq'] = min(max(float(v), 20), 20000)
+                elif k == 'q':
+                    b['q'] = min(max(float(v), 0.1), 30 if b['type'] == 6 else 10)
+                elif k == 'gain' and b['type'] <= 2 and self.halves(v, -24, 24) is not None:
+                    b['gain'] = self.halves(v, -24, 24)
+                    b['on'] = b['on'] or 1
+                else:
+                    return ['err ' + line]
+            except ValueError:
+                return ['err ' + line]
+        self.bands[i], self.count, self.name = b, max(self.count, i + 1), ''
+        return ['ok']
+
+    def preset(self, line, w):
+        verb, args = (w[2] if len(w) > 2 else ''), [urllib.parse.unquote(x) for x in w[3:]]
+        if verb == 'list':
+            return [f'preset card={urllib.parse.quote(c, safe="")}' for c in self.card or []] + \
+                   [f'preset stock={s}' for s in EQ_STOCK] + ['ok']
+        if verb == 'load' and args:
+            where, _, name = args[0].partition('=')
+            if where == 'card' and name in self.bad:
+                return [f'err eq preset load line={self.bad[name][0]} why={urllib.parse.quote(self.bad[name][1], safe="")}']
+            if (where == 'stock' and name in EQ_STOCK) or (where == 'card' and name in (self.card or [])):
+                self.name = name
+                self.bands[0] = dict(self.bands[0], on=1, gain=3)
+                n, what = self.skipped.get(name, (0, ''))
+                return [f'eq loaded skipped={n} what={urllib.parse.quote(what, safe="")}']
+            return ['err ' + line]
+        if self.card is None:
+            return ['err ' + line]
+        if verb == 'save' and args:
+            if (args[0] in self.card or args[0] in self.hidden) and args[1:] != ['replace']:
+                return ['err exists']
+            if args[0] not in self.card:
+                self.card.append(args[0])
+            return ['ok']
+        if verb == 'rename' and len(args) == 2 and args[0] in self.card:
+            if args[1] in self.card:
+                return ['err exists']
+            self.card[self.card.index(args[0])] = args[1]
+            return ['ok']
+        if verb == 'delete' and len(args) == 1 and args[0] in self.card:
+            self.card.remove(args[0])
+            return ['ok']
+        return ['err ' + line]
+
+    def __call__(self, line):
+        w = line.split(' ')
+        verb = w[1] if len(w) > 1 else ''
+        if line == 'eq':
+            return [f"eq on={int(self.mode != 'off')} mode={self.mode}"]
+        if line == 'eq state':
+            return self.state()
+        if line in ('eq on', 'eq off'):
+            self.mode = ('peq' if self.mode == 'off' else self.mode) if verb == 'on' else 'off'
+            return ['ok']
+        if verb == 'mode' and len(w) == 3 and w[2] in ('off', '3eq', 'peq'):
+            self.mode = w[2]
+            return ['ok']
+        if verb == 'band':
+            return self.band(line, w)
+        if verb == 'preamp' and len(w) == 3:
+            if w[2] == 'auto':
+                self.auto = 1
+                return ['ok']
+            p = self.halves(w[2], -24, 12)
+            if p is not None:
+                self.preamp, self.auto = p, 0
+                return ['ok']
+        if verb == 'balance' and len(w) == 3 and self.halves(w[2], -12, 12) is not None:
+            self.balance = self.halves(w[2], -12, 12)
+            return ['ok']
+        if verb == '3eq' and len(w) == 5 and all(self.halves(x, -6, 6) is not None for x in w[2:]):
+            self.eq3 = [self.halves(x, -6, 6) for x in w[2:]]
+            self.mode = '3eq' if self.mode == 'peq' else self.mode
+            return ['ok']
+        if line == 'eq reset':
+            self.reset()
+            return ['ok']
+        if verb == 'preset':
+            return self.preset(line, w)
+        return ['err ' + line]
+
+
+# Settings > Playback > EQ on Vamp OS (ui/page_eq.c) as the stand-in's default state shows it: Simple, then Advanced
+EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0', 'Mid\t0', 'High\t0', 'Advanced']
+EQ_ADVANCED = (['Reset to defaults', 'Enabled', 'EQ per Output\tOff', 'Balance\tCenter', 'Preamp\tAuto', 'Presets']
+               + [f'{i + 1}  Peaking {f} Hz\tOff' for i, f in enumerate([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 1000])])
+EQ_PRESETS = ['Stock presets', 'Save editor preset', 'Rename a preset', 'Delete a preset']
+
+
+def eq_vamp(binary, work):
+    """Settings > Playback > EQ on Vamp OS, q2ui's own of today's EQ page (ui/page_eq.c over Q2PLAY/1's eq words, the
+    stand-in held to playback.md's EQ transcript at the pin): opened with `eq state`'s answer, toasting with no
+    eq-state in caps; Simple's Enabled, Presets, Reset and Low, Mid and High; Advanced's Reset to defaults (the danger
+    card), Enabled, EQ per Output (a toast, nothing sent), Balance, Preamp (Auto past +12), Presets and the bands, each
+    band's switch, Channels, Type, Frequency, Gain and Q; the presets' load, save (Replace on the danger card), rename
+    and delete. Each step one word, clamped to the service's ranges."""
+    good = True
+    page = vamp_page('playback')
+    blocks = [b for b in transcripts(page) if ('>', 'eq state') in b] if page else []
+    if not blocks:
+        print('  (no pinned Vamp OS docs here: the EQ stand-in is not checked against playback.md)')
+    for block in blocks:
+        path = pathlib.Path(tempfile.mkdtemp(dir=work))/'play.sock'
+        svc = Service(path, 'Q2PLAY/1', {'eq': EqStandIn()})
+        try:
+            said = replay(path, block)
+        finally:
+            svc.close()
+        good &= check("The EQ stand-in holds playback.md's EQ transcript at the pin", not said, said)
+    caps_line = next((t for b in transcripts(page) for k, t in b if k == '<' and t.startswith('caps ')), NP_CAPS) if page else NP_CAPS
+    good &= check('The caps the EQ page is run under are playback.md\'s, its eq-* words among them',
+                  all(f' {w}' in caps_line for w in ('eq-state', 'eq-mode', 'eq-band', 'eq-preamp', 'eq-balance', 'eq-3eq',
+                                                     'eq-reset', 'eq-preset')), caps_line)
+    held = []
+
+    def run(lines, eq=None, caps=caps_line, config='[IPOD]\nLIGHT=0\n'):
+        stand = eq or EqStandIn()
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [PLAY_NOW], 'eq': stand}, threads=True))
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, ['api', 'rest'] + lines + ['api', 'rest'], '--page', 'home',
+                                                      '--api-dir', '@vamp', queue=True, ctl=True, before=svc)
+            words = [x for x in held[0].lines if x.startswith('eq')]
+            rows = {p.stem: p.read_text().splitlines() for p in d.glob('r*.txt')}
+            return dict(trace=trace, stats=stats, d=d, said=said, words=words, rows=rows, eq=stand)
+        finally:
+            for s in held:
+                s.close()
+
+    def to(label, rows):
+        """Ticks from the first selectable row to label's (a header first is passed over)"""
+        first = 1 if rows and rows[0].startswith('Band ') and '\t' not in rows[0] else 0
+        return [f"tick {[r.split(chr(9))[0] for r in rows].index(label) - first}", 'rest']
+
+    # Home > Settings > Playback > EQ, by the rows' titles
+    lead = []
+    try:
+        for name, label in (('home', 'Settings'), ('set', 'Playback'), ('play', 'EQ')):
+            out = run(lead + [f'rows @r{name}.txt'])
+            lead += to(label, out['rows'][f'r{name}']) + ['key centre', 'api', 'rest']
+    except (RuntimeError, ValueError, KeyError) as e:
+        return check('On Vamp OS Home > Settings > Playback > EQ is reached by its rows\' titles', False, str(e))
+
+    out = run(lead + ['rows @rs.txt'])
+    good &= check("On Vamp OS Playback's EQ opens q2ui's EQ page over `eq state`: Simple's rows, no toast, nothing to demo",
+                  out['rows'].get('rs') == EQ_SIMPLE and out['words'] == ['eq state'] and not out['stats'].get('toast_text')
+                  and not out['said'] and not (out['d']/'ask').exists(), f"{out['rows'].get('rs')} {out['words']} {out['stats'].get('toast_text')!r}")
+    out = run(lead + ['rows @rs.txt'], caps=SIDE_CAPS)
+    good &= check(f'With no eq-state in caps EQ toasts "{NOT_YET}" and sends no eq word', out['stats'].get('toast_text') == NOT_YET
+                  and not out['words'] and out['rows'].get('rs') != EQ_SIMPLE, f"{out['stats'].get('toast_text')!r} {out['words']}")
+
+    adv = lead + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest']
+    played = EqStandIn(mode='peq', name='Rock', preamp=-3.5, auto=0, balance=1, count=12, eq3=[1, 0, -1.5])
+    played.bands[0].update(on=1, gain=3)
+    played.bands[1].update(on=2, type=3)
+    played.bands[11].update(on=1, type=6, freq=50, q=30)
+    out = run(lead + ['rows @rs.txt'] + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest', 'rows @ra.txt'], eq=played,
+              config='[IPOD]\nLIGHT=0\n[Q2POD]\nEQOUTPUT=1\n')
+    want_a = (['Reset to defaults', 'Enabled', 'EQ per Output\tOn', 'Balance\tR 1', 'Preamp\t-3.5', 'Presets\tRock',
+               '1  Peaking 31 Hz\t+3.0 dB', '2  Low pass 63 Hz L\tOn'] + EQ_ADVANCED[8:15] + ['10  Peaking 16000 Hz\tOff',
+               '11  Peaking 1000 Hz\tOff', '12  Notch 50 Hz\tOn', '13  Peaking 1000 Hz\tOff'])
+    good &= check("`eq state`'s values shown: Simple's Presets the PEQ playing (Rock) and its gains, Advanced's Balance R 1, "
+                  'Preamp -3.5, EQ per Output On, the bands to one past the 12 in use',
+                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1', 'Mid\t0', 'High\t-1.5', 'Advanced']
+                  and out['rows'].get('ra') == want_a, f"{out['rows'].get('rs')} {out['rows'].get('ra')}")
+
+    # the switches: Simple's on (the 3EQ), Advanced's on (the PEQ) and off
+    out = run(lead + ['key centre', 'run 100'] + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest'] + to('Enabled', EQ_ADVANCED)
+              + ['key centre', 'run 100', 'key centre', 'run 100'])
+    good &= check("Simple's Enabled says eq mode 3eq; Advanced's Enabled then eq mode peq and eq mode off",
+                  out['words'][1:] == ['eq mode 3eq', 'eq mode peq', 'eq mode off'] and out['eq'].mode == 'off', str(out['words']))
+
+    # Simple's sliders: a word a step, clamped; R sends only with a gain set
+    high = EqStandIn(eq3=[0, 0, 5.5])
+    out = run(lead + to('Low', EQ_SIMPLE) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50', 'key centre', 'run 50']
+              + ['tick 2', 'rest', 'key centre', 'run 50', 'tick 3', 'run 50', 'key centre', 'run 50', 'rows @rs.txt'], eq=high)
+    good &= check('Low grabbed and turned 2 then -1 says eq 3eq 0.5 0 5.5, eq 3eq 1 0 5.5, eq 3eq 0.5 0 5.5; High at 5.5 turned 3 '
+                  'says eq 3eq 0.5 0 6 alone, showing +6',
+                  out['words'][1:] == ['eq 3eq 0.5 0 5.5', 'eq 3eq 1 0 5.5', 'eq 3eq 0.5 0 5.5', 'eq 3eq 0.5 0 6']
+                  and 'High\t+6' in out['rows'].get('rs', []), f"{out['words']} {out['rows'].get('rs')}")
+    out = run(lead + to('Reset', EQ_SIMPLE) + ['key centre', 'run 100', 'key centre', 'run 100'], eq=EqStandIn(eq3=[2, 0, 0]))
+    good &= check("Simple's Reset with Low at 2 says eq 3eq 0 0 0 once, and again with all at 0 nothing",
+                  out['words'][1:] == ['eq 3eq 0 0 0'], str(out['words']))
+
+    # Advanced's Balance and Preamp: Auto past +12, -24 the floor
+    out = run(adv + to('Balance', EQ_ADVANCED) + ['key centre', 'run 50', 'tick -3', 'run 50', 'key centre', 'run 50', 'tick 1',
+                                                   'rest', 'key centre', 'run 50', 'tick -2', 'run 50', 'tick 2', 'run 50',
+                                                   'key centre', 'run 50', 'rows @ra.txt'])
+    good &= check('Balance turned -3 says eq balance -0.5, -1, -1.5 (L 1.5); Preamp from Auto -2 then 2 says eq preamp 12, '
+                  '11.5, 12 and eq preamp auto', out['words'][1:] == ['eq balance -0.5', 'eq balance -1', 'eq balance -1.5',
+                                                                      'eq preamp 12', 'eq preamp 11.5', 'eq preamp 12', 'eq preamp auto']
+                  and 'Balance\tL 1.5' in out['rows'].get('ra', []) and 'Preamp\tAuto' in out['rows'].get('ra', []),
+                  f"{out['words']} {out['rows'].get('ra')}")
+    low = EqStandIn(preamp=-24, auto=0, balance=12)
+    out = run(adv + to('Balance', EQ_ADVANCED) + ['key centre', 'run 50', 'tick 2', 'run 50', 'key centre', 'run 50', 'tick 1',
+                                                   'rest', 'key centre', 'run 50', 'tick -2', 'run 50', 'key centre'], eq=low)
+    good &= check('Balance at 12 turned up and Preamp at -24 turned down say nothing', out['words'][1:] == [], str(out['words']))
+
+    # a band's page
+    band = ['Band 1', 'Band', 'Type\tPeaking', 'Frequency\t98', 'Gain\t0', 'Q\t1.41']
+    def one():  # a stand-in of its own each run: a run's changes stay in it
+        s = EqStandIn()
+        s.bands[0].update(freq=98)
+        return s
+    rows1 = list(EQ_ADVANCED)
+    rows1[6] = '1  Peaking 98 Hz\tOff'
+    on_band = adv + to('1  Peaking 98 Hz', rows1) + ['key centre', 'rest', 'rows @rb.txt']
+    out = run(on_band + to('Gain', band) + ['key centre', 'run 50', 'tick 1', 'run 50', 'key centre', 'run 50', 'rows @rc.txt'], eq=one())
+    good &= check("A band's page: Band, Type, Frequency, Gain and Q; Gain turned 1 says eq band 0 gain=0.5 and the band is on, "
+                  'Channels under its switch', out['rows'].get('rb') == band and out['words'][1:] == ['eq band 0 gain=0.5']
+                  and out['rows'].get('rc', [])[1:3] == ['Band', 'Channels\tBoth'], f"{out['rows'].get('rb')} {out['words']} {out['rows'].get('rc')}")
+    out = run(on_band + to('Frequency', band) + ['key centre', 'run 50', 'tick 3', 'run 50', 'tick -2', 'run 50', 'key centre',
+                                                  'run 50', 'tick 2', 'rest', 'key centre', 'run 50', 'tick 1', 'run 50', 'key centre',
+                                                  'run 50', 'rows @rc.txt'], eq=one())
+    good &= check('Frequency at 98 turned 3 then -2 says freq=99, 100, 110, 100, 99 (1 Hz under 100, 10 to 1000); Q turned 1 '
+                  'says q=1.46', out['words'][1:] == [f'eq band 0 freq={f}' for f in (99, 100, 110, 100, 99)] + ['eq band 0 q=1.46']
+                  and 'Q\t1.46' in out['rows'].get('rc', []), f"{out['words']} {out['rows'].get('rc')}")
+    out = run(on_band + ['key centre', 'run 100', 'rows @rc.txt', 'tick 1', 'rest', 'key centre', 'run 100', 'tick 1', 'rest',
+                         'key centre', 'rest'] + to('Notch', ['Peaking', 'Low shelf', 'High shelf', 'Low pass', 'High pass', 'Band pass', 'Notch'])
+              + ['key centre', 'rest', 'rows @rd.txt'], eq=one())
+    good &= check("The band's switch says on=1, Channels on=2 (Left), Type's Notch type=6, its page gone and Gain with it",
+                  out['words'][1:] == ['eq band 0 on=1', 'eq band 0 on=2', 'eq band 0 type=6']
+                  and out['rows'].get('rd') == ['Band 1', 'Band', 'Channels\tLeft', 'Type\tNotch', 'Frequency\t98', 'Q\t1.41'],
+                  f"{out['words']} {out['rows'].get('rd')}")
+    out = run(adv + to('10  Peaking 16000 Hz', EQ_ADVANCED) + ['key centre', 'rest', 'rows @rb.txt'])
+    good &= check("A slider's value fits its room: band 10's Frequency reads 16000, no unit", 'Frequency\t16000' in out['rows'].get('rb', []),
+                  str(out['rows'].get('rb')))
+    out = run(adv + to('EQ per Output', EQ_ADVANCED) + ['key centre', 'run 100'])
+    good &= check(f'EQ per Output toasts "{NOT_YET}" and sends nothing', out['stats'].get('toast_text') == NOT_YET and out['words'][1:] == [],
+                  f"{out['stats'].get('toast_text')!r} {out['words']}")
+
+    # Reset to defaults: the danger card, on Cancel first
+    out = run(adv + ['key centre', 'rest', 'key centre', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest'])
+    good &= check('Reset to defaults asks on the danger card, opening on Cancel (nothing sent); Reset says eq reset, then eq state',
+                  out['words'][1:] == ['eq reset', 'eq state'], str(out['words']))
+
+    # the presets
+    card = lambda **k: EqStandIn(card=['Mine', 'Bass Boost', 'Manual 01'], **k)  # noqa: E731
+    presets = adv + to('Presets', EQ_ADVANCED) + ['key centre', 'api', 'rest']
+    out = run(presets + ['rows @rp.txt'] + to('Bass Boost', EQ_PRESETS + ['Mine', 'Bass Boost']) + ['key centre', 'api', 'rest',
+                                                                                                  'rows @ra.txt'], eq=card())
+    good &= check("Presets lists today's four rows and the card's; Bass Boost says eq preset load card=Bass%20Boost, back on "
+                  'Advanced with it as Presets\' value', out['rows'].get('rp') == EQ_PRESETS + ['Mine', 'Bass Boost', 'Manual 01']
+                  and out['words'][1:] == ['eq preset list', 'eq preset load card=Bass%20Boost', 'eq state']
+                  and 'Presets\tBass Boost' in out['rows'].get('ra', []), f"{out['rows'].get('rp')} {out['words']} {out['rows'].get('ra')}")
+    for kw, toast in ((dict(skipped={'Mine': (3, 'Device')}), 'Loaded; skipped Device, 2 more'),
+                      (dict(bad={'Mine': (4, 'unknown filter type')}), 'Line 4: unknown filter type')):
+        out = run(presets + to('Mine', EQ_PRESETS + ['Mine']) + ['key centre', 'api', 'rest'], eq=card(**kw))
+        good &= check(f'A load\'s answer is today\'s toast: "{toast}"', out['stats'].get('toast_text') == toast, repr(out['stats'].get('toast_text')))
+    simple_stock = lead + to('Presets', EQ_SIMPLE) + ['key centre', 'api', 'rest', 'rows @rk.txt'] + to('Rock', EQ_STOCK)
+    out = run(simple_stock + ['key centre', 'api', 'rest', 'rows @rs.txt'])
+    good &= check("Simple's Presets lists stock's eight; Rock says eq preset load stock=Rock and eq mode peq, back on Simple, "
+                  'Presets reading Rock', out['rows'].get('rk') == EQ_STOCK and out['words'][1:3] == ['eq preset list', 'eq preset load stock=Rock']
+                  and 'eq mode peq' in out['words'] and out['rows'].get('rs', [])[1:2] == ['Presets\tRock'],
+                  f"{out['rows'].get('rk')} {out['words']} {out['rows'].get('rs')}")
+    out = run(presets + to('Save editor preset', EQ_PRESETS) + ['key centre', 'rest', 'key play', 'api', 'rest', 'rows @rp.txt'], eq=card())
+    good &= check('Save editor preset opens the strip on the first free Manual NN; submitted it says eq preset save Manual%2002, '
+                  'toasting "Saved as Manual 02", and the list has it', 'eq preset save Manual%2002' in out['words']
+                  and out['stats'].get('toast_text') == 'Saved as Manual 02' and 'Manual 02' in out['rows'].get('rp', []),
+                  f"{out['words']} {out['stats'].get('toast_text')!r} {out['rows'].get('rp')}")
+    out = run(presets + to('Save editor preset', EQ_PRESETS) + ['key centre', 'rest', 'key play', 'api', 'rest', 'key centre', 'rest',
+                                                                 'key centre', 'rest', 'key play', 'api', 'rest', 'tick 1', 'rest',
+                                                                 'key centre', 'api', 'rest'], eq=card(hidden={'Manual 02'}))
+    saves = [w for w in out['words'] if w.startswith('eq preset save')]
+    good &= check("A name taken asks Replace on the danger card, opening on Cancel (nothing sent); Replace says ... replace",
+                  saves == ['eq preset save Manual%2002', 'eq preset save Manual%2002', 'eq preset save Manual%2002 replace'], str(saves))
+    out = run(presets + to('Rename a preset', EQ_PRESETS) + ['key centre', 'rest', 'key centre', 'rest', 'key centre', 'key play',
+                                                              'api', 'rest'], eq=card())
+    good &= check('Rename a preset, Mine, the strip on its name with a typed: eq preset rename Mine Minea, "Renamed to Minea"',
+                  'eq preset rename Mine Minea' in out['words'] and out['stats'].get('toast_text') == 'Renamed to Minea',
+                  f"{out['words']} {out['stats'].get('toast_text')!r}")
+    out = run(presets + to('Delete a preset', EQ_PRESETS) + ['key centre', 'rest', 'key centre', 'rest', 'key centre', 'rest',
+                                                              'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'api', 'rest'], eq=card())
+    dels = [w for w in out['words'] if 'delete' in w]
+    good &= check('Delete a preset, Mine: the danger card on Cancel sends nothing; Delete says eq preset delete Mine, '
+                  '"Deleted Mine; active EQ unchanged"', dels == ['eq preset delete Mine'] and out['eq'].card == ['Bass Boost', 'Manual 01']
+                  and out['stats'].get('toast_text') == 'Deleted Mine; active EQ unchanged', f"{dels} {out['stats'].get('toast_text')!r}")
     return good
 
 
@@ -4556,10 +4903,13 @@ class Service:
     hold maps a whole command to a file: its answer waits until that file exists (a script's `told FILE` lets it go,
     30 s at most), each connection is then served on a thread of its own so the next is heard meanwhile, and as each
     held answer goes, at_release() (given) is called and what it returns kept in released. With threads each connection
-    has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first."""
+    has its thread too, so a client's second connection (ui/libask.c play_ask) is heard beside its first. The id lines
+    are taken after `play AT SHUFFLE N`, `queue next N` and `queue last N` alone (playback.md), and kept in ids for an
+    answer that is a function; watch() pushes to the connection that last sent `watch`."""
 
     def __init__(self, path, proto, answers, hold=None, at_release=None, on=None, threads=False):
         self.proto, self.answers, self.lines, self.on, self.conn = proto, answers, [], on or {}, None
+        self.ids, self.watcher = [], None
         self.threads = threads
         self.hold, self.at_release, self.released = hold or {}, at_release, []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -4589,9 +4939,13 @@ class Service:
                     c.sendall(f'{self.proto} ok\n'.encode() if line == self.proto else b'err version\n')
                     continue
                 word = line.split(' ')[0]
-                if word in ('play', 'queue'):
+                self.ids = []
+                if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
                     for _ in range(int(line.split()[-1])):
-                        self.lines.append(f.readline().decode().rstrip('\n'))
+                        self.ids.append(f.readline().decode().rstrip('\n'))
+                        self.lines.append(self.ids[-1])
+                if line == 'watch':
+                    self.watcher = c
                 if line in self.hold:
                     for _ in range(3000):
                         if os.path.exists(self.hold[line]):
@@ -4616,6 +4970,14 @@ class Service:
         """A line between answers, as a watch sends one, to the last connection"""
         if self.conn:
             self.conn.sendall((line + '\n').encode())
+
+    def watch(self, line):
+        """A watch's line to the connection that asked for it (a client's other connections, its asks, are not)"""
+        if self.watcher:
+            try:
+                self.watcher.sendall((line + '\n').encode())
+            except OSError:
+                pass
 
     def close(self):
         """Linux leaves a thread in accept() parked on a socket closed under it, so shutdown wakes serve() first: a
@@ -7386,7 +7748,7 @@ def np_doc_keys():
 def np_more_rows(binary, work):
     """Now Playing's More on Vamp OS in today's order (ui/page_now.c more_open, patch/onlinematch.c more_rows): AirPlay
     while a speaker plays (now's speaker=, its value), Get Lyrics, Get Album Lyrics, Look up Album, Look up Artist, AB
-    Repeat while caps name ab, Speed. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
+    Repeat while caps name ab, Speed, Queue while caps name queue-list. AB Repeat is a switch, as today's: off, a scrub's end on Now Playing sends no ab;
     Centre turns it on, and then each scrub's end marks a point (ab a at the second playing, then ab b S at the second
     the scrub moved to), the points drawn on the bar as stock's repeat_dot (3 by 10 px, #4D4519); Centre on the row
     again sends ab off. Look up Album opens the song's album."""
@@ -7399,8 +7761,9 @@ def np_more_rows(binary, work):
     names = [r.split('\t')[0] for r in more]
     first = names
     good &= check('More\'s rows are today\'s in its order: AirPlay (its speaker the value), Get Lyrics, Get Album Lyrics, '
-                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed',
-                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed']
+                  'Look up Album, Look up Artist, AB Repeat (a switch), Speed, Queue',
+                  names == ['AirPlay', 'Get Lyrics', 'Get Album Lyrics', 'Look up Album', 'Look up Artist', 'AB Repeat', 'Speed',
+                            'Queue']
                   and any(r.startswith('AirPlay\tKitchen\t') for r in more) and 'AB Repeat' in more, str(more))
     _, _, _, _, d = ns_run(binary, work, np_now(), held + ['rows @more.txt'], {'caps': [NS_CAPS]})
     names = [r.split('\t')[0] for r in rows(d, 'more.txt')]
@@ -8163,6 +8526,266 @@ def most_played_vamp(binary, work):
     except (RuntimeError, ValueError) as e:
         asked = str(e)
     good &= check("On today's Vamp Most Played is still demo's page (ask mostplayed_page, exit 3)", asked == 'mostplayed_page', repr(asked))
+    return good
+
+
+class PlayQueue:
+    """A Q2PLAY/1 stand-in's queue, as docs/platform/playback.md's queue rows and its Up Next transcript (at
+    test/vamp_docs.pin) have it: play AT 0 N and queue next|last N load and fill it, queue list FROM N lists places
+    FROM to FROM+N-1 under its queue at= total= next= head, queue move, remove, play and clear edit it with that page's
+    errs, and each change sends a now line to the connection that asked for watch. Order only (no Shuffle's history).
+    refuse: commands (their first two words) answered err as playback.md words it; nooutput: queue play is err
+    nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
+    sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
+
+    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0):
+        self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
+        self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
+        self.svc, self.lists = None, 0
+
+    def now(self):
+        song = self.q[self.at] if self.at < len(self.q) else 0
+        title = urllib.parse.quote(self.titles.get(song, ''), safe='')
+        return np_now(id=song, title=title, state=1 if self.q else 0, shuffle=self.shuffle)
+
+    def changed(self):
+        if self.svc:
+            self.svc.watch(self.now())
+
+    def answer(self, line):
+        w = line.split(' ')
+        ids = [int(x) for x in self.svc.ids] if self.svc else []
+        if ' '.join(w[:2]) in self.refuse:
+            return [f'err {line}']
+        if w[0] == 'play':
+            self.q, self.at, self.next = ids, int(w[1]), 0
+            self.changed()
+            return ['ok']
+        op = w[1] if len(w) > 1 else ''
+        if op in ('next', 'last'):
+            if not self.q:
+                self.q, self.at = ids, 0
+            else:
+                where = self.at + 1 + (0 if op == 'next' else self.next)
+                self.q[where:where] = ids
+                self.next = min(64, self.next + len(ids))
+            self.changed()
+            return ['ok']
+        if op == 'list':
+            frm, n = int(w[2]), int(w[3])
+            if n < 1 or n > 500 or frm < 0:
+                return [f'err {line}']
+            out = [f'queue at={self.at} total={len(self.q)} next={self.next}' if self.q else 'queue at=0 total=0 next=0']
+            out += [f'song pos={p} id={self.q[p]}' for p in range(frm, min(frm + n, len(self.q)))] + ['ok']
+            self.lists += 1
+            if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
+                self.at, self.next = self.at + 1, max(0, self.next - 1)
+                self.changed()
+            return out
+        if op == 'move':
+            a, b = int(w[2]), int(w[3])
+            if not (0 <= a < self.next and 0 <= b < self.next):
+                return [f'err {line}']
+            song = self.q.pop(self.at + 1 + a)
+            self.q.insert(self.at + 1 + b, song)
+            self.changed()
+            return ['ok']
+        if op == 'remove':
+            p = int(w[2])
+            if p == self.at or not 0 <= p < len(self.q):
+                return [f'err {line}']
+            self.q.pop(p)
+            if p < self.at:
+                self.at -= 1
+            elif p <= self.at + self.next:
+                self.next -= 1
+            self.changed()
+            return ['ok']
+        if op == 'play':
+            p = int(w[2])
+            if self.nooutput:
+                return ['err nooutput']
+            if not 0 <= p < len(self.q):
+                return [f'err {line}']
+            if p != self.at:
+                if self.at < p <= self.at + self.next:  # from Playing Next: to the place after the one playing, then on
+                    self.q.insert(self.at + 1, self.q.pop(p))
+                    self.at, self.next = self.at + 1, self.next - 1
+                else:  # in order a pick outside it ends Playing Next, its songs where they stand
+                    self.at, self.next = p, 0
+            self.changed()
+            return ['ok']
+        if op == 'clear':
+            del self.q[self.at + 1:self.at + 1 + self.next]
+            self.next = 0
+            self.changed()
+            return ['ok']
+        return ['ok']
+
+    def service(self, path, caps=None):
+        """The stand-in on path: the hello, caps, now, rating, and the queue's words through answer"""
+        self.svc = Service(path, 'Q2PLAY/1', {'caps': [caps or NP_CAPS], 'now': lambda line: [self.now()],
+                                              'rating 0': ['err none'], 'play': self.answer, 'queue': self.answer},
+                           threads=True)
+        return self.svc
+
+
+def up_next_doc(work):
+    """The PlayQueue stand-in against playback.md's Up Next transcript at the pin (every line it answers, exactly) and
+    the caps line's queue words"""
+    page = vamp_page('playback')
+    if not page:
+        print('  (no pinned Vamp OS docs here: the Up Next stand-in is not checked against playback.md)')
+        return True
+    blocks = [b for b in transcripts(page) if any(k == '>' and t.startswith('queue list') for k, t in b)]
+    d = pathlib.Path(tempfile.mkdtemp(dir=work))
+    model = PlayQueue()
+    svc = model.service(d/'play.sock')
+    try:
+        failed = [replay(d/'play.sock', b) for b in blocks]
+    finally:
+        svc.close()
+    said = [text for b in transcripts(page) for kind, text in b if kind == '<']
+    words = {'queue-list', 'queue-move', 'queue-remove', 'queue-play', 'queue-clear'}
+    return check("The Q2PLAY/1 queue stand-in answers playback.md's Up Next transcript line for line, and the stand-in's "
+                 'caps are its caps line with the five queue words', len(blocks) == 1 and failed == [''] and NP_CAPS in said
+                 and words <= set(NP_CAPS.split()), f'{len(blocks)} {failed}')
+
+
+def up_next(binary, work):
+    """Up Next on Vamp OS (ui/page_upnext.c, today's patch/upnext.c) over Q2PLAY/1's queue words (playback.md's Up
+    Next at the pin), against the PlayQueue stand-in: More's Queue row while caps name queue-list; its rows the playing
+    song (never selected), Playing Next with Clear, its songs, Next in Queue and the rest, titled from the library;
+    Centre on a song sends queue play POS once and closes onto Now Playing, err nooutput staying with no toast of
+    q2ui's; Clear sends queue clear; a song's held menu (Move, Remove from Queue); Remove sends queue remove POS, its err
+    "Queue unchanged"; Play/Pause held bumps a Playing Next song past the first (queue move K 0); Move lifts the row and
+    Centre puts it down with queue move FROM TO; a watch's now lists again; the places asked 100 at a time."""
+    good = up_next_doc(work)
+    held = ['api', 'rest', 'down centre', 'hold centre', 'rest', 'api', 'run 50', 'rest']
+    names = {}
+
+    def run(model, lines, caps=NP_CAPS):
+        box = {}
+
+        def start(d):
+            (d/'vamp').mkdir()
+            with sqlite3.connect(d/'library.db') as db:
+                names.update({i: t for i, t in db.execute('select id, name from songtable')})
+            model.titles = names
+            if not model.q:
+                model.q = sorted(names)[:8]
+            box['play'] = model.service(d/'vamp/play.sock', caps)
+            box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS]})
+        try:
+            trace, _, stats, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', queue=True,
+                                                now=PLAY_FILE, before=start, code=None)
+            rows = lambda f: (d/f).read_text().splitlines() if (d/f).exists() else []  # noqa: E731
+            said = list(box['play'].lines)
+            return trace, stats, rows, [x for x in said if x.startswith('queue')], said
+        finally:
+            for s in box.values():
+                s.close()
+
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'])
+    more = [r.split('\t')[0] for r in rows('more.txt')]
+    good &= check("More has Queue, today's Queue row, after Speed while Q2PLAY/1's caps name queue-list",
+                  'Queue' in more and 'Speed' in more and more.index('Queue') == more.index('Speed') + 1, str(more))
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), held + ['rows @more.txt'], caps=NP_CAPS.replace(' queue-list', ''))
+    good &= check('... and none without queue-list', 'Queue' not in [r.split('\t')[0] for r in rows('more.txt')],
+                  str(rows('more.txt')))
+    if 'Queue' not in more:
+        return good
+    into = held + [f'tick {more.index("Queue")}', 'rest', 'run 1000', 'key centre', 'rest', 'api', 'rest', 'api', 'rest']
+
+    # the queue: eight songs, the first playing, the next two Playing Next
+    model = PlayQueue(nxt=2)
+    trace, stats, rows, asked, said = run(model, into + ['rows @un.txt', 'subs @subs.txt'])
+    ids = sorted(names)[:8]
+    t = [names[i] for i in ids]
+    want = [t[0], 'Playing Next\tClear', t[1], t[2], 'Next in Queue'] + t[3:]
+    good &= check('Queue opens Up Next: queue list 0 100 asked once, its rows the playing song, Playing Next with Clear, '
+                  'its two songs, Next in Queue and the other five, titled from the library',
+                  rows('un.txt') == want and asked == ['queue list 0 100'] and stats.get('top') == 'upnext',
+                  f"{rows('un.txt')} {asked} {stats.get('top')}")
+    opened = trace[-1]['sel'] if trace else None
+    trace, _, _, _, _ = run(PlayQueue(nxt=2), into + ['tick -1', 'rest'])
+    good &= check('... opened on the first row after the playing song (Playing Next\'s), and a tick up stays there: the '
+                  'playing song is never selected', opened == 1 and bool(trace) and trace[-1]['sel'] == 1,
+                  f"{opened} {trace[-1]['sel'] if trace else None}")
+    trace, _, rows, asked, _ = run(PlayQueue(at=3, shuffle=1), into + ['rows @un.txt'])
+    good &= check('Under Shuffle the songs it played stand above the playing song, most recent last, and the list opens on '
+                  'the first row after it', rows('un.txt') == t[:4] + ['Next in Queue'] + t[4:] and asked == ['queue list 0 100']
+                  and bool(trace) and trace[-1]['sel'] == 5, f"{rows('un.txt')} {asked} {trace[-1:]}")
+    stop = lambda label: [r.split('\t')[0] for r in want].index(label)  # noqa: E731
+    # the playing song is the first row, never a stop: from the opening selection (row 1) each tick is one row on,
+    # Next in Queue's heading passed over
+    def ticks(label):
+        n = stop(label) - 1
+        return n - (1 if stop(label) > stop('Next in Queue') else 0)
+
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[5])}', 'rest', 'key centre', 'rest', 'api', 'rest'])
+    good &= check(f'Centre on {t[5]} (place 5) sends queue play 5 once and Up Next closes onto Now Playing',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue play 5'] and stats.get('top') == 'now',
+                  f"{asked} {stats.get('top')}")
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2, nooutput=True),
+                                    into + [f'tick {ticks(t[5])}', 'rest', 'key centre', 'rest', 'api', 'rest'])
+    good &= check('... with nothing to play to (err nooutput) Up Next stays and q2ui toasts nothing of its own',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue play 5'] and stats.get('top') == 'upnext'
+                  and not stats.get('toast_text'), f"{asked} {stats.get('top')} {stats.get('toast_text')!r}")
+    trace, stats, rows, asked, said = run(PlayQueue(nxt=2), into + ['key centre', 'rest', 'api', 'rest', 'api', 'rest', 'rows @un.txt'])
+    good &= check('Centre on Playing Next\'s row (Clear) sends queue clear once, no confirm, and lists again: Playing Next '
+                  'gone, the rest after the playing song',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue clear'] and asked[-1].startswith('queue list')
+                  and rows('un.txt') == [t[0], 'Next in Queue'] + t[3:], f"{asked} {rows('un.txt')}")
+    menu = into + ['down centre', 'hold centre', 'rest', 'rows @menu.txt']
+    _, stats, rows, _, _ = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[1])}', 'rest'] + menu[len(into):])
+    on_next = [r.split('\t')[0] for r in rows('menu.txt')]
+    _, _, rows, _, _ = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[4])}', 'rest'] + menu[len(into):])
+    on_rest = [r.split('\t')[0] for r in rows('menu.txt')]
+    good &= check('Centre held on a Playing Next song opens its menu, Move and Remove from Queue; on another song Remove '
+                  'from Queue alone', on_next == ['Move', 'Remove from Queue'] and on_rest == ['Remove from Queue'],
+                  f'{on_next} {on_rest}')
+    remove = [f'tick {ticks(t[4])}', 'rest', 'down centre', 'hold centre', 'rest', 'key centre', 'rest', 'api', 'rest',
+              'api', 'rest', 'run 50', 'rows @un.txt']  # a frame: the dump is of the list last stepped
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + remove)
+    good &= check(f'Remove from Queue on {t[4]} sends queue remove 4 once and lists again without it',
+                  [a for a in asked if not a.startswith('queue list')] == ['queue remove 4'] and t[4] not in rows('un.txt')
+                  and len(rows('un.txt')) == len(want) - 1 and not stats.get('toast_text'),
+                  f"{asked} {rows('un.txt')} {stats.get('toast_text')!r}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, refuse={'queue remove'}), into + remove)
+    good &= check('... refused (err queue remove 4), today\'s "Queue unchanged"', stats.get('toast_text') == 'Queue unchanged'
+                  and t[4] in rows('un.txt'), f"{stats.get('toast_text')!r}")
+    bump = ['down play', 'run 900', 'up play', 'rest', 'api', 'rest', 'api', 'rest', 'rows @un.txt']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[2])}', 'rest'] + bump)
+    good &= check(f'Play/Pause held on Playing Next\'s second song ({t[2]}) bumps it: queue move 1 0 once, no toggle, '
+                  'listed again with it first', [a for a in asked if not a.startswith('queue list')] == ['queue move 1 0']
+                  and 'toggle' not in said and rows('un.txt')[2:4] == [t[2], t[1]], f"{asked} {rows('un.txt')}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + [f'tick {ticks(t[1])}', 'rest'] + bump)
+    good &= check('... held on its first song, no bump: no queue word, and the release plays or pauses (toggle)',
+                  not [a for a in asked if not a.startswith('queue list')] and 'toggle' in said, f'{asked} {said[-4:]}')
+    move = ['down centre', 'hold centre', 'rest', 'key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest', 'api', 'rest',
+            'api', 'rest', 'rows @un.txt']
+    pick = [f'tick {ticks(t[1])}', 'rest']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick + move)
+    good &= check(f'Move on {t[1]} lifts it, a tick carries it below {t[2]} and Centre puts it down: queue move 0 1 once, '
+                  'listed again in that order', [a for a in asked if not a.startswith('queue list')] == ['queue move 0 1']
+                  and rows('un.txt')[2:4] == [t[2], t[1]], f"{asked} {rows('un.txt')}")
+    back = move[:6] + ['key return', 'rest', 'api', 'rest', 'rows @un.txt']
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick + back)
+    good &= check('... Return while it is carried puts it back: no queue move', not [a for a in asked if a.startswith('queue move')]
+                  and rows('un.txt') == want and stats.get('top') == 'upnext', f"{asked} {rows('un.txt')}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, advance=True), into + ['api', 'rest', 'rows @un.txt'])
+    lists = [a for a in asked if a.startswith('queue list')]
+    good &= check('A now line the watch brings (the next song playing) lists again: the rows from the new playing song',
+                  len(lists) >= 2 and rows('un.txt')[:1] == [t[1]], f"{lists} {rows('un.txt')[:3]}")
+    long = PlayQueue(ids=[sorted(names)[k % len(names)] for k in range(300)])
+    _, stats, rows, asked, said = run(long, into + ['tick 100', 'rest', 'api', 'rest', 'rows @un.txt'])
+    good &= check('A queue of 300: queue list 0 100 first, then queue list 100 100 as the selection nears the last row, '
+                  'never more than 500 asked', asked[:2] == ['queue list 0 100', 'queue list 100 100'] and
+                  all(int(a.split()[3]) <= 500 for a in asked) and len(rows('un.txt')) == 201, f"{asked} {len(rows('un.txt'))}")
+    _, stats, rows, asked, said = run(PlayQueue(nxt=2, refuse={'queue list'}), into)
+    good &= check('A refused queue list toasts "Up Next unavailable"', stats.get('toast_text') == 'Up Next unavailable',
+                  f"{stats.get('toast_text')!r} {asked}")
     return good
 
 
@@ -9347,6 +9970,8 @@ def main():
             good &= years_vamp(binary, work)
         if not only or 'mostplayed' in only:  # Library > Most Played on Vamp OS over Q2PLAY/1's plays
             good &= most_played_vamp(binary, work)
+        if not only or 'upnext' in only:  # Now Playing More's Queue: Up Next on Vamp OS over Q2PLAY/1's queue words
+            good &= up_next(binary, work)
         if not only or 'api' in only:
             good &= api_play(binary, work) & api_status(binary, work)
         if not only or 'guest' in only:
@@ -9401,6 +10026,8 @@ def main():
             good &= display_vamp(binary, work)
         if not only or 'playset' in only:  # Settings > Playback on Vamp OS
             good &= playset_vamp(binary, work)
+        if not only or 'eq' in only:  # Settings > Playback > EQ on Vamp OS
+            good &= eq_vamp(binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
             good &= display_keys(binary, work)
         if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
