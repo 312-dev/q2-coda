@@ -8686,7 +8686,7 @@ def most_played_vamp(binary, work):
     """Library > Most Played on Vamp OS (ui/page_mostplayed.c), today's most_played (patch/library_lists.c) over
     Q2PLAY/1's plays (docs/platform/playback.md): a row a song in plays' order, titled from the library, "Artist · N
     plays" under it ("1 play", the count alone with no artist), a song q2ui's library lacks left out; a server song
-    Q2LIB/1's song says away=1 dimmed and still selectable, Centre on it "Not available offline"; Centre on another
+    whose played line ends away=1 dimmed (no song asked of Q2LIB/1 for it) and still selectable, Centre on it "Not available offline"; Centre on another
     plays the list from it; No Plays Yet when nothing is counted; a failed plays toasts; without plays in caps,
     demo's page as before; today's Vamp opens demo's mostplayed_page."""
     good = True
@@ -8705,9 +8705,11 @@ def most_played_vamp(binary, work):
             with sqlite3.connect(d/'library.db') as db:
                 db.execute("update songtable set songer = '' where id = 7")
                 names.update({i: (t, a) for i, t, a in db.execute('select id, name, songer from songtable where id in (3, 7)')})
-            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [now], 'plays': plays}, threads=True)
+            told = [x + ' away=1' if away and x.startswith(f'played id={server} ') else x for x in plays]
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [caps], 'now': [now], 'plays': told}, threads=True)
+            # the song line Q2LIB/1 would give says nothing of away: a row dimmed is the played line's say
             line = (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 track=1 '
-                    f'disc=1 time=200 source=subsonic' + (' away=1' if away else ''))
+                    f'disc=1 time=200 source=subsonic')
             held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], f'song {server}': [line]})
         return svc
 
@@ -8746,8 +8748,8 @@ def most_played_vamp(binary, work):
                   dumped(d, 'rows.txt') == want and dumped(d, 'subs.txt') == subs and 'plays' in said and not stats.get('toast_text'),
                   f"{dumped(d, 'rows.txt')} {dumped(d, 'subs.txt')} {stats.get('toast_text')!r}")
     dim = [t.get('dim') for t in trace if 'dim' in t]
-    good &= check('The server row Q2LIB/1 says away=1 is dimmed (song asked for it alone), the card rows not',
-                  [x for x in asked if x.startswith('song')] == [f'song {server}'] and dim[-1:] == [2], f'{asked} {dim[-1:]}')
+    good &= check("The server row whose played line ends away=1 is dimmed, the card rows not, and no song is asked of Q2LIB/1",
+                  not [x for x in asked if x.startswith('song')] and dim[-1:] == [2], f'{asked} {dim[-1:]}')
     trace, stats, d, said, _ = run(lead + ['rows @rows.txt'], counted, away=False)
     dim = [t.get('dim') for t in trace if 'dim' in t]
     good &= check('... and with no away=1 nothing is dimmed', dim[-1:] == [0], str(dim[-1:]))
