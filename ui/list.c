@@ -1550,6 +1550,7 @@ void list_step(ui_list *l) {
 struct list_page_st {
     ui_list *list;
     char name[48];
+    int kept; /* the selected row's key as the library was read again (lp_relib), 0 none */
 };
 
 /* The top page's selected row, when it is a list's and that row a song's with a hold (ui_source.song, .held): with go,
@@ -1599,7 +1600,33 @@ static void lp_shown(void *st) {
     (void)st;
     ui_mark_all();
 }
-const ui_page list_page = { "list", lp_open, lp_event, lp_step, lp_draw, lp_close, lp_shown, lp_where, lp_select };
+/* The library read again (docs/ui-rewrite.md#reading-it-again): before the swap the selected row's key (the source's
+ * key, else its song's id), after it the source's rows made again and the row with that key selected, the same row
+ * when it still holds it; with no such row the list's top. A source with no key keeps its selection, in range. */
+static int row_key(const ui_source *src, int i) {
+    return src->key ? src->key(src->ctx, i) : src->song ? src->song(src->ctx, i) : 0;
+}
+static void lp_relib(void *st, int phase) {
+    struct list_page_st *s = st;
+    ui_list *l = s->list;
+    if (!phase) {
+        s->kept = l->n && l->sel >= 0 && l->sel < l->n ? row_key(&l->src, l->sel) : 0;
+        return;
+    }
+    if (l->src.relib) l->src.relib(l->src.ctx);
+    int n = l->src.count(l->src.ctx), at = l->sel;
+    if (s->kept && !(at >= 0 && at < n && row_key(&l->src, at) == s->kept)) {
+        at = l->src.find ? l->src.find(l->src.ctx, s->kept) : -1;
+        for (int i = 0; !l->src.find && at < 0 && i < n; ++i)
+            if (row_key(&l->src, i) == s->kept) at = i;
+        if (at < 0) at = 0;
+    }
+    list_changed(l);
+    if (l->n) list_select(l, at < 0 ? 0 : at, 0);
+    if (l->src.name) snprintf(s->name, sizeof s->name, "%s", l->src.name); /* a route name that holds a group's number */
+}
+const ui_page list_page = { "list", lp_open, lp_event, lp_step, lp_draw, lp_close, lp_shown, lp_where, lp_select,
+                            .relib = lp_relib };
 ui_list *list_page_list(void *st) { return ((struct list_page_st *)st)->list; }
 int list_selected_y(const ui_list *l, int *h) {
     if (h) *h = l->row_h;

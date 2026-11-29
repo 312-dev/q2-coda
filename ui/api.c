@@ -43,6 +43,12 @@
  * the starts went; one connection dropped with starts out answers each with "". It has no watch, and is connected to
  * only when an app is started, never at the start nor each second as the status row's services are.
  *
+ * Q2LIB/1 (q2libd, lib.sock: docs/platform/library.md on feat/vamp-os-base) is watched here for the library's changes
+ * alone: its hello and caps, then `watch`; a `changed library` or `changed catalogue` line has ui/lib.c read the
+ * library again (lib_reload, docs/ui-rewrite.md#reading-it-again), and so does a connection made again after one
+ * lost, as a write may have come between. The watch's lyrics lines are ui/lyrics.c's, on its own connections, and
+ * passed over here; every other ask of Q2LIB/1 is ui/libask.c's, page_search.c's or lyrics.c's.
+ *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
 #include <errno.h>
@@ -74,15 +80,17 @@ typedef struct {
 } service;
 
 static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line),
-    radio_line(char *line), pkg_line(char *line);
+    radio_line(char *line), pkg_line(char *line), lib_line(char *line);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
                net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line },
                guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line },
                radio = { .proto = "Q2RADIO/1", .sock = "radio.sock", .fd = -1, .line = radio_line },
-               pkg = { .proto = "Q2PKG/1", .sock = "pkg.sock", .fd = -1, .line = pkg_line };
-static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pkg };
+               pkg = { .proto = "Q2PKG/1", .sock = "pkg.sock", .fd = -1, .line = pkg_line },
+               lib = { .proto = "Q2LIB/1", .sock = "lib.sock", .fd = -1, .line = lib_line };
+static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pkg, &lib };
+static int lib_was; /* Q2LIB/1 has been watched before: a connection made again reads the library again */
 #define SERVICES (int)(sizeof services / sizeof *services)
 
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
@@ -258,7 +266,7 @@ static void drop(service *s) {
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s == &radio) *radio_status = 0, radio_owing = 0, radio_said('s', "");
     while (s == &pkg && pkg_n) pkg_answered(""); /* each start still out: no answer will come */
-    if (s != &play && s != &pkg) status_told_changed();
+    if (s != &play && s != &pkg && s != &lib) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
     for (size_t at = 0; at < n;) {
@@ -322,6 +330,7 @@ static void net_ready(void) { take(&net); }
 static void guest_ready(void) { take(&guest); }
 static void radio_ready(void) { take(&radio); }
 static void pkg_ready(void) { take(&pkg); }
+static void lib_ready(void) { take(&lib); }
 
 /* connected, the hello, caps and the first state answered (within 500 ms), then `watch` asked; 0 done */
 static int connect_to(service *s) {
@@ -340,19 +349,19 @@ static int connect_to(service *s) {
     /* the hello, caps and the first state, all answered before the first page is drawn, so it starts as with demo */
     char hello[64];
     snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto,
-             s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : s == &pkg ? "" : "status\n");
+             s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : s == &pkg || s == &lib ? "" : "status\n");
     if (send_raw(s, hello, strlen(hello))) return -1;
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
     if (s == &radio) radio_owing = 0, radio_owe('o'), radio_owe('o'), radio_owe('s');
     if (s == &sys) sys_owing = 0; /* the hello's and caps' answers are common()'s, the rest lines of their own */
-    s->outstanding = s == &sys ? 5 : s == &pkg ? 2 : 3, s->now_wait = s == &play;
+    s->outstanding = s == &sys ? 5 : s == &pkg || s == &lib ? 2 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
         if (poll(&p, 1, (int)((end - mono_us()) / 1000u) + 1) > 0) take(s);
     }
-    if (s->fd < 0 || !*s->caps) {
+    if (s->fd < 0 || (!*s->caps && s != &lib)) { /* Q2LIB/1's watch needs no caps: its other words are libask.c's */
         fprintf(stderr, "q2ui: %s/%s did not answer %s\n", api_dir, s->sock, s->proto);
         return drop(s), -1;
     }
@@ -362,10 +371,12 @@ static int connect_to(service *s) {
                     : s == &net   ? net_ready
                     : s == &guest ? guest_ready
                     : s == &radio ? radio_ready
+                    : s == &lib   ? lib_ready
                                   : pkg_ready);
     if (s != &pkg) command(s, "watch"); /* Q2PKG/1 has no watch: it answers what it is asked */
     if (s == &guest) command(s, "trusted");
-    if (s != &play && s != &pkg) status_told_changed();
+    if (s != &play && s != &pkg && s != &lib) status_told_changed();
+    if (s == &lib && lib_was++) lib_reload(); /* changes while it was away are not told again */
     return 0;
 }
 
@@ -690,6 +701,24 @@ int api_radio_send(const char *verb) {
     return command(&radio, verb);
 }
 
+/* Q2LIB/1's watch: either file written again reads the library again; the rest (watch's ok, the lyrics lines) passed
+ * over */
+static void lib_line(char *line) {
+    if (!strcmp(line, "changed library") || !strcmp(line, "changed catalogue")) lib_reload();
+    else common(&lib, line);
+}
+/* the Q2LIB/1 watch connected, and every line it has sent taken, for a script's wait (main.c's `library N`): its
+ * reads waited on through ms of real time each */
+void api_lib_wait(unsigned ms) {
+    if (!api_vamp) return;
+    if (lib.fd < 0) connect_to(&lib);
+    for (uint64_t end = mono_us() + (uint64_t)ms * 1000u; lib.fd >= 0 && mono_us() < end;) {
+        struct pollfd p = { lib.fd, POLLIN, 0 };
+        if (poll(&p, 1, 5) <= 0) break;
+        take(&lib);
+    }
+    lib_reload_wait(ms);
+}
 /* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
 static void pkg_line(char *line) {
     if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
@@ -768,6 +797,7 @@ int api_play_list(const char *head, const int *ids, int n) {
  * position is the line's second, counted from when the line came. */
 int api_now_overlay(ui_now *n) {
     if (api_vamp && play.fd < 0) connect_to(&play);
+    if (api_vamp && lib.fd < 0) connect_to(&lib); /* the library's watch, again within the second of losing it */
     if (!pl.live) return 0;
     snprintf(n->title, sizeof n->title, "%s", pl.title);
     snprintf(n->artist, sizeof n->artist, "%s", pl.artist);
