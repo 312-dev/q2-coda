@@ -372,11 +372,12 @@ def test_find_my_vamp_over_ble_alone(q2):
                 seq, verb = cmd.read_text().strip().split(' ', 1)
                 cmd.unlink()
                 verbs.append(verb)
-                (tmp / 'coda-rc.ack.tmp').write_text(f'{seq} 0\n')
-                (tmp / 'coda-rc.ack.tmp').rename(tmp / 'coda-rc.ack')
-                if verb == 'find':
+                if verb == 'find':  # find= before the ack, as coda_rc_shim.c does (cr_now, then cr_ack): the phone's
+                    # next GetState follows its Ack, so an ack first would let it read the state before find=1
                     (tmp / 'coda-rc.now.tmp').write_text('seq=2\nstate=2\nfind=1\n')
                     (tmp / 'coda-rc.now.tmp').rename(tmp / 'coda-rc.now')
+                (tmp / 'coda-rc.ack.tmp').write_text(f'{seq} 0\n')
+                (tmp / 'coda-rc.ack.tmp').rename(tmp / 'coda-rc.ack')
             WAIT(0.01)
     t = threading.Thread(target=shim, daemon=True)
     t.start()
