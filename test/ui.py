@@ -18,6 +18,7 @@ Without the build's inputs (stb_truetype, stb_image and SQLite's header in the t
 it fails with one line naming what is missing, so a run that forgot them cannot pass unseen; with --allow-skip it
 prints why it is skipped and passes instead.
 """
+import contextlib
 import itertools
 import json
 import math
@@ -9128,7 +9129,402 @@ def kb_qwerty(binary, work):
     return good
 
 
-def stats_default(binary, work):
+# kbmatrix: every caller of text entry (ui/entry.c entry_open) under every kind of keyboard, by the wheel and keys alone
+# and by touch alone. An action typed is a character or one of these
+KM_ERASE, KM_RETURN, KM_SHOT = '<erase>', '<return>', '<shot>'
+KM_KB = {'qwerty': 0, 'groups': 1, 'ring': 2, 'strip': 3}  # KB_KIND_* (ui/kb.h)
+KM_OPTS = ('--ring-top', '100')  # the script's thumb lands at place 100, the ring's first stop (kb_ring's)
+KM_NAMED = ('SPACE', 'SHIFT', 'ERASE', 'MODE', 'RETURN')
+# the Trusted Guest renamed: SAM's name has an apostrophe, which no Guest Play name may hold (ui/guest_set.c unsafe), so a
+# Rename that keeps it is refused whatever is typed
+KM_GUEST = SAM.replace("name=Sam's%20iPhone", 'name=Fixture%20Guest')
+KM_STRIP_Y, KM_STRIP_RET, KM_STRIP_SEEN = 271, 318, 10  # ui/kb_strip.c: the strip's middle, the return key's, cells in sight
+
+
+@contextlib.contextmanager
+def km_quiet():
+    """$Q2UI_PAGES unset meanwhile: strip_run and kb_search would put this group's pictures among theirs"""
+    keep = os.environ.pop('Q2UI_PAGES', None)
+    try:
+        yield
+    finally:
+        if keep is not None:
+            os.environ['Q2UI_PAGES'] = keep
+
+
+def km_layouts(engine):
+    """Each keyboard's keys for each mode, in the order the wheel walks them: {(kind, mode): [(label, x, y)]}, a label the
+    character a key types, a group's characters, or one of KM_NAMED. QWERTY's keys (its number pad's too) and Groups' letters as q2ui-test --kbsim
+    reads the built keyboards (a key that types nothing is 0 or -, in their build order); Groups' number pad from
+    ui/kb_groups.c build (three rows of four, the erase and the return key under them); the Ring's stops where ring_xy
+    draws them; the strip's stops (the switcher, the run, the return key) with no place of their own (km_touch's)."""
+    def keys(*args):
+        out = subprocess.run([str(engine), '--kbsim', *args], input='keys\n', capture_output=True, text=True, timeout=30).stdout
+        return [x.split() for x in out.splitlines() if len(x.split()) == 5]
+    got = {}
+    for mode in ('name', 'password', 'search', 'number'):
+        unnamed = iter(['ERASE', 'RETURN'] if mode == 'number' else ['SHIFT', 'ERASE', 'MODE', 'RETURN'])
+        got['qwerty', mode] = [(next(unnamed) if k[0] == '0' else 'SPACE' if k[0] == '32' else chr(int(k[0])),
+                                round(float(k[1])), round(float(k[2]))) for k in keys(mode)]
+        if mode != 'number':
+            unnamed = iter(['MODE', 'ERASE', 'RETURN'])
+            got['groups', mode] = [(next(unnamed) if k[0] == '-' else k[0], round(float(k[1])), round(float(k[2])))
+                                   for k in keys('groups', *(['search'] if mode == 'search' else []))]
+    gh, gw, c = (312 - 104 - 52) / 3, W / 4, W - 40 - 62 - 3
+    got['groups', 'number'] = ([(ch, round((i % 4 + 0.5) * gw), round(104 + (i // 4 + 0.5) * gh)) for i, ch in enumerate('1234567890.')]
+                               + [('ERASE', round(c / 2), 286), ('RETURN', round((c + W) / 2), 286)])
+    for mode in ('name', 'password', 'search', 'number'):
+        stops = (list('0123456789.') + ['ERASE', 'RETURN'] if mode == 'number'
+                 else list('abcdefghijklmnopqrstuvwxyz') + ['SPACE', 'ERASE', 'MODE', 'RETURN'])
+        got['ring', mode] = [(s, *map(int, ring_xy(i, len(stops)).split())) for i, s in enumerate(stops)]
+        run = list('0123456789.') if mode == 'number' else list('abcdefghijklmnopqrstuvwxyz') + ['SPACE']
+        got['strip', mode] = [(s, 0, 0) for s in ['MODE'] + run + ['RETURN']]
+    return got
+
+
+def km_key(keys, a):
+    """the key that does action a, and which press of it types the character (a group's second is 1)"""
+    for i, (label, _, _) in enumerate(keys):
+        if a in (KM_ERASE, KM_RETURN):
+            if label == a.strip('<>').upper():
+                return i, 0
+        elif label not in KM_NAMED and a in label:
+            return i, label.index(a)
+    raise ValueError(f'no key types {a!r}')
+
+
+def km_shot(mode):
+    """the picture of what is typed: a password's after its last character's second in place of its dot and any bubble
+    (ui/entry.c peek, ui/kb_qwerty.c ECHO_MS), so no character of it is in the picture"""
+    return ['run 1100' if mode == 'password' else 'run 50', 'shot @matrix.ppm']
+
+
+def km_settles(kind, keys, actions, k, i):
+    """Groups: the pending character settled before the next press when that press is on the same group"""
+    nxt = next((a for a in actions[k + 1:] if a != KM_SHOT), None)
+    return kind == 'groups' and nxt not in (None, KM_ERASE, KM_RETURN) and km_key(keys, nxt)[0] == i
+
+
+def km_wheel(kind, keys, actions, mode, after=()):
+    """Script lines typing actions by the wheel and the keys alone. The strip: one turn of ticks to the stop (a pause
+    between turns, as a turn stops at either end), Centre; erase by Previous held past the entry's first erase (450 ms)
+    and let go. QWERTY and Groups: ticks walk the keys in order from none lit (the first tick lights the first key),
+    Centre presses (again on a group for its next character). The Ring: the thumb on the wheel turned to the stop's
+    middle, Centre; lifted before the return key's Centre. after: lines after each action (Search's answers)."""
+    lines, n = [], len(keys)
+    sel = 1 if kind == 'strip' else -1
+    place = 0
+    if kind == 'ring':
+        lines += ['wheel 0 0', 'run 30']
+    for k, a in enumerate(actions):
+        if a == KM_SHOT:
+            lines += km_shot(mode)
+            continue
+        if kind == 'strip' and a == KM_ERASE:
+            lines += ['down prev', 'run 600', 'hold prev', 'let prev', 'run 100'] + list(after)
+            continue
+        i, press = km_key(keys, a)
+        if kind == 'strip':
+            lines += ['run 400'] + ([f'tick {i - sel}', 'run 400'] if i != sel else []) + ['key centre', 'run 30']
+        elif kind == 'ring':
+            units = round((i * 200 / n - place + 100) % 200 - 100)
+            q, r = divmod(abs(units), 7)
+            step = 1 if units > 0 else -1
+            lines += ([f'wheel {q} {7 * step}'] if q else []) + ([f'wheel 1 {r * step}'] if r else []) + ['run 50']
+            place += units
+            lines += (['wheel lift', 'run 50'] if a == KM_RETURN else []) + ['key centre', 'run 30']
+        else:
+            d = (i + 1 if i + 1 <= n - i else i - n) if sel < 0 else ((i - sel + n // 2) % n) - n // 2
+            lines += ([f'tick {d}', 'run 30'] if d else []) + ['key centre', 'run 30'] * (press + 1)
+            if km_settles(kind, keys, actions, k, i):
+                lines += ['run 1000']
+        sel = i
+        lines += list(after)
+    return lines
+
+
+def km_strip_follow(stop, off, run):
+    """ui/kb_strip.c follow: the run's first cell shown, kept so the highlight is a cell in from either edge"""
+    if not 0 < stop <= run:
+        return off
+    r, most = stop - 1, run - KM_STRIP_SEEN
+    if r < off + 1:
+        off = max(r - 1, 0)
+    if r > off + KM_STRIP_SEEN - 2:
+        off = min(r - KM_STRIP_SEEN + 2, most)
+    return max(off, 0)
+
+
+def km_touch(kind, keys, actions, mode, after=()):
+    """Script lines typing actions by touch alone: a tap on each key (again on a group for its next character), on a
+    Ring stop's drawing, or on a strip cell, the strip dragged first (a cell a 19 px, typing nothing) when the cell is
+    out of sight. None when an action has no key to touch (the strip's erase is Previous held, a key)."""
+    lines = []
+    off, stop, run = 0, 1, len(keys) - 2
+    for k, a in enumerate(actions):
+        if a == KM_SHOT:
+            lines += km_shot(mode)
+            continue
+        if kind == 'strip':
+            if a == KM_ERASE:
+                return None
+            if a == KM_RETURN:
+                lines += [f'touch {KM_STRIP_RET} {KM_STRIP_Y}', 'lift', 'run 30'] + list(after)
+                continue
+            t, _ = km_key(keys, a)
+            if not off <= t - 1 < off + KM_STRIP_SEEN:
+                while stop != t:  # drags of ten cells at most, each kept on the screen
+                    cells = max(-10, min(10, t - stop))
+                    dx = STRIP_CELL * abs(cells) + 5
+                    lines += ([f'swipe 320 {KM_STRIP_Y} {320 - dx} {KM_STRIP_Y} 300'] if cells > 0
+                              else [f'swipe 100 {KM_STRIP_Y} {100 + dx} {KM_STRIP_Y} 300']) + ['run 50']
+                    for _ in range(abs(cells)):
+                        stop += 1 if cells > 0 else -1
+                        off = km_strip_follow(stop, off, run)
+            lines += [f'touch {STRIP_RUN_X + 9 + (t - 1 - off) * STRIP_CELL} {KM_STRIP_Y}', 'lift', 'run 30']
+            stop = t
+            off = km_strip_follow(stop, off, run)
+        else:
+            i, press = km_key(keys, a)
+            _, x, y = keys[i]
+            lines += [f'touch {x} {y}', 'lift', 'run 30'] * (press + 1)
+            if km_settles(kind, keys, actions, k, i):
+                lines += ['run 1000']
+        lines += list(after)
+    return lines
+
+
+def km_among(want, got):
+    """whether want's items come in got in want's order, others between them"""
+    it = iter(got)
+    return all(any(x == w for x in it) for w in want)
+
+
+def km_frames(lines):
+    """the trace's frame lines (those with sel=) as dicts of their words"""
+    return [dict(p.split('=', 1) for p in x.split() if '=' in p) for x in lines if ' sel=' in x or x.startswith('sel=')]
+
+
+def km_vamp(binary, work, kind, lines, services, *options, n=20, now=PLAY_FILE, prepare=None):
+    """q2ui on Vamp OS under keyboard kind with stand-ins (services: a socket's name to its protocol, its answers and
+    whether it is threaded): each stand-in's lines, the trace's lines and the pictures; the run's folder is km_vamp.dir"""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        if prepare:
+            prepare(d)
+        for name, (proto, answers, threads) in services.items():
+            held[name] = Service(d/f'vamp/{name}.sock', proto, answers, threads=threads)
+        held['d'] = d
+    try:
+        _, pics, _ = script(binary, work, n, lines, '--page', 'home', '--api-dir', '@vamp', '--keyboard', kind, *KM_OPTS, *options,
+                            now=now, before=start, code=None)[:3]
+    finally:
+        for name in services:
+            if name in held:
+                held[name].close()
+    km_vamp.dir = held['d']
+    return {name: list(held[name].lines) for name in services}, (held['d']/'trace').read_text().splitlines(), pics
+
+
+def km_callers(binary, work):
+    """Each caller of text entry as a dict: its name, its mode, the lines that open it (to), run(kind, lines) giving what
+    it sent, the trace's lines and the pictures, the text typed and the character its last is corrected to (fix),
+    sent(text, typed, fixed) what it sends for text, and pic, the mode a picture of it is saved under. A caller that
+    could not be reached is a dict with its name and an error."""
+    quote = lambda s: urllib.parse.quote(s, safe='')  # noqa: E731  ui/api.c api_pct
+    callers = []
+
+    def guest(kind, lines):
+        with km_quiet():
+            pics, verbs, _, text = strip_run(binary, work, 'matrix', lines, {'trusted': [KM_GUEST, 'ok']}, ('--keyboard', kind) + KM_OPTS)
+        return verbs, text.splitlines(), pics
+    sam = urllib.parse.unquote(KM_GUEST.split('name=')[1])
+    callers += [dict(name='Guest Play > Name', mode='name', to=TO_NAME, run=guest, pic='name',
+                     sent=lambda t, *_: [f'name {quote("Test Q2" + t)}']),
+                dict(name='Guest Play > Rename', mode='name', to=TO_RENAME, run=guest,
+                     sent=lambda t, *_: [f'rename AA:BB:CC:DD:EE:03 {quote(sam + t)}']),
+                dict(name='Guest Play > Password', mode='password', to=TO_PASS, run=guest, pic='password',
+                     sent=lambda t, *_: [f'hotspot pass {quote("tulip-river-42" + t)}'])]
+
+    def wifi(kind, lines):
+        said, text, pics = km_vamp(binary, work, kind, lines, {
+            'net': ('Q2NET/1', {'caps': [NET_CAPS_JOIN], 'status': [NET_SEARCH], 'watch': ['ok'], 'scan': NET_SCAN,
+                                'networks': NET_SAVED, 'add': ['ok']}, False),
+            'bt': ('Q2BT/1', {'caps': [BT_CAPS], 'status': [GS_BT]}, False),
+            'play': ('Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]}, False)})
+        return [v for v in said['net'] if v.startswith(('add ', 'join '))], text, pics
+    # joined to none, the rows are the switch, Cafe (open), Home (saved) and Net (secure, not saved): Centre on Net asks
+    # for its password, at least 8 bytes
+    callers.append(dict(name="Wi-Fi > a network's password", mode='password', to=TO_WIFI + ['tick 3', 'rest', 'key centre', 'run 400'],
+                        run=wifi, typed='tulipsil', sent=lambda t, *_: [f'add Fixture%20Net {quote(t)}']))
+
+    def bt(kind, lines):
+        said, text, pics = km_vamp(binary, work, kind, lines, {
+            'bt': ('Q2BT/1', {'caps': [BTV_CAPS], 'status': [BTV_STATUS], 'devices': BTV_DEVICES, 'watch': ['ok', BTD_FOUND],
+                              'alias': ['ok'], 'rename': ['ok']}, False),
+            'play': ('Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_NOW]}, False)}, '--bt-limits', '@btlimits', prepare=bt_glyphs)
+        return [v for v in said['bt'] if v.startswith(('alias ', 'rename '))], text, pics
+    callers += [dict(name='Bluetooth > Name', mode='name', to=BT_PAGE + ['tick 1', 'rest', 'key centre', 'run 100'], run=bt,
+                     sent=lambda t, *_: [f'alias {quote("Fixture Vamp" + t)}']),
+                dict(name="Bluetooth > a device's Rename", mode='name', run=bt,
+                     to=BT_PAGE + ['tick 2', 'rest', 'key centre', 'rest', 'tick 3', 'rest', 'key centre', 'run 100'],
+                     sent=lambda t, *_: [f'rename AA:BB:CC:DD:EE:11 {quote("Fixture Phones" + t)}'])]
+
+    phone = car_text(phones=((CAR_ONE, 1, 0, CAR_PAIRED, 0, 'Test Phone'),))
+    try:
+        page = VampGeneral(binary, work, lead=['api', 'rest']).into('Settings').into('Car Remote')
+
+        def car(kind, lines):
+            _, _, d, said, _, pics = page.run(lines, files={'car': phone}, opts=('--keyboard', kind) + KM_OPTS)
+            return [s for s in said if s.startswith('carrename ')], (d/'trace').read_text().splitlines(), pics
+        callers.append(dict(name="Car Remote > a phone's Rename", mode='name', run=car,
+                            to=['tick 2', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400'],
+                            sent=lambda t, *_: [f'carrename {CAR_ONE} Test Phone{t}']))
+    except (RuntimeError, ValueError) as e:
+        callers.append(dict(name="Car Remote > a phone's Rename", error=str(e)))
+
+    pinned = vamp_page('playback')
+    caps = next((t for b in transcripts(pinned) for k, t in b if k == '<' and t.startswith('caps ')), NP_CAPS) if pinned else NP_CAPS
+
+    def eq_with(stand):
+        def run(kind, lines):
+            said, text, pics = km_vamp(binary, work, kind, ['api', 'rest'] + lines + ['api', 'rest'], {
+                'play': ('Q2PLAY/1', {'caps': [caps], 'now': [PLAY_NOW], 'eq': stand()}, True)}, n=60, now=None)
+            return [w for w in said['play'] if w.startswith(('eq preset save', 'eq preset rename', 'eq band'))], text, pics
+        return run
+
+    def to(label, rows):  # eq_vamp's: ticks from the first selectable row (a band's header passed over) to label's
+        first = 1 if rows and rows[0].startswith('Band ') and '\t' not in rows[0] else 0
+        return [f"tick {[r.split(chr(9))[0] for r in rows].index(label) - first}", 'rest']
+    lead = []
+    try:  # Home > Settings > Playback > EQ by the rows' titles, as eq_vamp walks it
+        for name, label in (('home', 'Settings'), ('set', 'Playback'), ('play', 'EQ')):
+            eq_with(EqStandIn)('strip', lead + [f'rows @r{name}.txt'])
+            rows = list(itertools.dropwhile(lambda r: r == '', dumped(km_vamp.dir, f'r{name}.txt')))
+            lead += to(label, rows) + ['key centre', 'api', 'rest']
+    except (RuntimeError, ValueError, KeyError) as e:
+        lead = str(e)
+    eq = ['EQ > Save editor preset', 'EQ > Rename a preset', "EQ > a band's Frequency", "EQ > a band's Q"]
+    if isinstance(lead, str):
+        callers += [dict(name=n, error=f'Home > Settings > Playback > EQ not reached: {lead}') for n in eq]
+    else:
+        adv = lead + ['tick -4', 'rest', 'tick 1', 'rest', 'tick 1', 'rest']  # Simple's Low up to the tabs: Advanced, its first row
+        presets = adv + to('Presets', EQ_ADVANCED) + ['key centre', 'api', 'rest']
+        card = lambda: EqStandIn(card=['Mine', 'Bass Boost', 'Manual 01'])  # noqa: E731
+
+        def one():
+            s = EqStandIn()
+            s.bands[0].update(freq=98)
+            return s
+        rows1 = list(EQ_ADVANCED)
+        rows1[6] = '1  Peaking 98 Hz\tOff'
+        band = ['Band 1', 'Band', 'Type\tPeaking', 'Frequency\t98', 'Gain\t0', 'Q\t1.41']
+        on_band = adv + to('1  Peaking 98 Hz', rows1) + ['key centre', 'rest']
+        held = ['down centre', 'hold centre', 'let centre', 'rest']  # Centre held on the row: its number typed
+        callers += [dict(name=eq[0], mode='name', to=presets + to('Save editor preset', EQ_PRESETS) + ['key centre', 'rest'],
+                         run=eq_with(card), sent=lambda t, *_: [f'eq preset save {quote("Manual 02" + t)}']),
+                    dict(name=eq[1], mode='name', to=presets + to('Rename a preset', EQ_PRESETS) + ['key centre', 'rest', 'key centre', 'rest'],
+                         run=eq_with(card), sent=lambda t, *_: [f'eq preset rename Mine {quote("Mine" + t)}']),
+                    dict(name=eq[2], mode='number', to=on_band + to('Frequency', band) + held, run=eq_with(one), pic='number',
+                         typed='125', fix='0', sent=lambda t, *_: [f'eq band 0 freq={t}']),
+                    dict(name=eq[3], mode='number', to=on_band + to('Q', band) + held, run=eq_with(one),
+                         typed='2.5', fix='4', sent=lambda t, *_: [f'eq band 0 q={t}'])]
+
+    def search(kind, lines):
+        with km_quiet():
+            asked, text, pics = kb_search(binary, work, kind, lines, *KM_OPTS)
+        return asked, text, pics
+    # each change asks the library for the text as it is: each character typed, the erase and the correction
+    callers.append(dict(name='Search', mode='search', to=[], run=search, pic='search',
+                        sent=lambda t, typed, fixed: [typed[:i] for i in range(1, len(typed) + 1)]
+                        + ([typed[:-1], t] if fixed else [])))
+    for c in callers:
+        c.setdefault('typed', 'sil')
+        c.setdefault('fix', 'g')
+    return callers
+
+
+def kb_matrix(binary, work, engine=None):
+    """Every caller of text entry (ui/entry.c entry_open; docs/ui-rewrite.md#text-entry) under every kind of keyboard:
+    Guest Play's Name, a Trusted Guest's Rename and the hotspot's Password, a Wi-Fi network's password, Bluetooth's Name
+    and a device's Rename, a Car Remote phone's Rename, an EQ preset's Save and Rename, a band's Frequency and Q, and
+    Search. For each caller and kind, once by the wheel and the keys alone and once by touch alone: a short text typed,
+    its last character erased and another typed in its place, submitted by the return key, and what the caller sent
+    is that text (Search: the library asked for each change); the entry opened under the kind asked for and the page
+    left (Search: the keyboard shut, the results kept). The letter strip has no erase by touch (Previous held is a key),
+    so by touch it is typed and submitted only. And for each, cancelled: a character typed, Return shutting the keyboard
+    and Return again leaving, nothing sent. Pictures, one a kind a mode after the text is typed, to
+    $Q2UI_PAGES/matrix/KIND-MODE.png when set."""
+    good, start, runs = True, time.time(), 0
+    keys = km_layouts(engine or ui.build('host', 'q2ui-test'))
+    keep = os.environ.get('Q2UI_PAGES')
+    grid = []
+    for c in km_callers(binary, work):
+        if 'error' in c:
+            good &= check(f"{c['name']} is reached for the keyboards' checks", False, c['error'])
+            continue
+        search, row = c['mode'] == 'search', []
+        after = ['api', 'rest'] if search else []
+        for kind in KM_KB:
+            k = keys[kind, c['mode']]
+            typed, kb = list(c['typed']), str(KM_KB[kind])
+            for way in ('wheel', 'touch'):
+                plan = (km_wheel if way == 'wheel' else km_touch)(kind, k, typed + [KM_SHOT, KM_ERASE, c['fix'], KM_RETURN], c['mode'], after)
+                fixed = plan is not None
+                if not fixed:  # no erase to touch: typed and submitted alone
+                    plan = km_touch(kind, k, typed + [KM_SHOT, KM_RETURN], c['mode'], after)
+                text = c['typed'][:-1] + c['fix'] if fixed else c['typed']
+                other = ('touch', 'move', 'lift', 'swipe') if way == 'wheel' else ('tick', 'key', 'down', 'up', 'hold', 'let', 'wheel')
+                assert not [x for x in plan if x.split()[0] in other], f'{kind} by the {way} has lines of the other way: {plan}'
+                sent, lines, pics = c['run'](kind, c['to'] + plan + ['api', 'rest'])
+                runs += 1
+                frames = km_frames(lines)
+                kinds = sorted({f['kb'] for f in frames if 'kb' in f})
+                last = frames[-1] if frames else {}
+                left = (last.get('strip') == '0' and last.get('search') == '2' and int(last.get('results', 0)) > 0 if search
+                        else 'strip' not in last)
+                want = c['sent'](text, c['typed'], fixed)
+                # Groups' pending character is the text's while it is pending, so Search is told each character a press
+                # goes round (pqrs to s asks p, then s or whichever its answers had time for): the changes typed come in
+                # order among them, the last the text
+                asked = sent == want or (kind == 'groups' and search and km_among(want, sent) and sent[-1:] == want[-1:])
+                ok = kinds == [kb] and asked and left
+                what = 'typed, corrected and submitted' if fixed else 'typed and submitted (no erase by touch)'
+                good &= check(f"{c['name']} under {kind} by the {way} {'and keys ' if way == 'wheel' else ''}alone: {what}, "
+                              + ('the library asked for each change, the keyboard shut on the results' if search
+                                 else 'sent, the page left'), ok,
+                              f"kinds {kinds} (want {[kb]}), sent {sent} (want {want}), left {left}: last frame "
+                              + ' '.join(f'{x}={last[x]}' for x in ('strip', 'kb', 'len', 'cur', 'search', 'results') if x in last))
+                row.append(f"{kind}/{way} {'ok' if ok else 'FAIL'}{'' if fixed else ' (no fix)'}")
+                if keep and way == 'wheel' and c.get('pic') and 'matrix' in pics:
+                    (pathlib.Path(keep)/'matrix').mkdir(parents=True, exist_ok=True)
+                    save_png(pics['matrix'], pathlib.Path(keep)/'matrix'/f"{kind}-{c['pic']}.png")
+            # cancelled: a character typed, Return shuts the keyboard, Return again leaves
+            plan = km_wheel(kind, k, typed[:1], c['mode'], after) + (['wheel lift', 'run 50'] if kind == 'ring' else [])
+            sent, lines, _ = c['run'](kind, c['to'] + plan + ['key return', 'run 100', 'key return', 'api', 'rest'])
+            runs += 1
+            frames = km_frames(lines)
+            entry = [f for f in frames if 'strip' in f]
+            shut = any(f['strip'] == '0' for f in entry[next((i for i, f in enumerate(entry) if f['strip'] == '1'), len(entry)):])
+            want = [c['typed'][0]] if search else []
+            last = frames[-1] if frames else {}
+            asked = sent == want or (kind == 'groups' and search and sent[-1:] == want)
+            # Search's submit is no verb: it hands the wheel to the results (search=2), which a cancel never does
+            listed = search and any(f.get('search') == '2' for f in entry)
+            ok = sorted({f['kb'] for f in entry}) == [str(KM_KB[kind])] and shut and 'strip' not in last and asked and not listed
+            good &= check(f"{c['name']} under {kind}, cancelled: a character typed, Return shuts the keyboard and Return again "
+                          'leaves, ' + ('the library asked for that character alone, the results never given the wheel'
+                                        if search else 'nothing sent'), ok,
+                          f"kinds {sorted({f['kb'] for f in entry})}, shut {shut}, left {'strip' not in last}, sent {sent} (want {want})"
+                          + (f', the results given the wheel {listed}' if search else ''))
+            row.append(f"{kind}/cancel {'ok' if ok else 'FAIL'}")
+        grid.append(f"     {c['name']}: " + ', '.join(row))
+    print('\n'.join(grid))
+    print(f'     kbmatrix: {runs} runs of q2ui in {time.time() - start:.0f} s')
+    return good
+
     """With no --stats the stats file is on tmpfs (/tmp/q2ui-stats.json), never the internal flash: /mnt/data is UBIFS
     mounted sync on a Q2, where a write each second wore it. A stats file a q2ui before left on /mnt/data, and its
     half-written .new, are removed at the start: checked where /mnt/data can be written (a Q2, an emulator), not on a
@@ -12788,6 +13184,8 @@ def main():
             good &= kb_decode(engine, work)
         if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
             good &= kb_types(binary, work)
+        if not only or 'kbmatrix' in only:  # every caller of text entry under every kind of keyboard, by the wheel and by touch
+            good &= kb_matrix(binary, work, engine)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks
             good &= ring_raw(binary, work)
         if not only or 'wheelscroll' in only:
