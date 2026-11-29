@@ -18,7 +18,7 @@ test/patch.py, which executes the payload as one program. What gets narrowed:
 - patch/X.c runs the test/fw files that name X.c, its X__ statics, or a function X.c defines, and the
   end-to-end files; a source no fw file names runs all of test/fw; and the test/unit files that name X.c
   (they read or compile it);
-- a file in a folder a test/unit file checks whole (`SCANNERS`: test_theme.py's and test_art.py's rules
+- a file in a folder a test/unit file checks whole (`SCANNERS`: test_theme.py's and test_art.py's and test_vampos_games.py's rules
   over patch/, test_docs.py's citations in patch/, tools/ and test/) runs that test too;
 - tools/X.py runs test/unit/test_X.py when it exists (else all of test/unit), and, for a build input,
   test/patch.py and test/fw; for a module whose only output is a pinned file in the image (`IMAGE_INPUTS`:
@@ -193,6 +193,7 @@ INTEGRATION = re.compile(r'^(release/|integ/|main$|master$)')  # integ/*: the in
 SCANNERS = (
     ('patch/', ('.c', '.h', '.inc'), 'test_theme.py'),  # colours and type sizes named by token, not restated
     ('patch/', ('.c',), 'test_art.py'),                  # corner radii in the table, empty-state glyphs drawn
+    ('patch/', ('.c', '.h'), 'test_vampos_games.py'),    # the games' art paths and icons the image installs
     ('patch/', None, 'test_docs.py'),                    # every doc anchor a source cites resolves
     ('tools/', None, 'test_docs.py'),
     ('test/', None, 'test_docs.py'),
