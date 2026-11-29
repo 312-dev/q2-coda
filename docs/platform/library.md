@@ -38,15 +38,15 @@ serveritem: app pid pos sid path
 
 ## Q2LIB/1: the library socket
 
-`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Four commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists and On-The-Go in stock's `/mnt/data/database.db`; `scan start`, a scan that writes the two files again; and `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`.
+`q2libd` serves `/run/vamp/lib.sock` (mode 0660, the `library` group's) in the [common shape](README.md#the-common-shape), from a thread of its own, so a scan never holds an answer up. Each command reads the two files as they are at that moment (read-only, `catalogue.db` attached), so an answer is never half of one scan and half of the next. A caller without the `library` permission is answered `err permission` at its hello. Nothing on this socket changes the two files. Five commands write and ask the `library-write` permission too: `lyrics fetch`, a song's `.lrc` beside it on the card; `playlist add`, the Q2's playlists and On-The-Go in stock's `/mnt/data/database.db`; `scan start`, a scan that writes the two files again; `delete`, a song's rows taken out of `library.db` in place (with its file, `music-files` too), or with `q2=N` out of one of the Q2's playlists in stock's `database.db`; and `offline`, a Sync Offline request to a card app.
 
 **A song** is one line, the same for a card song and a server song:
 
 ```text
-song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y track=N disc=N time=S source=SRC
+song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y track=N disc=N time=S source=SRC [away=1] [sync=0|1]
 ```
 
-`id` is the song's id in the two files (**Ids**, above), what [Q2PLAY/1](playback.md) plays; `time` the length in seconds; `source` is `card`, or the app id of the server it came from (`servermeta`'s `app`). Text is percent-encoded, an empty value is nothing after the `=`, and a number not known is `0`. A server song that cannot play now, as today's Library greys its row, ends `away=1`: no offline copy, and no app's server up or no link ([q2libd: Songs that cannot play](../libd.md#songs-that-cannot-play)). <a id="a-group-that-cannot-play"></a>**A group that cannot play**: an `album` or `artist` line (of every listing that gives one) ends `away=1` as today's Library greys an album's or an artist's row, by its name: the catalogue not online as above, and no card song and no server song with an offline copy has that name, an album's as its album, an artist's as its artist or album artist, case aside ([q2libd: Songs that cannot play](../libd.md#songs-that-cannot-play)).
+`id` is the song's id in the two files (**Ids**, above), what [Q2PLAY/1](playback.md) plays; `time` the length in seconds; `source` is `card`, or the app id of the server it came from (`servermeta`'s `app`). Text is percent-encoded, an empty value is nothing after the `=`, and a number not known is `0`. A server song that cannot play now, as today's Library greys its row, ends `away=1`: no offline copy, and no app's server up or no link ([q2libd: Songs that cannot play](../libd.md#songs-that-cannot-play)). A server song whose app takes Sync Offline ends `sync=0` (today's row says Sync Offline) or `sync=1` (Stop Syncing Offline, the song in the app's list), as last word; none where today's menu has no such row: a card song, an app whose `q2app` does not say `offline=1`, or one syncing its Entire Library ([Sync Offline](#sync-offline)). <a id="a-group-that-cannot-play"></a>**A group that cannot play**: an `album` or `artist` line (of every listing that gives one) ends `away=1` as today's Library greys an album's or an artist's row, by its name: the catalogue not online as above, and no card song and no server song with an offline copy has that name, an album's as its album, an artist's as its artist or album artist, case aside ([q2libd: Songs that cannot play](../libd.md#songs-that-cannot-play)).
 
 **Order.** Songs are listed by album artist (the artist where there is none), album, disc, track, title, then id, each text case aside: the Library's own album order. Albums by artist then name, artists and genres by name.
 
@@ -76,12 +76,13 @@ song id=ID title=T artist=A albumartist=AA album=AL genre=G composer=C year=Y tr
 | `lyrics fetch ID` | `ok` at once, then the song's lyrics from LRCLIB saved beside it, the outcome a `watch` line ([Lyrics from the network](#lyrics-from-the-network)); `err none` for no such card song, a server song or a CUE track; `err permission` without `library-write`; `err busy` with 16 fetches waiting |
 | `lyrics fetch album=AL [artist=AA]` | the same for each card song of the album AL (by AA, the album artist or else the artist, when given), case aside, then the album's end line; `err none` when it has no card song |
 | `delete ID [file] [q2=N]` | `ok`: Now Playing More's Delete Song of the song playing, as today's ([q2libd: Delete Song](../libd.md#delete-song)): card song ID out of the library, and with `file` (the confirm's "Also delete source file") its file off the card first. With `q2=N`, when the queue was played from the Q2's playlist N, the song's row leaves that playlist instead, and the library and the card change only with `file`. `err none` for no such card song (a server song too) or with `q2=N` no such row in playlist N, `err argument` for another word or a `q2=` past 99, `err cue` for `file` on a CUE track (its file holds the other tracks), `err permission` without `library-write`, or without `music-files` for `file`, `err unwritable` when the file or `library.db` cannot be changed. The queue's side is [Q2PLAY/1](playback.md)'s `queue drop ID` |
+| `offline add ID`, `offline remove ID` | today's Sync Offline and Stop Syncing Offline for server song ID ([Sync Offline](#sync-offline)): `ok` once asked of its app, the outcome a `watch` line; `err none` for no such server song or one with no row to press (`sync=` absent from its line), `err argument` for another word, `err permission` without `library-write` |
 | `media` | Library's Podcasts and Audiobooks rows, as today's: `media kind=podcasts\|audiobooks path=P` for each of the card's top-level folders of that name, case aside, the folder's own spelling, then `ok` ([q2libd: Podcasts and Audiobooks](../libd.md#podcasts-and-audiobooks)); none without the folder; then `media kind=root path=P` when today's Folder Root (`[Q2POD] FOLDERROOT`, set on Playback > Library > Folders) names a top-level folder of the card that is there, the folder Folders opens in (none: the card itself) |
 | `folder PATH [from=N] [count=N]` | Folder view of the card's folder PATH (`/mnt/mmc/...`, percent-encoded), the page today's Podcasts and Audiobooks rows open, in stock's order ([q2libd: Folder view](../libd.md#folder-view)): its folders, `folder name=N path=P`, then its M3U playlists, `m3u name=N path=P`, then its songs, a `song` line each, then `ok`. Folders stock hides are left out (a name starting with `.`, `lost+found`, `System Volume Information`, `RECYCLER`, `$RECYCLE.BIN`, `lockscreenimage`), and a song is the library's row of a file in the folder itself (a CUE track its row). `err none` for no such folder, `err argument` for a path off the card or with a name that is empty or starts with `.` |
 | `m3u PATH [from=N] [count=N]` | Folder view's M3U row opened ([q2libd: Folder view](../libd.md#folder-view)): the playlist file PATH's songs (`/mnt/mmc/...`, percent-encoded, an `.m3u` or `.m3u8`) in the file's order, a `song` line each, then `ok`: each line read as the playlists folder's are (a BOM, `#` lines and blank ones passed over, `\` as `/`, a relative line from the playlist's own folder), a line naming no library song left out. `err none` for no such file, `err argument` for a path off the card, through a `.` name, or not a playlist |
 | `scan` | Update Library's state, Storage's row ([q2libd: Update Library](../libd.md#update-library)): `scan state=idle\|running last=T`, `running` while a card scan runs or has been asked for, `T` when the last card scan ended, written (wall seconds, 0 for none) |
 | `scan start` | a scan of the card, then of the catalogue, as `SIGHUP` starts one: the `scan` line, `running`; a scan running or asked for already is the one answered, and no second is queued; `err none` with no card mounted, `err permission` without `library-write`. Its end is a `watch` line |
-| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; `scan state=running last=T` as a card scan starts and `scan state=idle last=T` as it ends, whatever started it, after its files' `changed` lines; and each `lyrics fetch`'s outcome |
+| `watch` | `ok`; then `changed library` when `library.db` is written again, `changed catalogue` when `catalogue.db` is (a scan, or an offline copy gained or lost), looked at every second; `scan state=running last=T` as a card scan starts and `scan state=idle last=T` as it ends, whatever started it, after its files' `changed` lines; each `lyrics fetch`'s outcome; and each `offline` request's (`offline id=ID app=APP state=...`, [Sync Offline](#sync-offline)) |
 
 **Lyrics** are read from what is on the card, as today's firmware reads them (`patch/lyrics.c` is the reference), and a server song's asked of its server ([below](#lyrics-from-a-server)). The sources, in order: the sidecar beside the song, its path with `.lrc` for its extension (then `.LRC`), then the file's own tags as FFmpeg reads them (`lyrics`, any key starting `lyrics-` such as an ID3 USLT frame's `lyrics-eng`, else `UNSYNCEDLYRICS`, case aside); `source` says which answered, and only a text's first 64 KB is read. A text that is not UTF-8 and has no byte-order mark is converted from GB18030, as today's firmware does. A song that is a span of a file (a CUE track) takes its file's sidecar and tags; `lyrics` does not cut a file's lyrics to the track.
 
@@ -105,6 +106,14 @@ lyrics album=AL artist=AA state=done|offline|unwritable saved=N none=N had=N fai
 
 <a id="the-q2s-playlists"></a>**The Q2's playlists** are today's firmware's, kept where it keeps them: stock's `/mnt/data/database.db` `playlist` table (`patch/playlists.c` is the reference), so a playlist made or filled on either firmware is the same playlist on the other. A header row each, `id` and `cd_num` its number (0 to 99), `filename` and `name` its name, the other text empty and the numbers 0; then its songs, each its song's row copied from `library.db`'s `songtable` or `catalogue.db`'s `servertable` as stock's `batch_add_file` files it (`demo` `0x4ff344`, read from its code, which today's Add to Playlist calls): the id the table's highest or 100, whichever is more, and one, `cd_num` the playlist's, and `bitdepth` and `samprate` 0, as its `toolsInsertDbTable` writes them. A song is in a playlist once, by its path and its CUE span (stock's `checkPlayListExist`). <a id="on-the-go"></a>**On-The-Go** is in the same table, as today's firmware keeps it (`patch/playlists.c`, [internals: On-The-Go](../internals.md#on-the-go)): its songs are rows with `cd_num` 100 and no header row, filed by the same batch add (the hold menu's Add to On-The-Go is `playlist_add(r, ON_THE_GO)`), so `playlist add otg` appends a row as above under `cd_num` 100 and changes no other row: the list an owner made on today's firmware is the same list here, and the other way. `q2libd` reads the table as it is at each command (read-only, `stock` attached) and writes it only for `playlist add` and `delete ID q2=N`, each in one transaction. The card's M3U playlists (`id=N`) are read-only here, as on today's firmware, which only imports them.
 
+<a id="sync-offline"></a>**Sync Offline** is today's hold-menu and Now Playing row for a server song ([internals: Sync offline](../internals.md#sync-offline), `patch/offline.c` is the reference), with today's files, so the app sees the same request from either firmware ([q2libd: Sync Offline](../libd.md#sync-offline)). The state is the app's own list, `/mnt/mmc/.<app>/offline.txt`, a line `<kind>\t<id>\t<name>` an item: the song is chosen (`sync=1`) when a `song` line names its server id (`servermeta`'s `sid`); the first 64 KB are read, and a line `library\tall` (Entire Library chosen) before any of the song's takes the row away. Only an app whose `q2app` says `offline=1` has the row. `offline add|remove ID` asks the app: started through [Q2PKG/1](packages.md)'s `start` when its `/tmp/q2-<app>.browse.sock` is not there, then, once it is, `/tmp/q2-<app>.offline` written whole (beside it and renamed over it), one line `<seq> add song <sid>` or `<seq> remove song <sid>`, seq the time in seconds times 8 and a count from 0 to 7, in 32 bits. The app downloads, keeps the list, and answers `offlineack=<seq> <words>` in its `/tmp/q2-<app>.state`; `q2libd` tells it:
+
+```text
+offline id=ID app=APP state=answered|noanswer|unreachable [text=T]
+```
+
+`answered`: the app's words, `text` (what today's firmware toasts, at most 159 bytes after the seq); `noanswer`: none within 25 s (today's "<name> didn't answer"); `unreachable`: `q2pkgd` would not start the app (today's "Couldn't reach the app"). One request waits at a time: a new `offline` replaces one waiting, which then has no line. `q2libd` reaches nothing but the app's files and `q2pkgd`.
+
 Not served: the cover half of Download Cover & Lyrics (MusicBrainz's Cover Art Archive and iTunes, which `q2libd`'s own covers do not use).
 
 A command it does not know is `err command`; a filter or number it cannot read, `err argument`.
@@ -119,20 +128,20 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 > Q2LIB/1
 < Q2LIB/1 ok
 > caps
-< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan playlist-otg
+< caps songs song albums artists genres playlists playlist search art watch lyrics lyrics-fetch playlist-add delete about media folder decades m3u scan playlist-otg offline
 > songs
 < song id=3 title=loose artist= albumartist= album= genre= composer= year=0 track=0 disc=0 time=1 source=card
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
-< song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
+< song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic sync=0
 < ok
 > songs from=1 count=2
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
 < ok
 > songs artist=sam
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > songs source=card genre=Rock
 < ok
@@ -182,7 +191,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < album name=First artist=Ann year=2001 songs=1 first=1
 < ok
 > songs decade=1990
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > albums decade=1995
 < err argument
@@ -197,14 +206,14 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < genre name=Rock songs=1
 < ok
 > search SONG
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > search server%09
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > search b
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
-< song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic
+< song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic sync=0
 < ok
 > art 1
 < ~ art id=1 file=/mnt/mmc/\.vamp/covers/[0-9a-f]{8}\.jpg
@@ -228,7 +237,7 @@ A command it does not know is `err command`; a filter or number it cannot read, 
 < song id=1 title=Alpha artist=Ann albumartist=Ann album=First genre= composer= year=2001 track=1 disc=0 time=1 source=card
 < ok
 > playlist app=subsonic pid=pl1
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > playlist id=7
 < err none
@@ -362,9 +371,28 @@ Add to On-The-Go, an empty one at first (today's firmware's list carries over wh
 < err none
 > playlist otg
 < song id=2 title=Beta artist=Bob albumartist= album=Second genre= composer= year=0 track=7 disc=0 time=1 source=card
-< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic
+< song id=1073741824 title=Server%09Song artist=Sam albumartist=Sam album=Live genre=Rock composer= year=1999 track=3 disc=1 time=200 source=subsonic sync=0
 < ok
 > playlist otg id=1
+< err argument
+```
+
+Sync Offline for a server song, with no `q2pkgd` on the stand-in card to start its app (the app's side: `test_q2lib_sync_offline_asks_the_song_s_app_as_today_s_firmware_does`):
+
+```conformance
+> Q2LIB/1
+< Q2LIB/1 ok
+> song 1073741825
+< song id=1073741825 title=Other artist=Sue albumartist= album=B-Sides genre=Pop composer= year=0 track=1 disc=0 time=100 source=subsonic sync=0
+> watch
+< ok
+> offline add 1073741825
+< ok
+<* ~ changed (library|catalogue)|scan state=(running|idle) last=[0-9]+
+< offline id=1073741825 app=subsonic state=unreachable
+> offline add 1
+< err none
+> offline keep 1073741825
 < err argument
 ```
 
