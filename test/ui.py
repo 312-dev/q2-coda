@@ -3329,7 +3329,7 @@ def streaming_vamp(binary, work):
             if k1 == '>' and k2 == '<' and t1.startswith('start '):
                 starts[t1] = [t2]
     good &= check("packages.md's Q2PKG/1 transcript gives the stand-in its caps and start answers: ok, err not-added, err app",
-                  caps == 'caps start stop status streaming front' and starts.get('start navi') == ['ok']
+                  caps == 'caps start stop status streaming front uicaps watch' and starts.get('start navi') == ['ok']
                   and starts.get('start radio') == ['err not-added'] and starts.get('start dusk') == ['err app'], f'{caps} {starts}')
     good &= check("gate.md has Download Ahead's `set ahead` (0 to 3) and Show in Streaming's `streamhide KEY 0|1` with the "
                   "fixed rows' keys", '`set ahead` (0 to 3)' in gate and '`streamhide KEY 0\\|1`' in gate
@@ -3369,8 +3369,8 @@ def streaming_vamp_os(binary, work, card, pkg):
                   'Configuration; no TIDAL, Spotify, Tidal Downloads, Internet Radio or AirPlay row; nothing sent, no toast',
                   rows == STREAM_APPS + ['Configuration'] and not set(rows) & set(STREAM_GONE) and not said
                   and not stats.get('toast_text') and not (d/'ask').exists(), f'{rows} {said} {stats.get("toast_text")!r}')
-    good &= check('Q2PKG/1 is not connected to until an app is started: two seconds on Home and Streaming, nothing heard',
-                  heard == [], str(heard))
+    good &= check('Q2PKG/1 is connected to at the start and told its words and watched, and nothing else is said to it in two '
+                  'seconds on Home and Streaming (uicaps, watch)', heard == ['Q2PKG/1', 'caps', 'uicaps sort', 'watch'], str(heard))
     good &= check("The app rows have no caption: Centre opens the app's page (card_open), as today's",
                   dumped(d, 'caps.txt') == [''] * 4, str(dumped(d, 'caps.txt')))
     old = VampStream(binary, work, card, dict(pkg, caps=['caps start stop status']), st.lead)  # a q2pkgd before `front`
@@ -3405,7 +3405,7 @@ def streaming_vamp_os(binary, work, card, pkg):
                   and dumped(d, 'b.txt')[1:2] == ['Download Ahead\tOff'] and not stats.get('toast_text'), f'{said}')
     _, stats, _, said, heard = conf.run(conf_ticks(crows, 'Stop Streaming Services') + ['key centre', 'run 30'])
     good &= check(f'Stop Streaming Services (no word on VampOS) toasts "{NOT_YET}" and sends nothing',
-                  stats.get('toast_text') == NOT_YET and not said and heard[2:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
+                  stats.get('toast_text') == NOT_YET and not said and heard[4:] == [], f'{stats.get("toast_text")!r} {said} {heard}')
     _, stats, d, said, _ = conf.run(conf_ticks(crows, 'Navi') + ['key centre', 'run 30', 'key centre', 'run 30', 'key centre',
                                                                 'run 30', 'key return', 'rest', 'rows @back.txt'])
     good &= check("Navi's switch hides it (`streamhide navi 1`), shows it, hides it again, each at once; back on Streaming "
@@ -3682,7 +3682,7 @@ def card_app_wire(binary, work):
 # The open of a card app's page on Vamp OS (ui/page_app.c app_open): Q2NET/1's link, Q2PKG/1's front, then Q2SPOT/1
 OPEN_NET_DOWN = 'status state=searching ssid= ip= smart=1 held=0'
 OPEN_NET_UP = 'status state=connected ssid=Home ip=10.0.0.9 smart=1 held=1800'
-OPEN_PKG_CAPS = 'caps start stop status streaming front'  # packages.md's at the pin
+OPEN_PKG_CAPS = 'caps start stop status streaming front uicaps watch'  # packages.md's at the pin
 
 
 class OpenRig:
@@ -3692,10 +3692,14 @@ class OpenRig:
     trace, stats, folder, every peer's words in order as ('net'|'pkg'|'app', words) and the app's stand-in."""
 
     def __init__(self, binary, work, card, lead, now=None, connected=False, connects=True, front='ok', caps=OPEN_PKG_CAPS,
-                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False):
+                 ops=None, listen=True, page='home', app='navi', hold_front=False, hold_stop=False, pkg_pushes=None, play_says='ok', play_caps=None):
         self.binary, self.work, self.card, self.lead, self.now = binary, work, card, lead, now
         self.connected, self.connects, self.front, self.caps, self.ops = connected, connects, front, caps, ops
         self.listen, self.page, self.app, self.hold_front, self.hold_stop = listen, page, app, hold_front, hold_stop
+        # pkg_pushes: file name -> the watch line q2pkgd's stand-in says once a script has made @name (None: it ends the
+        # connection); pkg: the stand-in after run
+        self.pkg_pushes, self.pkg = pkg_pushes or {}, None
+        self.play_says, self.play_caps = play_says, play_caps or NS_CAPS + ' play-paths play-folder'  # `play folder`'s answer; Q2PLAY/1's caps
 
     def run(self, lines):
         held, log = {}, []
@@ -3704,7 +3708,11 @@ class OpenRig:
         def svc(d):
             (d/'vamp').mkdir()
             (d/'socks').mkdir()
-            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [NS_CAPS], 'now': [self.now or PLAY_NOW]})
+            def play(line):
+                log.append(('play', line))
+                return [self.play_says]
+            held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [self.play_caps], 'now': [self.now or PLAY_NOW],
+                                                                    'play': play}, threads=True)
 
             def wake(line):
                 log.append(('net', line))
@@ -3727,6 +3735,20 @@ class OpenRig:
                                                                  'stop': lambda line: log.append(('pkg', line)) or ['ok']},
                                   hold=({f'front {self.app}': str(d/'gofront')} if self.hold_front else {})
                                   | ({f'stop {self.app}': str(d/'gostop')} if self.hold_stop else {}))
+            self.pkg = held['pkg']
+            if self.pkg_pushes:
+                def pusher():
+                    todo = dict(self.pkg_pushes)
+                    for _ in range(6000):
+                        for name, line in list(todo.items()):
+                            if (d/name).exists():
+                                del todo[name]
+                                if line is None:
+                                    held['pkg'].conn.shutdown(socket.SHUT_RDWR)
+                                else:
+                                    held['pkg'].watch(line)
+                        time.sleep(0.01)
+                threading.Thread(target=pusher, daemon=True).start()
             ops = dict(self.ops or app_ops(menu=lambda rid, args: spot_reply(rid, APP_SUB)))
             for op in list(ops):
                 ops[op] = (lambda f, op: lambda rid, args: log.append(('app', op)) or f(rid, args))(ops[op], op)
@@ -3751,6 +3773,154 @@ class OpenRig:
 
 def open_ok(trace, d, rows):
     return dumped(d, 'page.txt') == rows and trace[-1].get('app_state') == 'ready'
+
+
+def card_local(binary, work):
+    """A card app's `local` rows (ui/page_app_local.c, today's patch/addon.c `local` and library_lists.c songs_open): a song's
+    row plays its folder from it, Q2PLAY/1 `play folder PATH [order=name] app=ID` and then Now Playing; a folder's row
+    opens a page of its songs, newest first (by name for an "album" context), each played as a song row is."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    songs = card/'.navi/Downloads'
+    songs.mkdir()
+    for k, name in enumerate(('b.flac', 'a.flac', 'c.txt', '.hidden.flac')):
+        (songs/name).write_text('x')
+        os.utime(songs/name, (1000 + k, 1000 + k))
+    os.utime(songs/'b.flac', (2000, 2000))  # b newer than a: newest first b, a; by name a, b
+    outside = pathlib.Path(tempfile.mkdtemp(dir=work))/'outside'  # a folder off the card, a symlink on it leading there
+    outside.mkdir()
+    (outside/'x.flac').write_text('x')
+    os.symlink(outside, card/'.navi/Link')
+    for folder, name in (('.other', 'y.flac'), ('.q2pod', 'z.flac'), ('tidal', 't.flac')):  # another app's, and the firmware's own
+        (card/folder).mkdir(exist_ok=True)
+        (card/folder/name).write_text('x')
+    os.symlink('../.other', card/'.navi/Other')  # a symlink on the card into another app's folder
+    (card/'.navi/Many').mkdir()
+    for k in range(2100):  # past the 2000 rows a listing keeps
+        (card/'.navi/Many'/f'm{k:04d}.flac').write_text('')
+    base = '/mnt/mmc/.navi/Downloads/'
+    rows = [('local', base, 'Downloads'), ('local', base, 'Album', '', 'album'), ('local', base + 'a.flac', 'One'),
+            ('local', base + 'b.flac', 'Two', '', 'album'), ('local', base + 'a b.flac', 'Spaced'),
+            ('local', base + './a.flac', 'DotSong'), ('local', base + './', 'DotFolder'), ('local', '/mnt/mmc/.navi/Link/', 'Link'),
+            ('local', '/mnt/mmc/.navi/Other/', 'OtherLink'), ('local', '/mnt/mmc/.other/', 'OtherFolder'),
+            ('local', '/mnt/mmc/tidal/', 'Reserved'), ('local', '/mnt/mmc/.q2pod/', 'ReservedDot'), ('local', base + 'a.flac/', 'NotDir'),
+            ('local', '/mnt/mmc/.navi/Many/', 'Many'), ('local', '/mnt/mmc/.other/y.flac', 'OtherSong'),
+            ('local', '/mnt/mmc/tidal/t.flac', 'ReservedSong'), ('local', '/mnt/mmc/.navi/Link/x.flac', 'LinkSong'),
+            ('local', '/mnt/mmc/.navi/Downloads/../../.other/', 'DotDot'), ('local', '/mnt/data/x.flac', 'Off'), ('info', '', 'End')]
+    titles = [r[2] for r in rows]
+    ops = app_ops(menu=lambda rid, args: spot_reply(rid, rows))
+
+    def run(*lines, **kw):
+        rig = OpenRig(binary, work, card, lead, connected=True, ops=ops, **kw)
+        trace, stats, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'rest'] + list(lines))
+        return stats, d, [w[1] for w in log if w[0] == 'play']
+    pick = lambda title: row_ticks(titles, title) + ['key centre', 'api', 'run 100', 'api', 'rest']
+    stats, d, play = run(*pick('One'))
+    good &= check("A `local` song row sends `play folder PATH app=navi` and opens Now Playing (newest first: no order)",
+                  play == [f'play folder {base}a.flac app=navi'] and stats.get('top') == 'now', f"{play} {stats.get('top')}")
+    stats, d, play = run(*pick('Two'))
+    good &= check('... its "album" context sends order=name', play == [f'play folder {base}b.flac order=name app=navi'], str(play))
+    stats, d, play = run(*pick('One'), play_says='err play')
+    good &= check('An err play (the song gone from the card): the toast "It isn\'t on the card any more", the page stays',
+                  stats.get('toast_text') == "It isn't on the card any more" and stats.get('top') == 'app', f"{stats.get('toast_text')!r} {stats.get('top')}")
+    stats, d, play = run(*pick('Spaced'))
+    good &= check('A path with a space (q2playd reads the song up to one) is not sent: the toast "Not on VampOS yet"',
+                  play == [] and stats.get('toast_text') == NOT_YET, f"{play} {stats.get('toast_text')!r}")
+    stats, d, play = run(*pick('One'), play_caps=NS_CAPS)
+    good &= check('Without `play-folder` in Q2PLAY/1\'s caps: the toast, nothing sent', play == [] and stats.get('toast_text') == NOT_YET, f'{play}')
+    # what an app may name is held to q2playd's rule (playd.md's An app's queue, at the pin): a hostile reply names each way off
+    for title in ('DotFolder', 'Link', 'OtherLink', 'OtherFolder', 'Reserved', 'ReservedDot', 'NotDir'):
+        stats, d, play = run(*pick(title), 'rows @f.txt')
+        good &= check(f'A folder row {title!r} (a "." segment, a symlink off the card or into another app\'s folder, another app\'s '
+                      'folder, a firmware folder, a dot folder, or a file) lists nothing: the empty state, nothing sent',
+                      dumped(d, 'f.txt') == ['No Songs'] and play == [], f"{dumped(d, 'f.txt')[:3]} {play}")
+    for title in ('DotSong', 'OtherSong', 'ReservedSong', 'LinkSong'):
+        stats, d, play = run(*pick(title))
+        good &= check(f'A song row {title!r} (a "." segment, another app\'s file, a firmware folder\'s, a symlink off the card) is '
+                      'not sent: the toast "It isn\'t on the card any more", no Now Playing',
+                      play == [] and stats.get('top') == 'app' and stats.get('toast_text') == "It isn't on the card any more",
+                      f"{play} {stats.get('top')} {stats.get('toast_text')!r}")
+    stats, d, play = run(*pick('DotDot'), 'rows @f.txt')
+    good &= check('A folder row with ".." (greyed, so the wheel passes it; the page is the app\'s still) opens nothing',
+                  dumped(d, 'f.txt') == titles and play == [], f"{dumped(d, 'f.txt')[:3]} {play}")
+    stats, d, play = run(*pick('Many'), 'rows @f.txt')
+    good &= check('A folder of 2100 songs lists 2000 (the cap), so a huge folder cannot stall the loop',
+                  len(dumped(d, 'f.txt')) == 2000, str(len(dumped(d, 'f.txt'))))
+    gen = ROOT/'ui/build/host/reserved.inc'
+    res = gen.read_text() if gen.exists() else ''
+    ours = set(re.findall(r'"([^"]+)"', res))
+    mine = set(re.findall(r'"([^"]+)"', re.search(r'reserved\[\] = \{(.*?)\};', (ROOT/'patch/netupdate.c').read_text(), re.S).group(1)))
+    served = git('show', f'{vamp_pin()}:playd/q2playd.c').stdout
+    theirs = set(re.findall(r'"([^"]+)"', re.search(r'reserved_ids\[\] = \{(.*?)\}', served, re.S).group(1)))
+    good &= check("q2ui's reserved folder names (made at build time from patch/netupdate.c) are the payload's list and the "
+                  "service's copy at the pin (playd/q2playd.c reserved_ids): no drift", ours == mine == theirs and len(ours) >= 8,
+                  f'{sorted(ours)} {sorted(mine)} {sorted(theirs)}')
+    stats, d, play = run(*pick('Downloads'), 'rows @f.txt')
+    good &= check("A `local` folder row opens a page of its songs, newest first, by file name without the extension, no hidden "
+                  'file and no file the player does not play', dumped(d, 'f.txt') == ['b', 'a'], str(dumped(d, 'f.txt')))
+    stats, d, play = run(*pick('Album'), 'rows @f.txt')
+    good &= check('... by name for an "album" context', dumped(d, 'f.txt') == ['a', 'b'], str(dumped(d, 'f.txt')))
+    stats, d, play = run(*pick('Downloads'), 'key centre', 'api', 'run 100', 'api', 'rest')
+    good &= check("Centre on its first song plays it as a song row does: `play folder` of that file, then Now Playing",
+                  play == [f'play folder {base}b.flac app=navi'] and stats.get('top') == 'now', f"{play} {stats.get('top')}")
+    stats, d, play = run(*pick('Album'), 'key centre', 'api', 'run 100', 'api', 'rest')
+    good &= check('... in an album folder with order=name', play == [f'play folder {base}a.flac order=name app=navi'], str(play))
+    return good
+
+
+def card_words(binary, work):
+    """Q2PKG/1's `uicaps` (packages.md's The UI's words, at the pin): q2ui names the card-app row kinds it draws,
+    at each connect, and only those. The words that gate a row kind (docs/librespot.md) are `progress` (a bar), `window`
+    (page rows), `sort` and `field`; the Row kind table of docs/ui-rewrite.md#card-app-pages says which q2ui draws."""
+    good = True
+    page = vamp_page('packages')
+    card = stream_card(work, page)
+    lead = VampStream(binary, work, card, {'caps': ['caps start stop status']}).lead
+    navi = row_ticks(STREAM_APPS + ['Configuration'], 'Navi') + ['key centre']
+    gated = {'progress': 'progress', 'window': 'page', 'sort': 'sort', 'field': 'field'}
+    table = {}  # kind -> whether the table says q2ui draws it (more than a toast or nothing)
+    text = (ROOT/'docs/ui-rewrite.md').read_text()
+    for line in text[text.index('| Row kind | On q2ui |'):].split('\n\n')[0].split('\n')[2:]:
+        first, second = line.strip('|').split('|', 1)
+        for kind in re.findall(r'`([a-z]+)`', first):
+            table[kind] = 'Not on VampOS yet' not in second and 'does nothing' not in second
+    drawn = sorted(w for w, kind in gated.items() if table.get(kind))
+    rig = OpenRig(binary, work, card, lead, connected=True, pkg_pushes={'drop': None})
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'rest', 'told @drop', 'sleep 200', 'run 50', 'sleep 1200', 'run 50', 'api', 'run 50', 'rows @a.txt'])
+    said = [l for l in rig.pkg.lines if l.startswith('uicaps')]
+    good &= check("docs/ui-rewrite.md's Row kind table reads as expected: sort drawn, progress, page and field not",
+                  table.get('sort') and not table.get('progress') and not table.get('page') and not table.get('field'), str(table))
+    good &= check('q2ui sends `uicaps` with the words of the rows it draws and no other: ' + ' '.join(drawn) + ' (a kind the '
+                  'table does not draw is not named), in the words packages.md allows (1 to 16 bytes of a-z 0-9 -, 40 words, 320 bytes)',
+                  said[:1] == ['uicaps ' + ' '.join(drawn)] and all(re.fullmatch(r'[a-z0-9-]{1,16}', w) for w in said[0].split()[1:])
+                  and len(said[0]) <= 320, str(said))
+    good &= check('q2pkgd gone and back (its connection ended): the words are sent again to the new connection',
+                  len(said) == 2 and said[0] == said[1] and rig.pkg.conns == 2, f'{said} {rig.pkg.conns}')
+    good &= check("q2ui sends `watch` to q2pkgd (packages.md's Watch), once a connection, after its uicaps",
+                  rig.pkg.lines[:4] == ['Q2PKG/1', 'caps', 'uicaps sort', 'watch'], str(rig.pkg.lines[:5]))
+
+    # the page hears its app stop (docs/ui-rewrite.md#card-app-pages): today's poll_one lets a stopped app go (no hold of
+    # the link, nothing for Retry to stop) and leaves the page as it is
+    rows = [r[2] for r in APP_SUB]
+    rig = OpenRig(binary, work, card, lead, connected=True, pkg_pushes={'ended': 'status navi stopped', 'back': 'status navi running'})
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'run 300', 'told @ended', 'sleep 300', 'run 100', 'run 125000',
+                                      'rows @a.txt'])
+    good &= check('The watch says the open app stopped: its page stays as it is, and the link is no longer held (no `hold 60` '
+                  'in two minutes more)', dumped(d, 'a.txt') == rows and ('net', 'hold 60') not in log, str(log))
+    _, _, d, log, _ = rig.run(navi + ['api', 'run 50', 'api', 'run 300', 'told @ended', 'sleep 300', 'run 100', 'told @back',
+                                      'sleep 300', 'run 125000'])
+    good &= check('... and running again, the link is held again', ('net', 'hold 60') in log, str(log))
+    gone = OpenRig(binary, work, card, lead, connected=True, listen=False, pkg_pushes={'ended': 'status navi stopped'})
+    _, _, d, log, _ = gone.run(navi + ['api', 'run 50', 'run 9500', 'rest', 'told @ended', 'sleep 300', 'run 100',
+                                       'key centre', 'api', 'run 400', 'told @go', 'sleep 300', 'run 1200', 'api', 'rest',
+                                       'rows @page.txt'])
+    good &= check('Retry once the watch said it stopped sends `front navi` alone, no `stop navi` (today: launch, no app_stop), '
+                  'and the page opens', [w[1] for w in log if w[0] == 'pkg'] == ['front navi', 'front navi']
+                  and dumped(d, 'page.txt') == rows, str(log))
+    return good
 
 
 def card_open(binary, work):
@@ -3982,7 +4152,7 @@ def card_app(binary, work):
     trace, _, stats, _, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Inside') +
                                       ['key centre', 'run 100', 'tick 1', 'rest'])
     good &= check('A local row off the card (/mnt/mmc/../etc/passwd) is refused, greyed so the wheel passes it; one on the '
-                  f'card is not built yet ("{NOT_YET}")', int(trace[-1]['sel']) == inside + 2 and stats.get('toast_text') == NOT_YET
+                  f'card with no Q2PLAY/1 to play it is "{NOT_YET}"', int(trace[-1]['sel']) == inside + 2 and stats.get('toast_text') == NOT_YET
                   and [a[1] for a in app.asked()] == ['menu'], f"sel {trace[-1]['sel']} {stats.get('toast_text')!r}")
 
     trace, pics, _, d, app = app_run(binary, work, ['api', 'rest'] + row_ticks(APP_TITLES, 'Slow List') +
@@ -6480,8 +6650,10 @@ class Service:
                     continue
                 word = line.split(' ')[0]
                 self.ids = []
-                if word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
-                    for _ in range(int(line.split()[3 if word == 'play' else -1])):  # play AT SHUFFLE N [from=...]
+                if word == 'play' and line.split(' ')[1:2] == ['folder']:  # playback.md's `play folder SONG ...`: no lines follow
+                    pass
+                elif word == 'play' or line.split(' ')[:2] in (['queue', 'next'], ['queue', 'last']):  # playback.md's N id lines
+                    for _ in range(int(line.split()[(4 if line.split()[1] == 'paths' else 3) if word == 'play' else -1])):  # play [paths] AT SHUFFLE N [from=...]
                         self.ids.append(f.readline().decode().rstrip('\n'))
                         self.said.append((me, self.ids[-1]))
                 if line == 'watch':
@@ -10446,7 +10618,7 @@ def np_more(binary, work):
 # line's fields in its order. np_doc_keys checks the stand-ins against the page.
 NP_CAPS = ('caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate '
            'like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear '
-           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song')
+           'eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset plays-min source-song play-paths play-folder')
 
 
 def np_now(**over):
@@ -11272,11 +11444,12 @@ class PlayQueue:
     nooutput; advance: the first queue list answered, the song after the playing one plays (a song's end), its now
     sent to the watch before the answer. shuffle: now's shuffle= (the places before at= are then the songs it played)."""
 
-    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=()):
+    def __init__(self, ids=(), at=0, nxt=0, refuse=(), nooutput=False, advance=False, titles=None, shuffle=0, liked=(), paths=None):
         self.q, self.at, self.next, self.shuffle = list(ids), at, nxt, shuffle
         self.refuse, self.nooutput, self.advance, self.titles = set(refuse), nooutput, advance, titles or {}
         self.svc, self.lists, self.liked = None, 0, set(liked)
         self.repeat, self.src = 0, ''  # mode's repeat (2 All); the last play's from=, as it sent it
+        self.paths = paths or {}  # place -> card path: a song queued by its path (`id=0 path=PATH` in queue list, now's id=0)
 
     def rating(self, line):
         """playback.md's rating ID: no stars, liked as like last set it"""
@@ -11290,7 +11463,7 @@ class PlayQueue:
         return ['ok']
 
     def now(self):
-        song = self.q[self.at] if self.at < len(self.q) else 0
+        song = 0 if self.at in self.paths else self.q[self.at] if self.at < len(self.q) else 0
         title = urllib.parse.quote(self.titles.get(song, ''), safe='')
         return np_now(id=song, title=title, state=1 if self.q else 0, shuffle=self.shuffle)
 
@@ -11300,7 +11473,7 @@ class PlayQueue:
 
     def answer(self, line):
         w = line.split(' ')
-        ids = [int(x) for x in self.svc.ids] if self.svc else []
+        ids = [int(x) if x.isdigit() else x for x in self.svc.ids] if self.svc else []
         if ' '.join(w[:2]) in self.refuse:
             return [f'err {line}']
         if w[0] == 'play':
@@ -11332,8 +11505,9 @@ class PlayQueue:
             out = [f'queue at={self.at} total={len(self.q)} next={self.next} wrap={wrap} from={self.src}' if self.q
                    else 'queue at=0 total=0 next=0 wrap=0 from=']
             places = len(self.q) + (self.at + 1 if wrap else 0)  # the lap: places 0 to at= once more, past the end
-            out += [f'song pos={p % len(self.q)} id={self.q[p % len(self.q)]}' + (' again=1' if p >= len(self.q) else '')
-                    for p in range(frm, min(frm + n, places))] + ['ok']
+            out += [f'song pos={p % len(self.q)} ' + (f'id=0 path={urllib.parse.quote(self.paths[p % len(self.q)], safe="/")}'
+                                                      if p % len(self.q) in self.paths else f'id={self.q[p % len(self.q)]}')
+                    + (' again=1' if p >= len(self.q) else '') for p in range(frm, min(frm + n, places))] + ['ok']
             self.lists += 1
             if self.advance and self.lists == 1 and self.at + 1 < len(self.q):
                 self.at, self.next = self.at + 1, max(0, self.next - 1)
@@ -11483,6 +11657,12 @@ def up_next(binary, work):
                   'its two songs, Next in Queue and the other five, titled from the library',
                   rows('un.txt') == want and asked == ['queue list 0 100'] and stats.get('top') == 'upnext',
                   f"{rows('un.txt')} {asked} {stats.get('top')}")
+    # a song queued by its path (playback.md's An app's queue): `id=0 path=PATH`, drawn by its file name
+    model = PlayQueue(nxt=2, paths={2: '/mnt/mmc/.navi/Downloads/The Long Title.flac', 5: '/mnt/mmc/Other/No Ext'})
+    _, _, rows, asked, _ = run(model, into + ['rows @un.txt'])
+    with_paths = [t[0], 'Playing Next\tClear', t[1], 'The Long Title', 'Next in Queue', t[3], t[4], 'No Ext', t[6], t[7]]
+    good &= check("A song queued by its path (`id=0 path=...`) is drawn by its file name without the extension (a name with "
+                  'none whole), with no artist, among the library songs', rows('un.txt') == with_paths, f"{rows('un.txt')}")
     opened = trace[-1]['sel'] if trace else None
     trace, _, _, _, _ = run(PlayQueue(nxt=2), into + ['tick -1', 'rest'])
     good &= check('... opened on the first row after the playing song (Playing Next\'s), and a tick up stays there: the '
@@ -13285,7 +13465,7 @@ def main():
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
         if not only or 'cardapp' in only:  # a card app's page over Q2SPOT/1, against a stand-in app
-            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work)
+            good &= card_app(binary, work) & card_app_wire(binary, work) & card_open(binary, work) & card_words(binary, work) & card_local(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
