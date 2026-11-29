@@ -119,11 +119,15 @@ class Rig:
         self.at = len(self.lines())
 
     def send(self, role, line):
+        """Hand a stand-in a line and wait for its DONE. What the helper logs in answer can land before that DONE
+        (the stand-in logs it after acting), so the cursor goes back to where the log stood when the line was sent."""
         if role == 'sink' and role not in self.ctl:
             self.ctl[role] = open(self.d / 'sink.ctl', 'w')
+        sent = len(self.lines())
         self.ctl[role].write(line + '\n')
         self.ctl[role].flush()
         self.expect('DONE ' + line)
+        self.at = sent
 
     def state(self):
         try:
