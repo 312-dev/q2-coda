@@ -115,10 +115,24 @@ class Pkgd:
               '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--die-with-parent']
         self.p = subprocess.Popen(ns + [str(bins['pkgd']), 'serve', '--root', str(root), '--runsv', str(bins['runsv']),
                                         '--self', str(bins['pkgd'])], stderr=open(self.log, 'wb'))
-        sock = root/'run/vamp/pkg.sock'
+        # ready once it answers a hello, not once its socket's file is there: bind makes the file, and a connect
+        # before its listen is refused
         end = time.monotonic() + 5
-        while not sock.exists() and time.monotonic() < end:
+        while not self.hello():
+            assert self.p.poll() is None, f'q2pkgd ended at its start: {self.log.read_text()!r}'
+            assert time.monotonic() < end, f'q2pkgd did not answer a hello within 5 s: {self.log.read_text()!r}'
             time.sleep(0.05)
+
+    def hello(self):
+        """whether q2pkgd answers Q2PKG/1's hello now"""
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(5)
+                s.connect(str(self.root/'run/vamp/pkg.sock'))
+                s.sendall(b'Q2PKG/1\n')
+                return s.makefile('r').readline() == 'Q2PKG/1 ok\n'
+        except OSError:
+            return False
 
     def say(self, *lines):
         """the answers to Q2PKG/1 lines, the hello's first"""
@@ -451,6 +465,150 @@ def test_an_api_1_app_without_background_is_stopped_as_it_leaves_the_front(bins,
     assert until(lambda: p.log.read_text().count('cannot become app-chime') >= n + 2, 6), 'chime kept up out of the front'
     assert 'stopped chime' not in p.log.read_text()
     assert p.say('stop chime') == ['ok']
+
+
+# ---- the UI's words: uicaps (docs/platform/packages.md#the-uis-words) ----
+
+def caps_file(root):
+    return (root/'tmp/q2-addon.caps').read_text()
+
+
+def test_the_ui_s_words_follow_the_services_in_the_caps_file(pkgd, tmp_path):
+    p = pkgd()
+    assert p.say('uicaps pages progress holdmenu') == ['ok']
+    assert caps_file(tmp_path) == CAPS[:-1] + ' pages progress holdmenu\n', 'written as uicaps answered'
+    assert p.say('start navi') == ['ok']
+    assert until(lambda: (tmp_path/'navi.started').exists())
+    assert (tmp_path/'navi.started').read_text() == repr(CAPS[:-1] + ' pages progress holdmenu\n') + '\n', 'and at the start'
+    assert p.say('stop navi') == ['ok']
+    assert p.say('uicaps playlist pages sleep pages') == ['ok']
+    assert caps_file(tmp_path) == CAPS[:-1] + ' pages\n', "a service's word and a repeat dropped"
+    assert p.say('uicaps') == ['ok']
+    assert caps_file(tmp_path) == CAPS, "none of the UI's, the services' all kept"
+
+
+@pytest.mark.parametrize('line', [
+    'uicaps Pages',                                            # a-z, 0-9 and - alone
+    'uicaps pages;rm',
+    'uicaps pages ../x',
+    'uicaps catalogue=0',
+    'uicaps péges',
+    'uicaps pages\tart',
+    'uicaps pages  art',                                       # one space between words
+    'uicaps pages ',
+    'uicaps ',
+    'uicaps ' + 'a' * 17,                                      # a word of 16 bytes at most
+    'uicaps ' + ' '.join(f'w{i}' for i in range(41)),          # 40 words at most
+    'uicaps ' + ' '.join(['abcdefghijklmno'] * 20),            # the line 320 bytes at most
+])
+def test_uicaps_refuses_a_hostile_line_and_keeps_nothing_of_it(pkgd, tmp_path, line):
+    p = pkgd()
+    assert p.say('uicaps art', line) == ['ok', 'err argument']
+    assert caps_file(tmp_path) == CAPS[:-1] + ' art\n'
+    assert p.say('start navi') == ['ok']
+    assert until(lambda: (tmp_path/'navi.started').exists())
+    assert (tmp_path/'navi.started').read_text() == repr(CAPS[:-1] + ' art\n') + '\n', 'the words kept are the good line'
+    assert p.say('stop navi') == ['ok']
+
+
+def test_the_longest_uicaps_is_taken(pkgd, tmp_path):
+    """the limits' edges: 18 words of 16 bytes (a line of 312 bytes; 19 would be 329), and 40 short words"""
+    p = pkgd()
+    words = [f'{i:02d}' + 'x' * 14 for i in range(18)]
+    assert p.say('uicaps ' + ' '.join(words)) == ['ok']
+    assert caps_file(tmp_path) == CAPS[:-1] + ' ' + ' '.join(words) + '\n'
+    assert p.say('uicaps ' + ' '.join(f'w{i}' for i in range(40))) == ['ok']
+
+
+def test_uicaps_and_watch_are_root_s_alone(pkgd, tmp_path):
+    card(tmp_path)
+    (tmp_path/'mnt/data/vamp/apps').write_text('radio 10000 playback,network-hold\n')
+    p = pkgd(uid=10000)
+    assert p.say('uicaps pages', 'watch', 'status radio') == ['err permission', 'err permission', 'status radio stopped']
+    log = p.stop()
+    assert 'refused uid 10000 (app-radio): uicaps pages' in log and 'refused uid 10000 (app-radio): watch' in log
+    assert not (tmp_path/'tmp/q2-addon.caps').exists()
+
+
+# ---- watch (docs/platform/packages.md#watch) ----
+
+class Watcher:
+    """a connection that sent watch, read line by line with a deadline"""
+    def __init__(self, root):
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.connect(str(root/'run/vamp/pkg.sock'))
+        self.s.settimeout(10)
+        self.f = self.s.makefile('rw')
+        for line, want in (('Q2PKG/1', 'Q2PKG/1 ok'), ('watch', 'ok')):
+            self.f.write(line + '\n')
+            self.f.flush()
+            assert self.f.readline() == want + '\n'
+
+    def lines(self, n):
+        return [self.f.readline().rstrip('\n') for _ in range(n)]
+
+
+def test_watch_tells_starts_stops_and_the_front(pkgd, tmp_path):
+    p = pkgd()
+    card_game(tmp_path)
+    w = Watcher(tmp_path)
+    assert p.say('start navi') == ['ok']
+    assert w.lines(1) == ['status navi running']
+    assert p.say('front navi') == ['ok']
+    assert w.lines(1) == ['front navi']
+    assert p.say('stop navi') == ['ok']
+    assert w.lines(2) == ['status navi stopped', 'front -']
+    assert p.say('front fidget popup=modern') == ['ok']
+    assert w.lines(2) == ['status fidget running', 'front fidget']
+    assert p.say('front -') == ['ok']
+    assert w.lines(2) == ['status fidget stopped', 'front -'], 'the game ended as it left the front'
+    assert p.say('front nobody', 'status navi', 'start navi') == ['err app', 'status navi stopped', 'ok']
+    assert w.lines(1) == ['status navi running'], 'a refused front and a status tell nothing'
+    assert p.say('streaming stop') == ['ok 1']
+    assert w.lines(1) == ['status navi stopped']
+
+
+def runsv_pid(sv):
+    for d in pathlib.Path('/proc').iterdir():
+        try:
+            if d.name.isdigit() and (d/'cmdline').read_bytes().split(b'\0')[:2] == [b'runsv', str(sv).encode()]:
+                return int(d.name)
+        except OSError:
+            pass
+    raise AssertionError(f'no runsv for {sv}')
+
+
+def test_watch_tells_an_app_lost(pkgd, tmp_path):
+    """an app's end that no command asked for: navi's loop ending itself, the game's runsv killed"""
+    p = pkgd()
+    card_game(tmp_path)
+    w = Watcher(tmp_path)
+    assert p.say('start navi') == ['ok'] and w.lines(1) == ['status navi running']
+    assert until(lambda: (tmp_path/'tmp/q2-navi').exists())
+    os.kill(pid_of(tmp_path/'tmp/q2-navi'), 15)
+    assert w.lines(1) == ['status navi stopped']
+    assert p.say('front fidget') == ['ok'] and w.lines(2) == ['status fidget running', 'front fidget']
+    assert until(lambda: (tmp_path/'fidget.pid').exists())
+    try:
+        os.kill(runsv_pid(tmp_path/'run/vamp/sv/fidget'), 9)
+        assert w.lines(2) == ['status fidget stopped', 'front -']
+    finally:
+        os.kill(pid_of(tmp_path/'fidget.pid'), 9)
+
+
+def test_watch_tells_each_watcher_and_no_one_else(pkgd, tmp_path):
+    p = pkgd()
+    a, b = Watcher(tmp_path), Watcher(tmp_path)
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(str(tmp_path/'run/vamp/pkg.sock'))
+    f = s.makefile('rw')
+    for line in ('Q2PKG/1', 'start navi', 'status navi'):
+        f.write(line + '\n')
+        f.flush()
+    assert [f.readline() for _ in range(3)] == ['Q2PKG/1 ok\n', 'ok\n', 'status navi running\n'], 'no event lines'
+    assert a.lines(1) == b.lines(1) == ['status navi running']
+    assert p.say('stop navi') == ['ok'] and a.lines(1) == b.lines(1) == ['status navi stopped']
+    s.close()
 
 
 # ---- q2playd's server play of a stopped app (docs/playd.md#server-songs) ----

@@ -74,8 +74,9 @@
  *               a service kind is kept up, any other runs once. An API 0 app's start writes /tmp/q2-addon.caps first.
  *               start's popup= (root's, the theme's pop-up) goes into the run file as Q2_POPUP, for a card game.
  *               Root's alone: streaming stop (Stop Streaming Services: every API 0 app but a card game and every API 1
- *               browse app stopped at once) and front (the app in front, as q2ui says; one leaving the front stopped
- *               unless it may run in the background).
+ *               browse app stopped at once), front (the app in front, as q2ui says; one leaving the front stopped
+ *               unless it may run in the background), uicaps (the UI's capability words, written into the caps file
+ *               after the services') and watch (a line as an app's state or the front changes).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -1038,7 +1039,7 @@ static int app_remove(const char *id) {
  * (.catplay); playlist: q2playd plays the m3u its .play names; ahead: q2playd writes Download Ahead's .ahead (the app's
  * .stream is the UI's to read); ratings and likes: q2playd writes ratings.out and reads ratings.in
  * (docs/playd.md#ratings-and-likes); sleep: q2playd keeps an app's sleep timer (docs/playd.md#an-apps-sleep-timer). The
- * rest of today's words are its UI's, Q2SPOT/1's pages. */
+ * rest of today's words are its UI's, Q2SPOT/1's pages, which q2ui gives with uicaps (ui_caps, after these). */
 #define API0_CAPS "catalogue playlist ahead ratings likes grow sleep"
 #define PKG_CLIENTS 8
 #define PKG_LINE 512
@@ -1172,6 +1173,43 @@ static int sv_up(const char *sv) {
     return -1;
 }
 
+/* The UI's words (docs/platform/packages.md#the-uis-words): what q2ui's last uicaps gave, each with a space before it,
+ * "" for none; this process's alone, so a restart has none until q2ui sends them again. They follow API0_CAPS in
+ * the caps file and never replace its words. */
+#define UICAPS_WORDS 40 /* today's ADDON_CAPS (patch/addon.c) has 30 in all, the services' among them */
+#define UICAP_LEN 16
+#define UICAPS_LINE 320 /* the whole uicaps line, under the common shape's 512 */
+static char ui_caps[UICAPS_LINE];
+
+/* /tmp/q2-addon.caps: the services' words, then the UI's */
+static int caps_write(void) {
+    char line[sizeof API0_CAPS + UICAPS_LINE + 1];
+    snprintf(line, sizeof line, "%s%s\n", API0_CAPS, ui_caps);
+    return write_whole(rp("/tmp/q2-addon.caps"), line, 0644);
+}
+
+/* line, "uicaps" and its words, into ui_caps: 1 when that changed it, 0 when not, -1 (ui_caps as it was) when the
+ * line is not 1 to UICAP_LEN bytes of a-z, 0-9 and - a word, one space between words, UICAPS_WORDS words and
+ * UICAPS_LINE bytes at most. A word API0_CAPS has, or one the line gave before, is dropped. */
+static int uicaps_set(const char *line) {
+    static const char served[] = " " API0_CAPS " ";
+    char kept[UICAPS_LINE + 2] = "", word[UICAP_LEN + 3], seen[UICAPS_LINE + 3];
+    size_t n = 0;
+    int words = 0;
+    if (strlen(line) > UICAPS_LINE || (line[6] && (line[6] != ' ' || !line[7]))) return -1;
+    for (const char *w = line + 6; *w;) {
+        size_t len = strspn(++w, "abcdefghijklmnopqrstuvwxyz0123456789-"); /* past the space before it */
+        if (!len || len > UICAP_LEN || (w[len] && (w[len] != ' ' || !w[len + 1])) || ++words > UICAPS_WORDS) return -1;
+        snprintf(word, sizeof word, " %.*s ", (int)len, w);
+        snprintf(seen, sizeof seen, "%s ", kept);
+        if (!strstr(served, word) && !strstr(seen, word)) n += (size_t)snprintf(kept + n, sizeof kept - n, " %.*s", (int)len, w);
+        w += len;
+    }
+    if (!strcmp(kept, ui_caps)) return 0;
+    snprintf(ui_caps, sizeof ui_caps, "%s", kept);
+    return 1;
+}
+
 /* popup: start's popup=, the theme's pop-up a card game is given as Q2_POPUP (games.c popup_env), empty for none */
 struct launch { char id[64], dir[700], sv[700], popup[POPUP_MAX]; struct manifest m; struct app *a; int logged; };
 
@@ -1206,7 +1244,7 @@ static const char *launch_start(struct launch *l) {
     /* ponytail: a card game with the sound opens the output itself (addon.c addon_game_start: the device as its
      * argument, the player stopped first); q2playd holds the output here, and no hand-over is designed yet */
     if (!l->m.new_keys && word_one(l->m.game) && word_one(l->m.audio)) return logf_("%s: a game with the sound", l->id), "audio";
-    if (!l->m.new_keys && write_whole(rp("/tmp/q2-addon.caps"), API0_CAPS "\n", 0644)) return "start";
+    if (!l->m.new_keys && caps_write()) return "start";
     if (sv_make(l->id, l->dir, l->popup, l->sv, sizeof l->sv) || sv_up(l->sv)) return logf_("%s: runsv did not come up", l->id), "start";
     /* a service is kept up; anything else runs once, and its own exit (an app's idle exit) stands */
     if (sv_control(l->sv, !strcmp(l->m.kind, "service") ? 'u' : 'o')) return "start";
@@ -1323,8 +1361,10 @@ static int launch_allowed(int fd, const char *cmd, const char *id) {
     return 0;
 }
 
-static struct pkg_client { int fd, hello; size_t n; char buf[PKG_LINE + 1]; } pc[PKG_CLIENTS];
+static struct pkg_client { int fd, hello, watch; size_t n; char buf[PKG_LINE + 1]; } pc[PKG_CLIENTS];
 
+/* a line to c; a client that does not take it whole (one not reading, its buffer full) is closed rather than let
+ * hold up the others */
 static void say(struct pkg_client *c, const char *fmt, ...) {
     char b[700];
     va_list ap;
@@ -1334,7 +1374,52 @@ static void say(struct pkg_client *c, const char *fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof b - 2) n = (int)sizeof b - 2;
     b[n++] = '\n';
-    if (send(c->fd, b, (size_t)n, MSG_NOSIGNAL) != n) close(c->fd), c->fd = -1;
+    if (send(c->fd, b, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT) != n) close(c->fd), c->fd = -1;
+}
+
+/* ---- watch (docs/platform/packages.md#watch) ----
+ * The apps followed: each with a folder in /run/vamp/sv (every app this process or an earlier one started) and the
+ * app in front, with the state last told. Looked at after each command and every WATCH_MS while a client watches. */
+#define WATCH_MS 250
+static struct watched { char id[64]; int api1, running; } wt[APPS_MAX];
+static int n_wt;
+static char front_told[64] = "-";
+
+static void tell(const char *fmt, const char *a, const char *b) {
+    for (int i = 0; i < PKG_CLIENTS; ++i)
+        if (pc[i].fd >= 0 && pc[i].watch) say(&pc[i], fmt, a, b);
+}
+
+static void watch_add(const char *id) {
+    struct launch l;
+    for (int i = 0; i < n_wt; ++i)
+        if (!strcmp(wt[i].id, id)) return;
+    if (n_wt == APPS_MAX) return;
+    launch_find(id, &l); /* its manifest read once, for its API: an API 0 app's loop counts as well as its runsv */
+    snprintf(wt[n_wt].id, sizeof wt[n_wt].id, "%.63s", id);
+    wt[n_wt].api1 = l.m.new_keys, wt[n_wt++].running = 0;
+}
+
+/* each change since the last look told to the watchers: the apps' states first, then the front */
+static void watch_look(void) {
+    static struct launch l;
+    DIR *d = opendir(rp("/run/vamp/sv"));
+    for (struct dirent *e; d && (e = readdir(d));)
+        if (valid_id(e->d_name)) watch_add(e->d_name);
+    if (d) closedir(d);
+    if (*front_id) watch_add(front_id);
+    const char *front = "-";
+    for (int i = 0; i < n_wt; ++i) {
+        char rel[120];
+        snprintf(l.id, sizeof l.id, "%.63s", wt[i].id);
+        snprintf(rel, sizeof rel, "/run/vamp/sv/%.63s", wt[i].id);
+        snprintf(l.sv, sizeof l.sv, "%s", rp(rel));
+        l.m.new_keys = wt[i].api1;
+        int now = launch_running(&l);
+        if (now != wt[i].running) tell("status %s %s", wt[i].id, now ? "running" : "stopped"), wt[i].running = now;
+        if (now && !strcmp(front_id, wt[i].id)) front = wt[i].id;
+    }
+    if (strcmp(front, front_told)) tell("front %s%s", front, ""), snprintf(front_told, sizeof front_told, "%.63s", front);
 }
 
 /* start's popup=, percent-encoded (docs/platform/README.md#the-common-shape), into out: 1 when it decodes to letters,
@@ -1363,7 +1448,19 @@ static int pkg_line(struct pkg_client *c, char *line) {
         c->hello = 1;
         return say(c, "Q2PKG/1 ok"), 0;
     }
-    if (!strcmp(line, "caps")) return say(c, "caps start stop status streaming front"), 0;
+    if (!strcmp(line, "caps")) return say(c, "caps start stop status streaming front uicaps watch"), 0;
+    if (!strcmp(line, "watch")) {
+        if (!launch_allowed(c->fd, "watch", "")) return say(c, "err permission"), 0;
+        watch_look(); /* what changed before it, told to the others: this one hears what changes from now on */
+        c->watch = 1;
+        return say(c, "ok"), 0;
+    }
+    if (!strncmp(line, "uicaps", 6) && (!line[6] || line[6] == ' ')) {
+        int r;
+        if (!launch_allowed(c->fd, "uicaps", line[6] ? line + 7 : "")) return say(c, "err permission"), 0;
+        if ((r = uicaps_set(line)) < 0) return say(c, "err argument"), 0;
+        return say(c, r && caps_write() ? "err write" : "ok"), 0;
+    }
     if (!strcmp(line, "streaming stop") || !strcmp(line, "front")) {
         int n;
         const char *err;
@@ -1407,12 +1504,18 @@ static int serve(void) {
         return fail("%s: %s", a.sun_path, strerror(errno));
     chmod(a.sun_path, 0666); /* no permission guards the hello: each command is checked (launch_allowed) */
     for (int i = 0; i < PKG_CLIENTS; ++i) pc[i].fd = -1;
+    watch_look(); /* the apps as they are now: what watchers hear is what changes */
     logf_("serving Q2PKG/1 on %s", a.sun_path);
     while (serving) {
         struct pollfd p[1 + PKG_CLIENTS];
+        int watching = 0;
         p[0] = (struct pollfd){.fd = lfd, .events = POLLIN};
-        for (int i = 0; i < PKG_CLIENTS; ++i) p[1 + i] = (struct pollfd){.fd = pc[i].fd, .events = POLLIN};
-        if (poll(p, 1 + PKG_CLIENTS, -1) < 0 && errno != EINTR) break;
+        for (int i = 0; i < PKG_CLIENTS; ++i) {
+            p[1 + i] = (struct pollfd){.fd = pc[i].fd, .events = POLLIN};
+            watching |= pc[i].fd >= 0 && pc[i].watch;
+        }
+        if (poll(p, 1 + PKG_CLIENTS, watching ? WATCH_MS : -1) < 0 && errno != EINTR) break;
+        if (watching) watch_look();
         if (p[0].revents & POLLIN) {
             int fd = accept4(lfd, 0, 0, SOCK_CLOEXEC), i = 0;
             while (fd >= 0 && i < PKG_CLIENTS && pc[i].fd >= 0) ++i;
@@ -1433,6 +1536,7 @@ static int serve(void) {
                 *nl = 0;
                 if (nl > c->buf && nl[-1] == '\r') nl[-1] = 0;
                 int r = pkg_line(c, c->buf);
+                watch_look(); /* after its answer: a watcher on this connection hears the change after it */
                 if (c->fd < 0) break;
                 size_t used = (size_t)(nl + 1 - c->buf);
                 memmove(c->buf, nl + 1, c->n - used), c->n -= used;
