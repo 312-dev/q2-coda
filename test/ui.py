@@ -2896,6 +2896,22 @@ def streaming_vamp_os(binary, work, card, pkg):
     return good
 
 
+# A card app's Q2SPOT/1 client (ui/q2spot.c; docs/ui-rewrite.md#card-app-pages)
+def card_app(binary, work):
+    """A card app's Q2SPOT/1 client (ui/q2spot.c), step 1 of docs/ui-rewrite.md#card-app-pages: ui/test_q2spot.c under the
+    sanitizers, its parser held to every bound and fuzzed, the client against misbehaving servers."""
+    good = True
+    harness = ui.build('host', 'q2spot-test')
+    r = subprocess.run([str(harness)], capture_output=True, text=True, timeout=300)
+    fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL')]
+    fuzz = re.search(r'fuzz (\d+) cases, (\d+) parsed', r.stdout)
+    good &= check('ui/q2spot.c under the address and undefined-behaviour sanitizers: the parser held to every bound, '
+                  f'{fuzz.group(1) if fuzz else "no"} fuzzed replies, the client against misbehaving servers',
+                  r.returncode == 0 and not fails and fuzz is not None, (fails + [r.stderr[-400:]])[0] if fails or r.stderr else '')
+
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -10693,6 +10709,8 @@ def main():
             good &= network_vamp(binary, work)
         if not only or 'streaming' in only:  # Settings > Streaming and its Configuration on Vamp OS
             good &= streaming_vamp(binary, work)
+        if not only or 'cardapp' in only:  # a card app's Q2SPOT/1 client, under the sanitizers
+            good &= card_app(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

@@ -331,6 +331,18 @@ Kept short on purpose, and each with what removes it, so q2ui can move to a base
 
 **A page of `demo`'s on Vamp OS.** A row whose page is still `demo`'s (`ui_demo_page`) ends q2ui with code 3 on today's Vamp, for the gate to open the page. Vamp OS has no `demo`, so there it shows the toast "Not on VampOS yet" and stays on its page. Every such page q2ui names is in one of two tables in `ui/pages.c`: `ui_demo_missing`, the pages Vamp OS has not got, and `ui_demo_today`, those a row opens on today's Vamp alone, as on Vamp OS the same row opens q2ui's own (Home's Folders, Settings' Battery). `test/ui.py` `vampmissing` fails on a name left out of both or in both, checks that Settings > Streaming and Home's Games toast and keep q2ui running, and opens each `ui_demo_today` page's row on Vamp OS to see q2ui's own page come up with no toast. A page moves to `ui_demo_today` when it becomes q2ui's own on Vamp OS, and leaves both once its row stops naming `demo`'s.
 
+## Card app pages
+
+On Vamp OS q2ui draws a card app's pages itself from the app's Q2SPOT/1 replies ([librespot.md](librespot.md), Transport and Framing), as `patch/addon.c` draws them through `demo` today; the app is the server on `/tmp/q2-<id>.browse.sock`, and q2ui speaks to it straight, with no shim (the service side's answer, 2026-11-29). This section is the design of record for the first step, the client; the rest is listed at the end.
+
+**The client** (`ui/q2spot.c`). One request a connection, as today: a non-blocking `connect` (a Unix connect is done at once or refused: `ENOENT` or `ECONNREFUSED` is "no socket", anything else a failure), the request sent whole, the write side shut, the fd handed to the loop (`ui_watch`), the reply read as it comes in the readable callback and parsed there once the app closes. No thread, and nothing in a draw. A reply has 15 s on the frame's clock: the loop steps the asks (`q2spot_step`, `ui/ui.c`) and ends one past it, waking itself at most a second apart while one is out. The request id grows for the program's life and the reply must carry the request's. A request is built in a buffer of its own and wiped once sent; each argument is escaped (`%`, tab, LF, CR), the op too. Two asks at most, each with its own 64 KiB buffer on the heap, kept at its own size once whole.
+
+**Hostile input.** q2ui runs as root on Vamp OS and an API 1 app does not, so a reply is input from a program that may be untrusted: every bound is checked before a byte is shown. A reply is refused whole (`Q2SPOT_FAIL`, none of it shown) when it is over 64 KiB (no byte past the bound is read), lacks the `Q2SPOT/1` line, has a line of the wrong number of fields (a short or overlong line, a blank one), more than 50 rows, a raw NUL, a `%` not followed by two hex digits or one that decodes to NUL, a field past its bound once its escapes are undone (librespot.md's: message 120 bytes, title and subtitle 255, cursor 1 KiB; q2spot.c's: id 10, status 31, kind and position 15, uri and context 1 KiB), or another id. A reply that never ends is given up at the 15 s. A card path an app names (a `local` row) is a path only under `/mnt/mmc/` with no `.` or `..` segment (`q2spot_card_path`); any other is greyed and never opened.
+
+**Tests.** `test/ui.py cardapp`: `ui/test_q2spot.c` built alone under the address and undefined-behaviour sanitizers, a case for every bound above, 5,000 random and mutated replies each in a buffer of exactly its size (a read past it stops the run), and the client against servers that send past 64 KiB, never end, answer under another id or close with nothing. Each guard was broken in turn and seen to fail a check.
+
+**Not built yet**: the page (`ui/page_app.c`: its levels, rows, error page and Return, the loading wait), then, each waiting on words not pinned, the open from Streaming (Q2NET/1's `wake` and the connected wait, Q2PKG/1 `start` and `front`, the start's socket wait and the 3 s Stop NAME row; Stop is `stop ID` then `start ID` for a restart), `refresh`, `pages` and `sections`, `progress`, `search` and `field` on the letter strip, the QR page and `.qrpage`, `local` play (Q2PLAY/1's `play paths`), `page` windows, the hold menu, covers, the `status` and artist views, and `uicaps`.
+
 ## Cutover
 
 Two switches, both of a kind the firmware already has.
@@ -421,6 +433,7 @@ By what is used most and coupled least. Each step ships behind the switch and is
 | `ui/page_reset.c`                              | General > Reset Settings on Vamp OS: stock's three resets, each on the danger card, then Q2SYS/1 `reset` |
 | `ui/page_network.c`                            | General > Network on Vamp OS: DLNA, and LocalSend's receive-only page, q2sendd up while it is open |
 | `ui/page_stream.c`                             | Settings > Streaming on Vamp OS: the card apps, each started over Q2PKG/1, and Configuration's Download Ahead and Show in Streaming, set down q2ui's pipe to q2gate |
+| `ui/q2spot.c`                                  | a card app's Q2SPOT/1 client: non-blocking on the loop, the reply held to every bound |
 | `ui/page_datetime.c`                           | General > Date & Time on Vamp OS and its Time Zone page, set down q2ui's pipe to q2gate |
 | `ui/page_wifi.c`, `ui/page_bluetooth.c`        | Settings > Wi-Fi and Bluetooth: their switches set through `demo`, the rest `demo`'s pages; on Vamp OS, Wi-Fi's whole page over Q2NET/1 (its password on the letter strip) and Bluetooth's over Q2BT/1 (a device's page with its Volume Limit and Volume Curve) |
 | `ui/page_radio.c`                              | Radio on Vamp OS over Q2RADIO/1 (`q2tuner`): the tuner, its stations list and ZIP entry, the loading and error screens |
@@ -433,6 +446,7 @@ By what is used most and coupled least. Each step ships behind the switch and is
 | `ui/qr.c`                                      | a QR code of a text, held to a reference encoder's modules (test/ui.py qr)          |
 | `ui/pages.c`                                   | every page by name: what a route reopens, what the engine check snapshots           |
 | `ui/test_engine.c`                             | the toolkit's own checks                                                            |
+| `ui/test_q2spot.c`                             | the card apps' client checked and fuzzed under the sanitizers |
 | `ui/Makefile`, `tools/ui.py`                   | the host and MIPS builds                                                            |
 | `ui/tools/fixture.py`, `measure.py`, `shot.py` | a made-up library of N songs, the timing harness, a panel file as a PNG             |
 | `test/ui.py`                                   | the host test: the toolkit's checks, scripts, a live run                            |

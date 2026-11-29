@@ -11,7 +11,8 @@
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
  *          [--bt-devices FILE] [--bt-limits FILE] [--car FILE] [--art DIR] [--config FILE] [--card DIR]
- *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
+ *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--app-socks DIR] [--then now]
+ *          [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
  * songs are listed with the card's, as the Library lists them. --panel-bits is the depth of the
@@ -47,7 +48,7 @@
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
  * the songs' lengths (ui/lib.c), --notices where Q2UI/1 is served ("" for nowhere) and --apps and --app-card where
  * a caller's app is found to name it on the card (ui/notice.c), the card's apps being Streaming's rows too
- * (ui/page_stream.c); a test names its own.
+ * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
  * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c).
  *
@@ -171,6 +172,8 @@ static void parse(int argc, char **argv) {
             notice_apps = v, ++i;
         else if (!strcmp(a, "--app-card"))
             notice_card = v, ++i;
+        else if (!strcmp(a, "--app-socks"))
+            q2spot_dir = v, ++i;
         else if (!strcmp(a, "--card"))
             general_card = v, ++i;
         else if (!strcmp(a, "--limit"))
@@ -532,7 +535,7 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
- * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
+ * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
  * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0) |
@@ -622,6 +625,7 @@ static int script(const char *path) {
             lyrics_wait(2000);
             search_wait(2000);
             lib_ask_wait(2000);
+            q2spot_wait(2000); /* a card app's (ui/q2spot.c) */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

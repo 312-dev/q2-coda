@@ -371,6 +371,7 @@ int ui_frame(const input_t *in, int n) {
     status_step();
     awake_step();
     notice_step();
+    q2spot_step(); /* a card app's ask past its deadline (q2spot.c), whichever page is on top */
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
         float ms = (float)(ui_time() - slide.t0) / 1000.0f + (float)fb_refresh_us() / 1000.0f;
