@@ -888,6 +888,48 @@ def test_a_gate_stopped_mid_tick_never_leaves_the_buzzer_sounding(binary, pwm_sh
         again.end()
 
 
+def jingle(root):
+    """a stand-in Find My Vamp: the buzzer's mark held as q2sysd's jingle holds it (an exclusive flock on
+    /run/vamp/buzzer.lock for the jingle's length); closed, the jingle is over"""
+    f = open(root/'run/vamp/buzzer.lock', 'a+')
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return f
+
+
+def test_a_tick_during_find_my_vamp_plays_nothing_and_after_it_plays(pwm):
+    """the jingle is how a lost Q2 is found: no tick touches the channel while it holds the mark, its level and
+    config left as the jingle set them; once it lets go the next tick plays"""
+    g, s = pwm
+    held = jingle(g.root)
+    before = len(g.calls())
+    send(g.ctl, 'tick 2000 4')
+    settle(g)
+    send(g.ctl, 'tick 2700 6')
+    settle(g)
+    assert g.calls()[before:] == [], g.calls()[before:]
+    held.close()
+    send(g.ctl, 'tick 2260 6')
+    assert until(lambda: g.calls()[before:] == tick_calls(2260)), g.calls()[before:]
+
+
+def test_a_restart_during_find_my_vamp_leaves_the_jingle_sounding(pwm, binary, pwm_shim):
+    """q2gate's start lets the channel go only when no jingle holds the mark: one started while the jingle plays
+    leaves the channel alone (no level 0, no release) and still plays nothing over it"""
+    g, s = pwm
+    held = jingle(g.root)
+    g.end()
+    before = len(g.calls())
+    again = PwmGate(binary, g.root, pwm_shim)
+    try:
+        assert again.calls()[before:] == [], again.calls()[before:]
+        send(again.ctl, 'tick 2000 4')
+        settle(again)
+        assert again.calls()[before:] == [], again.calls()[before:]
+    finally:
+        again.end()
+        held.close()
+
+
 def test_the_tick_is_announced_in_the_words_file_alone_never_the_status_file(gate):
     """on VampOS q2ui composes the status row itself and test/ui.py checks it byte for byte against this file: ticks
     and the keyboard's settings leave it exactly as it was, with no tick word; the words file says tick"""

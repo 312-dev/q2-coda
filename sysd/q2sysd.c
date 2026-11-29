@@ -61,6 +61,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -999,7 +1000,12 @@ static void reboot_now(const char *why) {
  * through stock's PWM driver, /dev/jz_pwm, over and over on a thread of its own, its waits in FM_SLICE_MS slices so a
  * stop is heard within one; the screen lit and kept lit (a use each second, as Smart Awake keeps it), and the toast
  * "Find My Vamp". It stops at any key, a wheel turn or a touch, at "find stop", or after FM_MAX_MS; a "find" while it
- * plays starts the minute again. While it plays /run/vamp/finding is there, for q2playd's now file (find=1). */
+ * plays starts the minute again. While it plays /run/vamp/finding is there, for q2playd's now file (find=1).
+ * The worker holds the buzzer's mark, an exclusive flock(2) on BUZZER_LOCK, from before its first call on the channel
+ * until after its release: q2gate's key ticks keep off the channel while it is held (docs/gate.md#a-keys-tick), so a
+ * tick never cuts the jingle, and a tick holding it first (at most 20 ms) is waited out. The kernel lets it go when
+ * q2sysd dies, so a mark is never left behind. */
+#define BUZZER_LOCK "/run/vamp/buzzer.lock"
 #define FM_MAX_MS 60000
 #define FM_SLICE_MS 10
 #define FM_IOCTL(fd, request, arg) ioctl(fd, request, arg)
@@ -1009,7 +1015,7 @@ static int fm_wait(unsigned ms);
 static struct {
     volatile int run, live; /* run: play on; live: from the start until the worker has let the buzzer go */
     volatile unsigned long long at;
-    int fd;
+    int fd, lock; /* the driver's; the buzzer's mark, -1 without one */
 } fm;
 
 static int fm_wait(unsigned ms) {
@@ -1024,11 +1030,13 @@ static int fm_wait(unsigned ms) {
 
 static void *fm_worker(void *unused) {
     (void)unused;
+    if (fm.lock >= 0) flock(fm.lock, LOCK_EX);
     int ch = fm_take(fm.fd);
     while (!fm_phrase(fm.fd, &ch)) {
     }
     fm_done(fm.fd, ch);
     close(fm.fd);
+    if (fm.lock >= 0) close(fm.lock); /* the mark let go */
     fm.run = 0, fm.live = 0;
     return 0;
 }
@@ -1102,9 +1110,11 @@ static int find_start(void) {
     int fd = open(path("/dev/jz_pwm"), O_RDWR | O_CLOEXEC);
     if (fd < 0) return say("find: %s: %s", path("/dev/jz_pwm"), strerror(errno)), -1;
     pthread_t th;
+    fm.lock = open(path(BUZZER_LOCK), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     fm.fd = fd, fm.at = now_ms(), fm.run = fm.live = 1;
     if (pthread_create(&th, 0, fm_worker, 0)) {
         close(fd), fm.run = fm.live = 0;
+        if (fm.lock >= 0) close(fm.lock);
         return -1;
     }
     pthread_detach(th);

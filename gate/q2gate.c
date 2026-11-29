@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -593,7 +594,11 @@ static void click(int kind) {
  * Q2PLAY/1 "click button" in its place. The buzzer's thread sounds it and ends it MS later on a timed wait, so the
  * loop never waits on it; one asked for while one sounds, or within CLICK_MS of a click sent to the MCU, is dropped.
  * The channel is always given back: at the end of each tick, at TERM, and at q2gate's start, so a start after a
- * death mid-tick silences a buzzer left sounding. */
+ * death mid-tick silences a buzzer left sounding. Find My Vamp (q2sysd's jingle, how a lost Q2 is found) is never
+ * cut: its worker holds the buzzer's mark, an exclusive flock(2) on BUZZER_LOCK, while it plays, and a tick, and
+ * the start's release, take the mark without waiting first and touch nothing when it is held. The driver cannot be
+ * asked who has the channel (its four ioctls set, none reads back), and the kernel lets a flock go when its holder
+ * dies, so the mark is never stale. A tick holds it while it sounds, which the jingle's start waits out. */
 #define PWM_RELEASE 0x80045016u /* soc_pwm.ko's ioctls, as findmy_tune.h names them */
 #define PWM_REQUEST 0x8001500bu
 #define PWM_CONFIG 0x80185021u
@@ -606,6 +611,8 @@ static void click(int kind) {
 /* ponytail: the MCU's click was never timed on the Q2, so a tick is kept off the buzzer this long after a click is
  * sent to q2sysd, a guess at its length; a scope on the buzzer's pin would set it. */
 #define CLICK_MS 30
+#define BUZZER_LOCK "/run/vamp/buzzer.lock"
+static int bz_lock = -1; /* the mark's fd, -1 without one: then nothing can be told, and a tick plays */
 static char pwm_dev[300];  /* the driver's node under --root: the buzzer's thread cannot use path() */
 static int tick_slow = 1;  /* --tick-slow N: each tick lasts N times its MS, for test/gate.py to act while one sounds */
 static struct {
@@ -636,7 +643,8 @@ static void *buzzer(void *unused) {
         /* as fm_take and fm_note: let go of the channel the MCU's click leaves marked as working, take it, its pitch,
          * then the level */
         char pin[12] = "PC01";
-        int fd = open(pwm_dev, O_RDWR | O_CLOEXEC), ch = -1;
+        int marked = bz_lock < 0 || !flock(bz_lock, LOCK_EX | LOCK_NB); /* else the jingle plays: dropped */
+        int fd = marked ? open(pwm_dev, O_RDWR | O_CLOEXEC) : -1, ch = -1;
         if (fd >= 0 && (ioctl(fd, PWM_RELEASE, (unsigned long)PWM_CH), (ch = ioctl(fd, PWM_REQUEST, pin)) >= 0)) {
             unsigned c[6] = {1, 0, 0, hz, 100, (unsigned)ch};
             if (ioctl(fd, PWM_CONFIG, c) < 0 || pwm_level(fd, ch, TICK_DUTY) < 0) ms = 0;
@@ -651,6 +659,7 @@ static void *buzzer(void *unused) {
         pthread_mutex_unlock(&bz.mu);
         if (ch >= 0) pwm_quiet(fd, ch);
         if (fd >= 0) close(fd);
+        if (marked && bz_lock >= 0) flock(bz_lock, LOCK_UN);
         pthread_mutex_lock(&bz.mu);
         bz.sounding = 0;
     }
@@ -881,10 +890,17 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tick-slow") && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= 1000) tick_slow = atoi(argv[++i]);
         else return fprintf(stderr, "usage: q2gate [--root DIR] [--sv PATH] [--tick-slow N]\n"), 2;
     }
-    /* the buzzer let go first: a q2gate that died mid-tick may have left it sounding */
+    /* the buzzer let go first: a q2gate that died mid-tick may have left it sounding; not while Find My Vamp holds
+     * the mark, which only the jingle's worker can then hold, the dead q2gate's flock gone with it */
+    mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
     snprintf(pwm_dev, sizeof pwm_dev, "%s", path("/dev/jz_pwm"));
-    int pwm = open(pwm_dev, O_RDWR | O_CLOEXEC);
-    if (pwm >= 0) pwm_quiet(pwm, PWM_CH), close(pwm);
+    bz_lock = open(path(BUZZER_LOCK), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (bz_lock >= 0 && flock(bz_lock, LOCK_EX | LOCK_NB)) say("Find My Vamp plays: the buzzer left to it");
+    else {
+        int pwm = open(pwm_dev, O_RDWR | O_CLOEXEC);
+        if (pwm >= 0) pwm_quiet(pwm, PWM_CH), close(pwm);
+        if (bz_lock >= 0) flock(bz_lock, LOCK_UN);
+    }
     signal(SIGPIPE, SIG_IGN), signal(SIGTERM, on_term), signal(SIGINT, on_term);
     /* the buzzer's thread, TERM and INT kept from it so they wake the loop's poll */
     pthread_condattr_t ca;
@@ -898,7 +914,6 @@ int main(int argc, char **argv) {
     /* the words q2ui may send beyond demo's gate's: /tmp/q2gate.words, written whole and renamed */
     static char last_words[16];
     put("/tmp/q2gate.words", "tick\n", last_words, sizeof last_words);
-    mkdir(path("/run"), 0755), mkdir(path("/run/vamp"), 0755);
     if (mkfifo(path("/run/vamp/ui.ctl"), 0600) && errno != EEXIST) say("%s: %s", path("/run/vamp/ui.ctl"), strerror(errno));
     int ctl = open(path("/run/vamp/ui.ctl"), O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: no EOF when q2ui goes */
     if (ctl < 0) return say("cannot open the pipe: %s", strerror(errno)), 1;
