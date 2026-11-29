@@ -612,10 +612,41 @@ static int alsa_open_bt(struct output *o, int outputway, int hw) {
 enum { DAC_MODE = 0xc0044d1b, DAC_INIT = 0xc0044d0a, DAC_MUTE = 0xc0044d1f };
 enum { DAC_RELEASE_MS = 130, DAC_PRESS_MS = 5000 };
 static int dac_fd = -2, dac_muted;
+static pthread_mutex_t dac_mu = PTHREAD_MUTEX_INITIALIZER; /* the playback thread's calls and the socket's (dac_setting) */
 
 static void dac_ioctl(unsigned long request, int value) {
-    if (dac_fd == -2) dac_fd = open("/dev/shanling_dac", O_RDWR | O_CLOEXEC); /* kept open, as stock's is */
+    pthread_mutex_lock(&dac_mu);
+    if (dac_fd == -2) dac_fd = open(PEQ_ROOT "/dev/shanling_dac", O_RDWR | O_CLOEXEC); /* kept open, as stock's is */
     if (dac_fd >= 0) ioctl(dac_fd, request, &value);
+    pthread_mutex_unlock(&dac_mu);
+}
+
+/* Balance, Gain and Digital Filters, which stock's demo sets on the DAC itself (mclSetBalance, mclSetGainMode,
+ * mclSetFilter) and q2playd hands here as words (docs/player.md#commands): one ioctl each, its argument the value,
+ * within the range stock's page offers; a value outside it sets nothing. Gain is kept and set again when the output
+ * comes back to the DAC from Bluetooth (dac_way), as demo does at a jack's plug (config_po_output, config_bal_output). */
+static const struct { const char *name; unsigned long request; int lo, hi; } dac_settings[] = {
+    {"balance", 0xc0044d01, -10, 10}, /* left -10 to right 10, the page's slider */
+    {"gain", 0xc0044d0d, 0, 1},       /* 0 Low, 1 High */
+    {"filter", 0xc0044d19, 0, 3},     /* Fast Roll-off, Slow, Low Delay Fast, Low Delay Slow */
+};
+static int dac_gain = -1; /* the last Gain set, -1 none yet */
+
+int dac_setting(const char *name, const char *arg) {
+    char *end;
+    long v = strtol(arg, &end, 10);
+    for (unsigned i = 0; i < sizeof dac_settings / sizeof *dac_settings; ++i) {
+        if (strcmp(name, dac_settings[i].name)) continue;
+        if (end == arg || *end || v < dac_settings[i].lo || v > dac_settings[i].hi) return -1;
+        dac_ioctl(dac_settings[i].request, (int)v);
+        if (dac_settings[i].request == 0xc0044d0d) dac_gain = (int)v;
+        return 0;
+    }
+    return -1;
+}
+
+void dac_way(int from, int to) {
+    if (from == 1 && to == 0 && dac_gain >= 0) dac_ioctl(0xc0044d0d, dac_gain);
 }
 
 /* Stock sends the mode at each song on every output, 1 for DoP and 0 otherwise (Native too, captured), and the init

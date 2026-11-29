@@ -333,7 +333,8 @@ static int set(const char *name, int v) {
     /* Settings > Playback (rows_settings.c ringnav_audioset), each q2playd's to read again when config.ini changes
      * (docs/playd.md#the-playback-settings): stock's Play Mode page writes PLAYMODE alone (config_playmode), Memory
      * Playback MEMORYPLAY, Resume Songs RESUMEMIN (crossfade.c: 0 Off, or 20 to 120 in fives), Mono Audio and Swap L/R,
-     * Max Volume (inline_slider.c IS_MAXVOL) and Default Volume's switch and level (BOOTVOLFLAG, BOOTVOLUME) */
+     * Max Volume (inline_slider.c IS_MAXVOL) and Default Volume's switch and level (BOOTVOLFLAG, BOOTVOLUME); the
+     * player's and the DAC's own rows after them */
     if (!strcmp(name, "playmode") && v >= 0 && v <= 3) return ini_set("PLAYSET", "PLAYMODE", v);
     if (!strcmp(name, "memplay") && v >= 0 && v <= 2) return ini_set("PLAYSET", "MEMORYPLAY", v);
     if (!strcmp(name, "resumemin") && (v == 0 || (v >= 20 && v <= 120 && !(v % 5)))) return ini_set("Q2POD", "RESUMEMIN", v);
@@ -342,6 +343,22 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "maxvol") && v >= 0 && v <= 100) return ini_set("PLAYSET", "MAXVOLUME", v);
     if (!strcmp(name, "bootvol") && v >= 0 && v <= 1) return ini_set("PLAYSET", "BOOTVOLFLAG", v);
     if (!strcmp(name, "bootlevel") && v >= 0 && v <= 100) return ini_set("PLAYSET", "BOOTVOLUME", v);
+    /* ReplayGain and DSD Output as stock's pages save them (config_replaygain, config_dsdoutputmode), each page's three
+     * rows: REPLAYGAIN 0 Off, 1 Song (stock's "Audio"), 2 Album; DSDMODE 0 D2P, 1 DoP, 2 Native. q2playd sends the
+     * player its word for each when config.ini changes (docs/playd.md#the-players-and-the-dacs-settings) */
+    if (!strcmp(name, "replaygain") && v >= 0 && v <= 2) return ini_set("PLAYSET", "REPLAYGAIN", v);
+    if (!strcmp(name, "dsdmode") && v >= 0 && v <= 2) return ini_set("PLAYSET", "DSDMODE", v);
+    /* the DAC's three, as config_balance, config_gainmode and config_filtermode save them: BALANCE -10 to 10 (its
+     * page's slider), GAIN 0 Low, 1 High, a change taken only while the music goes to the DAC, as stock's row does
+     * nothing on another output; FILTER 0 Fast Roll-off, 1 Slow, 2 Low Delay Fast, 3 Low Delay Slow, its page's
+     * four rows. q2playd hands each to the player, which sets the DAC (docs/playd.md#the-players-and-the-dacs-settings) */
+    if (!strcmp(name, "balance") && v >= -10 && v <= 10) return ini_set("PLAYSET", "BALANCE", v);
+    if (!strcmp(name, "gain") && v >= 0 && v <= 1) {
+        char o[64];
+        if (ask(PLAY, "output", o, sizeof o, 2) || strncmp(o, "output dac", 10) || (o[10] && o[10] != '\n')) return -1;
+        return ini_set("PLAYSET", "GAIN", v);
+    }
+    if (!strcmp(name, "filter") && v >= 0 && v <= 3) return ini_set("PLAYSET", "FILTER", v);
     /* Settings > Battery (today's Power page): q2sysd reads these again at a change of config.ini (docs/sysd.md),
      * q2playd CARMODE for its kept queue (docs/playd.md) */
     if (!strcmp(name, "chargelimit") && v >= 0 && v <= 1) return ini_set("Q2POD", "CHARGELIMIT", v);

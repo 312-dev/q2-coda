@@ -203,6 +203,8 @@ void dac_song(int outputway, int dsd);     /* at each song's start: DoP or PCM m
 void dac_mute(int outputway);
 void dac_unmute(int outputway, int wait);  /* wait: hold sound back until the mute line has let go */
 int dac_stamp(int pressed);                /* a fresh press (1) or natural-start mark (0) from demo, each once */
+int dac_setting(const char *name, const char *arg); /* mcl-balance, mcl-gain, mcl-filter: 0 set, -1 refused */
+void dac_way(int from, int to);            /* an output change: Gain set again on the way back to the DAC */
 
 /* dsp.c: one song's chain (ReplayGain, the EQs, Mono Audio, Swap L/R, crossfade, the taps). untouched: DSD, which
  * passes as it is. */

@@ -84,6 +84,8 @@ def shim(tmp_path_factory):
 
 
 CONFIG = '[SYSSET]\nLANGUAGE=2\n[PLAYSET]\nVOLUME=37\nMAXVOLUME=80\nGAPLESS=1\n[Q2POD]\nTHEME=0\n'
+# the player's words for stock's settings it is handed (docs/playd.md#the-players-and-the-dacs-settings)
+SETTING_WORDS = ('mcl-gain', 'mcl-filter', 'mcl-dsdmode', 'mcl-replaygain', 'mcl-balance')
 
 
 class Player:
@@ -100,7 +102,7 @@ class Player:
                     raise
                 time.sleep(0.02)
         self.s.settimeout(0.05)
-        self.got, self.buf = [], b''
+        self.got, self.buf, self.sets = [], b'', []
         self.info = '0|0|0|0|FLAC|16'
         self.root, self.eq_seen = root, []  # the EQ state on disk as each mcl-seteq came, which q2player reads then
 
@@ -120,6 +122,8 @@ class Player:
                     self.say('player-status', 'playing')
                 elif name == 'media-info':
                     self.say('media-info', self.info)
+                elif name in SETTING_WORDS:  # kept apart: every connect sends them, ahead of what a test asks
+                    self.sets.append((name, arg))
                 else:
                     self.got.append((name, arg))
                     if name == 'mcl-seteq':  # player/dsp.c dsp_eq_changed: q2player loads the state on disk now
@@ -450,6 +454,60 @@ def test_play_mode_set_on_its_settings_page_is_followed(run):
     assert pl.songs()[-1][1].startswith('/mnt/mmc/Music/c'), ('its own order back, at the song playing', pl.songs())
     rewrite(root, base.replace('PLAYMODE=0', 'PLAYMODE=3'))
     assert wait_for_value(lambda: (now(root, 0)['shuffle'], now(root, 0)['repeat']), ('0', '2')), now(root, 0)
+
+
+def sent(pl, names):
+    """the setting words of names the player was sent, in order"""
+    return [w for w in pl.sets if w[0] in names]
+
+
+@pytest.mark.parametrize('config', [CONFIG.replace('GAPLESS=1\n', 'GAPLESS=1\nDSDMODE=2\nREPLAYGAIN=7\n')])
+def test_replaygain_and_dsd_output_reach_the_player_at_its_connect_and_at_a_change(run):
+    """demo's boot and player_initconfig: {mcl-dsdmode\\N} and {mcl-replaygain\\N} as config_init reads [PLAYSET]
+    DSDMODE and REPLAYGAIN (a value past the page's three rows read as 0), sent at each player's connect and again when
+    config.ini changes one (q2gate's `set dsdmode`, `set replaygain`), and nothing for a change of another key; DSD
+    Output restarts nothing, as stock off a USB DAC"""
+    root, pl = run
+    pl.pump()
+    rd = ('mcl-dsdmode', 'mcl-replaygain')
+    assert sent(pl, rd) == [('mcl-dsdmode', '2'), ('mcl-replaygain', '0')], pl.sets
+    base = (root/'mnt/data/config.ini').read_text()
+    rewrite(root, base.replace('REPLAYGAIN=7', 'REPLAYGAIN=1'))
+    pl.pump(1.0)
+    assert sent(pl, rd)[2:] == [('mcl-replaygain', '1')], pl.sets
+    play_list(root, [1, 2], 0)
+    pl.pump()
+    before = list(pl.got)
+    rewrite(root, base.replace('REPLAYGAIN=7', 'REPLAYGAIN=1').replace('DSDMODE=2', 'DSDMODE=1'))
+    pl.pump(1.0)
+    assert sent(pl, rd)[3:] == [('mcl-dsdmode', '1')], pl.sets
+    assert pl.got == before, ('nothing stopped or started again', pl.got[len(before):])
+    rewrite(root, base.replace('REPLAYGAIN=7', 'REPLAYGAIN=1').replace('DSDMODE=2', 'DSDMODE=1').replace('THEME=0', 'THEME=1'))
+    pl.pump(1.0)
+    assert sent(pl, rd)[4:] == [], ('another key changed: nothing sent', pl.sets)
+    pl.s.close()
+    again = Player(root)
+    again.pump()
+    assert sent(again, rd) == [('mcl-dsdmode', '1'), ('mcl-replaygain', '1')], ('a player started again', again.sets)
+
+
+@pytest.mark.parametrize('config', [CONFIG.replace('GAPLESS=1\n', 'GAPLESS=1\nGAIN=1\nFILTER=4\nBALANCE=-10\n')])
+def test_balance_gain_and_filters_reach_the_player_at_its_connect_and_at_a_change(run):
+    """config_init's GAIN (0, 1), FILTER (0 to 3) and BALANCE (-10 to 10), a value past the page's range read as 0,
+    in its order, to the player that sets the DAC: {mcl-gain\\N}, {mcl-filter\\N}, {mcl-balance\\N} at its connect and
+    again when config.ini changes one"""
+    root, pl = run
+    pl.pump()
+    dac3 = ('mcl-gain', 'mcl-filter', 'mcl-balance')
+    assert sent(pl, dac3) == [('mcl-gain', '1'), ('mcl-filter', '0'), ('mcl-balance', '-10')], pl.sets
+    assert [w for w, _ in pl.sets] == ['mcl-gain', 'mcl-filter', 'mcl-dsdmode', 'mcl-replaygain', 'mcl-balance'], 'config_init\'s order'
+    base = (root/'mnt/data/config.ini').read_text()
+    rewrite(root, base.replace('FILTER=4', 'FILTER=3').replace('BALANCE=-10', 'BALANCE=10'))
+    pl.pump(1.0)
+    assert sent(pl, dac3)[3:] == [('mcl-filter', '3'), ('mcl-balance', '10')], pl.sets
+    rewrite(root, base.replace('FILTER=4', 'FILTER=3').replace('BALANCE=-10', 'BALANCE=11').replace('GAIN=1', 'GAIN=0'))
+    pl.pump(1.0)
+    assert sent(pl, dac3)[5:] == [('mcl-gain', '0'), ('mcl-balance', '0')], ('11 is past the slider: read as 0', pl.sets)
 
 
 @pytest.mark.parametrize('config', [CONFIG.replace('MAXVOLUME=80', 'MAXVOLUME=80\nBOOTVOLFLAG=1\nBOOTVOLUME=12')])
