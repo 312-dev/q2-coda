@@ -1558,14 +1558,20 @@ static int set_mode(int shuffle, int repeat) {
  * Stock's [PLAYSET] keys that demo hands on and keeps nothing else of, each read as config_init reads it at a start
  * (a value outside its page's rows read as 0) and sent to the player as its word: at the player's connect (demo's
  * boot sends DSDMODE's and REPLAYGAIN's, player_initconfig both again to a player started again) and when the value
- * in config.ini changes. q2player takes ReplayGain at its next file, as stock's.
+ * in config.ini changes. q2player takes ReplayGain at its next file, as stock's. Stock's demo sets the DAC's Gain,
+ * Digital Filter and Balance itself (mclSetGainMode, mclSetFilter, mclSetBalance); on VampOS q2player holds the DAC
+ * open, so they are its words too (Vamp's own, docs/player.md#commands), and it sets the DAC.
  * ponytail: stock's DSD Output page stops the song and starts it again where it was around mclSetDsdMode
  * (config_dsdoutputmode's player_save_stop and player_save_start), but only while the output way is 2, a USB DAC,
  * the one output the mode changes (docs/player.md: the Q2's own DAC always takes DoP, Bluetooth PCM). VampOS has no
  * way 2, so a change is sent and nothing restarted; a USB DAC output would need that restart here. */
-static struct player_setting { const char *key, *word; int lo, hi, v; } psets[] = {
-    {"DSDMODE", "mcl-dsdmode", 0, 2, -1},       /* 0 D2P, 1 DoP, 2 Native */
-    {"REPLAYGAIN", "mcl-replaygain", 0, 2, -1}, /* 0 Off, 1 Song, 2 Album */
+#define PSET_UNREAD (-1000) /* not read yet: nothing to send */
+static struct player_setting { const char *key, *word; int lo, hi, v; } psets[] = { /* config_init's order */
+    {"GAIN", "mcl-gain", 0, 1, PSET_UNREAD},             /* 0 Low, 1 High: the DAC's, q2player's ioctl */
+    {"FILTER", "mcl-filter", 0, 3, PSET_UNREAD},         /* the DAC's digital filter, q2player's ioctl */
+    {"DSDMODE", "mcl-dsdmode", 0, 2, PSET_UNREAD},       /* 0 D2P, 1 DoP, 2 Native */
+    {"REPLAYGAIN", "mcl-replaygain", 0, 2, PSET_UNREAD}, /* 0 Off, 1 Song, 2 Album */
+    {"BALANCE", "mcl-balance", -10, 10, PSET_UNREAD},    /* the DAC's, q2player's ioctl */
 };
 static void pset_send(const struct player_setting *s) {
     char a[16];
@@ -1578,7 +1584,7 @@ static void psets_read(const char *t) {
         int v = ini_get(t, "PLAYSET", s->key, 0);
         if (v < s->lo || v > s->hi) v = 0;
         if (v == s->v) continue;
-        int first = s->v < 0;
+        int first = s->v == PSET_UNREAD;
         s->v = v;
         if (!first) logf_("%s %d", s->key, v);
         if (player >= 0) pset_send(s);
@@ -1586,7 +1592,7 @@ static void psets_read(const char *t) {
 }
 static void psets_connect(void) { /* the player connected: each as the file has it */
     for (size_t i = 0; i < sizeof psets / sizeof *psets; ++i)
-        if (psets[i].v >= 0) pset_send(&psets[i]);
+        if (psets[i].v != PSET_UNREAD) pset_send(&psets[i]);
 }
 
 static void settings_poll(void) {

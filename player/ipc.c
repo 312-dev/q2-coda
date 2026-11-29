@@ -195,7 +195,12 @@ static void command(const char *name, const char *arg) {
     } else if (!strcmp(name, "mcl-softvolflag")) {
         c->softvol = atoi(arg);
     } else if (!strcmp(name, "mcl-setoutputway")) {
+        int was = c->outputway;
         c->outputway = atoi(arg), c->bt_away = 0;
+        dac_way(was, c->outputway);
+    } else if (!strcmp(name, "mcl-balance") || !strcmp(name, "mcl-gain") || !strcmp(name, "mcl-filter")) {
+        /* Vamp's own: the DAC's settings, which q2playd hands on from config.ini (docs/playd.md#the-players-and-the-dacs-settings) */
+        if (dac_setting(name + 4, arg)) fprintf(stderr, "q2player: %s %s refused: out of its range\n", name, arg);
     } else if (!strcmp(name, "mcl-dsdmode")) {
         c->dsdmode = atoi(arg);
     } else if (!strcmp(name, "mcl-replaygain")) {

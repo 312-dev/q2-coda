@@ -348,6 +348,17 @@ static int set(const char *name, int v) {
      * player its word for each when config.ini changes (docs/playd.md#the-players-and-the-dacs-settings) */
     if (!strcmp(name, "replaygain") && v >= 0 && v <= 2) return ini_set("PLAYSET", "REPLAYGAIN", v);
     if (!strcmp(name, "dsdmode") && v >= 0 && v <= 2) return ini_set("PLAYSET", "DSDMODE", v);
+    /* the DAC's three, as config_balance, config_gainmode and config_filtermode save them: BALANCE -10 to 10 (its
+     * page's slider), GAIN 0 Low, 1 High, a change taken only while the music goes to the DAC, as stock's row does
+     * nothing on another output; FILTER 0 Fast Roll-off, 1 Slow, 2 Low Delay Fast, 3 Low Delay Slow, its page's
+     * four rows. q2playd hands each to the player, which sets the DAC (docs/playd.md#the-players-and-the-dacs-settings) */
+    if (!strcmp(name, "balance") && v >= -10 && v <= 10) return ini_set("PLAYSET", "BALANCE", v);
+    if (!strcmp(name, "gain") && v >= 0 && v <= 1) {
+        char o[64];
+        if (ask(PLAY, "output", o, sizeof o, 2) || strncmp(o, "output dac", 10) || (o[10] && o[10] != '\n')) return -1;
+        return ini_set("PLAYSET", "GAIN", v);
+    }
+    if (!strcmp(name, "filter") && v >= 0 && v <= 3) return ini_set("PLAYSET", "FILTER", v);
     /* Settings > Battery (today's Power page): q2sysd reads these again at a change of config.ini (docs/sysd.md),
      * q2playd CARMODE for its kept queue (docs/playd.md) */
     if (!strcmp(name, "chargelimit") && v >= 0 && v <= 1) return ini_set("Q2POD", "CHARGELIMIT", v);

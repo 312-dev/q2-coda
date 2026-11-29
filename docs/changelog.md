@@ -2,6 +2,7 @@
 
 - **Unreleased (q2-coda)**:
   - VampOS: Settings > Playback's ReplayGain (Off, Song, Album) and DSD Output (D2P, DoP, Native) are saved where stock keeps them and reach the player at once, and again each time it starts, once the new Settings page uses them; ReplayGain takes effect from the next song, as on stock.
+  - VampOS: Settings > Playback's Balance, Gain (Low, High) and Digital Filters are saved where stock keeps them and set on the headphone DAC at once and at each start, once the new Settings page uses them; Gain changes only while the music plays through the headphone jacks and is set again when the music comes back to them from Bluetooth, as on stock.
   - VampOS: About can show the Q2's serial number, read where stock reads it, once the new About page uses it.
   - VampOS: a message the system shows while the Q2 is still starting (In-Vehicle Mode's Shutdown, a missing temperature sensor, Low Battery) now appears once the screen is up instead of being lost.
   - VampOS: General > USB's choice can be saved and takes effect as on today's Vamp, at once for a cable already in, once the new Settings page uses it; Most Played can grey a server song that cannot play now, as the Library does.

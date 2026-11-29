@@ -85,7 +85,7 @@ def shim(tmp_path_factory):
 
 CONFIG = '[SYSSET]\nLANGUAGE=2\n[PLAYSET]\nVOLUME=37\nMAXVOLUME=80\nGAPLESS=1\n[Q2POD]\nTHEME=0\n'
 # the player's words for stock's settings it is handed (docs/playd.md#the-players-and-the-dacs-settings)
-SETTING_WORDS = ('mcl-dsdmode', 'mcl-replaygain')
+SETTING_WORDS = ('mcl-gain', 'mcl-filter', 'mcl-dsdmode', 'mcl-replaygain', 'mcl-balance')
 
 
 class Player:
@@ -489,6 +489,25 @@ def test_replaygain_and_dsd_output_reach_the_player_at_its_connect_and_at_a_chan
     again = Player(root)
     again.pump()
     assert sent(again, rd) == [('mcl-dsdmode', '1'), ('mcl-replaygain', '1')], ('a player started again', again.sets)
+
+
+@pytest.mark.parametrize('config', [CONFIG.replace('GAPLESS=1\n', 'GAPLESS=1\nGAIN=1\nFILTER=4\nBALANCE=-10\n')])
+def test_balance_gain_and_filters_reach_the_player_at_its_connect_and_at_a_change(run):
+    """config_init's GAIN (0, 1), FILTER (0 to 3) and BALANCE (-10 to 10), a value past the page's range read as 0,
+    in its order, to the player that sets the DAC: {mcl-gain\\N}, {mcl-filter\\N}, {mcl-balance\\N} at its connect and
+    again when config.ini changes one"""
+    root, pl = run
+    pl.pump()
+    dac3 = ('mcl-gain', 'mcl-filter', 'mcl-balance')
+    assert sent(pl, dac3) == [('mcl-gain', '1'), ('mcl-filter', '0'), ('mcl-balance', '-10')], pl.sets
+    assert [w for w, _ in pl.sets] == ['mcl-gain', 'mcl-filter', 'mcl-dsdmode', 'mcl-replaygain', 'mcl-balance'], 'config_init\'s order'
+    base = (root/'mnt/data/config.ini').read_text()
+    rewrite(root, base.replace('FILTER=4', 'FILTER=3').replace('BALANCE=-10', 'BALANCE=10'))
+    pl.pump(1.0)
+    assert sent(pl, dac3)[3:] == [('mcl-filter', '3'), ('mcl-balance', '10')], pl.sets
+    rewrite(root, base.replace('FILTER=4', 'FILTER=3').replace('BALANCE=-10', 'BALANCE=11').replace('GAIN=1', 'GAIN=0'))
+    pl.pump(1.0)
+    assert sent(pl, dac3)[5:] == [('mcl-gain', '0'), ('mcl-balance', '0')], ('11 is past the slider: read as 0', pl.sets)
 
 
 @pytest.mark.parametrize('config', [CONFIG.replace('MAXVOLUME=80', 'MAXVOLUME=80\nBOOTVOLFLAG=1\nBOOTVOLUME=12')])

@@ -2725,6 +2725,56 @@ def test_way_change_waits_for_the_next_song(player, songs, tmp):
     return f'{len(pcm[0]) // 4} frames of a1 in one PCM through three changes of output'
 
 
+DAC_SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+/* every /dev/shanling_dac request (0xc0044dXX) recorded in Q2_DAC_LOG with its argument, answered 0 */
+int ioctl(int fd, unsigned long req, ...) {
+    va_list ap;
+    va_start(ap, req);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    if ((req & ~0xfful) == 0xc0044d00ul) {
+        FILE *f = fopen(getenv("Q2_DAC_LOG"), "a");
+        if (f) fprintf(f, "%lx %d\n", req, *(int *)arg), fclose(f);
+        return 0;
+    }
+    int (*real)(int, unsigned long, ...) = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
+    return real(fd, req, arg);
+}
+"""
+
+
+def test_dac_settings_set_the_dac(player, songs, tmp):
+    """{mcl-balance\\N}, {mcl-gain\\N} and {mcl-filter\\N} (Vamp's own, from q2playd): one ioctl each on
+    /dev/shanling_dac with the value as demo's mclSetBalance (0xc0044d01), mclSetGainMode (0xc0044d0d) and mclSetFilter
+    (0xc0044d19) make it; a value outside stock's page (balance -10 to 10, gain 0 and 1, filter 0 to 3) or not a number
+    sets nothing; Gain set again as the output comes back to the DAC from Bluetooth, and not on another change"""
+    out = tmp/'dacset'
+    s = fakedemo.Session(out)
+    s.music = songs
+    (out/'dev').mkdir(exist_ok=True)
+    (out/'dev/shanling_dac').write_text('')  # the host build's PEQ_ROOT is the player's directory
+    (out/'shim.c').write_text(DAC_SHIM)
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', str(out/'shim.so'), str(out/'shim.c'), '-ldl'], check=True)
+    log = out/'dac.log'
+    log.unlink(missing_ok=True)
+    boot = [(0.0, '{mcl-dsdmode\\0}'), (0.0, '{mcl-replaygain\\0}'), (0.1, '{mcl-setoutputway\\0}')]
+    steps = boot + [(0.3, '{mcl-gain\\1}'), (0.3, '{mcl-filter\\3}'), (0.3, '{mcl-balance\\-10}'),
+                    (0.6, '{mcl-balance\\11}'), (0.6, '{mcl-balance\\-11}'), (0.6, '{mcl-gain\\2}'), (0.6, '{mcl-filter\\-1}'),
+                    (0.6, '{mcl-filter\\4}'), (0.6, '{mcl-filter\\x}'), (0.6, '{mcl-balance\\}'),
+                    (0.9, '{mcl-setoutputway\\1}'), (1.2, '{mcl-setoutputway\\0}'), (1.5, '{mcl-setoutputway\\0}'),
+                    (1.8, '{mcl-setoutputway\\2}'), (2.1, '{mcl-balance\\10}'), (2.5, None)]
+    s.run(steps, fakedemo.launch_host(player, str(songs), 1, {'LD_PRELOAD': str(out/'shim.so'), 'Q2_DAC_LOG': str(log)}))
+    got = [l for l in (log.read_text().splitlines() if log.exists() else []) if l.split()[0] in ('c0044d01', 'c0044d0d', 'c0044d19')]
+    want = ['c0044d0d 1', 'c0044d19 3', 'c0044d01 -10', 'c0044d0d 1', 'c0044d01 10']
+    assert got == want, got
+    return f'{len(got)} ioctls, as stock\'s calls make them'
+
+
 
 # Phase 5: streams (httpd.py's servers, fakedemo.py's http* and https-* scenarios) and QQ Music (qmstub.c).
 

@@ -259,6 +259,29 @@ def test_replaygain_and_dsd_output_are_written_as_stock_s_pages_write_them(gate)
     assert config(root) == CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nDSDMODE=2\nREPLAYGAIN=0\n'), 'changed in place'
 
 
+def test_balance_gain_and_filters_are_written_as_stock_s_pages_write_them(gate):
+    """config_balance, config_gainmode and config_filtermode: [PLAYSET] BALANCE (-10 to 10, the page's slider), GAIN
+    (0 Low, 1 High, taken only while the music goes to the DAC, as stock's row) and FILTER (0 to 3, the page's four
+    rows); a value out of range refused with nothing written, and every other byte of config.ini kept"""
+    root, s, ctl = gate
+    send(ctl, 'set balance 11', 'set balance -11', 'set gain 2', 'set gain -1', 'set filter 4', 'set filter -1')
+    time.sleep(0.5)
+    assert config(root) == CONFIG, 'out of range: nothing written'
+    send(ctl, 'set balance -10', 'set gain 1', 'set filter 3')
+    assert until(lambda: '\nFILTER=3\n' in config(root)), config(root)
+    assert config(root) == CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nFILTER=3\nGAIN=1\nBALANCE=-10\n'), config(root)
+    send(ctl, 'set balance 10', 'set filter 0')
+    assert until(lambda: '\nFILTER=0\n' in config(root)), config(root)
+    assert config(root) == CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nFILTER=0\nGAIN=1\nBALANCE=10\n'), 'changed in place'
+    s['play'].answers['output'] = 'output bluetooth'
+    send(ctl, 'set gain 0', 'set filter 2')
+    assert until(lambda: '\nFILTER=2\n' in config(root)), config(root)
+    assert '\nGAIN=1\n' in config(root), 'Gain off the DAC: nothing written'
+    s['play'].answers['output'] = 'output dac'
+    send(ctl, 'set gain 0')
+    assert until(lambda: '\nGAIN=0\n' in config(root)), config(root)
+
+
 def test_smart_crossfade_on_turns_gapless_on_and_off_leaves_it(gate):
     """crossfade.c xfade_set: XFADE written, and on with Gapless off GAPLESS=1 too; off leaves Gapless as it is"""
     root, s, ctl = gate
