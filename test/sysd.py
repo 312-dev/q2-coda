@@ -933,6 +933,114 @@ def test_usb_storage_holds_auto_power_off(run):
     assert 'charge wait' not in w.lines and not (root/'powered-off').exists()
 
 
+# ---- a card app's hold (docs/sysd.md#a-card-apps-hold) ----
+# today's addon.c poll_one: a running card app whose /tmp/q2-<id>.state says hold=1 has Auto Standby's and Auto Power
+# Off's times made whole at each read (reset_poweroptions_timer(1, 1, 0)). --app-uid is the owner an API 0 app's files
+# have, root on a Q2 and this test's user here; SAVEPOWERMODE 1 is 60 s, 3 s at --time-scale 20.
+APP_UID = ['--time-scale', '20', '--app-uid', str(os.getuid())]
+SAVEPOWER_1 = '[SYSSET]\nSAVEPOWERMODE=1\nLIGHTTIME=6\n'
+
+
+def card_app(root, app, state=None, running=True, known=True):
+    """an API 0 app as q2pkgd runs one: its runit service's folder (known), its loop's pid in /tmp/q2-<id> (a live
+    process when running, else one that has ended) and its state file; the loop, to be ended by the test"""
+    if known:
+        (root/f'run/vamp/sv/{app}').mkdir(parents=True, exist_ok=True)
+    loop = subprocess.Popen(['sleep', '60'])
+    if not running:
+        loop.kill(), loop.wait()
+    put(root, f'/tmp/q2-{app}', f'{loop.pid}\n')
+    if state is not None:
+        app_state(root, app, state)
+    return loop
+
+
+def app_state(root, app, state):
+    tmp = root/f'tmp/q2-{app}.state.tmp'  # written whole and renamed, as the apps write it
+    tmp.write_bytes(state if isinstance(state, bytes) else state.encode())
+    tmp.rename(root/f'tmp/q2-{app}.state')
+
+
+@pytest.mark.parametrize('run', [['--time-scale', '10', '--app-uid', str(os.getuid())]], indirect=True)
+@pytest.mark.parametrize('state', ['hold=1\n', 'sync=check\nqr=' + 'ab' * 3982 + '\nhold=1\nreach=1\n'], ids=['hold', 'after-a-qr'])
+def test_a_running_card_app_s_hold_keeps_auto_power_off_s_time_whole(run, state):
+    """held while it says so, a sign-in's long qr= before it or not (app_state keeps the lines after it); once it lets
+    go, the whole time from the last read, not what was left when the hold began (60 s is 6 s at --time-scale 10)"""
+    root, _ = run
+    loop = card_app(root, 'navi')
+    try:
+        put(root, '/mnt/data/config.ini', SAVEPOWER_1)
+        time.sleep(4)  # about 2 s left
+        app_state(root, 'navi', state)
+        time.sleep(4)
+        assert not (root/'powered-off').exists(), 'held: not off past its time'
+        app_state(root, 'navi', 'hold=0\n')
+        let_go = time.monotonic()
+        assert until_powered_off(root, 9), 'off once it lets go'
+        assert time.monotonic() - let_go > 4, 'the whole 6 s from the last hold read, not the 2 s left'
+    finally:
+        loop.kill(), loop.wait()
+
+
+HOSTILE = {
+    'not-running': dict(state='hold=1\n', running=False),
+    'unknown-to-q2pkgd': dict(state='hold=1\n', known=False),
+    'past-the-16-kib-read': dict(state='x' * 100 + '\n' + ('y' * 200 + '\n') * 90 + 'hold=1\n'),
+    'after-a-nul': dict(state=b'sync=check\n\x00\x01\xfe\xff\nhold=1\n'),
+}
+
+
+@pytest.mark.parametrize('run', [APP_UID], indirect=True)
+@pytest.mark.parametrize('case', [*HOSTILE, 'symlink', 'fifo', 'fifo-written', 'directory'])
+def test_a_hold_that_is_not_a_running_card_app_s_own_holds_nothing(run, case):
+    """only the state file of an app q2pkgd started, whose loop lives, read no further than today's 16 KiB and no
+    further than a NUL (spotify.c field's strstr): a link, a FIFO with no writer (which a blocking open would wait on
+    for ever) or one with hold=1 in it, and a folder are passed over, and q2sysd goes on counting"""
+    root, _ = run
+    loop = card_app(root, 'navi', **HOSTILE.get(case, {}))
+    fifo = None
+    try:
+        if case == 'symlink':
+            put(root, '/tmp/elsewhere', 'hold=1\n')
+            os.symlink(root/'tmp/elsewhere', root/'tmp/q2-navi.state')
+        elif case.startswith('fifo'):
+            os.mkfifo(root/'tmp/q2-navi.state')
+            if case == 'fifo-written':  # read and write, so this open waits for no reader; kept full of hold=1
+                fifo = os.open(root/'tmp/q2-navi.state', os.O_RDWR | os.O_NONBLOCK)
+
+                def fill():
+                    while fifo is not None:
+                        try:
+                            os.write(fifo, b'hold=1\n' * 512)
+                        except (BlockingIOError, OSError):
+                            pass
+                        time.sleep(0.05)
+                threading.Thread(target=fill, daemon=True).start()
+        elif case == 'directory':
+            (root/'tmp/q2-navi.state').mkdir()
+            put(root, '/tmp/q2-navi.state/hold=1', 'hold=1\n')
+        put(root, '/mnt/data/config.ini', SAVEPOWER_1)
+        assert until_powered_off(root, 6), 'not held: off at 3 s'
+    finally:
+        loop.kill(), loop.wait()
+        if fifo is not None:
+            fd, fifo = fifo, None
+            time.sleep(0.1)  # the filler's last write done
+            os.close(fd)
+
+
+@pytest.mark.parametrize('run', [['--time-scale', '20', '--app-uid', str(os.getuid() + 1)]], indirect=True)
+def test_a_state_file_another_user_owns_holds_nothing(run):
+    """an API 1 app runs as its own user and gains nothing: a state file not owned as an API 0 app's are (root's)"""
+    root, _ = run
+    loop = card_app(root, 'navi', 'hold=1\n')
+    try:
+        put(root, '/mnt/data/config.ini', SAVEPOWER_1)
+        assert until_powered_off(root, 6), 'not held: off at 3 s'
+    finally:
+        loop.kill(), loop.wait()
+
+
 # ---- the Sleep Timer (docs/sysd.md#the-sleep-timer): stock's sleepshutdown_page, kept in RAM ----
 # --time-scale 60 runs a minute as a second
 

@@ -31,7 +31,8 @@
  *     wake source (the power key) resumes it; then the screen on. Stock's Auto Standby and Auto Power Off
  *     ([SYSSET] STANDBYMODE, SAVEPOWERMODE, docs/sysd.md#auto-standby-and-auto-power-off): Standby, or the power off,
  *     once the Q2 is unused that long, counted as stock's check_to_poweroption counts (music, Car Audio and USB
- *     storage hold both, any cable holds Standby); Auto Power Off with a cable in waits on the charge first.
+ *     storage hold both, any cable holds Standby); Auto Power Off with a cable in waits on the charge first. A running
+ *     card app whose /tmp/q2-<id>.state says hold=1 makes both times whole again (docs/sysd.md#a-card-apps-hold).
  *   - The Sleep Timer (docs/sysd.md#the-sleep-timer): stock's timed power off, held in RAM as stock holds it, ending
  *     as Auto Power Off ends whatever plays.
  *   - The jacks (docs/sysd.md#the-jacks): PA07 and PA08 read each second, an unplug counted once it lasts and pausing
@@ -46,7 +47,8 @@
  * Q2SYS/1 on /run/vamp/sys.sock (docs/platform/system.md): screen on|off|toggle, brightness P, battery, usb, usb adb|storage|dac|car,
  * standby, power off, reboot, sleep, sleep SECONDS|off, heat, heat cancel, jack, hold drop, watch, caps.
  * --root prefixes every path, --poweroff and --reboot name the commands, --heat-file F gives the temperature in place of the PMIC and --time-scale N runs Auto Standby's, Auto Power Off's
- * and the Sleep Timer's times N times faster, for test/sysd.py. */
+ * and the Sleep Timer's times N times faster, and --app-uid UID names the owner of an API 0 app's files (root, 0, on a
+ * Q2), for test/sysd.py. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <ftw.h>
@@ -1539,6 +1541,80 @@ static unsigned long long ticked_at;
 
 static int power_held(void) { return music_playing() || car_mode || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
 
+/* A card app's hold (docs/sysd.md#a-card-apps-hold): today's patch/addon.c poll_one reads each running card app's
+ * /tmp/q2-<id>.state, and hold=1 there (files moving, a phone using its page) makes Auto Standby's and Auto Power Off's
+ * times whole (reset_poweroptions_timer(1, 1, 0)); the screen still goes off. Here at idle_poll's tick, for each app
+ * q2pkgd has started (its runit service, /run/vamp/sv/<id>) whose loop lives (the pid in /tmp/q2-<id>, q2pkgd's own
+ * test of an API 0 app running). Only a file owned as an API 0 app's are, root's (--app-uid for a test), counts: an
+ * API 1 app runs as its own user and gains nothing, and a file another user made before the app's is passed over. Read
+ * as today's app_state and spotify.c field read it, at most STATE_SCAN bytes and no further than a NUL, the first
+ * hold= line deciding; never through a link, only a regular file, and opened without waiting (a FIFO's open would). */
+#define STATE_SCAN (16 << 10) /* addon.c's: a version-40 qr= (7,965 bytes) and the lines after it */
+static long app_uid;          /* the owner of an API 0 app's files: root */
+static char app_held[64];     /* the app holding at the last tick, "" for none: logged as it changes */
+
+/* rel's bytes into b, at most room - 1 and NUL-terminated, when it is a regular file app_uid owns and not a link: its
+ * length, else -1 */
+static long app_file(const char *rel, char *b, size_t room) {
+    struct stat st;
+    int fd = open(path(rel), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (long)st.st_uid != app_uid) return close(fd), -1;
+    size_t n = 0;
+    for (ssize_t r; n < room - 1 && (r = read(fd, b + n, room - 1 - n)) > 0;) n += (size_t)r;
+    close(fd);
+    b[n] = 0;
+    return (long)n;
+}
+
+/* pid is a process that has not ended (a zombie has) */
+static int app_alive(long pid) {
+    char p[40], b[160] = "";
+    if (pid <= 1 || (kill((pid_t)pid, 0) && errno != EPERM)) return 0;
+    snprintf(p, sizeof p, "/proc/%ld/stat", pid);
+    FILE *f = fopen(p, "r");
+    if (f) {
+        if (!fgets(b, sizeof b, f)) *b = 0;
+        fclose(f);
+    }
+    const char *s = strrchr(b, ')'); /* "pid (comm) S ...": the state after the name, which may hold anything */
+    return !(s && s[1] == ' ' && s[2] == 'Z');
+}
+
+/* the state's first hold= line says 1 (spotify.c number: its digits, so "hold=1" and "hold=01") */
+static int says_hold(const char *b) {
+    for (const char *l = b; l; l = strchr(l, '\n'), l = l ? l + 1 : 0) {
+        if (strncmp(l, "hold=", 5)) continue;
+        unsigned x = 0;
+        for (const char *c = l + 5; *c >= '0' && *c <= '9' && x < 10; ++c) x = x * 10 + (unsigned)(*c - '0');
+        return x == 1;
+    }
+    return 0;
+}
+
+static int app_holds(void) {
+    static char b[STATE_SCAN + 1];
+    char rel[96], pid[32], who[64] = "";
+    DIR *d = opendir(path("/run/vamp/sv"));
+    for (struct dirent *e; d && !*who && (e = readdir(d));) {
+        const char *id = e->d_name;
+        size_t k = 0;
+        while (id[k] && ((id[k] >= 'a' && id[k] <= 'z') || (id[k] >= '0' && id[k] <= '9') || id[k] == '-')) ++k;
+        if (!k || id[k] || k > 63) continue; /* q2pkgd's valid_id */
+        snprintf(rel, sizeof rel, "/tmp/q2-%.63s", id);
+        if (app_file(rel, pid, sizeof pid) <= 0 || !app_alive(strtol(pid, 0, 10))) continue;
+        snprintf(rel, sizeof rel, "/tmp/q2-%.63s.state", id);
+        if (app_file(rel, b, sizeof b) > 0 && says_hold(b)) snprintf(who, sizeof who, "%.63s", id);
+    }
+    if (d) closedir(d);
+    if (strcmp(who, app_held)) {
+        if (*who) say("%s holds Auto Standby and Auto Power Off (hold=1)", who);
+        else say("%s's hold let go", app_held);
+        snprintf(app_held, sizeof app_held, "%s", who);
+    }
+    return *who != 0;
+}
+
 /* Stock's poweroff_page, where Auto Power Off, the Sleep Timer and General's Shut Down end: into_poweroff (0x501a48),
  * which also clears the Sleep Timer, then with no cable the power off, and with one the charge wait */
 static void poweroff_page(const char *why) {
@@ -1567,6 +1643,10 @@ static void idle_poll(unsigned long long t) {
     }
     if (power_fresh) standby_left = standby_s * 1000ll, savepower_left = savepower_s * 1000ll, power_fresh = 0;
     if (!standby_s && !savepower_s) return;
+    if (app_holds()) { /* whole again at the next tick, as each of today's reads makes them */
+        power_fresh = 1;
+        return;
+    }
     if (power_held()) return;
     if (savepower_s && (savepower_left -= dt) <= 0) {
         poweroff_page("unused, auto power off");
@@ -1878,7 +1958,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "zone")) zone_only = 1;
         else if (!strcmp(argv[i], "reset-files") && i + 1 < argc) reset_only = argv[++i];
         else if (!strcmp(argv[i], "--time-scale") && i + 1 < argc && atoi(argv[i + 1]) > 0) time_scale = atoi(argv[++i]);
-        else return fprintf(stderr, "usage: q2sysd [--root DIR] [--poweroff COMMAND] [--reboot COMMAND] [--card-boot] [--time-scale N] [--heat-file F] [zone | reset-files KIND]\n"), 2;
+        else if (!strcmp(argv[i], "--app-uid") && i + 1 < argc) app_uid = atol(argv[++i]);
+        else return fprintf(stderr, "usage: q2sysd [--root DIR] [--poweroff COMMAND] [--reboot COMMAND] [--card-boot] [--time-scale N] [--heat-file F] [--app-uid UID] [zone | reset-files KIND]\n"), 2;
     }
     if (reset_only) return reset_files(reset_only); /* rcK, the services stopped (docs/sysd.md#reset) */
     if (zone_only) { /* rcS, before any service: the zone set once (docs/sysd.md#the-clock) */

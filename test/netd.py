@@ -544,11 +544,16 @@ def test_set_time_automatically_off_asks_no_server_and_turning_it_on_does(run, t
 def test_a_round_holds_the_radio_up(run, tmp_path):
     """Smart Wi-Fi's off waits for a round in progress (a server not answering yet)"""
     (tmp_path/'ntp-hang').write_text('')
-    root = run('--boot-hold', '5')  # past the connect (about 3 s here), which starts the round
+    # the boot hold past the connect, which starts the round: q2netd asks STATUS every 3 s, and a first ask made before
+    # wpa_supplicant's socket is there goes unanswered, so association is seen at 3 s and the address at 6 s. The
+    # stand-in's socket comes 0.5 s late, so that slower case is the one run every time.
+    (tmp_path/'wpa-delay').write_text('0.5')
+    root = run('--boot-hold', '10')
     a = Api(root)
     assert a.line() == 'Q2NET/1 ok'
-    assert wait_for(lambda: time_status(a)['state'] == 'syncing')
-    time.sleep(5)  # past the boot hold
+    assert wait_for(lambda: time_status(a)['state'] == 'syncing', 12)
+    assert wait_for(lambda: status(a)['held'] == '0', 10), 'the boot hold runs out'
+    time.sleep(1.1)  # held=0 is its last second begun: now past it, and past the loop pass that would turn the radio off
     assert status(a)['state'] == 'connected' and time_status(a)['state'] == 'syncing'
     assert ntp_log(root) == STOCK_ORDER[:1]
 

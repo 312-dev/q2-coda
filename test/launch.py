@@ -2,7 +2,7 @@
 """q2pkgd, the launcher (docs/platform/packages.md#starting-and-stopping-q2pkg1): `q2pkgd serve` built for this
 machine, starting apps under BusyBox 1.37.0's own runsv (the image's applet, built for this machine from the tarball
 Buildroot fetched), with a stand-in for q2-subsonic on the card. Q2PKG/1's transcripts replayed as root, the API 0
-capability line, stops, an API 1 app through app-run, a service kept up, the peer checks, Stop Streaming Services'
+capability line, stops, an API 0 app's Q2NET/1 wakes while it runs, an API 1 app through app-run, a service kept up, the peer checks, Stop Streaming Services'
 `streaming stop`, the app in front (`front`) and the background rule, and q2playd starting a stopped app for a
 server play through it. Run it as python3 test/launch.py (pytest). Q2PKGD_SOURCE and
 Q2PLAYD_SOURCE build other copies, Q2_BUSYBOX_TAR names another BusyBox tarball."""
@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
 import pytest
@@ -108,13 +109,13 @@ def card(root):
 
 class Pkgd:
     """q2pkgd serve under root, in a user namespace where this suite's connections arrive as uid"""
-    def __init__(self, bins, root, uid=0):
+    def __init__(self, bins, root, uid=0, extra=()):
         self.root, self.bins = root, bins
         self.log = root/'pkgd.log'
         ns = ['bwrap', '--unshare-user', '--uid', str(uid), '--gid', str(uid), '--bind', '/', '/',
               '--dev-bind', '/dev', '/dev', '--proc', '/proc', '--die-with-parent']
         self.p = subprocess.Popen(ns + [str(bins['pkgd']), 'serve', '--root', str(root), '--runsv', str(bins['runsv']),
-                                        '--self', str(bins['pkgd'])], stderr=open(self.log, 'wb'))
+                                        '--self', str(bins['pkgd']), *extra], stderr=open(self.log, 'wb'))
         # ready once it answers a hello, not once its socket's file is there: bind makes the file, and a connect
         # before its listen is refused
         end = time.monotonic() + 5
@@ -172,9 +173,9 @@ class Pkgd:
 def pkgd(bins, tmp_path):
     started = []
 
-    def go(uid=0):
+    def go(uid=0, extra=()):
         card(tmp_path)
-        started.append(Pkgd(bins, tmp_path, uid))
+        started.append(Pkgd(bins, tmp_path, uid, extra))
         return started[-1]
     yield go
     for p in started:
@@ -243,6 +244,62 @@ def test_an_api_0_app_started_elsewhere_counts_as_running(pkgd, tmp_path):
     subprocess.run(['/bin/sh', str(tmp_path/'mnt/mmc/.navi/run')], check=True)
     assert until(lambda: (tmp_path/'tmp/q2-navi').exists())
     assert p.say('status navi', 'stop navi', 'status navi') == ['status navi running', 'ok', 'status navi stopped']
+
+
+
+class Net(threading.Thread):
+    """q2netd's socket as a stand-in: greets Q2NET/1 and answers ok, keeping each line"""
+    def __init__(self, root):
+        super().__init__(daemon=True)
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.bind(str(root/'run/vamp/net.sock'))
+        self.s.listen(8)
+        self.lines = []
+        self.start()
+
+    def run(self):
+        while True:
+            c, _ = self.s.accept()
+            f = c.makefile('rw')
+            try:
+                for line in f:
+                    line = line.strip()
+                    f.write(('Q2NET/1 ok' if line == 'Q2NET/1' else 'ok') + '\n')
+                    f.flush()
+                    if line != 'Q2NET/1':
+                        self.lines.append(line)
+            except OSError:
+                pass
+            c.close()
+
+
+def test_an_api_0_app_holds_the_radio_up_while_its_loop_lives(pkgd, tmp_path):
+    """today's addon.c addon_running, which smart_wifi.c smart_needed asks: a card app running keeps Smart Wi-Fi's
+    radio on, and wakes it; here Q2NET/1 wake as it starts and every --wake-every S while its loop lives, none after"""
+    (tmp_path/'run/vamp').mkdir(parents=True, exist_ok=True)
+    net = Net(tmp_path)
+    p = pkgd(extra=('--wake-every', '1'))
+    assert p.say('start navi') == ['ok']
+    assert until(lambda: net.lines.count('wake') >= 1, 2), 'woken as it starts'
+    assert until(lambda: net.lines.count('wake') >= 4, 5), f'and again while it runs: {net.lines}'
+    assert set(net.lines) == {'wake'}
+    assert p.say('stop navi') == ['ok']
+    after = len(net.lines)
+    time.sleep(2.5)
+    assert len(net.lines) == after, 'nothing once its loop has ended'
+
+
+def test_a_card_game_holds_no_radio(pkgd, tmp_path):
+    """addon_running counts the card apps addon.c launches, not a game (game_start)"""
+    (tmp_path/'run/vamp').mkdir(parents=True, exist_ok=True)
+    net = Net(tmp_path)
+    p = pkgd(extra=('--wake-every', '1'))
+    card_game(tmp_path)
+    assert p.say('start fidget') == ['ok']
+    assert until(lambda: (tmp_path/'fidget.ran').exists())
+    time.sleep(2.5)
+    assert net.lines == []
+    assert p.say('stop fidget') == ['ok']
 
 
 # ---- API 0 card games (docs/internals.md#card-apps: game=1, no run) ----
