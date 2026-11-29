@@ -8706,7 +8706,8 @@ def folders_vamp(binary, work):
     as today's Folders opens it (docs/internals.md#folder-entry): the service's rows in its order, folders and M3U
     playlists after the folder glyph with a chevron, songs by title with their track number's column and length
     (patch/song_rows.c folder_row); Centre opens a folder, plays the folder's songs from a song and opens Now Playing,
-    and says an M3U is not on Vamp OS yet; Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
+    and opens an M3U's songs in the file's order (Q2LIB/1's m3u; "Not on VampOS yet" only with no m3u in caps);
+    Return climbs, then leaves for Home. With Folder Root set (Q2LIB/1's media
     kind=root, docs/internals.md#folder-root) it opens in that folder, Return climbing to the card's root; without one,
     or with media failing or the folder gone, at the card's root. A long folder is read 200 rows at a time; an empty
     folder is No Folders, a card with no root No SD Card, a refused path a toast."""
