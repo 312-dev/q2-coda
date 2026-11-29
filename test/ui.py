@@ -2982,6 +2982,48 @@ def reset_vamp(binary, work):
     return good
 
 
+def general_vamp(binary, work):
+    """General's Restart and Shut Down on Vamp OS (ui/page_general.c), against a stand-in Q2SYS/1 alone: no check here
+    or anywhere sends `reboot` or `power off` to a Q2. Each asks first as today's (patch/power_rows.c, feedback.c
+    asks[]: the consequential card, Cancel then the verb), opening on Cancel lit in the accent, so Centre at once sends
+    nothing and the card goes; the verb sends `reboot` or `power off` once, nothing down the pipe, no toast; a Q2SYS/1
+    whose caps lack `reboot` or `power-off` toasts "Not on VampOS yet", asks nothing and sends nothing."""
+    good = True
+    try:
+        page = VampGeneral(binary, work)
+        _, _, d, _, _, _ = page.run(['rows @rows.txt'])
+        rows = dumped(d, 'rows.txt')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General is reached by its rows' titles", False, str(e))
+    power = lambda lines: [x for x in lines if x in ('reboot', 'power off')]  # noqa: E731
+    for label, word, cap in (('Restart', 'reboot', 'reboot'), ('Shut Down', 'power off', 'power-off')):
+        to = row_ticks(rows, label) + ['key centre', 'rest']
+        _, stats, _, said, sys_lines, _ = page.run(to)
+        good &= check(f'{label}: Centre opens the card, nothing sent yet', bool(stats.get('card')) and not power(sys_lines)
+                      and not said and not stats.get('toast_text'), f"{stats.get('card')!r} {sys_lines}")
+        _, stats, _, said, sys_lines, pics = page.run(row_ticks(rows, label) + ['shot @before.ppm', 'key centre', 'rest',
+                                                                                 'shot @ask.ppm', 'key centre', 'rest'])
+        lit = {k: [y for y in range(44, 302) if p.at(55, y) == ACCENT] for k, p in pics.items()}
+        # the accent's platter moved off the row onto the card's Cancel
+        accent = bool(lit.get('ask')) and lit.get('ask') != lit.get('before')
+        good &= check(f'{label}: the card opens on Cancel lit in the accent (the consequential kind, no danger gray), so '
+                      'Centre at once sends nothing and the card goes', accent and not power(sys_lines) and not stats.get('card')
+                      and not said, f'accent {accent} {sys_lines}')
+        _, stats, _, said, sys_lines, _ = page.run(to + ['tick 1', 'rest', 'key centre', 'api', 'rest'])
+        good &= check(f'{label}: the verb chosen sends Q2SYS/1 `{word}` once, nothing down the pipe, no toast',
+                      power(sys_lines) == [word] and not said and not stats.get('toast_text'), f"{sys_lines} {stats.get('toast_text')!r}")
+        _, stats, _, said, sys_lines, _ = page.run(row_ticks(rows, label) + ['key centre', 'rest', 'tick 1', 'rest', 'key centre', 'rest'],
+                                                   sys={'caps': [SYS_CAPS.replace(' ' + cap, '')]})
+        good &= check(f'{label} with a Q2SYS/1 without `{cap}` in its caps toasts "{NOT_YET}", asks nothing, sends nothing',
+                      stats.get('toast_text') == NOT_YET and not power(sys_lines) and not said, f"{stats.get('toast_text')!r} {sys_lines}")
+    sysp = vamp_page('system')
+    if sysp:
+        good &= check("system.md has `power off` and `reboot` with their capability words `power-off` and `reboot`",
+                      'Capability word `power-off`' in sysp and 'Capability word `reboot`' in sysp
+                      and ' power-off ' in SYS_CAPS + ' ' and ' reboot ' in SYS_CAPS + ' ', '')
+    return good
+
+
 # General > Network on Vamp OS (ui/page_network.c): stock's netservice rows VampOS has words for, AirPlay's hidden
 NETWORK_ROWS = ['DLNA', 'LocalSend']
 LOCALSEND_ROWS = ['Ready to Receive', 'Send songs from LocalSend on a phone or computer while this page is open.']
@@ -11014,6 +11056,8 @@ def main():
             good &= car_vamp(binary, engine, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
+        if not only or 'general' in only:  # General's Restart and Shut Down on Vamp OS (stand-in only)
+            good &= general_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)
             good &= reset_vamp(binary, work)
         if not only or 'networkvamp' in only:  # General > Network and its LocalSend on Vamp OS
