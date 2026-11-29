@@ -8720,10 +8720,16 @@ def lock_card_dark(r, d, play, sys_svc):
         v, s = said()
         return v[len(at[0]):], s[len(at[1]):]
 
+    ons = sys_svc.lines.count('screen on')  # the ones before the card's: each show asks one more
+
     def lock(n_shows=None, n_ends=None, n_wakes=None):
-        return r.settle(lambda s: (n_shows is None or s.get('lock_shows', 0) >= n_shows) and
-                        (n_ends is None or s.get('lock_ends', 0) >= n_ends) and (n_wakes is None or s.get('lock_wakes', 0) >= n_wakes),
-                        deadline=6.0)
+        """The stats once the card has shown, ended or been woken that often and the stand-in has heard the `screen on`
+        of each show and the `screen off` of each end: q2ui counts a word as it sends it, the stand-in's thread
+        records it when it next runs, which a loaded host can put well after the stats say so."""
+        return r.settle(lambda s: (n_shows is None or (s.get('lock_shows', 0) >= n_shows and
+                                                       sys_svc.lines.count('screen on') >= ons + n_shows)) and
+                        (n_ends is None or (s.get('lock_ends', 0) >= n_ends and sys_svc.lines.count('screen off') >= n_ends)) and
+                        (n_wakes is None or s.get('lock_wakes', 0) >= n_wakes), deadline=6.0)
 
     def timed(st):
         return st.get('lock_ended_ms', 0) - st.get('lock_armed_ms', 0)
