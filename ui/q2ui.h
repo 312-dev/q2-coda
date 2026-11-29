@@ -427,6 +427,9 @@ void notice_toast(const char *text); /* q2ui's own toast, queued as a connection
 void notice_toast_glyph(const char *glyph, const char *text); /* the same, an icon() before its words */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* the same with no asker's name above the title (General's Restart and Shut Down, as today's cards have none) */
+int notice_ask_unnamed(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                       void (*done)(int n));
 /* the same with a switch row labelled toggle above the answers (Delete Song's "Also delete source file"), on as it
  * opens; Centre on it turns it, and done is told the answer and the switch's state then */
 int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
@@ -486,6 +489,9 @@ enum {
      * platter becomes the pill and nothing else of the row is lit (Up Next's Playing Next and its Clear, patch/upnext.c
      * UN_PILL_*) */
     ROW_PILL = 1 << 17,
+    /* with ROW_SLIDER: a range about a middle (Balance), its track a 12 px mark at the centre and no fill, as
+     * patch/inline_slider.c track draws it; level still places the knob */
+    ROW_CENTRE = 1 << 18,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {

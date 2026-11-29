@@ -8,7 +8,8 @@
  * Restart and Shut Down are Q2SYS/1's `reboot` and `power off` (VampOS's docs/platform/system.md,
  * docs/sysd.md#restart-and-shut-down), each asked first as today's (patch/power_rows.c power_ask, the card
  * patch/feedback.c asks[] dresses): "Restart?" or "Shut Down?", Cancel and the verb, the consequential kind (neither
- * loses anything, so no red and no danger card), opening on Cancel, so Centre at once sends nothing. The verb sends
+ * loses anything, so no red and no danger card), opening on Cancel, so Centre at once sends nothing, with no body and
+ * no asker's name above the title (notice_ask_unnamed), as today's cards. The verb sends
  * the word once; the Q2 then restarts or powers off (with a cable in, q2sysd's charge wait), so its `ok` is left
  * unanswered. Only while Q2SYS/1's caps name `reboot` or `power-off`; else each keeps the toast and sends nothing.
  *
@@ -148,8 +149,8 @@ static void power_ask(int row) {
         return;
     }
     power_asked = row;
-    notice_ask_local(row == G_RESTART ? "Restart?" : "Shut Down?", "", row == G_RESTART ? restart : off, 2, 0, -1,
-                     power_answered);
+    notice_ask_unnamed(row == G_RESTART ? "Restart?" : "Shut Down?", "", row == G_RESTART ? restart : off, 2, 0, -1,
+                       power_answered);
 }
 static int count(void *ctx) {
     (void)ctx;

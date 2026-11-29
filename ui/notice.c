@@ -480,6 +480,11 @@ int notice_ask_local(const char *title, const char *body, const char *const *cho
                      void (*done)(int n)) {
     return ask_local("Vamp", title, body, choices, n, initial, danger, 0, 0, -1, done, 0, 0, 0) < 0 ? -1 : 0;
 }
+/* the card naming no one, as today's own cards (demo's Restart and Shut Down) are drawn; else as notice_ask_local */
+int notice_ask_unnamed(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                       void (*done)(int n)) {
+    return ask_local("", title, body, choices, n, initial, danger, 0, 0, -1, done, 0, 0, 0) < 0 ? -1 : 0;
+}
 /* the same with the switch row toggle above the answers, on as it opens; done told the answer and the switch then */
 int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                       const char *toggle, int on, void (*done)(int n, int on)) {
