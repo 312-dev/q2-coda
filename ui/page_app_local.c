@@ -20,7 +20,7 @@
  * playd/q2playd.c music_rel and resolved_ok), for a folder row and a song alike, first as named and again as resolved
  * (realpath), so a symlink on the card cannot lead out of it or into another app's folder: under /mnt/mmc, no empty, "."
  * or ".." segment, no segment led by a dot but the app's own ".<id>" first, no first segment that is one of the firmware's
- * own folders (reserved.inc, made at build time from patch/netupdate.c reserved[], the list q2playd copies; `test/ui.py
+ * own folders (reserved.inc, made at build time from patch/shelf_rules.c reserved[], the list q2playd copies; `test/ui.py
  * cardapp` fails when the three differ). Today's card_path (patch/addon.c) refuses ".." alone; q2ui is held to the
  * service's rule instead, as a path the service would refuse is one q2ui should not list. A folder is opened with
  * O_DIRECTORY|O_NOFOLLOW on its resolved path and no symlinked file is listed. A folder that is refused, not a directory
@@ -63,7 +63,7 @@ static int plays(const char *name) {
     return 0;
 }
 
-/* the firmware's own card folders, never a card app's: patch/netupdate.c reserved[], extracted at build time (ui/Makefile) */
+/* the firmware's own card folders, never a card app's: patch/shelf_rules.c reserved[], extracted at build time (ui/Makefile) */
 static const char *const reserved[] = {
 #include "reserved.inc"
 };
@@ -79,7 +79,7 @@ static int app_id_ok(const char *id) {
     return k && k <= 15 && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == k && !reserved_name(id, k);
 }
 /* rel, a card path after "/mnt/mmc/", a folder's ending in "/": no empty segment, none that is "." or "..", none led by a
- * dot but a first ".<app>", the first not one of the firmware's (q2playd.c music_rel, and netupdate.c's reserved[]) */
+ * dot but a first ".<app>", the first not one of the firmware's (q2playd.c music_rel, and shelf_rules.c's reserved[]) */
 static int rel_ok(const char *rel, const char *app) {
     for (const char *s = rel;;) {
         size_t k = strcspn(s, "/");
