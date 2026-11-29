@@ -62,7 +62,8 @@
  *   app-run     the entry of an added app as its user: the groups of its permissions as the registry has them (what
  *               was approved at app-add, not what the manifest says now), then its gid and uid; when any of those does
  *               not take, or uid 0 could be taken back, it runs nothing. HOME is its data folder. An API 0 app's
- *               run script instead, as root as today's Vamp runs it, and then its loop waited for (app_run0).
+ *               run script instead, as root as today's Vamp runs it, and then its loop waited for (app_run0); a card
+ *               game's (game=1) binary q2-<id>, with Q2_POPUP, waited for and KILLed 3 s after a TERM (app_game0).
  *
  * The launcher (docs/platform/packages.md#starting-and-stopping-q2pkg1), the owner's ruling of 2026-11-27: q2pkgd owns
  * the packages, their users and their permissions, so it alone starts and stops them.
@@ -71,6 +72,7 @@
  *               caller's SO_PEERCRED uid (root any app; a package its own status and stop). Each app started is a
  *               runit service of its own, /run/vamp/sv/<id>, its run "q2pkgd app-run DIR" and its runsv started here;
  *               a service kind is kept up, any other runs once. An API 0 app's start writes /tmp/q2-addon.caps first.
+ *               start's popup= (root's, the theme's pop-up) goes into the run file as Q2_POPUP, for a card game.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -814,7 +816,10 @@ static int known_permission(const char *w, size_t n) {
     return 0;
 }
 
-struct manifest { char name[200], api[16], version[64], kind[32], entry[600], permissions[400]; long api_n; int new_keys; };
+/* game and audio: API 0's game=1 (a card game, run from its binary q2-<id>, docs/internals.md#card-apps) and audio=1
+ * (one that owns the sound), read as addon.c's number() reads them */
+struct manifest { char name[200], api[16], version[64], kind[32], entry[600], permissions[400], game[16], audio[16]; long api_n; int new_keys; };
+static int word_one(const char *v) { return strtol(v, 0, 10) == 1; }
 
 /* dir's manifest into m, checked; 0 good (an API 0 app has m->new_keys 0) */
 static int manifest(const char *dir, struct manifest *mp) {
@@ -836,7 +841,8 @@ static int manifest(const char *dir, struct manifest *mp) {
         struct { const char *key; char *to; size_t room; int new_key; } keys[] = {
             {"name", m.name, sizeof m.name, 0}, {"api", m.api, sizeof m.api, 1}, {"version", m.version, sizeof m.version, 1},
             {"kind", m.kind, sizeof m.kind, 1}, {"entry", m.entry, sizeof m.entry, 1},
-            {"permissions", m.permissions, sizeof m.permissions, 1}};
+            {"permissions", m.permissions, sizeof m.permissions, 1}, {"game", m.game, sizeof m.game, 0},
+            {"audio", m.audio, sizeof m.audio, 0}};
         for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i)
             if (!strcmp(k, keys[i].key)) snprintf(keys[i].to, keys[i].room, "%s", v), m.new_keys |= keys[i].new_key;
     }
@@ -1032,6 +1038,8 @@ static int app_remove(const char *id) {
 #define API0_CAPS "catalogue playlist ahead ratings likes grow sleep"
 #define PKG_CLIENTS 8
 #define PKG_LINE 512
+#define POPUP_MAX 200    /* Q2_POPUP's room: games.c's is 48 bytes, and later fields may follow */
+#define GAME_KILL_MS 3000 /* addon.c's: a card game still there this long after its TERM is KILLed */
 #define RUNSV_UP_MS 2000 /* a new runsv has this long to open its control */
 #define STOP_MS 5000     /* an app stopped has this long to end before stop answers err stop */
 
@@ -1121,15 +1129,18 @@ static int sv_control(const char *sv, char c) {
     return r;
 }
 
-/* /run/vamp/sv/<id>: its run (q2pkgd app-run DIR) and a down file, so runsv starts nothing before it is told */
-static int sv_make(const char *id, const char *dir, char *sv, size_t room) {
-    char rel[120], p[760], text[1600];
+/* /run/vamp/sv/<id>: its run (q2pkgd app-run DIR) and a down file, so runsv starts nothing before it is told. popup,
+ * when not empty, is set as Q2_POPUP for app-run to hand a card game: letters, digits and spaces alone (pkg_line
+ * checks), so it is safe inside the run file's single quotes. */
+static int sv_make(const char *id, const char *dir, const char *popup, char *sv, size_t room) {
+    char rel[120], p[760], text[1600], env[POPUP_MAX + 40] = "";
     mkdir(rp("/run"), 0755), mkdir(rp("/run/vamp"), 0755), mkdir(rp("/run/vamp/sv"), 0755);
     snprintf(rel, sizeof rel, "/run/vamp/sv/%s", id);
     snprintf(sv, room, "%s", rp(rel));
     if (mkdir(sv, 0755) && errno != EEXIST) return logf_("%s: %s", sv, strerror(errno)), -1;
+    if (*popup) snprintf(env, sizeof env, "export Q2_POPUP='%s'\n", popup);
     snprintf(text, sizeof text, "#!/bin/sh\n# made by q2pkgd serve: app %s (docs/platform/packages.md#starting-and-stopping-q2pkg1)\n"
-             "exec %s app-run %s%s%s 2>&1\n", id, self_prog, dir, *proot ? " --root " : "", proot);
+             "%sexec %s app-run %s%s%s 2>&1\n", id, env, self_prog, dir, *proot ? " --root " : "", proot);
     snprintf(p, sizeof p, "%s/run", sv);
     if (write_whole(p, text, 0755)) return -1;
     snprintf(p, sizeof p, "%s/down", sv);
@@ -1157,7 +1168,8 @@ static int sv_up(const char *sv) {
     return -1;
 }
 
-struct launch { char id[64], dir[700], sv[700]; struct manifest m; struct app *a; };
+/* popup: start's popup=, the theme's pop-up a card game is given as Q2_POPUP (games.c popup_env), empty for none */
+struct launch { char id[64], dir[700], sv[700], popup[POPUP_MAX]; struct manifest m; struct app *a; };
 
 /* id's app on the card, as start, stop and status take it: 0, or the err word */
 static const char *launch_find(const char *id, struct launch *l) {
@@ -1170,10 +1182,11 @@ static const char *launch_find(const char *id, struct launch *l) {
     snprintf(p, sizeof p, "/run/vamp/sv/%s", id);
     snprintf(l->sv, sizeof l->sv, "%s", rp(p));
     if (manifest(l->dir, &l->m)) return "app";
-    if (!l->m.new_keys) {
+    if (!l->m.new_keys) { /* its run script, or a card game's binary */
         char run[720];
         struct stat st;
-        snprintf(run, sizeof run, "%s/run", l->dir);
+        if (word_one(l->m.game)) snprintf(run, sizeof run, "%s/q2-%s", l->dir, l->id);
+        else snprintf(run, sizeof run, "%s/run", l->dir);
         return stat(run, &st) || !S_ISREG(st.st_mode) ? "app" : 0;
     }
     if (!*l->m.entry) return "app";
@@ -1186,8 +1199,11 @@ static int launch_running(const struct launch *l) { return sv_running(l->sv) || 
 
 static const char *launch_start(struct launch *l) {
     if (launch_running(l)) return 0;
+    /* ponytail: a card game with the sound opens the output itself (addon.c addon_game_start: the device as its
+     * argument, the player stopped first); q2playd holds the output here, and no hand-over is designed yet */
+    if (!l->m.new_keys && word_one(l->m.game) && word_one(l->m.audio)) return logf_("%s: a game with the sound", l->id), "audio";
     if (!l->m.new_keys && write_whole(rp("/tmp/q2-addon.caps"), API0_CAPS "\n", 0644)) return "start";
-    if (sv_make(l->id, l->dir, l->sv, sizeof l->sv) || sv_up(l->sv)) return logf_("%s: runsv did not come up", l->id), "start";
+    if (sv_make(l->id, l->dir, l->popup, l->sv, sizeof l->sv) || sv_up(l->sv)) return logf_("%s: runsv did not come up", l->id), "start";
     /* a service is kept up; anything else runs once, and its own exit (an app's idle exit) stands */
     if (sv_control(l->sv, !strcmp(l->m.kind, "service") ? 'u' : 'o')) return "start";
     for (int t = 0; t < RUNSV_UP_MS && !sv_running(l->sv); t += 20) sleep_ms(20); /* runsv's word that it runs it */
@@ -1236,6 +1252,25 @@ static void say(struct pkg_client *c, const char *fmt, ...) {
     if (send(c->fd, b, (size_t)n, MSG_NOSIGNAL) != n) close(c->fd), c->fd = -1;
 }
 
+/* start's popup=, percent-encoded (docs/platform/README.md#the-common-shape), into out: 1 when it decodes to letters,
+ * digits and spaces alone (games.c popup_env's words and colours), not empty, within room */
+static int popup_word(const char *v, char *out, size_t room) {
+    size_t n = 0;
+    for (; *v; ++v) {
+        unsigned x;
+        char ch = *v;
+        if (ch == '%') {
+            if (!isxdigit((unsigned char)v[1]) || !isxdigit((unsigned char)v[2]) || sscanf(v + 1, "%2x", &x) != 1) return 0;
+            ch = (char)x, v += 2;
+        }
+        if (!isalnum((unsigned char)ch) && ch != ' ') return 0;
+        if (n + 1 >= room) return 0;
+        out[n++] = ch;
+    }
+    out[n] = 0;
+    return n > 0;
+}
+
 /* one line: 0 to go on, -1 to close */
 static int pkg_line(struct pkg_client *c, char *line) {
     if (!c->hello) {
@@ -1244,12 +1279,16 @@ static int pkg_line(struct pkg_client *c, char *line) {
         return say(c, "Q2PKG/1 ok"), 0;
     }
     if (!strcmp(line, "caps")) return say(c, "caps start stop status"), 0;
-    char cmd[16], id[PKG_LINE], extra[4];
-    if (sscanf(line, "%15s %511s %3s", cmd, id, extra) != 2 || (strcmp(cmd, "start") && strcmp(cmd, "stop") && strcmp(cmd, "status")))
+    char cmd[16], id[PKG_LINE], opt[PKG_LINE] = "", extra[4], popup[POPUP_MAX] = "";
+    int words = sscanf(line, "%15s %511s %511s %3s", cmd, id, opt, extra);
+    if (words < 2 || (strcmp(cmd, "start") && strcmp(cmd, "stop") && strcmp(cmd, "status")) ||
+        (words > 2 && (words > 3 || strcmp(cmd, "start") || strncmp(opt, "popup=", 6))))
         return say(c, "err command"), 0;
     if (!launch_allowed(c->fd, cmd, id)) return say(c, "err permission"), 0;
+    if (words == 3 && !popup_word(opt + 6, popup, sizeof popup)) return say(c, "err popup"), 0;
     struct launch l;
     const char *err = launch_find(id, &l);
+    snprintf(l.popup, sizeof l.popup, "%s", popup);
     if (!err && !strcmp(cmd, "status")) return say(c, "status %s %s", id, launch_running(&l) ? "running" : "stopped"), 0;
     if (!err) err = !strcmp(cmd, "start") ? launch_start(&l) : launch_stop(&l);
     return err ? say(c, "err %s", err) : say(c, "ok"), 0;
@@ -1315,12 +1354,38 @@ static int serve(void) {
  * when its launcher returns, is its child to reap. A TERM (sv down, Q2PKG/1's stop) goes on to the loop, as today's Stop. */
 static volatile sig_atomic_t run0_term;
 static void on_run0_term(int s) { (void)s, run0_term = 1; }
-static int app_run0(const char *dir, const char *id) {
+/* A card game (game=1) as addon.c addon_game_start runs it: its binary q2-<id> with no arguments, Q2_POPUP as this
+ * process has it (its service's run file sets it from start's popup=), this process's files but the standard three
+ * closed; waited for, a TERM passed on and a KILL GAME_KILL_MS later, as game_poll ends one at Return's hold. */
+static int app_game0(const char *dir, const char *id) {
+    char bin[720];
+    snprintf(bin, sizeof bin, "%s/q2-%s", dir, id);
+    pid_t p = fork();
+    if (p < 0) return fail("%s: %s", id, strerror(errno));
+    if (!p) {
+        for (int fd = 3; fd < 1024; ++fd) close(fd);
+        execl(bin, bin, (char *)0);
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    while ((w = waitpid(p, &st, 0)) < 0 && errno == EINTR && !run0_term) {
+    }
+    if (w != p && run0_term) { /* not yet reaped, so p is still the game's */
+        kill(p, SIGTERM);
+        int t = 0;
+        for (; t < GAME_KILL_MS && waitpid(p, &st, WNOHANG) == 0; t += 50) sleep_ms(50);
+        if (t >= GAME_KILL_MS) kill(p, SIGKILL), waitpid(p, &st, 0);
+    }
+    return 0;
+}
+static int app_run0(const char *dir, const char *id, int game) {
     char run[720];
     snprintf(run, sizeof run, "%s/run", dir);
     struct sigaction sa = {.sa_handler = on_run0_term}; /* no SA_RESTART: a TERM ends the wait below */
     sigaction(SIGTERM, &sa, 0);
     signal(SIGCHLD, SIG_DFL);
+    if (game) return app_game0(dir, id);
     /* Linux 3.4's, so the Q2's 5.10 has it; QEMU's user mode refuses it (EINVAL), and then the loop, not this
      * process's child, is watched by its pid alone (the ECHILD case below) and init reaps it */
     prctl(PR_SET_CHILD_SUBREAPER, 1);
@@ -1358,7 +1423,7 @@ static int app_run(const char *dir) {
     struct manifest m;
     const char *id = app_id(dir);
     if (manifest(dir, &m)) return 1;
-    if (!m.new_keys) return app_run0(dir, id);
+    if (!m.new_keys) return app_run0(dir, id, word_one(m.game));
     if (!*m.entry) return fail("%s: a %s has no entry to run", id, m.kind);
     apps_read();
     struct app *a = app_find(id);
