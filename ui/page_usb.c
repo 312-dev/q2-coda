@@ -25,8 +25,9 @@
 enum { U_AUTO, U_CHARGE, U_FILES, U_AUDIO, U_DEBUG, U_ASK, U_CHOICES }; /* usbpick's values */
 static const char *const names[U_CHOICES] = { "Automatic", "Charge Only",   "Transfer Files",
                                               "USB Audio", "USB Debugging", "Ask Every Time" };
-static const unsigned char order[] = { U_AUTO, U_FILES, U_AUDIO,
-                                       U_CHARGE, U_ASK, U_DEBUG }; /* usb_pick_order */
+static const unsigned char order[] = {
+    U_AUTO, U_FILES, U_AUDIO, U_CHARGE, U_ASK, U_DEBUG
+}; /* usb_pick_order */
 #define ROWS ((int)sizeof order)
 /* usb_notes: each choice's, a line each */
 static const char *const notes[U_CHOICES] = {
