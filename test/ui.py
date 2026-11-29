@@ -5100,10 +5100,11 @@ def general(binary, work, home):
     good &= check("General's rows are About, q2ui's Keyboard, then the rest of demo's page",
                   rows == ['About', 'Keyboard', 'More General Settings'], str(rows))
     about = [r.split('\t') for r in ((out/'about.txt').read_text().splitlines() if (out/'about.txt').exists() else [])]
-    want = [['Vamp', '9.8.7 dev test'], ['Firmware', 'V1.36'], ['Songs', '60']]
+    want = [['Model', 'Shanling Q2'], ['Firmware', 'V1.36'], ['Vamp', '9.8.7 dev test']]
     sized = [r for r in about[3:5] if len(r) == 2 and re.fullmatch(r'\d+\.\d\d GB', r[1])]
-    good &= check("About: the product and both versions as demo says them, the songs, the card in GB and the IP address under IP Address "
-                  "(Not connected with Wi-Fi off), no Wi-Fi Address row: demo's status file gives no hardware address",
+    good &= check("About, row for row as today's payload's: Model (the Q2's own), Firmware and the product's version as demo says them, "
+                  "the card's Capacity and Available in GB, the IP address under IP Address (Not connected with Wi-Fi off); no Songs row, "
+                  "and no Wi-Fi Address or Serial Number: demo's status file gives neither",
                   about[:3] == want and [r[0] for r in sized] == ['Capacity', 'Available'] and
                   about[5:] == [['IP Address', 'Not connected']], str(about))
     seen = [(str(f), s) for f in out.rglob('*') if f.is_file() and f.name != 'told' for s in (FIXTURE_MAC, 'FIXTURE0001')
