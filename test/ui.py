@@ -12276,6 +12276,48 @@ def up_next_source(run, into, t, shots):
     return good
 
 
+def up_next_otg_offline(run, into, ids, pick, menu_on, label, rest_menu, t, libsaid):
+    """Up Next's hold menu, Add to On-The-Go and Sync Offline (library.md at the pin: `playlist add otg ID`, a server
+    song line's ` sync=0|1`, `offline add|remove ID` and the watch's `offline id=... state=...`), today's toasts
+    (patch/nav/hold_menu.c QA_OTG, patch/offline.c, patch/addon.c offline_read)"""
+    good = True
+    for answer, toast in (('added otg', 'Added to On-The-Go'), ('err had', 'Already in On-The-Go'), ('err none', 'Could not save playlist')):
+        _, stats, _, _, _ = run(PlayQueue(nxt=2), into + pick(t[4], 'Add to On-The-Go'), lib={'playlist': [answer]})
+        good &= check(f'Add to On-The-Go sends Q2LIB/1 playlist add otg {ids[4]} once; its {answer} toasts "{toast}"',
+                      [x for x in libsaid if x.startswith('playlist add')] == [f'playlist add otg {ids[4]}']
+                      and stats.get('toast_text') == toast, f"{libsaid} {stats.get('toast_text')!r}")
+    server = 0x40000000  # ui/q2ui.h LIB_SERVER_ID: a server song at place 4
+    queue = ids[:4] + [server] + ids[5:8]
+    line = lambda sync: (f'song id={server} title=Server%20Song artist=Sam albumartist=Sam album=Live genre= composer= year=0 '  # noqa: E731
+                         'track=1 disc=1 time=200 source=subsonic' + sync)
+    menu = [x for x in rest_menu if not x.startswith('Go to') and x != 'Remove from Queue']
+    for sync, row in ((' sync=0', 'Sync Offline'), (' sync=1', 'Stop Syncing Offline'), ('', None)):
+        _, _, rows, _, _ = run(PlayQueue(ids=queue, nxt=2), into + menu_on(t[4]) + ['rows @menu.txt'], lib={f'song {server}': [line(sync)]})
+        want = menu + ([row] if row else []) + ['Remove from Queue']
+        good &= check(f"A server song whose song line ends {sync.strip() or 'with no sync='} has "
+                      + (f'{row} in its menu, after Favorite' if row else 'no Sync Offline row') + ', as today\'s',
+                      [label(r) for r in rows('menu.txt')] == want and f'song {server}' in libsaid, f"{rows('menu.txt')} {libsaid}")
+    for sync, word in ((' sync=0', 'add'), (' sync=1', 'remove')):
+        for state, toast in (('answered text=Syncing%20Server%20Song', 'Syncing Server Song'), ('noanswer', "navi didn't answer"),
+                             ('unreachable', "Couldn't reach the app")):
+            def offline(asked, svc, state=state):
+                svc.watch(f'offline id={server} app=navi state={state}')
+                return ['ok']
+            row = 'Sync Offline' if word == 'add' else 'Stop Syncing Offline'
+            _, stats, _, _, _ = run(PlayQueue(ids=queue, nxt=2), into + pick(t[4], row, menu + [row]) + ['api', 'rest'],
+                                    lib={f'song {server}': [line(sync)], 'offline': offline})
+            good &= check(f'{row} sends offline {word} {server} once, and the watch\'s state={state.split()[0]} toasts "{toast}"',
+                          [x for x in libsaid if x.startswith('offline')] == [f'offline {word} {server}']
+                          and stats.get('toast_text') == toast, f"{libsaid} {stats.get('toast_text')!r}")
+            if word == 'remove':
+                break
+    _, stats, _, _, _ = run(PlayQueue(ids=queue, nxt=2), into + pick(t[4], 'Sync Offline', menu + ['Sync Offline']),
+                            lib={f'song {server}': [line(' sync=0')], 'offline': ['err none']})
+    good &= check('... an err to it toasts today\'s "Couldn\'t reach the app"', stats.get('toast_text') == "Couldn't reach the app",
+                  repr(stats.get('toast_text')))
+    return good
+
+
 def up_next(binary, work):
     """Up Next on Vamp OS (ui/page_upnext.c, today's patch/upnext.c) over Q2PLAY/1's queue words (playback.md's Up
     Next at the pin), against the PlayQueue stand-in: More's Queue row, first, while caps name queue-list; its rows the
@@ -12283,7 +12325,7 @@ def up_next(binary, work):
     Next in Queue and the rest, titled from the library;
     Centre on a song sends queue play POS once and closes onto Now Playing, err nooutput staying with no toast of
     q2ui's; Clear sends queue clear; a song's held menu, today's rows for a payload page's song (Play Next and Play Last
-    sending queue next|last 1 and the id, Add to On-The-Go toasting "Not on VampOS yet", Add to Playlist's picker,
+    sending queue next|last 1 and the id, Add to On-The-Go by Q2LIB/1's playlist add otg ID, Add to Playlist's picker,
     Favorite or Unfavorite by rating ID with like L ID, Go to Album, Go to Folder by about ID, Move, Remove from Queue as
     the danger card's row); Remove sends queue remove POS, its err "Queue unchanged"; Play/Pause held bumps a Playing Next song past the first (queue move K 0); Move lifts the row and
     Centre puts it down with queue move FROM TO, a finger meanwhile only scrolling (no tap, the card kept); a watch's now lists again; the places asked 100 at a time."""
@@ -12294,7 +12336,7 @@ def up_next(binary, work):
     about = lambda line: [f'about id={line.split()[1]} path=/mnt/mmc/Music/Ann/First/{line.split()[1]}%20Song.flac '  # noqa: E731
                           'format=flac bits=16 rate=44100 kbps=900 size=1000 copy=']
 
-    def run(model, lines, caps=NP_CAPS, config=None):
+    def run(model, lines, caps=NP_CAPS, config=None, lib=None):
         box = {}
         shots.clear()
         libsaid.clear()
@@ -12313,8 +12355,10 @@ def up_next(binary, work):
                 model.q = sorted(names)[:8]
             png(d/'oled_bump_w.png', 16, 16, (255, 255, 255))  # the bump arrow's glyph (tools/art.py BUMP_PX), inked as drawn
             box['play'] = model.service(d/'vamp/play.sock', caps)
-            box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], 'about': about, 'playlists': LIB_PLAYLISTS},
-                                 threads=True)
+            # lib: answers over these, a function of the line and the stand-in (for a watch line it sends)
+            more = {k: (lambda line, v=v: v(line, box['lib'])) if callable(v) else v for k, v in (lib or {}).items()}
+            box['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', {'caps': [LIB_CAPS], 'about': about, 'playlists': LIB_PLAYLISTS,
+                                                              **more}, threads=True)
         try:
             trace, pics, stats, (_, _, d) = script(binary, work, 20, lines, '--page', 'now', '--api-dir', '@vamp', queue=True,
                                                    now=PLAY_FILE, before=start, code=None)
@@ -12448,10 +12492,7 @@ def up_next(binary, work):
     good &= check(f'... Unfavorite sends like 0 {ids[4]} once and toasts "Removed from Favorites"', said.count(f'like 0 {ids[4]}') == 1
                   and ids[4] not in model.liked and stats.get('toast_text') == 'Removed from Favorites',
                   f"{said[-4:]} {stats.get('toast_text')!r}")
-    _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick(t[4], 'Add to On-The-Go'))
-    good &= check('Add to On-The-Go, which no VampOS word adds to, toasts "Not on VampOS yet" and sends nothing',
-                  stats.get('toast_text') == 'Not on VampOS yet' and not [a for a in asked if not a.startswith('queue list')]
-                  and not [x for x in libsaid if x.startswith('playlist')], f"{stats.get('toast_text')!r} {asked} {libsaid}")
+    good &= up_next_otg_offline(run, into, ids, pick, menu_on, label, rest_menu, t, libsaid)
     _, stats, rows, asked, said = run(PlayQueue(nxt=2), into + pick(t[4], 'Go to Album') + ['rows @album.txt'])
     good &= check(f'Go to Album opens {t[4]}\'s album, its songs', set(rows('album.txt')) == album_songs[album_of[ids[4]]]
                   and stats.get('top') != 'upnext', f"{rows('album.txt')} {stats.get('top')}")

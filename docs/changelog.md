@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Up Next's song menu adds a song to On-The-Go, and a server song's Sync Offline or Stop Syncing Offline works, each saying how it went as on today's Vamp.
   - New UI (preview): on VampOS, Settings > General > About shows the Wi-Fi Address, where it said "Unknown".
   - New UI (preview): on VampOS, a card app's local song whose file name has a space, a percent sign or an accented letter now plays, where it said "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > General > Storage works as on today's Vamp: how full the card is, a bar and its legend (Your Music, Downloads, Stream Cache, Free), Update Library with when it last ran, and Downloads with its limit and items. Holding Play/Pause on an item asks the app to remove it at its next Sync.

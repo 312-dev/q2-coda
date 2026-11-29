@@ -651,6 +651,7 @@ int card_app_name(const char *id, char *out, size_t room);
  * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
 int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
+void offline_told(const char *line); /* Q2LIB/1's watch `offline id=... state=...`: its toast (page_upnext.c) */
 void streaming_stopped(const char *answer); /* Q2PKG/1's answer to `streaming stop`: `ok N` toasts "Streaming stopped" */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
