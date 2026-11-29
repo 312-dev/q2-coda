@@ -299,7 +299,9 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `wait.c`           | The loading wait over any page (today's busy spinner) and the empty note | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
-| `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |
+| `entry.c`           | Text entry (`entry_open`), one page for every text typed: where the text shows, its cursor, a password's dots, the selection, the loupe, the shared keys and Search's query form | [Text entry](ui-rewrite.md#text-entry), [its look](oled-design.md#text-entry) |
+| `kb.h`, `kb.c`      | The keyboards' interface (`kb_kind`), the characters they share, and which one the Keyboard setting opens | [Text entry](ui-rewrite.md#text-entry) |
+| `kb_strip.c`        | The letter strip, the wheel's keyboard: the set switcher, the run, the return key and the key pop | [Text entry](oled-design.md#text-entry) |
 | `pages.c`           | Every page by name: the list a route's segment reopens and the engine check walks          |                                                 |
 | `test_engine.c`     | The toolkit's own checks, built by `tools/ui.py test host`                              |                                                 |
 | `test_q2spot.c`    | `q2spot.c`'s checks and fuzz pass under the sanitizers (`make q2spot-test`; `test/ui.py cardapp`) | [ui-rewrite: Card app pages](ui-rewrite.md#card-app-pages) |

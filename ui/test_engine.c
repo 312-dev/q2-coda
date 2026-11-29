@@ -340,6 +340,59 @@ static void paint_guard(void) {
     check("with nothing marked no frame goes out", ui_frame(0, 0) == 0, "");
 }
 
+/* A text entry answers its caller once (ui/entry.c entry_open): done with the text when it is committed, which closes
+ * the page or, turned away, keeps it; cancel when the page closes with nothing committed. In a child, on the letter
+ * strip, over a page of its own. */
+static int entry_done_n, entry_cancel_n, entry_refuse;
+static char entry_got[ENTRY_MAX + 1];
+static const char *entry_done(const char *text) {
+    ++entry_done_n;
+    snprintf(entry_got, sizeof entry_got, "%s", text);
+    return entry_refuse ? "No" : 0;
+}
+static void entry_cancelled(void) { ++entry_cancel_n; }
+static void entry_key(int key) {
+    static unsigned us = 2000000;
+    input_t in[2] = { { IN_KEY_DOWN, key, 0, us / 1000, 0, 0, 0 }, { IN_KEY_UP, key, 0, us / 1000, 0, 0, 0 } };
+    for (int i = 0; i < 2; ++i) ui_clock_fake(us += 16667), ui_frame(&in[i], 1);
+}
+static void entry_answers(void) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        static const ui_page under = { .name = "good", .draw = draw_none };
+        entry_opts o = { .mode = ENTRY_TEXT, .text = "ab", .max = 8, .done = entry_done, .cancel = entry_cancelled };
+        int bad = 0;
+        fclose(stderr);
+        kb_force("strip");
+        ui_push(&under, 0);
+        int base = ui_depth();
+        /* committed: Centre types the strip's first letter, Play/Pause commits; the page closes, no cancel */
+        entry_open(&o);
+        entry_key(KEY_UI_CENTRE), entry_key(KEY_UI_PLAY);
+        bad |= !(entry_done_n == 1 && !strcmp(entry_got, "aba") && !entry_cancel_n && ui_depth() == base);
+        /* cancelled: Return shuts the keyboard, Return again leaves; cancel once, done never */
+        entry_done_n = 0;
+        entry_open(&o);
+        entry_key(KEY_UI_RETURN), entry_key(KEY_UI_RETURN);
+        bad |= !(entry_done_n == 0 && entry_cancel_n == 1 && ui_depth() == base) << 1;
+        /* turned away, then left: done once, the page kept; then cancel */
+        entry_cancel_n = 0, entry_refuse = 1;
+        entry_open(&o);
+        entry_key(KEY_UI_PLAY);
+        bad |= !(entry_done_n == 1 && !entry_cancel_n && ui_depth() == base + 1) << 2;
+        entry_key(KEY_UI_RETURN), entry_key(KEY_UI_RETURN);
+        bad |= !(entry_done_n == 1 && entry_cancel_n == 1 && ui_depth() == base) << 3;
+        _exit(bad);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int bad = WIFEXITED(status) ? WEXITSTATUS(status) : 255;
+    check("a text entry committed hands done the text and closes with no cancel", !(bad & 1), "status %x", status);
+    check("a text entry left by Return tells cancel once and done never", !(bad & 2), "status %x", status);
+    check("a text done turns away stays open, and leaving it then is a cancel", !(bad & 12), "status %x", status);
+}
+
 /* the turn to a 6-bit panel: the bits the panel drops are clear, black stays black, a flat colour
  * is the nearest level, and a ramp, dithered where it was drawn, keeps its mean */
 static void narrow(const char *fb) {
@@ -587,6 +640,7 @@ int main(int argc, char **argv) {
     pure_snapshots();
     paint_guard();
     ctl_lines();
+    entry_answers();
     printf("q2ui-test: %s\n", failed ? "FAILED" : "all checks passed");
     return failed;
 }

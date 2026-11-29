@@ -74,7 +74,8 @@ def folder(work, n):
 def base_args(binary, d):
     # Songs first, as these checks were written for it (a later --page wins); Home is the program's own first page
     # 8 bits to the panel file, so its pixels are the canvas's own: the Q2's default dithers them to 6
-    return [str(binary), '--page', 'songs', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
+    # The letter strip for a text entry's keyboard, as these checks were written for (a later --keyboard wins)
+    return [str(binary), '--page', 'songs', '--keyboard', 'strip', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
             '--stats', d/'stats.json', '--state', d/'state', '--cmdq', d/'cmdq', '--playlist', d/'list', '--backlight', d/'backlight',
             '--now', d/'now', '--cover', d/'cover.jpg', '--ask', d/'ask', '--power', d/'power', '--wifi', d/'wifi',
             '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
@@ -6953,7 +6954,7 @@ def bt_device(binary, work):
     return good
 
 
-STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/strip.c: the strip's top, a cell, the run's first cell
+STRIP_Y, STRIP_CELL, STRIP_RUN_X = 254, 19, 106  # ui/kb_strip.c: the strip's top, a cell, the run's first cell
 GS_BT = 'status power=1 state=on device= name= kind= codec= battery=-1 output=dac alias=Fixture%20Adapter'
 # the alias last on the longest line Q2BT/1 can send: a connected device's 248-byte name (BlueZ's most), every byte
 # percent-encoded, so the alias is read only when the whole line is kept
@@ -6995,7 +6996,7 @@ def strip_run(binary, work, name, lines, answers=None, options=()):
 
 
 def strip_entry(binary, work):
-    """The letter strip (ui/strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
+    """The letter strip (ui/entry.c and ui/kb_strip.c, patch/search_strip.c's for a name's or a box's page), on Guest Play's Name, a
     Trusted Guest's Rename and the hotspot's Password (ui/guest_set.c, patch/guest_ui.c), each sending its Q2GUEST/1 verb
     with the text typed: a word by the wheel and Centre, the set switch and the space, the cursor moved and a character put
     in the middle, Previous held erasing sooner each time, one turn stopping at either end, Return shutting the strip and
@@ -7253,7 +7254,7 @@ def wifi_net(binary, work):
                   rows.get('joined', [''] * 5)[2:4] == ['Café Test\t\tConnected\twifi_3 lock', 'Fixture Cafe\t\t\twifi_1'],
                   f"{verbs} {rows.get('joined')}")
     dots = pics.get('dots')
-    if dots:  # the field's text line (ui/strip.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
+    if dots:  # the field's text line (ui/entry.c's field, y 106 to 150): dots on it, nothing where b's ascender would rise
         ink = lambda y0, y1: sum(1 for y in range(y0, y1) for x in range(62, 300) if dots.at(x, y)[0] > 120)  # the cursor at 56
         good &= check("The password shows as dots: ink on the dots' line, none where b's ascenders rise",
                       ink(125, 132) > 40 and ink(114, 121) == 0, f'{ink(125, 132)} on the line, {ink(114, 121)} above')
@@ -7281,12 +7282,12 @@ def strip_first(frames, test, start=0):
     return next((i for i in range(start or 0, len(frames)) if test(frames[i])), None)
 
 
-PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/strip.c lay)
+PASS_LEN, LOUPE_TOP, LOUPE_LINE = 14, 50, (0x6e, 0x6e, 0x6e)  # tulip-river-42; the loupe's top over the field (ui/entry.c lay)
 NAME_Y = 106  # Guest Play's Name row: its box y 90 to 122, the text's line
 
 
 def strip_touch(binary, work):
-    """The letter strip's touch and holds (ui/strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
+    """The letter strip's touch and holds (ui/entry.c and ui/kb_strip.c, the payload's ss_grab, ss_hold_* and search_strip_close). On the
     hotspot's Password field, a finger held still in the text puts the cursor at the press and shows the loupe 250 ms on,
     grown from half size over 100 ms (whole at once under Reduce Motion), drawn over the status row; a drag shows it at
     once and the cursor follows; held at an edge that cuts the text it nudges the cursor a character every 150 ms until
@@ -8210,6 +8211,19 @@ def ring_raw(binary, work):
                                      'key return', 'rest'])
     good &= check('a page under another is sent no report: Control Center pulled over the card, the turn after it is not the '
                   "card's", trace[-1].get('reports') == 8 and trace[-1].get('sum') == 28, trace[-1])
+    return good
+
+
+def kb_types(binary, work):
+    """Text entry under each kind of keyboard (ui/entry.c, ui/kb.h; docs/ui-rewrite.md#text-entry): which kind opens
+    is --keyboard's, else [Q2POD] KEYBOARD's, and the page's trace says which (kb=, a KB_KIND_*)."""
+    good = True
+    done = subprocess.run([str(binary), '--keyboard', 'nosuch'], capture_output=True, text=True, timeout=20)
+    good &= check('--keyboard with a name no keyboard has is refused: exit 2 and a line saying so',
+                  done.returncode == 2 and 'no keyboard named nosuch' in done.stderr, f'{done.returncode} {done.stderr[:80]}')
+    _, _, frames, _ = strip_run(binary, work, 'kinds', TO_NAME + ['run 100'], options=('--keyboard', 'strip'))
+    good &= check("a name's entry under --keyboard strip opens the letter strip: kb=3 in its trace, the highlight on a",
+                  bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
     return good
 
 
@@ -11857,6 +11871,8 @@ def main():
             good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
+        if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
+            good &= kb_types(binary, work)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks
             good &= ring_raw(binary, work)
         if not only or 'wheelscroll' in only:

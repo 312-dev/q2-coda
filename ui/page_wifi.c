@@ -20,9 +20,9 @@
  * then Search Again (`scan`, as the page opens and as Wi-Fi comes on). The saved networks are `networks`' lines, asked
  * as the page opens and after each add and forget. Centre on a network: a saved one is joined (`join SSID`, waited
  * for, an err its toast; with a Q2NET/1 whose caps has no join, `wake` holds the radio up for wpa_supplicant to pick
- * among the saved), an open one is saved (`add SSID`), and a secure one not saved opens the letter strip for its
+ * among the saved), an open one is saved (`add SSID`), and a secure one not saved opens a text entry (ui/entry.c) for its
  * password (dots, the return key's arrow right), whose submit sends `add SSID PASSPHRASE` and waits for its answer, an
- * err kept on the strip as its toast. Centre held on a saved network asks Forget on the danger card and sends `forget
+ * err kept on the entry as its toast. Centre held on a saved network asks Forget on the danger card and sends `forget
  * SSID` only at its Forget. SSIDs and passphrases go percent-encoded; status and a scan's ap lines carry a name as
  * wpa_supplicant writes it (\xNN for a byte past ASCII), undone here (wpa_name), so a name is the same bytes from
  * every line. A draw reads only what the lines left here. */
@@ -60,7 +60,7 @@ static int n_saved, n_saved_fill;
 static char joining[SSID_MAX];
 static char failed[SSID_MAX]; /* the network a watch's `join failed` last named, until the next join or scan */
 static int failed_key;        /* ... its reason=key: the passphrase refused */
-static char picked[SSID_MAX]; /* the network the password strip or the Forget card is about */
+static char picked[SSID_MAX]; /* the network the password's entry or the Forget card is about */
 
 static int told_on(void) {
     char v[16];
@@ -188,7 +188,7 @@ static void row(void *ctx, int i, ui_row *out) {
 }
 
 /* The network the selection is on, as the page last saw it while on top, and whether the networks changed under
- * another page (the letter strip, the card) since */
+ * another page (the text entry, the card) since */
 static char followed[SSID_MAX];
 static int refollow;
 static void follow_sel(void) {
@@ -254,7 +254,7 @@ static void pass_edit(const char *ssid) {
     static char note[48];
     snprintf(picked, sizeof picked, "%s", ssid);
     snprintf(note, sizeof note, "To join %.32s", ssid);
-    strip_edit(&(strip_opts){ .ret = STRIP_GO, .max = PASS_MAX, .secret = 1, .note = note, .done = pass_done });
+    entry_open(&(entry_opts){ .mode = ENTRY_PASSWORD, .ret = ENTRY_GO, .max = PASS_MAX, .note = note, .done = pass_done });
 }
 /* `join SSID` for a saved network, waited for: it joining first until status names it connected or a `join failed`
  * names it (the joining set before the ask, as that line can come in the same read as the ok); an err its toast, and

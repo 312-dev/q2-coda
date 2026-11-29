@@ -16,7 +16,7 @@
  *
  * On VampOS (api_vamp) the page is Q2BT/1's (docs/platform/bt.md, ui/api.c bt_api_line), as today's payload has it
  * (patch/bt_ui.c, patch/bt_detail.c, patch/bt_name.c): the switch sends `power on|off`; Name, the adapter's alias=,
- * follows it, and opens the letter strip (strip_edit, as Guest Play's Name) to send `alias NAME`; the devices are
+ * follows it, and opens a text entry (entry_open, as Guest Play's Name) to send `alias NAME`; the devices are
  * `devices`' lines, asked again at each change of the status line and after each pair, connect, disconnect and forget,
  * a watch's `device` line for one that changed (a rename, its battery) taken over its row, a scan's `found` lines added
  * to Other Devices as they come, and a device connecting is the status line's device while its state is connecting.
@@ -422,7 +422,7 @@ static void forget_answered(int n) {
     if (!strcmp(picked, forgetting)) ui_pop();
 }
 static void curve_push(void);
-/* ---- Name and Rename on the letter strip (ui/strip.c), as the payload's (patch/bt_name.c bt_name_done,
+/* ---- Name and Rename typed (ui/entry.c), as the payload's (patch/bt_name.c bt_name_done,
  * patch/bt_detail.c renamed): the edge spaces gone, then today's rule, then the verb; its answer is the toast ---- */
 static const char *name_sent(const char *text, const char *head) {
     char name[BT_NAME_CHARS + 1], enc[3 * BT_NAME_CHARS + 1], verb[3 * BT_NAME_CHARS + 32];
@@ -437,17 +437,17 @@ static const char *name_sent(const char *text, const char *head) {
     return api_bt_send(verb) ? "Can't rename it now" : 0;
 }
 static const char *alias_done(const char *text) { return name_sent(text, "alias"); }
-static char renaming[18]; /* the device the strip renames */
+static char renaming[18]; /* the device the entry renames */
 static const char *rename_done(const char *text) {
     char head[32];
     snprintf(head, sizeof head, "rename %s", renaming);
     return name_sent(text, head);
 }
-/* the strip over the row the wheel is on: the Q2's name, phones' and cars' name for it, or the picked device's */
+/* the entry over the row the wheel is on: the Q2's name, phones' and cars' name for it, or the picked device's */
 static void name_edit(int device) {
     char text[sizeof devs[0].name];
     const struct dev *d = picked_dev();
-    strip_opts o = { .ret = STRIP_SAVE, .max = BT_NAME_CHARS, .label = "Name", .note = "Phones and cars see this name",
+    entry_opts o = { .mode = ENTRY_NAME, .ret = ENTRY_SAVE, .max = BT_NAME_CHARS, .label = "Name", .note = "Phones and cars see this name",
                      .done = alias_done };
     if (device) {
         if (!d) return;
@@ -458,7 +458,7 @@ static void name_edit(int device) {
         api_bt_alias(text, sizeof text);
     o.text = text;
     o.row_y = list_selected_y(list_page_list(ui_top()), &o.row_h);
-    strip_edit(&o);
+    entry_open(&o);
 }
 static void dev_chosen(void *ctx, int i) {
     (void)ctx;

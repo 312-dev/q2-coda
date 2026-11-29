@@ -53,7 +53,7 @@ const ui_named ui_pages[] = {
     { "guesttrust", open_guest_trust, 0, "guestset" },
     { "hotspot", open_hotspot, 1, "guestset" },
     { "guestconnect", open_guest_connect, 0, "guestset" },
-    { "strip", open_strip, 0, "guestset" }, /* the letter strip, as Guest Play's Name opens it */
+    { "strip", open_strip, 0, "guestset" }, /* a text entry (entry.c), as Guest Play's Name opens it */
     { "general", settings_route, 1, 0 },
     { "about", settings_route, 1, 0 },
     { "datetime", settings_route, 1, 0 },

@@ -935,7 +935,7 @@ void guest_set_push(void);
 void guest_connect_push(void);     /* Let a Guest Connect: sends open */
 void guest_hotspot_push(void);
 int guest_trust_push(int k);       /* Trusted Guest k's page; 0 when there is none */
-void guest_name_edit(void);        /* Guest Play's Name on the letter strip, over the settings' selected row */
+void guest_name_edit(void);        /* Guest Play's Name in a text entry, over the settings' selected row */
 /* Leave q2ui for a page of demo's it has not got (docs/ui-rewrite.md#cutover): demo opens the page
  * named, takes the screen, and starts q2ui again where it was when the page is left. */
 void ui_demo_page(const char *name);
@@ -963,45 +963,55 @@ void radio_pane_enter(int in); /* the pane became Radio's: 1 sliding in over the
 int radio_pane_moving(void);   /* 2 its way in, 1 its rings while Radio plays, 0 still */
 void radio_pane_draw(rect_t part, rectf_t pane, const image_t *cover); /* part of it, the cover under its way in */
 
-/* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
-#define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
-enum { STRIP_GO, STRIP_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
-/* Search's form (strip_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
- * results, which their own code keeps (ui/page_search.c). The strip types the text and hands the wheel to the results:
+/* ---- entry.c: text entry, one page for every text typed (docs/ui-rewrite.md#text-entry) ---- */
+#define ENTRY_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
+enum { ENTRY_GO, ENTRY_SAVE }; /* the return key's mark: an arrow right, or a check where a name or value is saved */
+/* What is typed: a text of any kind; a name (a device's, a preset's, a playlist's: words, the keyboard may guess by
+ * them); a password (dots, the character just typed shown a second, and nothing guessed or kept); a number (an EQ
+ * band's Frequency or Q: digits and a point alone, the text selected as it opens so the first key typed replaces
+ * it, as the payload's T9 "123" page, peq_ui.c numbers); Search's query, each change told to its results (.body). */
+enum { ENTRY_TEXT, ENTRY_NAME, ENTRY_PASSWORD, ENTRY_NUMBER, ENTRY_SEARCH };
+/* Search's form (entry_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
+ * results, which their own code keeps (ui/page_search.c). The entry types the text and hands the wheel to the results:
  * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
-enum { STRIP_KEEP, STRIP_TO_FIELD, STRIP_TO_STRIP }; /* the results keep the wheel; it goes to the query line; the strip opens */
+enum { ENTRY_KEEP, ENTRY_TO_FIELD, ENTRY_TO_KEYS }; /* the results keep the wheel; it goes to the query line; the keyboard opens */
 typedef struct {
     const char *hint;                     /* the empty text's placeholder */
     void (*changed)(const char *text);    /* the text typed or erased */
     int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
-    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): STRIP_* */
-    void (*step)(int open);               /* each frame, open: the strip shows (the results end above it) */
-    void (*draw)(rect_t r, int open);     /* the results, under the query line */
-    int (*trace)(char *out, size_t room); /* their part of the trace line, after the strip's */
+    int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): ENTRY_* */
+    /* each frame, and the results drawn under the query line: kb_top is the keyboard's top on the screen while it
+     * shows (the results end above it), 0 while it is shut (they run to the screen's foot) */
+    void (*step)(int kb_top);
+    void (*draw)(rect_t r, int kb_top);
+    int (*trace)(char *out, size_t room); /* their part of the trace line, after the entry's */
     void (*close)(void);
-} strip_body;
+} entry_body;
 typedef struct {
+    int mode;          /* ENTRY_TEXT, _NAME, _PASSWORD, _NUMBER or _SEARCH */
     const char *text; /* the text it opens with, the cursor after it (copied) */
-    int max;           /* bytes at most; 0 or more than STRIP_MAX: STRIP_MAX */
-    const char *label; /* shown before the text in its row (a cell), or over its field; a password's field says "Password" */
+    int max;           /* bytes at most; 0 or more than ENTRY_MAX: ENTRY_MAX */
+    const char *label; /* its title: shown before the text in its row (a cell), or over its field; a password's field says "Password" */
     const char *note;  /* who sees the text, under it; 0 none */
-    int secret;        /* a password: dots, the character just typed shown a second */
-    int ret;           /* STRIP_GO or STRIP_SAVE */
+    int ret;           /* ENTRY_GO or ENTRY_SAVE */
     int row_y, row_h;  /* the row it was opened from, on the screen (list_selected_y), typed in its place; row_h 0: a field of its own */
-    /* submitted (the return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown as a toast,
-     * the strip staying open */
+    /* committed (the keyboard's return key or Play/Pause): 0 takes it and closes the page, else what is wrong, shown
+     * as a toast, the keyboard staying open */
     const char *(*done)(const char *text);
-    const strip_body *body; /* Search's form: the page is "search", done is not called, row_y and label unused */
-    /* 1: a number (an EQ band's Frequency or Q): the 123 set alone, its digits and a point, no space and no switch,
-     * and the text selected as it opens, so the first key typed replaces it (the payload's T9 "123" page, peq_ui.c
-     * numbers) */
-    int numbers;
-} strip_opts;
-void strip_edit(const strip_opts *o); /* the strip opened over the page; the strings other than text must outlive it */
+    void (*cancel)(void); /* the page closed with nothing committed (Return, Return held); 0: nobody to tell */
+    const entry_body *body; /* ENTRY_SEARCH's form: the page is "search", done is not called, row_y and label unused */
+} entry_opts;
+void entry_open(const entry_opts *o); /* the entry opened over the page; the strings other than text must outlive it */
 #define BT_NAME_CHARS 30            /* the most a Bluetooth or Guest Play name holds (patch/bt_name.c BT_NAME_MAX) */
 int bt_name_valid(const char *s); /* 1 to BT_NAME_CHARS printable ASCII, no " ' \\ `, no space first or last (guest_set.c) */
-int strip_hold(void); /* Return held on any page: 1 when the hold is the strip's (its card closes it), not Control Center's */
-int strip_typing(void); /* the top page is the strip's (Search's too) and the strip shows: its keys are the strip's */
+int entry_hold(void); /* Return held on any page: 1 when the hold is a text entry's (its card closes it), not Control Center's */
+int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
+/* ---- kb.c: which keyboard a text entry opens (ui/kb.h), by the Keyboard setting's number ---- */
+enum { KB_KIND_QWERTY, KB_KIND_GROUPS, KB_KIND_RING, KB_KIND_STRIP, KB_KINDS };
+#define KB_KIND_DEFAULT KB_KIND_STRIP
+int config_keyboard(void); /* [Q2POD] KEYBOARD: a KB_KIND_*, else KB_KIND_DEFAULT (config.c) */
+int entry_kb_top(void); /* where the keyboard a text entry would open now has its top, on the screen */
+int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting; 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);
