@@ -232,6 +232,7 @@ int input_open(const char *dir);
 int input_fds(int *fds, int max);
 int input_read(input_t *out, int max); /* what has arrived, without waiting */
 int input_wheel_feed(int x, int touching, unsigned ms, input_t *out, int max); /* a script's wheel, read as the device's */
+float input_tick_units(void); /* the wheel's travel a tick (200 a turn), by Wheel Sensitivity */
 extern uint64_t input_at_us;            /* when the first event the last input_read took happened (mono_us) */
 int wheel_steps(int speed); /* a level's steps for a tick at speed: demo's volume curve (patch/volume.c vol_accel) */
 int input_wait_ms(void);               /* until a held key's hold is due; -1: no key is down */
@@ -519,8 +520,21 @@ enum { SONG_ARTIST_INLINE, SONG_ARTIST_SELECTED, SONG_ARTIST_RIGHT, SONG_ARTIST_
 enum { SONG_LENGTH_ALBUMS, SONG_LENGTH_ALL, SONG_LENGTH_OFF };
 int config_song_artist(void); /* [IPOD] SONGARTIST */
 int config_song_length(void); /* [IPOD] SONGLENGTH */
+/* Wheel Sensitivity's range and step (patch/playback.h WHEEL_PCT_MIN, patch/crossfade.c's slider steps) */
+enum { WHEEL_PCT_MIN = 10, WHEEL_PCT_MAX = 200, WHEEL_PCT_STEP = 10, WHEEL_PCT_DEFAULT = 50 };
+int config_wheel_pct(void); /* [Q2POD] WHEELSENSITIVITY: WHEEL_PCT_MIN to _MAX in tens, else WHEEL_PCT_DEFAULT */
+void controls_push(void);     /* Settings > Controls (page_controls.c) */
+void buttons_lock_push(void); /* ... and its Buttons Lock */
 void fb_warm(int kelvin);        /* Night Shift's warming of every pixel turned to the panel; 0 off (fb.c) */
 void display_push(void);         /* Settings > Display (page_display.c) */
+/* ---- page_battery.c: Settings > Battery on Vamp OS, its Standby page and Battery History ---- */
+void battery_push(void);
+void standby_push(void);
+void battery_history_push(void);
+void battery_history_row(const char *line);   /* a `row at=S level=P` of `battery history`'s answer (api.c) */
+void battery_history_done(int ok);            /* its closing ok (1) or err (0) */
+void battery_history_event(const char *line); /* a watch's `history at=S level=P rows=N` */
+void battery_carmode(int left);               /* a watch's `carmode off left=N`, or -1 its `carmode cancelled` */
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
@@ -559,6 +573,10 @@ extern int list_motion; /* 0: every move is at its end at once (a bench, Reduce 
 /* 1 (--wheel-scroll follow, the default): while the wheel turns, the rows go on between ticks at the finger's speed;
  * 0 (tick): they glide a tick's rows on at each tick (list.c follow) */
 extern int list_wheel_follow;
+/* a finger on a list (list.c list_touch): --touch-slop N, the px before it drags (10); --touch-catchup on, the rows
+ * closing the slop's gap so they sit under it (off); --edge-give F, the share of it they follow past an end (0.35) */
+extern int list_touch_slop, list_touch_catchup;
+extern float list_edge_give;
 extern int list_living, list_living_fps; /* the living row: drawn; its frames a second at rest (list.c) */
 /* A page that is one list and nothing else. */
 extern const ui_page list_page;
@@ -569,6 +587,7 @@ ui_list *list_page_list(void *st);
 int list_trace(char *out, size_t room);
 int list_rows_dump(const char *path); /* the top list's rows as text, a line each (a script's rows FILE) */
 int list_captions_dump(const char *path); /* ... their captions, a line each, empty for none (captions FILE) */
+int list_subs_dump(const char *path);     /* ... their second lines, a line each, empty for none (subs FILE) */
 /* ... and those in sight as laid out, a line each: the row, then where its title, detail and length begin and end,
  * where the playing song's bars end (0 for a part it has not) and the length shown, tab-separated (a script's
  * layout FILE) */
@@ -659,6 +678,7 @@ int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
+int api_sys_history(void);            /* `battery history` asked, its rows to page_battery.c; 0 asked */
 int api_sys_has(const char *w);       /* the word w among Q2SYS/1's caps (a verb it serves) */
 int api_screen(int on);               /* Q2SYS/1 `screen on` or `screen off`; 0 sent, -1 off Vamp OS */
 const char *api_guest_status(void);   /* Q2GUEST/1's last status line, "" with none */
@@ -718,6 +738,8 @@ int lib_ask(const char *cmd, lib_reader read, void *ctx); /* cmd's lines sent; 0
 int lib_asking(void);                                     /* asks whose answers have not ended */
 void lib_ask_wait(unsigned ms);                           /* a script's wait for them (main.c's `api`) */
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
+int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
+void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
@@ -837,6 +859,13 @@ void radio_list_push(void); /* its stations list, over it */
 /* a Q2RADIO/1 line (ui/api.c): 's' status ("" the service gone), 't' a station, 'v' stations' end, 'l' a list event,
  * 'k' seek's answer, 'z' place's */
 void radio_said(char kind, const char *line);
+int radio_owner(void); /* Radio as Now Playing: 1 its receiver holds the player, 2 paused, 0 none (Q2RADIO/1's status) */
+int radio_freq(void);  /* the status line's needle, 10 kHz, -1 with none */
+void now_push(void);   /* Now Playing's ways in: Radio's page while Radio owns it, else Now Playing */
+/* ---- radio_pane.c: Home's art pane while Radio is Now Playing (docs/oled-design.md#homes-art-pane-while-radio-plays) ---- */
+void radio_pane_enter(int in); /* the pane became Radio's: 1 sliding in over the cover, 0 there at once; -1 it went */
+int radio_pane_moving(void);   /* 2 its way in, 1 its rings while Radio plays, 0 still */
+void radio_pane_draw(rect_t part, rectf_t pane, const image_t *cover); /* part of it, the cover under its way in */
 
 /* ---- strip.c: the letter strip, a text typed with the wheel (docs/oled-design.md#text-entry) ---- */
 #define STRIP_MAX 64 /* bytes typed, at most (a WPA passphrase is 63) */
@@ -881,6 +910,11 @@ int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
+/* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
+enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
+void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+/* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
+void years_push(void);
 
 /* ---- qr.c: a QR code of a text ---- */
 #define QR_MAX 57 /* version 10's side, the largest made */
@@ -897,6 +931,8 @@ extern const ui_named ui_pages[];
 extern const unsigned ui_pages_n;
 extern const char *const ui_demo_missing[]; /* demo's pages q2ui names and has not got (pages.c) */
 extern const unsigned ui_demo_missing_n;
+extern const char *const ui_demo_today[]; /* demo's pages q2ui opens on today's Vamp alone: Vamp OS has q2ui's own */
+extern const unsigned ui_demo_today_n;
 int ui_open_route(const char *seg); /* a route's segment ("songs", "playlist.3") opened: 1; 0 when none is named so */
 
 #endif

@@ -187,11 +187,11 @@ def test_the_switches_and_settings_are_set_as_demo_sets_them(gate):
     assert s['net'].asked() == ['off', 'smart off'] and s['bt'].asked() == ['power on'], (s['net'].asked(), s['bt'].asked())
     c = config(root)
     for line in ('LIGHT=2', 'REDUCEMOTION=1', 'HOME=1', 'SONGARTIST=3', 'SONGLENGTH=2', 'NIGHTSHIFT=2', 'NIGHTK=3100',
-                 'GAPLESS=0', 'XFADE=1', 'CARREMOTE=0', 'SMARTWIFI=0', 'LIGHTNESS=40'):
+                 'GAPLESS=1', 'XFADE=1', 'CARREMOTE=0', 'SMARTWIFI=0', 'LIGHTNESS=40'):
         assert f'\n{line}\n' in c, (line, c)
     assert 'LIGHT=9' not in c, 'a value out of its range refused'
     assert s['play'].asked() == ['eq on'], s['play'].asked()  # the EQ circle: q2playd's (docs/playd.md#the-eq-switch)
-    assert c.index('[PLAYSET]') < c.index('GAPLESS=0') < c.index('[Q2POD]'), 'in its own section'
+    assert c.index('[PLAYSET]') < c.index('GAPLESS=1') < c.index('[Q2POD]'), 'in its own section, Smart Crossfade on turning it on'
     assert c.index('[IPOD]') < c.index('LIGHT=2'), 'a missing section added'
 
 
@@ -212,6 +212,45 @@ def test_the_battery_page_s_settings_are_written_where_q2sysd_and_q2playd_read_t
     assert c.index('[PLAYSET]') < c.index('USBDAC_CHARGE=0') < c.index('[Q2POD]')
     for bad in ('USBDAC_CHARGE=2', 'STANDBYLIMIT=4', 'CHARGELIMIT=2', 'STANDBYMODE=2', 'SAVEPOWERMODE=5', 'SAVEPOWERMODE=-1', 'CARMODE=2'):
         assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+
+
+def test_the_playback_page_s_settings_are_written_where_q2playd_reads_them(gate):
+    """Settings > Playback (patch/nav/rows_settings.c ringnav_audioset): Play Mode ([PLAYSET] PLAYMODE 0 to 3, stock's
+    page), Memory Playback (MEMORYPLAY 0 Off, 1 Track, 2 Location), Resume Songs ([Q2POD] RESUMEMIN 0 or 20 to 120 in
+    fives), Mono Audio and Swap L/R ([Q2POD] MONO, SWAPLR), Max Volume ([PLAYSET] MAXVOLUME 0 to 100) and Default
+    Volume's switch and level (BOOTVOLFLAG, BOOTVOLUME 0 to 100), each q2playd's to read again; a value out of range
+    refused"""
+    root, s, ctl = gate
+    send(ctl, 'set playmode 2', 'set memplay 2', 'set resumemin 45', 'set mono 1', 'set swaplr 1', 'set maxvol 65',
+         'set bootvol 1', 'set bootlevel 20',
+         'set playmode 4', 'set playmode -1', 'set memplay 3', 'set resumemin 15', 'set resumemin 125', 'set resumemin 22',
+         'set mono 2', 'set swaplr -1', 'set maxvol 101', 'set maxvol -1', 'set bootvol 2', 'set bootlevel 101')
+    assert until(lambda: '\nBOOTVOLUME=20\n' in config(root)), config(root)
+    time.sleep(0.3)
+    c, keys, sec = config(root), {}, ''
+    for l in c.splitlines():
+        sec = l.strip('[]') if l.startswith('[') else sec
+        if '=' in l:
+            keys.setdefault(f'{sec}.{l.split("=")[0]}', []).append(l.split('=', 1)[1])
+    want = {'PLAYSET.PLAYMODE': ['2'], 'PLAYSET.MEMORYPLAY': ['2'], 'Q2POD.RESUMEMIN': ['45'], 'Q2POD.MONO': ['1'],
+            'Q2POD.SWAPLR': ['1'], 'PLAYSET.MAXVOLUME': ['65'], 'PLAYSET.BOOTVOLFLAG': ['1'], 'PLAYSET.BOOTVOLUME': ['20']}
+    assert {k: keys.get(k) for k in want} == want, c
+    assert not {'Q2POD.MAXVOLUME', 'PLAYSET.MONO', 'PLAYSET.RESUMEMIN'} & set(keys), ('each in its own section', c)
+    for bad in ('PLAYMODE=4', 'PLAYMODE=-1', 'MEMORYPLAY=3', 'RESUMEMIN=15', 'RESUMEMIN=125', 'RESUMEMIN=22', 'MONO=2',
+                'SWAPLR=-1', 'MAXVOLUME=101', 'MAXVOLUME=-1', 'BOOTVOLFLAG=2', 'BOOTVOLUME=101'):
+        assert f'\n{bad}\n' not in c, ('a value out of its range refused', bad)
+    send(ctl, 'set resumemin 0')
+    assert until(lambda: '\nRESUMEMIN=0\n' in config(root)), 'Off'
+
+
+def test_smart_crossfade_on_turns_gapless_on_and_off_leaves_it(gate):
+    """crossfade.c xfade_set: XFADE written, and on with Gapless off GAPLESS=1 too; off leaves Gapless as it is"""
+    root, s, ctl = gate
+    send(ctl, 'set gapless 0', 'set xfade 1')
+    assert until(lambda: '\nXFADE=1\n' in config(root) and '\nGAPLESS=1\n' in config(root)), config(root)
+    send(ctl, 'set xfade 0')
+    assert until(lambda: '\nXFADE=0\n' in config(root)), config(root)
+    assert '\nGAPLESS=1\n' in config(root), 'off leaves Gapless'
 
 
 def test_the_controls_page_s_settings_are_written_as_the_payload_writes_them(gate):

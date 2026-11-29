@@ -392,6 +392,62 @@ def test_the_volume_s_save_waits_for_the_lock_every_writer_of_config_ini_takes(r
     assert wait_for_value(lambda: (root/'mnt/data/config.ini').read_text(), held.replace('VOLUME=37', 'VOLUME=61'))
 
 
+def rewrite(root, text):
+    """config.ini written as ini/q2ini.h writes it (q2gate's `set`): whole beside it, then renamed over it"""
+    (root/'mnt/data/config.ini.new').write_text(text)
+    os.replace(root/'mnt/data/config.ini.new', root/'mnt/data/config.ini')
+
+
+def test_max_volume_set_in_settings_pulls_the_volume_down_at_once_and_saves_it(run):
+    """inline_slider.c set_value IS_MAXVOL: [PLAYSET] MAXVOLUME changed (q2gate's `set maxvol`) is the cap from then
+    on, and a volume above it comes down to it on the DAC and is saved as VOLUME; a higher one leaves the volume"""
+    root, pl = run
+    fifo(root, 'volume 61')
+    assert wait_for_value(lambda: ini(root).get('PLAYSET.VOLUME'), '61'), 'saved: nothing waiting to be'
+    rewrite(root, (root/'mnt/data/config.ini').read_text().replace('MAXVOLUME=80', 'MAXVOLUME=50'))
+    assert wait_for_value(lambda: (now(root, 0)['volume'], dac(root)[-1]), ('50', (50, 50))), (now(root, 0), dac(root))
+    assert wait_for_value(lambda: ini(root).get('PLAYSET.VOLUME'), '50'), ini(root)
+    fifo(root, 'volume 70')
+    assert now(root)['volume'] == '50', 'the new cap'
+    rewrite(root, (root/'mnt/data/config.ini').read_text().replace('MAXVOLUME=50', 'MAXVOLUME=90'))
+    time.sleep(1.5)
+    assert now(root, 0)['volume'] == '50', 'a higher cap leaves the volume'
+    fifo(root, 'volume 85')
+    assert now(root)['volume'] == '85'
+
+
+def test_a_setting_changed_twice_within_a_second_is_followed_both_times(run):
+    """two writes of config.ini in one second that leave it the same size (MONO=1, then MONO=0, as two flips of Mono
+    Audio through q2gate): the second is read too, each write being a new file (q2ini.h renames)"""
+    root, pl = run
+    rewrite(root, CONFIG.replace('THEME=0\n', 'THEME=0\nMONO=1\n'))
+    first = (root/'mnt/data/config.ini').stat().st_mtime_ns
+    assert wait_for_value(lambda: word(root, 'q2mono'), 1, 3)
+    rewrite(root, CONFIG.replace('THEME=0\n', 'THEME=0\nMONO=0\n'))
+    os.utime(root/'mnt/data/config.ini', ns=(first, first))  # the same second as the first write, to the nanosecond
+    assert wait_for_value(lambda: word(root, 'q2mono'), 0, 3), 'the second write, of the same size in the same second'
+
+
+@pytest.mark.parametrize('config', [CONFIG.replace('[PLAYSET]\n', '[PLAYSET]\nPLAYMODE=0\n').replace('THEME=0\n', 'THEME=0\n[IPOD]\nNPREPOFF=1\n')])
+def test_play_mode_set_on_its_settings_page_is_followed(run):
+    """stock's Play Mode page (config_playmode, q2gate's `set playmode`) writes [PLAYSET] PLAYMODE alone: the queue
+    playing follows it (shuffled from the song playing, or its own order back), Now Playing's kept pair as it was"""
+    root, pl = run
+    play_list(root, [1, 2, 3], 1)
+    pl.pump()
+    base = (root/'mnt/data/config.ini').read_text()
+    rewrite(root, base.replace('PLAYMODE=0', 'PLAYMODE=2'))
+    assert wait_for_value(lambda: (now(root, 0)['shuffle'], now(root, 0)['repeat']), ('1', '0')), now(root, 0)
+    assert ini(root)['IPOD.NPREPOFF'] == '1' and 'IPOD.NPSHUFONE' not in ini(root), ini(root)
+    rewrite(root, base.replace('PLAYMODE=0', 'PLAYMODE=1'))
+    assert wait_for_value(lambda: (now(root, 0)['shuffle'], now(root, 0)['repeat']), ('0', '1')), now(root, 0)
+    fifo(root, 'next')
+    pl.pump()
+    assert pl.songs()[-1][1].startswith('/mnt/mmc/Music/c'), ('its own order back, at the song playing', pl.songs())
+    rewrite(root, base.replace('PLAYMODE=0', 'PLAYMODE=3'))
+    assert wait_for_value(lambda: (now(root, 0)['shuffle'], now(root, 0)['repeat']), ('0', '2')), now(root, 0)
+
+
 @pytest.mark.parametrize('config', [CONFIG.replace('MAXVOLUME=80', 'MAXVOLUME=80\nBOOTVOLFLAG=1\nBOOTVOLUME=12')])
 def test_default_volume_sets_the_start(run):
     root, pl = run
@@ -3696,6 +3752,90 @@ def test_with_mono_and_swap_off_no_word_is_made(run):
     play_list(root, [1], 0)
     pl.pump(1.0)
     assert not (root/'tmp/q2mono').exists() and not (root/'tmp/q2swap').exists()
+
+
+# ---- an app's sleep timer (docs/playd.md#an-apps-sleep-timer): addon.c sleep_read, sleep_check ----
+
+def sleep_file(root, app, text):
+    (root/f'tmp/q2-{app}.sleep.new').write_text(text)
+    os.replace(root/f'tmp/q2-{app}.sleep.new', root/f'tmp/q2-{app}.sleep')
+
+
+def playing(root, pl, ids=(1, 2)):
+    play_list(root, list(ids), 0)
+    pl.pump()
+    assert wait_for_value(lambda: now(root, 0)['state'], '1')
+
+
+def test_an_app_s_sleep_timer_pauses_at_its_time_and_its_file_goes(run):
+    root, pl = run
+    playing(root, pl)
+    sleep_file(root, 'podcasts', f'until {int(time.time()) + 2}\n')
+    time.sleep(1.0)
+    assert now(root, 0)['state'] == '1' and (root/'tmp/q2-podcasts.sleep').exists(), 'not yet'
+    assert wait_for_value(lambda: now(root, 0)['state'], '2', 4), now(root, 0)
+    pl.pump()
+    assert 'mcl-pause' in pl.names(), pl.names()
+    assert wait_for_value(lambda: (root/'tmp/q2-podcasts.sleep').exists(), False), 'done: the app\'s sign no timer runs'
+
+
+@pytest.mark.parametrize('text, pauses', [('until {due}\n', True), ('until {stale}\n', False), ('until {far}\n', False),
+                                          ('until 12x\n', False), ('until \n', False), ('soon\n', False)])
+def test_a_time_already_due_pauses_at_once_and_a_stale_or_bad_one_is_let_go(run, text, pauses):
+    """due (past by under a minute) pauses at once; past by more (a time slept through), more than a week away, or
+    not a time is dropped without a pause; the file goes either way"""
+    root, pl = run
+    playing(root, pl)
+    t = int(time.time())
+    sleep_file(root, 'podcasts', text.format(due=t - 10, stale=t - 120, far=t + 8 * 24 * 3600))
+    assert wait_for_value(lambda: (root/'tmp/q2-podcasts.sleep').exists(), False, 4), text
+    assert now(root, 0.3)['state'] == ('2' if pauses else '1'), text
+
+
+def test_the_app_removing_its_file_cancels_its_timer(run):
+    root, pl = run
+    playing(root, pl)
+    sleep_file(root, 'podcasts', f'until {int(time.time()) + 2}\n')
+    time.sleep(1.2)
+    os.unlink(root/'tmp/q2-podcasts.sleep')
+    time.sleep(2.5)
+    assert now(root, 0)['state'] == '1', 'cancelled'
+
+
+def test_another_app_s_timer_replaces_the_first_and_removes_its_file(run):
+    root, pl = run
+    playing(root, pl)
+    sleep_file(root, 'one', f'until {int(time.time()) + 100}\n')
+    time.sleep(1.2)
+    sleep_file(root, 'two', f'until {int(time.time()) + 2}\n')
+    assert wait_for_value(lambda: (root/'tmp/q2-one.sleep').exists(), False, 3), 'the first gives way'
+    assert wait_for_value(lambda: now(root, 0)['state'], '2', 4)
+    assert not (root/'tmp/q2-two.sleep').exists()
+
+
+def test_end_pauses_the_next_song_at_its_start_when_the_song_playing_ends(run):
+    root, pl = run
+    playing(root, pl)
+    sleep_file(root, 'podcasts', 'end\n')
+    time.sleep(1.2)
+    assert now(root, 0)['state'] == '1' and (root/'tmp/q2-podcasts.sleep').exists()
+    pl.say('player-status', 'exit')
+    pl.pump()
+    assert wait_for_value(lambda: now(root, 0)['state'], '2', 3), now(root, 0)
+    pl.pump()
+    assert pl.songs()[-1][1] == '/mnt/mmc/Music/b.mp3' and pl.names()[-1] == 'mcl-pause', pl.got[-3:]
+    assert wait_for_value(lambda: (root/'tmp/q2-podcasts.sleep').exists(), False)
+
+
+def test_end_is_let_go_when_playback_stops_or_nothing_plays(run):
+    root, pl = run
+    sleep_file(root, 'idle', 'end\n')
+    assert wait_for_value(lambda: (root/'tmp/q2-idle.sleep').exists(), False, 3), 'nothing playing: dropped'
+    playing(root, pl)
+    sleep_file(root, 'podcasts', 'end\n')
+    time.sleep(1.2)
+    fifo(root, 'stop')
+    assert wait_for_value(lambda: (root/'tmp/q2-podcasts.sleep').exists(), False, 6), 'stopped 3 s: let go'
 
 
 # ---- Find My Vamp (docs/playd.md#find-my-vamp) ----

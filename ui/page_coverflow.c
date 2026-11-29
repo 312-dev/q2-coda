@@ -597,11 +597,9 @@ static void ring_ask(long c) {
 
 /* ---- the thumb (patch/coverflow_thumb.c, docs/internals.md#coverflow-thumb) ----
  * The wheel's own travel holds the covers, as OLED's coverflow.shelf.thumb has today's: input.c gives it as ticks of
- * TICK_UNITS and, after each move, a tug, the share of the next tick turned, so a thumb's travel is the ticks and the
+ * input_tick_units() (Wheel Sensitivity's) and, after each move, a tug, the share of the next tick turned, so a thumb's travel is the ticks and the
  * tug's change between two tugs (thumb_tug). Ticks with no tug after them are a script's or a remote's: an album, or
  * the lists' momentum's step, each, on the step's own follow (step). */
-#define TICK_UNITS 28 /* input.c WHEEL_TICK_UNITS */
-#define WHEEL_PCT 50  /* Wheel Sensitivity: q2ui has no setting of its own yet, and 50% is the payload's default */
 static struct thumb {
     int on;          /* the thumb holds the covers, until they land */
     int finger;      /* on the wheel, contact_ms or longer */
@@ -638,7 +636,7 @@ static void th_turn(int travel, double now) {
         th.rate = 0, th.tick_acc = 0;
     }
     th.dir = dir;
-    int scaled = abs(travel) * cfs.ticks_turn * WHEEL_PCT; /* a tick is 10000 of these */
+    int scaled = abs(travel) * cfs.ticks_turn * config_wheel_pct(); /* a tick is 10000 of these */
     th.ticks += (float)scaled / 10000, th.tick_at = now;
     for (th.tick_acc += scaled; th.tick_acc >= 10000; th.tick_acc -= 10000)
         cf.goal += dir * wheel_accel(&cf.wa, &th, dir, (unsigned)now, 0);
@@ -655,7 +653,7 @@ static void thumb_tug(float share) {
         return;
     }
     int reversed = !cf.ticks && th.share * share < 0; /* input.c dropped the carry the other way */
-    int travel = (int)lroundf(TICK_UNITS * (reversed ? share : (float)cf.ticks + share - th.share));
+    int travel = (int)lroundf(input_tick_units() * (reversed ? share : (float)cf.ticks + share - th.share));
     cf.ticks = 0, th.share = share;
     if (!th.touching) {
         th.touching = 1, th.dead = 0;
