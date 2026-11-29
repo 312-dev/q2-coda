@@ -721,7 +721,10 @@ def pages(binary, work):
 def vamp_missing(binary, work):
     """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
     says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
-    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed."""
+    (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed. Each gap
+    the owner meets is opened by its name and its rows' labels (Home > Games; Sleep Timer from Settings > Playback and
+    from Settings > Battery) and seen to toast; what Vamp OS leaves out is seen to be absent (General's Software
+    Update, Control Center's AirPlay circle)."""
     good = True
     named = set()
     for c in sorted((ROOT/'ui').glob('*.c')):
@@ -751,24 +754,28 @@ def vamp_missing(binary, work):
                       not out['stats'].get('toast_text') and out['stats'].get('top') != 'home' and bool(out['rows']),
                       f"{out['stats'].get('toast_text')} {out['stats'].get('top')}")
 
-    def svc(d):
-        (d/'vamp').mkdir()
-        held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games (the fourth)
-    for lead, ticks, row in (([], 3, 'Games'),):
-        held = []
+    # the owner's gaps on Vamp OS, each by the name the owner sees and the rows that lead to it, every row found by its
+    # label: opened, each says it is not there yet and stays, sending nothing and asking demo for nothing
+    for path in (['Games'], ['Settings', 'Playback', 'Sleep Timer'], ['Settings', 'Battery', 'Sleep Timer']):
         try:
-            trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
-                                            '--page', 'home', '--api-dir', '@vamp', code=0, queue=True, before=svc)
-            raw = (d/'trace').read_text()
-            asked = (d/'ask').read_text() if (d/'ask').exists() else ''
-            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays: q2ui runs on, asks demo for nothing',
-                          'toast=on' in raw and not asked and trace[-1]['sel'] == ticks, f'{asked!r} {trace[-1]["sel"]}')
-        except RuntimeError as e:
-            good &= check(f'On Vamp OS {row} (a page of demo\'s) toasts and stays', False, str(e))
-        finally:
-            for s in held:
-                s.close()
+            page = VampGeneral(binary, work, lead=['api', 'rest'])
+            for label in path[:-1]:
+                page = page.into(label)
+            _, _, d, _, _, _ = page.run(['rows @rows.txt'])
+            rows = dumped(d, 'rows.txt')
+            trace, stats, d, said, _, _ = page.run(row_ticks(rows, path[-1]) + ['key centre', 'run 100', 'rows @after.txt'])
+            good &= check(f'On Vamp OS {" > ".join(path)} toasts "{NOT_YET}" and stays on its page, sends nothing, asks '
+                          'demo for nothing', stats.get('toast_text') == NOT_YET and dumped(d, 'after.txt') == rows
+                          and not said and not (d/'ask').exists(), f"{stats.get('toast_text')!r} {said}")
+        except (RuntimeError, ValueError) as e:
+            good &= check(f'On Vamp OS {" > ".join(path)} is reached by its rows\' labels', False, str(e))
+    # and what Vamp OS leaves out: General's Software Update (ui/page_general.c) and Control Center's AirPlay (cc_vamp)
+    try:
+        _, _, d, _, _, _ = VampGeneral(binary, work).run(['rows @rows.txt'])
+        rows = [r.split('\t')[0] for r in dumped(d, 'rows.txt')]
+        good &= check('On Vamp OS General has no Software Update row', 'About' in rows and 'Software Update' not in rows, str(rows))
+    except (RuntimeError, ValueError) as e:
+        good &= check('On Vamp OS General is reached by its rows\' labels', False, str(e))
     good &= cc_vamp(binary, work)
     return good
 
