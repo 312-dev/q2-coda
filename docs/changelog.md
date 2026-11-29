@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, the Sleep Timer works, from Settings > Playback and from Settings > Battery: turn it on, set the hours and minutes, and press OK; the Q2 shuts down when it runs out. Opened again, it shows the time left. As on today's Vamp, a restart forgets it.
   - New UI (preview): on VampOS, Settings > Playback's Gain, ReplayGain, Balance, Digital Filters and DSD Output now change the setting, as the old page's rows do: ReplayGain, Digital Filters and DSD Output open their choices, Balance is a slider in its row, and Gain switches between High and Low only while the music is not going to Bluetooth.
   - New UI (preview): on VampOS, Control Center has no AirPlay circle, as VampOS has no AirPlay receiver: Car, Smart Wi-Fi and EQ move up a place.
   - New UI (preview): on VampOS, Settings > Playback > EQ looks as the old page does: Simple and Advanced are tabs at its top, reached by turning up past a tab's first row, Previous and Next or a tap switching between them, and Simple's Low, Mid and High are the old page's upright sliders: turn to one, press Center to hold it and turn to set it, or drag it with a finger. Advanced shows the old page's graph of the EQ's sound over its rows, and on a band's page you can hold Center on Frequency or Q to type it in.

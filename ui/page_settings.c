@@ -53,7 +53,7 @@ int settings_route(const char *name) {
         void (*push)(void);
     } pages[] = { { "settings", settings_push }, { "wifi", wifi_push },         { "bluetooth", bluetooth_push },
                   { "general", general_push },   { "about", about_push },       { "playback", playback_push },
-                  { "display", display_push },   { "battery", battery_push },   { "standby", standby_push },
+                  { "display", display_push },   { "battery", battery_push },   { "standby", standby_push },   { "sleep", sleep_push },
                   { "controls", controls_push }, { "buttonslock", buttons_lock_push }, { "lighttime", light_time_push },
                   { "playmode", play_mode_push }, { "memplay", memory_play_push },
                   { "replaygain", replay_gain_push }, { "filters", filters_push }, { "dsdout", dsd_output_push },

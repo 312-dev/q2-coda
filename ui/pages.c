@@ -76,6 +76,7 @@ const ui_named ui_pages[] = {
     { "buttonslock", settings_route, 1, 0 },
     { "battery", settings_route, 1, 0 },
     { "standby", settings_route, 1, 0 },
+    { "sleep", settings_route, 1, 0 }, /* the Sleep Timer on Vamp OS, from Playback and Battery (page_sleep.c) */
     { "batteryhistory", open_battery_history, 0, "battery" }, /* no route segment: it has no where */
     { "library", library_route, 1, 0 },
     { "songs", library_route, 1, 0 },
@@ -119,7 +120,7 @@ const char *const ui_demo_missing[] = {
     "playermore_page", "searchstrip_page",
     "tuner_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
-    "systemset/sleepshutdown_page", "systemset/wifi_page",
+    "systemset/wifi_page",
 };
 const unsigned ui_demo_missing_n = sizeof ui_demo_missing / sizeof *ui_demo_missing;
 /* demo's pages a row opens on today's Vamp alone: on Vamp OS the same row opens q2ui's own page (test/ui.py
@@ -140,6 +141,7 @@ const char *const ui_demo_today[] = {
     "usbpick_page", /* General's USB and Control Center's USB stop: page_usb.c */
     "carremote_page", /* Settings' Car Remote and Control Center's Car held: page_carremote.c over q2gate's car words */
     "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
+    "systemset/sleepshutdown_page", /* Playback's and Battery's Sleep Timer: page_sleep.c over Q2SYS/1's sleep words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 

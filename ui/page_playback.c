@@ -22,7 +22,7 @@
  *  - Resume Songs ([Q2POD] RESUMEMIN, minutes: 0 Off, or 20 to 120 in fives, 30 when absent or out of range, as
  *    patch/crossfade.c resume_min reads it; "set resumemin N"): an inline slider, five a tick, Off below 20, where
  *    the payload opens its slider page (docs/oled-design.md#inline-sliders), as Controls' Wheel Sensitivity.
- *  - The Sleep Timer, stock's page, which VampOS has not got: demo's name, so a toast (ui/main.c ui_demo_page).
+ *  - The Sleep Timer, stock's page as q2ui's own over Q2SYS/1's sleep words (page_sleep.c), as Battery's row opens it.
  *  - Max Volume ([PLAYSET] MAXVOLUME 0 to 100, 100 when absent, "set maxvol N") and Default Volume (BOOTVOLFLAG,
  *    "set bootvol 0|1") with its Level under it while on (BOOTVOLUME, "set bootlevel N"), inline sliders as
  *    today's (patch/inline_slider.c). q2playd brings a level over a new Max Volume down to it; Now Playing's
@@ -63,7 +63,6 @@
 
 #define FR_CHUNK 500   /* Q2LIB/1's most a page */
 #define FR_NAME_MAX 64 /* docs/gate.md: the pipe's 80 bytes, less "set folderroot " and its line end */
-#define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
 #define RS_MIN 20 /* Resume Songs' least and most minutes, its step, and its value when absent (patch/crossfade.c) */
 #define RS_MAX 120
 #define RS_STEP 5
@@ -335,6 +334,8 @@ static void chosen(void *ctx, int i) {
     int k = kind(i);
     if (k == P_EQ && api_vamp)
         eq_push(); /* q2ui's own over Q2PLAY/1's eq words (page_eq.c) */
+    else if (k == P_SLEEP && api_vamp)
+        sleep_row(); /* q2ui's own over Q2SYS/1's sleep words (page_sleep.c) */
     else if (k == P_LIBRARY) {
         ui_source src = { .count = li_count, .row = li_row, .chosen = li_chosen };
         ui_push(&list_page, &src);

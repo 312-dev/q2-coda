@@ -565,6 +565,11 @@ void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (a
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void sleep_push(void);           /* the Sleep Timer on Vamp OS (page_sleep.c) */
+void sleep_row(void);            /* ... as Playback's and Battery's row opens it: the toast without `sleep` in caps */
+void sleep_answered(const char *line); /* ... Q2SYS/1's ok or err to its `sleep SECONDS` or `sleep off` (api.c) */
+void sleep_changed(void);        /* ... Q2SYS/1 said the time left again (an answer to `sleep`, a watch's event) */
+long api_sys_sleep_left(void);   /* the Sleep Timer's seconds left as Q2SYS/1 last said it: 0 none, -1 not said */
 const char *api_sys_usb(void); /* Q2SYS/1's USB mode as last said: adb (none said), storage, dac or car */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
