@@ -222,6 +222,8 @@ At 1.5 mm Groups is wrong about one character in a hundred for a name or a passw
 
 **Cost** (`test/ui.py` `kbtypes`, from q2ui's own frame stats on the test machine): typing six characters, the letter strip draws a frame in 91 us on average and 549 us at worst, QWERTY in 90 us and 452 us. A key press marks only the keys it changes and the bubble's room, so a frame redraws two or three keys, not the keyboard; the check holds each kind's worst frame under three times the strip's.
 
+**Every caller under every keyboard** (`test/ui.py` `kbmatrix`): each caller above (Guest Play's Name, Rename and password, a Wi-Fi password, Bluetooth's Name and Rename, a Car Remote phone's Rename, an EQ preset's Save and Rename, a band's Frequency and Q, Search) is opened under each kind and typed twice, once by the wheel and the keys alone and once by touch alone: a few characters (eight for a Wi-Fi password, its least), the last erased and another typed in its place, then the return key; what the caller sent must be that text (Search: the library asked for each change, the keyboard shut on the results), and the page must have opened under the kind asked for and closed. Each is also cancelled, Return shutting the keyboard and Return again leaving, with nothing sent. The letter strip has no erase key to touch (Previous held erases), so by touch it is typed and submitted only. Under Groups, Search is told a character when it settles, or at once when the text is submitted, not each one its key goes round to (`pqrs` pressed four times asks for s alone: `ui/entry.c` `tell`).
+
 
 ### Side keys
 
