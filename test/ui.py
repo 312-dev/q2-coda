@@ -775,9 +775,12 @@ def vamp_set(binary, work):
     good = True
     ini = pathlib.Path(tempfile.mkdtemp(dir=work))/'config.ini'
     ini.write_text('[IPOD]\nLIGHT=0\nREDUCEMOTION=0\n')
-    # Home with a song playing (Settings the eighth row) > Settings > Display > Light Mode, under Brightness
-    to = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 6', 'rest', 'key centre', 'rest', 'tick 1', 'rest']
-    lines = to + ['key centre', 'run 30', 'rest', 'tick 1', 'rest', 'key centre', 'run 30', 'rest']
+    # Home with a song playing (Settings the eighth row) > Settings > Display > Light Mode, then Reduce Motion, by their
+    # places in Vamp OS's Display (DISPLAY_VAMP; Warmth, greyed with Night Shift off, passed over)
+    nav = [r.split('\t')[0] for r in DISPLAY_VAMP if not r.startswith('Warmth')]
+    light, motion = nav.index('Light Mode'), nav.index('Reduce Motion')
+    to = ['api', 'rest', 'tick 7', 'rest', 'key centre', 'rest', 'tick 6', 'rest', 'key centre', 'rest', f'tick {light}', 'rest']
+    lines = to + ['key centre', 'run 30', 'rest', f'tick {motion - light}', 'rest', 'key centre', 'run 30', 'rest']
     held = []
 
     def svc(d):
@@ -1378,6 +1381,108 @@ def controls(binary, work):
             moved[pct] = trace[-1]['sel'] - trace[0]['sel'] if trace else None
         good &= check(f"On {'Vamp OS' if api else 'today' + chr(39) + 's Vamp'} q2ui's wheel ticks by Wheel Sensitivity as the payload's "
                       '(patch/playback.c wheel_apply): 56 units are 2 ticks at 50%, 4 at 100%, none at 20%', moved == {None: 2, 100: 4, 20: 0}, str(moved))
+    return good
+
+
+# Settings > Display on Vamp OS (ui/page_display.c): today's payload's page with its Appearance and Cover Flow rows laid
+# out in it, in its order (patch/nav/settings_display.c ringnav_display), as a config.ini with LIGHT 0 alone shows them
+DISPLAY_VAMP = ['Brightness', 'Screen Off Time\t30 seconds', 'Smart Awake', 'Night Shift\tOff', 'Warmth', 'Light Mode\tOff',
+                'Accent\tArterial', 'Home\tSplit', 'Battery\tIcon', 'Song Artist\tInline', 'Song Length\tAlbums',
+                'Track Time\tRemaining', 'Fast Navigation', 'Position Bar', 'Enlarged Album Art', 'Reduce Motion']
+LIGHT_TIMES = ['15 seconds', '30 seconds', '1 minute', '2 minutes', '5 minutes', '30 minutes']
+
+
+def display_vamp(binary, work):
+    """Settings > Display on Vamp OS, q2ui's own with no demo page behind it: Brightness, Screen Off Time (stock's six
+    times on their page), Smart Awake, Night Shift and Warmth, Light Mode, Accent, Home, Battery, Song Artist, Song
+    Length, Track Time, Fast Navigation, Position Bar, Enlarged Album Art and Reduce Motion, no More row. Each choice
+    goes down q2ui's pipe in VampOS's docs/gate.md words (The pipe: set lighttime, keeplit, accent, battery, nptime,
+    biglib, cfposition, covermode) and shows at once; no toast, nothing asked of demo."""
+    good = True
+    held = []
+    base = '[IPOD]\nLIGHT=0\n'
+
+    def services(config):
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text(config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'],
+                                                                'screen': ['screen on'], 'watch': ['ok']}))
+        return svc
+
+    def run(lines, config=base):
+        held.clear()
+        try:
+            trace, _, stats, (_, _, d), said = script(binary, work, 60, lines, '--page', 'home', '--api-dir', '@vamp', queue=True,
+                                                      ctl=True, before=services(config))
+            return trace, stats, d, said
+        finally:
+            for s in held:
+                s.close()
+
+    def dumped(d, name):
+        return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+    def to(label, rows):
+        """the ticks from the top row to label's; Warmth, greyed with Night Shift off, is passed over (list.c)"""
+        rows = [r.split(chr(9))[0] for r in rows]
+        return [f"tick {[r for r in rows if r != 'Warmth'].index(label)}", 'rest']
+
+    lead = ['api', 'rest']
+    try:
+        _, _, d, _ = run(lead + ['rows @home.txt'])
+        lead += to('Settings', dumped(d, 'home.txt')) + ['key centre', 'rest']
+        _, _, d, _ = run(lead + ['rows @set.txt'])
+        lead += to('Display', dumped(d, 'set.txt')) + ['key centre', 'rest']
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Display is reached by its rows' titles", False, str(e))
+    _, stats, d, said = run(lead + ['rows @rows.txt', 'captions @caps.txt'])
+    rows = [r if r.split('\t')[0] not in ('Brightness', 'Warmth') else r.split('\t')[0] for r in dumped(d, 'rows.txt')]
+    good &= check("On Vamp OS Settings > Display has today's rows in its order at config.ini's values, no More row, nothing "
+                  'asked of demo, no toast', rows == DISPLAY_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{rows} {stats.get('toast_text')!r} {said}")
+    caps = dict(zip([r.split('\t')[0] for r in dumped(d, 'rows.txt')], dumped(d, 'caps.txt')))
+    good &= check("Smart Awake's caption names what VampOS holds lit (the lyrics), Position Bar's is today's, Fast Navigation "
+                  'and Enlarged Album Art have none',
+                  caps.get('Smart Awake') == 'Keeps the screen on for lyrics while playing' and
+                  caps.get('Position Bar') == 'Shows your place in the covers while you browse' and
+                  caps.get('Fast Navigation') == '' and caps.get('Enlarged Album Art') == '', str(caps))
+    for label, word, shown in (('Smart Awake', 'set keeplit 0', None), ('Accent', 'set accent 10', 'Accent\tBlue'),
+                               ('Battery', 'set battery 1', 'Battery\tPercent'), ('Track Time', 'set nptime 1', 'Track Time\tTotal'),
+                               ('Fast Navigation', 'set biglib 1', None), ('Position Bar', 'set cfposition 1', None),
+                               ('Enlarged Album Art', 'set covermode 1', None)):
+        try:
+            trace, _, d, said = run(lead + to(label, DISPLAY_VAMP) + ['key centre', 'run 100', 'rows @rows.txt'])
+            after = next((r for r in dumped(d, 'rows.txt') if r.split('\t')[0] == label), '')
+            good &= check(f"{label}'s Centre says {word} down q2ui's pipe and shows it at once",
+                          said == [word] and (after == shown if shown else True), f'{said} {after!r}')
+        except (RuntimeError, ValueError) as e:
+            good &= check(f"{label}'s Centre says {word}", False, str(e))
+    # the switches shown at once: on in the file, each turns off
+    _, _, d, said = run(lead + to('Position Bar', DISPLAY_VAMP) + ['key centre', 'run 100', 'tick -1', 'rest', 'key centre', 'run 100'],
+                        config=base + '[Q2POD]\nCFPOSITION=1\nBIGLIBRARY=1\n')
+    good &= check('Position Bar and Fast Navigation on in config.ini go off: set cfposition 0, set biglib 0', said == ['set cfposition 0', 'set biglib 0'],
+                  str(said))
+    # Screen Off Time: its page of stock's six, the file's ticked; a pick goes down the pipe, ticked at once, and stays
+    _, _, d, said = run(lead + to('Screen Off Time', DISPLAY_VAMP) + ['key centre', 'rest', 'rows @a.txt'],
+                        config=base + '[SYSSET]\nLIGHTTIME=4\n')
+    trace = run(lead + to('Screen Off Time', DISPLAY_VAMP) + ['key centre', 'rest'], config=base + '[SYSSET]\nLIGHTTIME=4\n')[0]
+    marks = [t['checked'] for t in trace if 'checked' in t]
+    good &= check("Screen Off Time opens stock's six times, LIGHTTIME 4 (5 minutes) ticked and selected, nothing said",
+                  dumped(d, 'a.txt') == LIGHT_TIMES and marks[-1:] == [4] and trace[-1]['sel'] == 4 and not said,
+                  f"{dumped(d, 'a.txt')} {marks[-1:]} {said}")
+    trace, _, d, said = run(lead + to('Screen Off Time', DISPLAY_VAMP) + ['key centre', 'rest'] + to('2 minutes', LIGHT_TIMES[1:]) +
+                            ['key centre', 'run 100', 'key centre', 'run 100'])
+    marks = [t['checked'] for t in trace if 'checked' in t]
+    good &= check("From 30 seconds (no key: 1) 2 minutes picked says set lighttime 3, ticked at once, the page stays; picked "
+                  'again it says nothing', said == ['set lighttime 3'] and marks[-1:] == [3] and 'checked' in trace[-1],
+                  f'{said} {marks[-1:]}')
+    _, _, d, _ = run(lead + ['rows @rows.txt'], config=base + '[SYSSET]\nLIGHTTIME=9\n[IPOD]\nOLED_ACCENT=10\nBATTERY=1\nNPTIME=1\nKEEPLIT=0\n')
+    shown = dumped(d, 'rows.txt')
+    good &= check("config.ini's values shown: LIGHTTIME 9 (q2sysd never turns the screen off) Never, Blue, Percent, Total",
+                  'Screen Off Time\tNever' in shown and 'Accent\tBlue' in shown and 'Battery\tPercent' in shown and 'Track Time\tTotal' in shown,
+                  str(shown))
     return good
 
 
@@ -8765,6 +8870,8 @@ def main():
             good &= battery_vamp(binary, work)
         if not only or 'controls' in only:  # Settings > Controls on Vamp OS
             good &= controls(binary, work)
+        if not only or 'displayvamp' in only:  # Settings > Display on Vamp OS
+            good &= display_vamp(binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
             good &= display_keys(binary, work)
         if not only or 'librarymedia' in only:
