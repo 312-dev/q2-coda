@@ -9380,6 +9380,7 @@ def kb_types(binary, work):
     good &= kb_ring(binary, work)
     good &= kb_sounds(binary, work)
     good &= kb_settings(binary, work)
+    good &= kb_settings_vamp(binary, work)
     return good
 
 
@@ -9451,6 +9452,30 @@ def kb_sounds(binary, work):
                   not [x for x in plain if x.startswith('tick ')] and plain.count('click 1') == 7 and plain.count('click 0') == 1, plain)
     off = said('tick=1\n', '[IPOD]\nLIGHT=0\n[Q2POD]\nKEYSOUND=0\n')[nav:]
     good &= check("with Key Sounds off no key sounds, by a tick or a click, and the wheel's click goes on", off == ['click 0'], off)
+    return good
+
+
+def kb_settings_vamp(binary, work):
+    """Settings > General > Keyboard on Vamp OS: its choices go down q2ui's pipe to q2gate, which serves them and
+    writes config.ini (docs/gate.md at the pin: `set keyboard` 0 to 3, `set keysound` 0 or 1, `tick HZ MS` with the word
+    `tick` in /tmp/q2gate.words). Reading [Q2POD] KEYBOARD back on Vamp OS is kb_settings' check (strip_run runs there),
+    and the tick's word in the words file kb_sounds'."""
+    good = True
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    good &= check("The pinned gate.md serves `set keyboard` (0 to 3), `set keysound` (0, 1) and `tick HZ MS`, and names `tick` "
+                  'in /tmp/q2gate.words', '`set keyboard` (0 to 3), `set keysound` (0, 1)' in gate and '| `tick HZ MS` |' in gate
+                  and '**`/tmp/q2gate.words`**' in gate and 'today `tick`' in gate, '')
+    try:
+        kb = VampGeneral(binary, work).into('Keyboard')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Settings > General > Keyboard is reached by its rows' titles", False, str(e))
+    d = kb.run(['rows @a.txt'])[2]
+    names = [r.split('\t')[0] for r in dumped(d, 'a.txt')]
+    _, stats, d, said, _, _ = kb.run(['tick 1', 'rest', 'key centre', 'rest', f'tick {len(names) - 2}', 'rest', 'key centre', 'rest'])
+    kind = ['QWERTY', 'Groups', 'Ring', 'Strip'].index(names[1]) if len(names) > 2 else -1
+    good &= check("On Vamp OS Keyboard's second kind and Key Sounds go down q2ui's pipe to q2gate as set keyboard N and set "
+                  'keysound 0, nothing else, no toast', len(names) > 2 and names[-1] == 'Key Sounds'
+                  and said == [f'set keyboard {kind}', 'set keysound 0'] and not stats.get('toast_text'), f'{names} {said}')
     return good
 
 
