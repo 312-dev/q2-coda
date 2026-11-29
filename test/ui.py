@@ -74,7 +74,8 @@ def folder(work, n):
 def base_args(binary, d):
     # Songs first, as these checks were written for it (a later --page wins); Home is the program's own first page
     # 8 bits to the panel file, so its pixels are the canvas's own: the Q2's default dithers them to 6
-    return [str(binary), '--page', 'songs', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
+    # The letter strip for a text entry's keyboard, as these checks were written for (a later --keyboard wins)
+    return [str(binary), '--page', 'songs', '--keyboard', 'strip', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
             '--stats', d/'stats.json', '--state', d/'state', '--cmdq', d/'cmdq', '--playlist', d/'list', '--backlight', d/'backlight',
             '--now', d/'now', '--cover', d/'cover.jpg', '--ask', d/'ask', '--power', d/'power', '--wifi', d/'wifi',
             '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
@@ -8152,6 +8153,19 @@ def ring_raw(binary, work):
     return good
 
 
+def kb_types(binary, work):
+    """Text entry under each kind of keyboard (ui/entry.c, ui/kb.h; docs/ui-rewrite.md#text-entry): which kind opens
+    is --keyboard's, else [Q2POD] KEYBOARD's, and the page's trace says which (kb=, a KB_KIND_*)."""
+    good = True
+    done = subprocess.run([str(binary), '--keyboard', 'nosuch'], capture_output=True, text=True, timeout=20)
+    good &= check('--keyboard with a name no keyboard has is refused: exit 2 and a line saying so',
+                  done.returncode == 2 and 'no keyboard named nosuch' in done.stderr, f'{done.returncode} {done.stderr[:80]}')
+    _, _, frames, _ = strip_run(binary, work, 'kinds', TO_NAME + ['run 100'], options=('--keyboard', 'strip'))
+    good &= check("a name's entry under --keyboard strip opens the letter strip: kb=3 in its trace, the highlight on a",
+                  bool(frames) and frames[-1]['kb'] == 3 and frames[-1]['stop'] == 1 and frames[-1]['strip'] == 1, frames[-1:])
+    return good
+
+
 def stats_default(binary, work):
     """With no --stats the stats file is on tmpfs (/tmp/q2ui-stats.json), never the internal flash: /mnt/data is UBIFS
     mounted sync on a Q2, where a write each second wore it. A stats file a q2ui before left on /mnt/data, and its
@@ -11528,6 +11542,8 @@ def main():
             good &= strip_touch(binary, work)
         if 'rests' in only:  # the stats across rests alone ('live' runs it too)
             good &= stats_rests(binary, work)
+        if not only or 'kbtypes' in only:  # text entry under each kind of keyboard
+            good &= kb_types(binary, work)
         if not only or 'ring' in only:  # the wheel raw, for a page that asks
             good &= ring_raw(binary, work)
         if not only or 'wheelscroll' in only:
