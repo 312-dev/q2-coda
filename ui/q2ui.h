@@ -448,12 +448,16 @@ enum {
     ROW_LOCK = 1 << 11,   /* ... a locked one, a padlock in it: always shown */
     ROW_GRIP = 1 << 12,   /* a grip in the chevron's place */
     ROW_SOFT = 1 << 13,   /* its marks in Text Secondary, not Primary (a menu's symbols) */
-    ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines when one is too short, never selected */
+    ROW_NOTE = 1 << 14,   /* a note: Text Tertiary in 13 px, on two lines at a newline or when one is too short, never selected */
     /* a destructive row (Forget This Device): its words in Negative; selected, on the danger card's gray platter (Off,
      * DANGER_SEL_L in Light) in Text Primary, so red never fills a row and the accent never marks danger
      * (docs/oled-design.md#confirmation-card, #bluetooth) */
     ROW_DANGER = 1 << 15,
     ROW_STILL = 1 << 16, /* drawn as its other flags say, never selected (Up Next's playing song) */
+    /* a heading (its title as ROW_HEADER's) whose value is a pill at its right, the row's one wheel stop: selected, the
+     * platter becomes the pill and nothing else of the row is lit (Up Next's Playing Next and its Clear, patch/upnext.c
+     * UN_PILL_*) */
+    ROW_PILL = 1 << 17,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -556,6 +560,7 @@ void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (a
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
+void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card apps and Configuration (page_stream.c) */
