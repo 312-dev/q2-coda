@@ -3857,10 +3857,10 @@ def card_local(binary, work):
     gen = ROOT/'ui/build/host/reserved.inc'
     res = gen.read_text() if gen.exists() else ''
     ours = set(re.findall(r'"([^"]+)"', res))
-    mine = set(re.findall(r'"([^"]+)"', re.search(r'reserved\[\] = \{(.*?)\};', (ROOT/'patch/netupdate.c').read_text(), re.S).group(1)))
+    mine = set(re.findall(r'"([^"]+)"', re.search(r'reserved\[\] = \{(.*?)\};', (ROOT/'patch/shelf_rules.c').read_text(), re.S).group(1)))
     served = git('show', f'{vamp_pin()}:playd/q2playd.c').stdout
     theirs = set(re.findall(r'"([^"]+)"', re.search(r'reserved_ids\[\] = \{(.*?)\}', served, re.S).group(1)))
-    good &= check("q2ui's reserved folder names (made at build time from patch/netupdate.c) are the payload's list and the "
+    good &= check("q2ui's reserved folder names (made at build time from patch/shelf_rules.c) are the payload's list and the "
                   "service's copy at the pin (playd/q2playd.c reserved_ids): no drift", ours == mine == theirs and len(ours) >= 8,
                   f'{sorted(ours)} {sorted(mine)} {sorted(theirs)}')
     stats, d, play = run(*pick('Downloads'), 'rows @f.txt')
