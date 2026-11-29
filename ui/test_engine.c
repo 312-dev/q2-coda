@@ -253,12 +253,18 @@ static int open_named(const char *name) {
  * reading, and the marks it makes, to the next step. Nor does any of its draws, the first included, open a file or a
  * connection (draw_io). A page a route reopens is named in the route as the list names it. */
 static void pure_snapshots(void) {
-    char told[64], bt[64];
+    char told[64], bt[64], carf[64];
     snprintf(told, sizeof told, "/tmp/q2ui-test-told-%d", (int)getpid());
     snprintf(bt, sizeof bt, "/tmp/q2ui-test-bt-%d", (int)getpid());
+    snprintf(carf, sizeof carf, "/tmp/q2ui-test-car-%d", (int)getpid());
     FILE *f = fopen(bt, "w");
     if (!f) return check("pages snapshotted as their states change", 0, "no %s", bt);
     fputs("1 1 00:11:22:33:44:55 Headphones\n0 0 66:77:88:99:AA:BB Speaker\n", f), fclose(f);
+    /* Car Remote on with a phone paired and Pair a Phone's QR code (fixture values: page_carremote.c) */
+    if (!(f = fopen(carf, "w"))) return check("pages snapshotted as their states change", 0, "no %s", carf);
+    fprintf(f, "on 1\nble 1\ncode 123456\niroh %s\nrelay -\naddr 10.0.0.5\n0102030405060708 1 0 1700000000 0 Test Phone\n",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    fclose(f);
     /* Guest Play's line with its hotspot running (its code drawn) and a Trusted Guest, whose page opens */
     guest_changed("status state=open enabled=1 name=Test%20Q2 allow=ask leave=resume window=95 hotspot=1 hotspot_up=1 "
                   "hotspot_name=Test%20Q2 hotspot_pass=tulip-river-42 hotspot_qr=WIFI:T:WPA;S:Test%20Q2;P:tulip-river-42;;");
@@ -278,6 +284,7 @@ static void pure_snapshots(void) {
             fclose(stderr);
             status_told = told;
             bt_devices_file = bt;
+            car_file = carf;
             list_motion = 1;
             ui_clock_fake(1000000);
             draw_io_watch = 1;
@@ -306,6 +313,7 @@ static void pure_snapshots(void) {
     }
     unlink(told);
     unlink(bt);
+    unlink(carf);
 }
 /* a page whose draw marks is stopped, not shown */
 static void paint_guard(void) {
