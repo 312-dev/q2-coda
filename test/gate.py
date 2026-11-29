@@ -888,6 +888,20 @@ def test_a_gate_stopped_mid_tick_never_leaves_the_buzzer_sounding(binary, pwm_sh
         again.end()
 
 
+def test_the_tick_is_announced_in_the_words_file_alone_never_the_status_file(gate):
+    """on VampOS q2ui composes the status row itself and test/ui.py checks it byte for byte against this file: ticks
+    and the keyboard's settings leave it exactly as it was, with no tick word; the words file says tick"""
+    root, s, ctl = gate
+    assert until(lambda: text(root, 'q2ui.status') == STATUS), text(root, 'q2ui.status')
+    send(ctl, 'tick 2000 4', 'tick 2700 6', 'set keyboard 1', 'set keysound 0')
+    assert until(lambda: '\nKEYSOUND=0\n' in config(root)), config(root)
+    for v in (1, 0):  # two passes after: the first one's status written by the time the second's line is answered
+        send(ctl, f'set dlna {v}')
+        assert until(lambda: f'\nDLNA={v}\n' in config(root)), config(root)
+    assert text(root, 'q2ui.status') == STATUS and 'tick' not in text(root, 'q2ui.status'), text(root, 'q2ui.status')
+    assert text(root, 'q2gate.words').split() == ['tick']
+
+
 def test_the_keyboard_and_key_sounds_are_kept_in_config_ini_every_other_byte_as_it_was(gate):
     """Settings > General > Keyboard (ui/page_keyboard.c): [Q2POD] KEYBOARD 0 QWERTY, 1 Groups, 2 Ring, 3 Strip, and
     KEYSOUND 0 or 1, through the one config.ini lock; anything else refused with the file's bytes untouched"""
