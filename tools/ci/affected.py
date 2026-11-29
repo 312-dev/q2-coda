@@ -153,7 +153,7 @@ SUITE_SOURCES = {
                             True),
     'test/iap_probe.py': (('patch/q2_iap*.[ch]', 'patch/iap_*.[ch]', 'patch/iap2*.[ch]', 'patch/q2car.sh'), True),
     'test/peq.py': (('patch/peq*.[ch]', 'patch/hash.c', 'patch/games.c', 'patch/video.c', 'patch/radio.c', 'patch/spotify.c',
-                     'patch/netupdate.c', 'patch/onlinematch.c', 'patch/tidal.c', 'patch/scrobble.c',
+                     'patch/netupdate.c', 'patch/shelf_rules.[ch]', 'patch/onlinematch.c', 'patch/tidal.c', 'patch/scrobble.c',
                      'assets/themes/oled/theme.xml'), True),
     'test/coverflow.py': ((*COVERFLOW_SOURCES, 'patch/coverflow_position.c', 'patch/corner_cover.c', 'patch/wheel_accel.c',
                            'patch/hash.c', 'tools/build.py', 'tools/theme.py'), True),
