@@ -86,6 +86,13 @@ const ui_named ui_pages[] = {
     { "radiolist", open_radio_list, 0, "radio" },
     { "search", open_search, 0, "home" },
     { "coverflow", open_coverflow, 1, 0 },
+    /* the EQ on Vamp OS (page_eq.c): not reopened by a route, as each opens over Q2PLAY/1's answer */
+    { "eq", eq_open, 0, 0 },
+    { "eqadvanced", eq_open, 0, 0 },
+    { "eqband", eq_open, 0, 0 },
+    { "eqtypes", eq_open, 0, 0 },
+    { "eqpresets", eq_open, 0, 0 },
+    { "eqpick", eq_open, 0, 0 },
 };
 const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 
@@ -97,7 +104,7 @@ const unsigned ui_pages_n = sizeof ui_pages / sizeof *ui_pages;
 const char *const ui_demo_missing[] = {
     "carremote_page", "coverflow_page", "games_page",
     "playermore_page", "searchstrip_page", "stream_page",
-    "tuner_page", "usbpick_page", "playset/equalizer_page", "systemset/bluetooth_page",
+    "tuner_page", "usbpick_page", "systemset/bluetooth_page",
     "systemset/btadjustvol_page", "systemset/btquality_page", "systemset/display_page", "systemset/netservice_page",
     "systemset/sleepshutdown_page", "systemset/wifi_page",
 };
@@ -116,6 +123,7 @@ const char *const ui_demo_today[] = {
     "controls_page", /* Settings' Controls: page_controls.c (on today's Vamp demo's page, its words not demo's pipe's) */
     "playset/playset_page", /* Playback's More: on Vamp OS its rows are page_playback.c's own */
     "systemset/sysset_page", /* General's More General Settings: on Vamp OS General is today's rows, page_general.c */
+    "playset/equalizer_page", /* Playback's EQ and Control Center's EQ held: page_eq.c over Q2PLAY/1's eq words */
 };
 const unsigned ui_demo_today_n = sizeof ui_demo_today / sizeof *ui_demo_today;
 
