@@ -52,7 +52,8 @@
  * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
  * --games is the folder of the games' saves (/mnt/data: ui/game_host.c), --games-icons their rows' icons
  * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
- * --keyboard strip|qwerty holds a text entry's keyboard on that kind whatever the Keyboard setting says (ui/kb.c),
+ * --keyboard strip|qwerty|groups|ring|auto holds a text entry's keyboard on that kind whatever the Keyboard setting
+ * says (auto: the setting's; ui/kb.c), --ring-top N says which of the wheel's places is at twelve o'clock (kb_ring.c),
  * and --kb-trace FILE appends each touch a keyboard commits, never a password's, for tuning its touch model
  * (ui/kb_qwerty.c).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
@@ -181,6 +182,8 @@ static void parse(int argc, char **argv) {
             opt.then = v, ++i;
         else if (!strcmp(a, "--gate-words")) /* where q2gate says which pipe words it takes (api.c gate_ticks) */
             api_gate_words = v, ++i;
+        else if (!strcmp(a, "--ring-top")) /* the wheel's place at twelve o'clock, for the Ring keyboard (kb_ring.c) */
+            ring_top = atoi(v), ++i;
         else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
             kb_trace_file = v, ++i;
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */

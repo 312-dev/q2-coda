@@ -46,8 +46,8 @@
 #define GROUP 32 /* All's songs, artists and albums, at most (search_strip.c SS_GROUP) */
 #define ASK 500  /* a page asked for, Q2LIB/1's most */
 /* Where the results are (search_strip.c's sheet plus the 58 px status row): under the query line from BODY_Y; under
- * the tabs, a 30 px segmented control from x 16 to 359 on TABS_Y, from LIST_Y while the keyboard is shut; to the
- * keyboard's top while it shows (the entry says where: entry_body.step's kb_top), else to the screen's foot */
+ * the tabs, a 30 px segmented control from x 16 to 359 on TABS_Y, from LIST_Y while the keyboard is shut; in the
+ * room the entry gives while it shows (entry_room: to the keyboard's top, or inside a ring), else to the screen's foot */
 #define BODY_Y 98
 #define TABS_X 16
 #define TABS_Y 99
@@ -87,7 +87,7 @@ static struct {
     res_t *row;
     int rows, row_room, songs, artists, albums;
     int *ids;          /* the queue Centre plays: the song rows' ids less the dimmed */
-    int answered, tab, focus, open, list_y, kb_top;
+    int answered, tab, focus, open, list_y, kb_top, box_x;
     ui_list *list;
     int fd; /* the question asked, -1 none */
     int kind, from, paged; /* the kind being asked, its page's first row, and the lines of that page */
@@ -177,17 +177,18 @@ static void r_held(void *ctx, int i) {
 }
 static int r_song(void *ctx, int i) { return (void)ctx, se.row[i].kind == K_SONG ? hit_of(&se.row[i])->id : 0; }
 
-/* The list laid out for the keyboard shown, its top at kb_top, or shut (0), the selection kept; made again when its
- * place changes. */
-static void place(int kb_top, int y0) {
-    int open = kb_top != 0, y = open ? y0 : LIST_Y;
-    if (se.list && y == se.list_y && kb_top == se.kb_top) return;
+/* The list laid out in the room the entry gives (the keyboard shown: its box; shut: under the tabs to the screen's
+ * foot), the selection kept; made again when its place changes. */
+static void place(const entry_room *room) {
+    int open = room->open, y = open ? room->box.y : LIST_Y, kb_top = open ? room->box.y + room->box.h : 0;
+    rect_t box = open ? room->box : (rect_t){ 0, y, SCREEN_W, SCREEN_H - y };
+    if (se.list && y == se.list_y && kb_top == se.kb_top && box.x == se.box_x) return;
     int sel = se.list ? list_selected(se.list) : 0;
     if (se.list) list_free(se.list);
     ui_source src = { .count = r_count, .row = r_row, .chosen = r_chosen, .held = r_held, .song = r_song,
-                      .box = { 0, y, SCREEN_W, (open ? kb_top : SCREEN_H) - y }, .fade_to = kb_top };
+                      .box = box, .fade_to = kb_top };
     se.list = list_new(&src);
-    se.list_y = y, se.open = open, se.kb_top = kb_top;
+    se.list_y = y, se.open = open, se.kb_top = kb_top, se.box_x = box.x;
     if (se.rows) list_select(se.list, sel < se.rows ? sel : se.rows - 1, 0);
     list_unlit(se.list, se.focus != ON_LIST);
     ui_mark_all();
@@ -369,9 +370,9 @@ static int b_event(const input_t *e) {
     list_event(se.list, e);
     return ENTRY_KEEP;
 }
-static void b_step(int kb_top, int y0) {
-    if (kb_top && se.focus != ON_TEXT) focus(ON_TEXT); /* the keyboard opened again (a tap in the text) */
-    place(kb_top, y0);
+static void b_step(const entry_room *room) {
+    if (room->open && se.focus != ON_TEXT) focus(ON_TEXT); /* the keyboard opened again (a tap in the text) */
+    place(room);
     list_step(se.list);
 }
 /* A segmented control (slider_page.c segments_paint): the track in the raised grey, the open segment on its own
@@ -398,9 +399,9 @@ static void line_mid(const char *s, int face, int px, float y, uint32_t rgb) {
     run_draw(&t, (SCREEN_W - t.w) / 2, y - px / 2.0f, rgb, 256);
 }
 static int empty(void) { return se.answered && *se.text && !se.rows; }
-static void b_draw(rect_t r, int kb_top, int y0) {
-    (void)y0; /* the list is where b_step placed it */
-    if (!kb_top) tabs_draw();
+static void b_draw(rect_t r, const entry_room *room) {
+    int kb_top = room->open ? room->box.y + room->box.h : 0;
+    if (!room->open) tabs_draw();
     list_draw(se.list, r);
     clip_set(r);
     if (empty()) { /* the compact empty state (docs/oled-design.md#empty-and-offline), in the room left */
@@ -427,7 +428,9 @@ static const entry_body body = { "Search your music", b_changed, b_enter, b_even
 
 void search_push(void) {
     se.tab = TAB_ALL, se.focus = ON_TEXT, se.list = 0;
-    place(entry_kb_top(ENTRY_SEARCH), BODY_Y); /* until the entry's first step says where */
+    entry_room room;
+    entry_search_room(&room); /* until the entry's first step says where */
+    place(&room);
     entry_open(&(entry_opts){ .mode = ENTRY_SEARCH, .ret = ENTRY_GO, .body = &body });
 }
 

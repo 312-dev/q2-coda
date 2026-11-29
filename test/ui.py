@@ -8668,6 +8668,7 @@ def kb_types(binary, work):
     good &= kb_qwerty(binary, work)
     good &= kb_cost(binary, work)
     good &= kb_groups(binary, work)
+    good &= kb_ring(binary, work)
     good &= kb_sounds(binary, work)
     good &= kb_settings(binary, work)
     return good
@@ -8680,7 +8681,8 @@ def kb_cost(binary, work):
     good = True
     typing = {'strip': ['tick 1', 'run 60', 'key centre', 'run 60'] * 6,
               'qwerty': [x for k in 'qwerty' for x in (f'touch {qw(k)}', 'run 60', 'lift', 'run 60')],
-              'groups': [x for k in 'adgjmp' for x in (f'touch {gr(k)}', 'run 60', 'lift', 'run 60')]}
+              'groups': [x for k in 'adgjmp' for x in (f'touch {gr(k)}', 'run 60', 'lift', 'run 60')],
+              'ring': ['wheel 0 0'] + ['wheel 1 7', 'run 60', 'key centre', 'run 60'] * 6 + ['wheel lift']}
     cost = {}
     for kind, lines in typing.items():
         strip_run(binary, work, 'cost-' + kind, TO_PASS + ['rest'] + lines + ['rest'], options=('--keyboard', kind))
@@ -8858,6 +8860,110 @@ def kb_groups(binary, work):
     # a name's words start with a capital: the name erased, jkl twice
     _, verbs, _, _ = run('name', [f'touch {gr("erase")}', 'run 4000', 'lift', 'run 50'] + gr_tap('j', 'j', 'return') + ['api', 'rest'], TO_NAME)
     good &= check("a name's first character is a capital by itself", verbs == ['name K'], verbs)
+    return good
+
+
+def ring_xy(i, n=30):
+    """Where the Ring keyboard draws stop i of n (ui/kb_ring.c along): along a rounded rectangle 22 px in from the
+    screen's edge with 58 px corners, clockwise from its top middle, as `X Y`."""
+    left, top, right, foot, c = 22, 22, W - 22, H - 22, 58
+    flat, side, arc = right - left - 2 * c, foot - top - 2 * c, math.pi * c / 2
+    d = (2 * flat + 2 * side + 4 * arc) * i / n
+    segs = [flat / 2, arc, side, arc, flat, arc, side, arc, flat / 2]
+    k = 0
+    while k < 8 and d > segs[k]:
+        d -= segs[k]
+        k += 1
+    a = d / c
+    x, y = [(W / 2 + d, top), (right - c + c * math.sin(a), top + c - c * math.cos(a)), (right, top + c + d),
+            (right - c + c * math.cos(a), foot - c + c * math.sin(a)), (right - c - d, foot),
+            (left + c - c * math.sin(a), foot - c + c * math.cos(a)), (left, foot - c - d),
+            (left + c - c * math.cos(a), top + c - c * math.sin(a)), (left + c + d, top)][k]
+    return f'{round(x)} {round(y)}'
+
+
+def kb_search(binary, work, kind, lines, *options):
+    """Search on Vamp OS under keyboard `kind`, its library a stand-in: (what was asked of it, the trace's lines, the
+    pictures, also to $Q2UI_PAGES/strip as KIND-search-PIC.png)."""
+    held = {}
+
+    def start(d):
+        (d/'vamp').mkdir()
+        held['d'] = d
+        held['lib'] = Service(d/'vamp/lib.sock', 'Q2LIB/1', Library(d/'library.db', {'caps': [LIB_CAPS]}, ()), threads=True)
+        held['play'] = Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [PLAY_CAPS], 'now': [PLAY_IDLE]})
+    _, pics, _ = script(binary, work, 60, TO_SEARCH + lines, '--page', 'home', '--api-dir', '@vamp', '--keyboard', kind, *options,
+                        before=start, code=None)[:3]
+    asked = [urllib.parse.unquote(x.split(' ')[1]) for x in held['lib'].lines if x.startswith('search ')]
+    for s in ('lib', 'play'):
+        held[s].close()
+    keep = os.environ.get('Q2UI_PAGES')
+    if keep:
+        (pathlib.Path(keep)/'strip').mkdir(parents=True, exist_ok=True)
+        for pic in pics:
+            save_png(pics[pic], pathlib.Path(keep)/'strip'/f'{kind}-search-{pic}.png')
+    return asked, (held['d']/'trace').read_text().splitlines(), pics
+
+
+def kb_ring(binary, work):
+    """The Ring keyboard (ui/kb_ring.c): the thumb's place on the wheel, read raw, is the stop lit (30 stops, 6.67 of the
+    wheel's 200 places each, a from the place --ring-top names and on clockwise); the light stays on a stop until the
+    thumb is 0.65 of a stop past its middle; lifting types nothing and puts the light back where the thumb was 40 ms
+    before; Centre types (held, a capital). Ticks move the light only when no raw report comes. A tap on a stop's
+    drawing types it. The text sits inside the ring, and Search's results too."""
+    good = True
+    opts = ('--keyboard', 'ring', '--ring-top', '100')  # a script's thumb lands at place 100: a
+
+    def run(name, lines, to=TO_PASS, options=opts):
+        return strip_run(binary, work, 'ring-' + name, to + lines, options=options)
+
+    # the thumb lands on a (Centre: a), turns three stops clockwise to d (Centre: d), lifts (nothing typed, the light
+    # stays: Centre, d again), lands where it was and turns back four stops past a to the return key (Centre commits)
+    pics, verbs, frames, _ = run('type', ['wheel 0 0', 'run 30', 'shot @open.ppm', 'key centre', 'wheel 3 7', 'key centre', 'shot @typed.ppm',
+                                          'wheel lift', 'run 100', 'key centre', 'wheel 4 -7', 'key centre', 'api', 'rest'])
+    good &= check("the thumb's place on the wheel is the character lit and Centre types it: a where it lands, d three stops on, "
+                  'nothing as it lifts, d again from the light it left, and the return key four stops back commits',
+                  verbs == ['hotspot pass tulip-river-42add'] and frames[-1]['stops'] == 30 and frames[-1]['kb'] == 2, verbs)
+    lit = pics.get('open')
+    good &= check('the lit stop is drawn on the accent where the ring has it, a at the top middle; the text is inside the ring',
+                  bool(lit) and lit.at(*[int(v) for v in ring_xy(0).split()][:1], 34) == ACCENT
+                  and any(max(lit.at(x, 156)) > 150 for x in range(100, 280)), lit.at(187, 34) if lit else None)
+    # the light stays on its stop until the thumb is 0.65 of a stop (4.3 places) past its middle: 4 places on is still
+    # a, 5 is b, and 2 back from there (3 places from a's middle, 3.7 from b's) is still b
+    _, _, frames, _ = run('stick', ['wheel 1 4', 'run 30', 'wheel 1 1', 'run 30', 'wheel 1 -2', 'run 30'])
+    seen = [f['rsel'] for f in frames if f['thumb']]
+    turns = [a for a, b in zip(seen, seen[1:] + [None]) if a != b]
+    good &= check('the light does not flicker between two stops: it leaves a stop 0.65 of a stop past its middle, not at the '
+                  'line between them', turns == [0, 1], turns)
+    # a thumb drags as it lifts: a stop crossed in the last 40 ms is not kept
+    _, verbs, frames, _ = run('lift', ['wheel 3 7', 'run 100', 'wheel 1 7', 'wheel lift', 'run 50', 'down centre', 'hold centre',
+                                       'let centre', 'run 30', f'touch {ring_xy(29)}', 'lift', 'api', 'rest'])
+    good &= check('lifting types nothing and puts the light back where the thumb was 40 ms before; Centre held types its '
+                  'capital; a tap on the return key\'s drawing commits', verbs == ['hotspot pass tulip-river-42D'], verbs)
+    # with no raw report (a script's ticks alone) a tick moves the light a stop; a tap on a stop's drawing types it;
+    # the switch's drawing leads to the digits (0 at the top) and round to the letters
+    _, verbs, frames, _ = run('touch', ['tick 2', 'run 30', 'key centre', f'touch {ring_xy(7)}', 'lift', 'run 30', f'touch {ring_xy(28)}',
+                                        'lift', 'run 30', f'touch {ring_xy(1)}', 'lift', 'run 30', f'touch {ring_xy(28)}', 'lift',
+                                        'run 30', f'touch {ring_xy(4)}', 'lift', 'run 30', f'touch {ring_xy(28)}', 'lift', 'run 30',
+                                        f'touch {ring_xy(25)}', 'lift', 'run 30', f'touch {ring_xy(29)}', 'lift', 'api', 'rest'])
+    good &= check('ticks move the light when the wheel sends no raw report, a tap on a stop types it, and the switch goes '
+                  'round the digits and the symbols: c, h, 1, % and z', verbs == ['hotspot pass tulip-river-42ch1%25z']
+                  and {f['rlayer'] for f in frames} == {0, 1, 2}, verbs)
+    # a name: its first character a capital by itself, the text on its own line inside the ring
+    pics, verbs, _, _ = run('name', ['down prev', 'run 4000', 'up prev', 'wheel 0 0', 'key centre', 'key centre', 'shot @name.ppm',
+                                     'key play', 'api', 'rest'], TO_NAME)
+    good &= check("a name's first character is a capital by itself", verbs == ['name Aa'], verbs)
+    # Search inside the ring: h (seven stops from a) and a typed, the results listed between the query line and the
+    # ring's foot, clear of its characters
+    asked, text, pics = kb_search(binary, work, 'ring', ['wheel 7 7', 'key centre', 'api', 'rest', 'wheel 7 -7', 'key centre', 'api', 'rest',
+                                                         'shot @typed.ppm', 'wheel lift', 'rest'], '--ring-top', '100')
+    last = dict(p.split('=') for p in text[-1].split()) if text else {}
+    shot_ = pics.get('typed')
+    rows = sum(1 for y in range(90, 270) if shot_ and any(max(shot_.at(x, y)) > 150 for x in range(70, 250)))
+    edge = sum(1 for y in range(96, 262) if shot_ and any(max(shot_.at(x, y)) > 150 for x in list(range(44, 52)) + list(range(324, 332))))
+    good &= check('Search inside the ring: h and a typed ask the library for h and ha, and its results show inside the ring, '
+                  "none of their ink under the ring's characters", asked[-2:] == ['h', 'ha'] and int(last.get('results', 0)) > 0
+                  and rows > 40 and edge == 0, f'{asked} rows {rows} edge {edge}')
     return good
 
 

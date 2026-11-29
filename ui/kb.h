@@ -35,6 +35,7 @@ const char *kb_text(const kb_host *h, int *caret); /* the text and the cursor's 
  * and Search's line takes the status row's place (entry.c). */
 typedef struct {
     int top, tall;
+    int ring; /* 1: it is drawn round the glass's edge: the text and Search's results sit inside it, the status row hidden */
 } kb_place;
 
 enum { KB_IGNORED, KB_TOOK, KB_CLOSED }; /* an event's answer: nothing changed; something did; the page closed */
@@ -47,6 +48,7 @@ typedef struct kb_kind {
     /* a tick (IN_TICK), the wheel raw (IN_RING, with .ring), Centre's key events, and a finger that came down on it
      * (its down, moves and lift; an IN_TOUCH_UP of value 1 is a touch taken away, no tap): KB_* */
     int (*event)(void *k, kb_host *h, const input_t *e);
+    int (*hit)(const void *k, int x, int y); /* a finger down here is the keyboard's (0: from its top down) */
     void (*shut)(void *k); /* the keyboard was shut: what it was in the middle of ends (0: nothing to end) */
     uint64_t (*step)(void *k, kb_host *h, uint64_t now); /* its clock: when it is next due (ui_time's), 0 never */
     void (*draw)(const void *k, const kb_host *h);
@@ -59,6 +61,7 @@ typedef struct kb_kind {
 extern const kb_kind kb_strip;  /* the letter strip (kb_strip.c) */
 extern const kb_kind kb_qwerty; /* QWERTY (kb_qwerty.c) */
 extern const kb_kind kb_groups; /* Groups, multi-tap (kb_groups.c) */
+extern const kb_kind kb_ring;   /* the Ring: the wheel is the alphabet (kb_ring.c) */
 
 /* ---- kb_decode.c: which key a touch meant ---- */
 #define KD_KEYS 48

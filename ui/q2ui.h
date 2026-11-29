@@ -979,17 +979,22 @@ enum { ENTRY_TEXT, ENTRY_NAME, ENTRY_PASSWORD, ENTRY_NUMBER, ENTRY_SEARCH };
 /* Search's form (entry_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
  * results, which their own code keeps (ui/page_search.c). The entry types the text and hands the wheel to the results:
  * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
+/* The results' room: while the keyboard shows (open), the box between the query line and the keyboard, which a tall
+ * keyboard moves up and a ring keeps inside itself; while it is shut, the screen under the query line, where the
+ * results put what they show only then (Search's tabs) and run to the screen's foot. */
+typedef struct {
+    int open;
+    rect_t box;
+} entry_room;
 enum { ENTRY_KEEP, ENTRY_TO_FIELD, ENTRY_TO_KEYS }; /* the results keep the wheel; it goes to the query line; the keyboard opens */
 typedef struct {
     const char *hint;                     /* the empty text's placeholder */
     void (*changed)(const char *text);    /* the text typed or erased */
     int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
     int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): ENTRY_* */
-    /* each frame, and the results drawn under the query line: kb_top is the keyboard's top on the screen while it
-     * shows (the results end above it), 0 while it is shut (they run to the screen's foot); y0 is where they start
-     * while it shows (under the query line, which a tall keyboard moves up) */
-    void (*step)(int kb_top, int y0);
-    void (*draw)(rect_t r, int kb_top, int y0);
+    /* each frame, and the results drawn under the query line, in the room the entry gives them (entry_room) */
+    void (*step)(const entry_room *room);
+    void (*draw)(rect_t r, const entry_room *room);
     int (*trace)(char *out, size_t room); /* their part of the trace line, after the entry's */
     void (*close)(void);
 } entry_body;
@@ -1024,7 +1029,8 @@ int kb_built(int kind);   /* q2ui has a keyboard of this KB_KIND_* (kb.c) */
 int entry_key_sounds(void); /* a keyboard that sounds its own keys is typing: Centre's press makes no click of the toolkit's */
 extern const char *api_gate_words; /* the file of q2gate's pipe words (api.c gate_ticks) */
 void player_tick(int hz, int ms); /* a pitched tick asked of the pipe ("tick HZ MS", player.c) */
-int entry_kb_top(int mode); /* where the keyboard a text entry of `mode` would open now has its top, on the screen */
+void entry_search_room(entry_room *room); /* the room Search's results will have as its entry opens, under the keyboard set now */
+extern int ring_top; /* --ring-top N: the wheel's place (1 to 200) at twelve o'clock, for the Ring keyboard (kb_ring.c) */
 extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
 int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting (auto: the setting's again); 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=

@@ -79,6 +79,19 @@
 #define BOX_Y 62   /* the box's one slot over a tall keyboard, BOX_H high */
 #define BOX_H 36
 #define QUERY_UP 40 /* Search's query line and results this much higher while a tall keyboard shows, the status row hidden */
+/* Inside a ring (kb_place.ring), which is drawn round the glass's edge: a text on a line of its own in the middle,
+ * from RING_X0 to RING_X1 on RING_Y in the field's face, centred, a 1 px rule under it, its label centred RING_LABEL
+ * and its note RING_NOTE; Search's query line RING_UP higher and RING_IN in from either side, its results in
+ * RING_BODY, all clear of the ring's characters. */
+#define RING_X0 84
+#define RING_X1 291
+#define RING_Y 156
+#define RING_LABEL 126
+#define RING_RULE 174
+#define RING_NOTE 196
+#define RING_UP 10
+#define RING_IN 30
+#define RING_BODY ((rect_t){ 50, 88, SCREEN_W - 100, 188 })
 /* A field: its label in 15 px Text Tertiary from x 40 on y 92, the field a raised pill from x 40 to
  * 335 and y 106 to 150 with 12 px corners, its text in Inter Medium 22 FIELD_IN in from either end;
  * a note on y 176 */
@@ -168,7 +181,7 @@ enum { DRAG_CARET, DRAG_WORD, DRAG_HANDLE }; /* what a finger in the text moves 
 #define ERASE_GAP_MS 500
 #define ERASE_MIN_MS 110
 
-enum { FORM_ROW, FORM_CELL, FORM_FIELD, FORM_QUERY }; /* where the text shows */
+enum { FORM_ROW, FORM_CELL, FORM_FIELD, FORM_QUERY, FORM_RING }; /* where the text shows */
 
 typedef struct entry_st {
     entry_opts o;
@@ -235,11 +248,28 @@ static rect_t ring_rect(void) { return (rect_t){ SCREEN_W / 2 - HOLD_RING - 4, R
  * password shows a dot a byte, so it steps a byte at a time. */
 static int secret(const entry_st *s) { return s->o.mode == ENTRY_PASSWORD; }
 /* Search's query line and results moved up into the status row's place: while a tall keyboard shows */
-static int up(const entry_st *s) { return s->form == FORM_QUERY && s->open && s->place.tall ? QUERY_UP : 0; }
+static int up(const entry_st *s) {
+    return s->form != FORM_QUERY || !s->open ? 0 : s->place.ring ? RING_UP : s->place.tall ? QUERY_UP : 0;
+}
+/* ... and in from either side: inside a ring */
+static int in(const entry_st *s) { return s->form == FORM_QUERY && s->open && s->place.ring ? RING_IN : 0; }
+/* the keyboard has the status row's place: Search's line moved up into it, or a ring round the glass */
+static int full(const entry_st *s) { return s->open && (s->place.ring || up(s)); }
+/* the room Search's results have */
+static entry_room room_of(const entry_st *s) {
+    int y = BODY_Y - up(s);
+    if (!s->open) return (entry_room){ 0, { 0, BODY_Y, SCREEN_W, SCREEN_H - BODY_Y } };
+    if (s->place.ring) return (entry_room){ 1, RING_BODY };
+    return (entry_room){ 1, { 0, y, SCREEN_W, s->place.top - y } };
+}
+/* a finger down at x, y is the keyboard's */
+static int on_keys(const entry_st *s, int x, int y) {
+    return s->open && (s->kb->hit ? s->kb->hit(s->k, x, y) : y >= s->place.top);
+}
 /* The status row is the loop's to draw unless the loupe or the hold's card reaches over it or Search's line has its
  * place: set whenever one of those changes, the screen marked when it does. */
 static void status_sync(entry_st *s) {
-    int hidden = s->loupe || s->held || up(s);
+    int hidden = s->loupe || s->held || full(s);
     if (hidden != ui_status_hidden) ui_status_hidden = hidden, ui_mark_all();
 }
 static int mid(const entry_st *s, int at) { return !secret(s) && (s->text[at] & 0xc0) == 0x80; }
@@ -284,8 +314,11 @@ static void lay(entry_st *s) {
         s->x0 = FIELD_X + FIELD_IN, s->x1 = FIELD_X + FIELD_W - FIELD_IN, s->y = FIELD_Y + FIELD_H / 2;
         s->face = FACE_MEDIUM, s->px = TYPE(22), s->ch = 26;
     } else if (s->form == FORM_QUERY) {
-        s->x0 = QUERY_X, s->x1 = QUERY_R, s->y = QUERY_Y - up(s);
+        s->x0 = QUERY_X + in(s), s->x1 = QUERY_R - 2 * in(s), s->y = QUERY_Y - up(s);
         s->face = FACE_REGULAR, s->px = TYPE(20), s->ch = 25;
+    } else if (s->form == FORM_RING) {
+        s->x0 = RING_X0, s->x1 = RING_X1, s->y = RING_Y;
+        s->face = FACE_MEDIUM, s->px = TYPE(22), s->ch = 26;
     } else {
         s->x0 = ROW_TEXT, s->x1 = RIGHT, s->y = s->row_y + s->row_h / 2;
         s->face = FACE_REGULAR, s->px = TYPE(20), s->ch = 25;
@@ -302,7 +335,7 @@ static void lay(entry_st *s) {
     }
     float room = (float)(s->x1 - s->x0), full = s->edge[k] + 3, cx = s->edge[chars_before(s, s->cur)], left;
     if (full <= room) {
-        left = s->form == FORM_CELL ? s->x1 - full : s->x0;
+        left = s->form == FORM_CELL ? s->x1 - full : s->form == FORM_RING ? s->x0 + (room - full) / 2 : s->x0;
         s->scroll = 0;
     } else {
         float sc = s->scroll;
@@ -333,6 +366,7 @@ static void lay(entry_st *s) {
 static rect_t text_rect(const entry_st *s) {
     if (s->form == FORM_QUERY) return (rect_t){ 0, QUERY_Y - up(s) - 16 - DOT, SCREEN_W, 32 + 2 * DOT };
     if (s->form == FORM_FIELD) return (rect_t){ 0, LABEL_Y - 16, SCREEN_W, FIELD_NOTE_Y + 12 - (LABEL_Y - 16) };
+    if (s->form == FORM_RING) return (rect_t){ RING_X0 - 24, RING_LABEL - 12, RING_X1 - RING_X0 + 48, RING_NOTE + 12 - (RING_LABEL - 12) };
     return (rect_t){ 0, s->row_y - DOT, SCREEN_W, s->row_h + NOTE_DY + 12 + DOT };
 }
 static void marks(entry_st *s) {
@@ -444,14 +478,14 @@ static int submit(entry_st *s) {
  * is. The loop's status row is drawn by the loop again (the loupe may reach over it: entry_draw draws
  * it under the loupe meanwhile). */
 static void ungrab(entry_st *s) {
-    if (s->loupe) ui_mark(s->lbox), ui_status_hidden = s->held || up(s);
+    if (s->loupe) ui_mark(s->lbox), ui_status_hidden = s->held || full(s);
     s->grab = s->loupe = s->nudge = 0;
 }
 
 /* Return's hold over, its card gone (the status row the loop's again but under a loupe). */
 static void hold_end(entry_st *s) {
     s->hold_at = 0;
-    if (s->held) s->held = 0, ui_status_hidden = s->loupe || up(s), ui_mark_all();
+    if (s->held) s->held = 0, ui_status_hidden = s->loupe || full(s), ui_mark_all();
 }
 
 /* the keyboard shut: the text and its cursor stay where they are; Previous's hold, what the keyboard was in the
@@ -563,7 +597,7 @@ static void grab_move(entry_st *s, int x, int tap) {
  * keys. 1: the page closed. */
 static int finger(entry_st *s, const input_t *e) {
     if (e->type == IN_TOUCH_DOWN) {
-        s->touch = s->open && e->y >= s->place.top ? 1 : !in_text(s, e->x, e->y) ? 0 : s->open ? 2 : 3;
+        s->touch = on_keys(s, e->x, e->y) ? 1 : !in_text(s, e->x, e->y) ? 0 : s->open ? 2 : 3;
         s->down_x = e->x, s->down_y = e->y;
         s->from_edge = s->open && e->x < SWIPE_EDGE && (s->kb->edge_swipe || s->touch != 1);
         if (s->touch == 2) grab_down(s, e->x);
@@ -611,7 +645,10 @@ static int finger(entry_st *s, const input_t *e) {
 static int body_event(entry_st *s, const input_t *e) {
     const entry_body *b = s->o.body;
     int touch = e->type == IN_TOUCH_DOWN || e->type == IN_TOUCH_MOVE || e->type == IN_TOUCH_UP;
-    if (e->type == IN_TOUCH_DOWN && e->y >= BODY_Y - up(s) && (!s->open || e->y < s->place.top - UNDER_GAP) && b->enter(2)) {
+    entry_room room = room_of(s);
+    int in_room = e->x >= room.box.x && e->x < room.box.x + room.box.w && e->y >= room.box.y &&
+                  e->y < room.box.y + room.box.h - (s->open && !s->place.ring ? UNDER_GAP : 0);
+    if (e->type == IN_TOUCH_DOWN && in_room && !on_keys(s, e->x, e->y) && b->enter(2)) {
         if (s->open) shut(s);
         s->on_body = 1, s->body_touch = 1;
         status_sync(s), lay(s);
@@ -697,7 +734,11 @@ static void entry_event(void *st, const input_t *e) {
  * ring and the loupe's growth a frame at a time). */
 static void entry_step(void *st) {
     entry_st *s = st;
-    if (s->o.body) s->o.body->step(s->open ? s->place.top : 0, BODY_Y - up(s));
+    ui_ring_ask(s->open && s->kb->ring); /* the wheel raw, for a keyboard that reads it, while it shows */
+    if (s->o.body) {
+        entry_room room = room_of(s);
+        s->o.body->step(&room);
+    }
     uint64_t now = ui_time(), next = 0;
 #define DUE(t) (next = !next || (t) < next ? (t) : next)
     if (s->hold_at) { /* Return held: the card from HOLD_SHOW_MS, its ring a frame at a time, and the page closed at HOLD_MS */
@@ -904,15 +945,19 @@ static void glass(float cx, float cy, uint32_t rgb, uint32_t bg) {
  * reaches over the line. */
 static void query_paint(const entry_st *s, rect_t r) {
     int lit = on_field(s);
-    int dy = up(s);
-    s->o.body->draw(r, s->open ? s->place.top : 0, BODY_Y - dy);
+    int dy = up(s), dx = in(s);
+    entry_room room = room_of(s);
+    s->o.body->draw(r, &room);
     clip_set(r);
-    fill((rect_t){ 0, 0, SCREEN_W, BODY_Y - dy }, tok(TOK_CANVAS));
+    if (dx) /* inside a ring: the ground over the line alone, the ring's characters round it left be */
+        fill((rect_t){ room.box.x, QUERY_Y - dy - 18, room.box.w, BODY_Y - QUERY_Y + 18 }, tok(TOK_CANVAS));
+    else
+        fill((rect_t){ 0, 0, SCREEN_W, BODY_Y - dy }, tok(TOK_CANVAS));
     if (lit) fill_round((rectf_t){ ROW_X, QUERY_Y - 16, ROW_W, 32 }, ROW_R, 0, RGB_ACCENT, 1, 0);
-    glass(GLASS_X, QUERY_Y - dy - 2, lit ? 0xffffff : tok(TOK_SECONDARY), lit ? RGB_ACCENT : tok(TOK_CANVAS));
+    glass(GLASS_X + dx, QUERY_Y - dy - 2, lit ? 0xffffff : tok(TOK_SECONDARY), lit ? RGB_ACCENT : tok(TOK_CANVAS));
     if (!s->text[0] && s->o.body->hint)
-        text_mid(s->o.body->hint, FACE_REGULAR, TYPE(20), QUERY_X, QUERY_Y - dy, QUERY_R - QUERY_X, 0, lit ? 0xffffff : tok(TOK_TERTIARY), 256);
-    fill((rect_t){ 24, RULE_Y - dy, 327, 1 }, tok(TOK_RAISED));
+        text_mid(s->o.body->hint, FACE_REGULAR, TYPE(20), QUERY_X + dx, QUERY_Y - dy, QUERY_R - QUERY_X - 3 * dx, 0, lit ? 0xffffff : tok(TOK_TERTIARY), 256);
+    fill((rect_t){ 24 + dx, RULE_Y - dy, 327 - 2 * dx, 1 }, tok(TOK_RAISED));
 }
 
 static void entry_draw(void *st, rect_t r) {
@@ -920,6 +965,9 @@ static void entry_draw(void *st, rect_t r) {
     fill(r, tok(TOK_CANVAS));
     if (s->form == FORM_QUERY) {
         query_paint(s, r);
+    } else if (s->form == FORM_RING) {
+        if (s->o.label) text_mid(s->o.label, FACE_REGULAR, TYPE(15), SCREEN_W / 2.0f, RING_LABEL, RING_X1 - RING_X0, 1, tok(TOK_TERTIARY), 256);
+        fill((rect_t){ RING_X0, RING_RULE, RING_X1 - RING_X0, 1 }, tok(TOK_RAISED));
     } else if (s->form == FORM_FIELD) {
         if (s->o.label) text_mid(s->o.label, FACE_REGULAR, TYPE(15), FIELD_X, LABEL_Y, FIELD_W, 0, tok(TOK_TERTIARY), 256);
         fill_round((rectf_t){ FIELD_X, FIELD_Y, FIELD_W, FIELD_H }, FIELD_R, 0, tok(TOK_RAISED), 1, 0);
@@ -936,13 +984,13 @@ static void entry_draw(void *st, rect_t r) {
     field_paint(s, r);
     if (s->o.note)
         text_mid(s->o.note, FACE_REGULAR, TYPE(13), SCREEN_W / 2.0f,
-                 s->form == FORM_FIELD ? FIELD_NOTE_Y : (float)(s->row_y + s->row_h + NOTE_DY), SCREEN_W - 2 * ROW_X, 1,
-                 tok(TOK_TERTIARY), 256);
+                 s->form == FORM_RING ? RING_NOTE : s->form == FORM_FIELD ? FIELD_NOTE_Y : (float)(s->row_y + s->row_h + NOTE_DY),
+                 s->form == FORM_RING ? RING_X1 - RING_X0 + 24 : SCREEN_W - 2 * ROW_X, 1, tok(TOK_TERTIARY), 256);
     if (s->open) s->kb->draw(s->k, s);
     if (!s->loupe && !s->held) return;
     /* the loop leaves the status row to this draw while either is up (loupe_show, entry_step); Search's line in its
      * place is the row's stand-in */
-    if (!up(s)) status_draw(r);
+    if (!full(s)) status_draw(r);
     clip_set(r);
     if (s->loupe) loupe_draw(s, r);
     if (s->held) hold_draw(s, r);
@@ -973,6 +1021,13 @@ void kb_retype(kb_host *h, char c) {
     if (secret(h)) h->typed_at = ui_time() ? ui_time() : 1;
 }
 
+void entry_search_room(entry_room *room) {
+    kb_place p;
+    kb_current()->place(ENTRY_SEARCH, &p);
+    int y = BODY_Y - (p.ring ? RING_UP : p.tall ? QUERY_UP : 0);
+    *room = p.ring ? (entry_room){ 1, RING_BODY } : (entry_room){ 1, { 0, y, SCREEN_W, p.top - y } };
+}
+
 /* what entry_open hands the page: the caller's options and the page under as it was */
 struct entry_take {
     entry_opts o;
@@ -996,7 +1051,11 @@ static void *page_open(void *arg) {
     s->card_w = (int)(text_width(FACE_MEDIUM, TYPE(16), HOLD_LINE) + 0.5f) + 48;
     s->kb = kb_current();
     s->kb->place(o->mode, &s->place);
-    if (s->place.tall && s->form != FORM_QUERY) { /* the box in its slot over the keys, nothing of the page under */
+    if (s->place.ring && s->form != FORM_QUERY) { /* a line of its own inside the ring */
+        if (s->form == FORM_FIELD && !s->o.label && o->mode == ENTRY_PASSWORD) s->o.label = "Password";
+        s->form = FORM_RING;
+        free(s->under), s->under = 0;
+    } else if (s->place.tall && s->form != FORM_QUERY) { /* the box in its slot over the keys, nothing of the page under */
         s->form = s->o.label ? FORM_CELL : FORM_ROW;
         s->row_y = BOX_Y, s->row_h = BOX_H;
         free(s->under), s->under = 0;
