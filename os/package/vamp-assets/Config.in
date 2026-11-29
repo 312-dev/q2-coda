@@ -2,4 +2,6 @@ config BR2_PACKAGE_VAMP_ASSETS
 	bool "vamp-assets"
 	help
 	  The image's own fonts: Inter, under the SIL Open Font License, from assets/fonts/, at the
-	  names q2ui opens (inter.ttf, inter-medium.ttf) in /usr/share/vamp/fonts.
+	  names q2ui opens (inter.ttf, inter-medium.ttf) in /usr/share/vamp/fonts. And the engine
+	  games' art and row icons from assets/games/ and assets/popstall/ in /usr/share/q2games,
+	  where today's Vamp's root filesystem has them (tools/build.py GAMES_ART).

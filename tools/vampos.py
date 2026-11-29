@@ -11,7 +11,8 @@
 
 `build` runs Buildroot (BUILDROOT, pinned by SHA-256, with os/patches/buildroot applied) over os/ as a
 BR2_EXTERNAL tree. Its sources are exported from git first: this tree's os/, tools/, player/, playd/, sysd/, libd/, netd/, pkgd/, patch/,
-remote/iroh-sidecar (the crate tools/iroh.py's pin names), assets/signing, assets/fonts and assets/boot-anim.q2a at HEAD, and q2ui's ui/ and patch/ from the same commit (this branch carries ui/ since its merge of integ/vamp-dev), so the image is a function of the commits
+remote/iroh-sidecar (the crate tools/iroh.py's pin names), assets/signing, assets/fonts, assets/boot-anim.q2a and the
+games' art (assets/games, assets/popstall) at HEAD, and q2ui's ui/ and patch/ from the same commit (this branch carries ui/ since its merge of integ/vamp-dev), so the image is a function of the commits
 it names (manifest.json); --worktree exports the working tree instead, for a try, and says so. It needs
 Linux and a case-sensitive file system: on a Mac it runs under tools/mac/q2env, whose q2-os volume holds
 CACHE. Downloads go to DL. Before make it empties Buildroot's target directory and has every target package install
@@ -65,7 +66,7 @@ JOBS = os.environ.get('Q2_OS_JOBS', '4')
 BUILDROOT = ('2026.02.3', 'https://buildroot.org/downloads/buildroot-2026.02.3.tar.xz',
              '5a59e7501b0b4ec52c41f4bfa79412320e0b37eae5f719605a258e8d0c6fc7fb')
 PATCHES = ROOT/'os/patches/buildroot'
-VAMP_PATHS = ['os', 'tools', 'player', 'playd', 'sysd', 'libd', 'netd', 'btd', 'pkgd', 'dacloop', 'scrobd', 'tuner', 'dlnad', 'sendd', 'carrd', 'gate', 'perm', 'ini', 'patch', 'remote/iroh-sidecar', 'assets/signing', 'assets/fonts', 'assets/scrobble-ca.pem', 'assets/mozilla-ca.pem', 'assets/radio', 'assets/boot-anim.q2a', 'LICENSE']
+VAMP_PATHS = ['os', 'tools', 'player', 'playd', 'sysd', 'libd', 'netd', 'btd', 'pkgd', 'dacloop', 'scrobd', 'tuner', 'dlnad', 'sendd', 'carrd', 'gate', 'perm', 'ini', 'patch', 'remote/iroh-sidecar', 'assets/signing', 'assets/fonts', 'assets/scrobble-ca.pem', 'assets/mozilla-ca.pem', 'assets/radio', 'assets/boot-anim.q2a', 'assets/games', 'assets/popstall', 'LICENSE']
 Q2UI_PATHS = ['ui', 'patch', 'LICENSE', 'tools', 'assets/themes', 'assets/icons', 'assets/fonts']  # tools and assets: its art
 MANIFEST = ROOT/'os/vendor/V1.36.tsv'
 # A static qemu-mipsel for the boot test (test/os_image.py), the host's architecture: Ubuntu 24.04's, from
