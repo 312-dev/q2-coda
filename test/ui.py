@@ -2388,19 +2388,22 @@ def display_keys(binary, work):
             for s in held:
                 s.close()
 
-    # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today
-    at = 1700000000
-    t = time.localtime(at)
-    for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
-        try:
-            got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
-            ref = vamp(['shot @row.ppm'], '', '--clock', want)[0]['row']
-            a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-            b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
-            good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
-                          f'{sum(p != q for p, q in zip(a, b))} px differ')
-        except (RuntimeError, KeyError) as e:
-            good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
+    # 24-Hour Time: Vamp OS's clock in its form from config.ini (ui/api.c api_told's clock24=), as demo tells it today.
+    # Both runs are given the time (--clock-at), the reference's text too (--clock after it keeps the time): Light
+    # Mode's Auto and Night Shift read the time, so a reference left on the wall clock is drawn in whatever theme
+    # the hour of the day it runs at has. The hours are the day's turns: midnight, Light Mode's 7 and 19, and noon.
+    for at in (1700000000, *(86400 * 19700 + h * 3600 + 1800 for h in (0, 1, 7, 9, 12, 13, 19, 23))):
+        t = time.localtime(at)
+        for h24, want in (('0', f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}'), ('1', f'{t.tm_hour:02d}:{t.tm_min:02d}')):
+            try:
+                got = vamp(['shot @row.ppm'], f'[SYSSET]\nTIME24H={h24}\n', '--clock-at', str(at))[0]['row']
+                ref = vamp(['shot @row.ppm'], '', '--clock-at', str(at), '--clock', want)[0]['row']
+                a = [got.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                b = [ref.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+                good &= check(f'On Vamp OS TIME24H {h24} reads the status row\'s clock {want}', a == b and any(max(c) > 100 for c in b),
+                              f'{sum(p != q for p, q in zip(a, b))} px differ')
+            except (RuntimeError, KeyError) as e:
+                good &= check(f'On Vamp OS TIME24H {h24} reads the clock {want}', False, str(e))
     # the accent, as the songs' list selects in it today (lists' check): absent Arterial, 10 Blue, 11 Arterial
     for stored, want in ((None, ACCENT), ('10', BLUE), ('11', ACCENT)):
         try:
@@ -2872,7 +2875,7 @@ def datetime_vamp(binary, work):
     refs = {}
     try:
         for form in (h12, h24):
-            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock', form))[5]['row'])
+            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock-at', str(at), '--clock', form))[5]['row'])
         for stored, on in ((None, 1), ('0', 0), ('1', 1), ('2', 1)):
             config = f'[SYSSET]\nTIME24H={stored}\n' if stored else ''
             _, _, _, said, _, pics = dt.run(to24 + ['shot @row.ppm', 'key centre', 'run 50'], config=config,
@@ -4129,7 +4132,8 @@ def clock(binary, work):
     at = '1700000000'  # 22:13:20 UTC
     for told, want in (('tz=EST5\nclock24=0\n', '5:13'), ('tz=EST5\nclock24=1\n', '17:13'), ('tz=<+09>-9\nclock24=0\n', '7:13'),
                        ('tz=<+09>-9\n', '07:13')):
-        got, ref = row(told, '--clock-at', at), row('', '--clock', want)
+        # the reference's time is noon UTC, light under Auto as every zone's hour here is: never the wall clock's theme
+        got, ref = row(told, '--clock-at', at), row('', '--clock-at', '1699964000', '--clock', want)
         good &= check(f'told {told.strip()!r}, the clock reads {want}', got == ref and any(max(c) > 100 for c in ref),
                       f'{sum(a != b for a, b in zip(got, ref))} px differ')
     return good
