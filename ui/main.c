@@ -10,7 +10,7 @@
  *          [--trace FILE] [--clock HH:MM] [--state FILE] [--cmdq FIFO] [--ctl FD] [--playlist FILE]
  *          [--backlight DIR] [--ask FILE] [--now FILE] [--cover FILE] [--power DIR] [--wifi FILE]
  *          [--wireless FILE] [--told FILE] [--networks FILE]
- *          [--bt-devices FILE] [--bt-limits FILE] [--art DIR] [--config FILE] [--card DIR]
+ *          [--bt-devices FILE] [--bt-limits FILE] [--car FILE] [--art DIR] [--config FILE] [--card DIR]
  *          [--notices SOCKET] [--apps FILE] [--app-card DIR] [--then now] [--api auto|demo|vamp] [--api-dir DIR]
  *
  * --catalogue is the server library's (default /mnt/mmc/.q2pod/catalogue.db; "" for none): its
@@ -40,7 +40,8 @@
  * (ui/status.c), --networks and --bt-devices the ones it lists Wi-Fi's networks and Bluetooth's devices in
  * (ui/page_wifi.c, ui/page_bluetooth.c), --bt-limits today's file of the Bluetooth devices' Volume Limits and
  * Curves, which Settings > Bluetooth sets on VampOS when Q2BT/1 has no `limit` and `curve` words
- * (/mnt/data/q2-btvollimit), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
+ * (/mnt/data/q2-btvollimit), --car the file q2gate says Car Remote's state in on VampOS (/tmp/q2ui.car,
+ * ui/page_carremote.c), --art the folder of Cover Flow's album thumbnails (ui/art.c), --config demo's
  * config.ini, read for Light Mode, Reduce Motion and the song rows' options (ui/config.c), --card the card About measures and the Library looks on for its Podcasts and Audiobooks folders
  * (ui/page_general.c), --library-order the Library's order from demo's Edit Library
  * (ui/page_library.c), --home-order Home's from its Edit Home (ui/page_home.c), --durations demo's cache of
@@ -148,6 +149,8 @@ static void parse(int argc, char **argv) {
             wifi_networks_file = v, ++i;
         else if (!strcmp(a, "--bt-devices"))
             bt_devices_file = v, ++i;
+        else if (!strcmp(a, "--car"))
+            car_file = v, ++i;
         else if (!strcmp(a, "--bt-limits"))
             bt_limits_file = v, ++i;
         else if (!strcmp(a, "--art"))
@@ -527,6 +530,7 @@ static int key_code(const char *name) {
  * shot FILE | rows FILE | layout FILE (the rows in sight as laid out, list_layout_dump) |
  * captions FILE (each row's caption, a line a row, empty for none) | subs FILE (each row's second line, the same way) | record DIR | record off | plays FILE (what plays is read from FILE from here on) |
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
+ * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
  * api (every answer Vamp OS's services owe in, up to 2 s of real time; ui/api.c) | told FILE (the status row's states) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
@@ -627,6 +631,8 @@ static int script(const char *path) {
         } else if (sscanf(line, "btdevices %319s", arg) == 1) {
             bt_devices_file = strdup(arg); /* the same for its Bluetooth devices */
             bt_devices_changed();
+        } else if (sscanf(line, "carfile %319s", arg) == 1) {
+            car_file = strdup(arg); /* Car Remote's pages see it at their next look (page_carremote.c car_poll) */
         } else if (!strncmp(line, "notice ", 7)) {
             notice_line(line + 7);
         } else if (sscanf(line, "shot %319s", arg) == 1) {

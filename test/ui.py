@@ -76,7 +76,7 @@ def base_args(binary, d):
     return [str(binary), '--page', 'songs', '--panel-bits', '8', '--db', d/'library.db', '--catalogue', '', '--fb', d/'fb', '--fonts', d/'fonts', '--icons', d,
             '--stats', d/'stats.json', '--state', d/'state', '--cmdq', d/'cmdq', '--playlist', d/'list', '--backlight', d/'backlight',
             '--now', d/'now', '--cover', d/'cover.jpg', '--ask', d/'ask', '--power', d/'power', '--wifi', d/'wifi',
-            '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--config', d/'config.ini',
+            '--wireless', d/'wireless', '--told', d/'told', '--networks', d/'networks', '--bt-devices', d/'bt', '--car', d/'car', '--config', d/'config.ini',
             '--library-order', d/'library-order', '--durations', d/'durations', '--home-order', d/'home-order',
             '--notices', d/'ui.sock', '--apps', d/'apps', '--app-card', d,
             '--living', '0']  # the plain platter, which the checks read; living() turns the cells on (a later option wins)
@@ -736,9 +736,10 @@ def vamp_missing(binary, work):
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
-                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page'}  # their Vamp
-                 # OS runs are their groups' (playset_page's is playset's, sysset_page's General's datetime,
-                 # equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's)
+                 'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page',
+                 'carremote_page'}  # their Vamp OS runs are their groups' (playset_page's is playset's, sysset_page's
+                 # General's datetime, equalizer_page's eq's, stream_page's streaming's, usbpick_page's usbvamp's,
+                 # carremote_page's carvamp's)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -752,9 +753,8 @@ def vamp_missing(binary, work):
     def svc(d):
         (d/'vamp').mkdir()
         held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
-    # Home with a song playing: Now Playing, Library, Radio, Games, ..., Settings (the eighth); Settings' sixth, Car Remote
-    settings = ['tick 7', 'rest', 'key centre', 'rest']
-    for lead, ticks, row in ((settings, 5, 'Car Remote'), ([], 3, 'Games')):
+    # Home with a song playing: Now Playing, Library, Radio, Games (the fourth)
+    for lead, ticks, row in (([], 3, 'Games'),):
         held = []
         try:
             trace, _, _, (_, _, d) = script(binary, work, 60, ['api', 'rest'] + lead + [f'tick {ticks}', 'rest', 'key centre', 'run 30', 'rest'],
@@ -2161,7 +2161,8 @@ class VampGeneral:
         return VampGeneral(self.binary, self.work, self.sys, self.net,
                            self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
 
-    def run(self, lines, config='', code=0, opts=(), sys=None):
+    def run(self, lines, config='', code=0, opts=(), sys=None, files=None):
+        """files maps a name to the text written in the run's folder before it starts (q2gate's car file, `car`)"""
         held = []
         answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
                    'watch': ['ok'], **self.sys, **(sys or {})}
@@ -2169,6 +2170,8 @@ class VampGeneral:
         def svc(d):
             (d/'vamp').mkdir()
             (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            for name, text in (files or {}).items():
+                (d/name).write_text(text)
             held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
             held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
             if self.net:
@@ -2256,6 +2259,156 @@ def usb_vamp(binary, work):
                       f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
     except (RuntimeError, ValueError) as e:
         good &= check("Control Center's USB stop opens q2ui's picker", False, str(e))
+    return good
+
+
+# Car Remote's fixture values: a pairing code and a q2-iroh endpoint id that are no device's (the real ones are the
+# owner's secrets and appear in no test)
+CAR_CODE, CAR_IROH, CAR_ADDR = '123456', 'A' * 64, '10.0.0.5'
+CAR_ONE, CAR_TWO = '0102030405060708', '1112131415161718'
+CAR_PAIRED = 1700000000
+
+
+def car_text(on=1, ble=0, code='-', iroh='-', relay='-', addr='-', phones=()):
+    """q2gate's /tmp/q2ui.car as VampOS's docs/gate.md (Car Remote) words it at the pin: the six state lines, then a
+    phone a line (id, connected, link, paired, last connected, the name escaped)"""
+    head = [f'on {on}', f'ble {ble}', f'code {code}', f'iroh {iroh}', f'relay {relay}', f'addr {addr}']
+    return '\n'.join(head + [' '.join(str(x) for x in p) for p in phones]) + '\n'
+
+
+def car_vamp(binary, engine, work):
+    """Settings > Car Remote on Vamp OS, q2ui's own (ui/page_carremote.c, today's patch/carremote_page.c) over q2gate's
+    car file and words (VampOS's docs/gate.md at the pin): the switch alone while off (`set car 0|1`, shown at once), its
+    caption; on, Pair a Phone and a row a phone with its state, or with none the note and Pair a Phone selected; a
+    phone's page (Status, Paired, Last Connected, Rename, Forget Phone) opening on Rename, Rename sending `carrename ID
+    NAME` escaped and Forget asking first and sending `carforget ID`; Pair a Phone sending `carpair` and `carpairend`
+    and showing the QR code, the code alone or the steps by what the file says, its QR code the payload's text module for
+    module; the pages following the file as it changes; Control Center's Car held opening the page; and the fixture's
+    code and id in no trace or stats file."""
+    import time as _time
+    good = True
+    now = int(_time.time())
+    yesterday = now - 86400
+    wifi_phone = (CAR_ONE, 1, 0, CAR_PAIRED, 0, 'Test Phone')
+    bt_phone = (CAR_TWO, 0, 1, CAR_PAIRED, yesterday, 'Back\\\\slash')  # the name Back\slash, escaped
+    two = car_text(phones=(wifi_phone, bt_phone))
+    paired = _time.localtime(CAR_PAIRED)
+    paired_said = f"{_time.strftime('%b', paired)} {paired.tm_mday}" + (
+        f', {paired.tm_year}' if paired.tm_year != _time.localtime(now).tm_year else '')
+    dot = '·'
+    try:
+        page = VampGeneral(binary, work, lead=['api', 'rest']).into('Settings').into('Car Remote')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > Car Remote is reached by its rows' titles", False, str(e))
+
+    def run(lines, car, files=None, **kw):
+        trace, stats, d, said, _, pics = page.run(lines, files={'car': car, **(files or {})}, **kw)
+        return trace, stats, d, said, pics
+
+    def secret_free(d):
+        text = (d/'trace').read_text() + ((d/'stats.json').read_text() if (d/'stats.json').exists() else '')
+        return CAR_CODE not in text and CAR_IROH not in text
+
+    trace, stats, d, said, _ = run(['rows @rows.txt', 'captions @caps.txt'], car_text(on=0))
+    good &= check("Car Remote on Vamp OS is q2ui's own: off, the switch alone with today's caption, nothing sent, no toast",
+                  dumped(d, 'rows.txt') == ['Car Remote'] and trace[-1].get('cpage') == 1 and trace[-1].get('con') == 0
+                  and dumped(d, 'caps.txt')[:1] == ['Control your Vamp from Android Auto with the Vamp app.']
+                  and not said and not stats.get('toast_text') and not (d/'ask').exists(),
+                  f"{dumped(d, 'rows.txt')} {dumped(d, 'caps.txt')} {trace[-1:]} {said} {stats.get('toast_text')!r}")
+    trace, _, d, said, _ = run(['key centre', 'run 100', 'rows @rows.txt'], car_text(on=0))
+    good &= check('Centre on the switch while off sends set car 1, and the page shows the on rows at once',
+                  said == ['set car 1'] and trace[-1].get('con') == 1 and dumped(d, 'rows.txt')[-1] == 'Pair a Phone',
+                  f"{said} {dumped(d, 'rows.txt')} {trace[-1:]}")
+    trace, _, d, said, _ = run(['rows @rows.txt'], car_text())
+    good &= check('On with none paired: the note, then Pair a Phone, selected as the page opens',
+                  dumped(d, 'rows.txt') == ['Car Remote', 'No Paired Phones', 'Open the Vamp app on your phone to pair',
+                                            'Pair a Phone'] and trace[-1]['sel'] == 2 and not said,
+                  f"{dumped(d, 'rows.txt')} {trace[-1:]} {said}")
+    trace, _, d, said, _ = run(['rows @rows.txt'], two)
+    want_rows = ['Car Remote', 'Pair a Phone', f'Test Phone\tConnected {dot} Wi-Fi', 'Back\\slash\tLast seen Yesterday']
+    good &= check('On with two phones: Pair a Phone, then each phone in the file\'s order with its state, the switch '
+                  'selected, its name unescaped', dumped(d, 'rows.txt') == want_rows and trace[-1]['sel'] == 0
+                  and trace[-1].get('phones') == 2, f"{dumped(d, 'rows.txt')} {trace[-1:]}")
+    trace, _, d, said, _ = run(['key centre', 'run 100', 'rows @rows.txt'], two)
+    good &= check('Centre on the switch while on sends set car 0, the phones gone at once',
+                  said == ['set car 0'] and dumped(d, 'rows.txt') == ['Car Remote'] and trace[-1].get('con') == 0,
+                  f"{said} {dumped(d, 'rows.txt')}")
+
+    # a phone's page
+    trace, _, d, said, _ = run(['tick 2', 'run 300', 'key centre', 'run 400', 'rows @rows.txt'], two)
+    good &= check("A phone's page: Status, Paired, Last Connected, Rename with its name, Forget Phone, opening on Rename",
+                  dumped(d, 'rows.txt') == [f'Status\tConnected {dot} Wi-Fi', f'Paired\t{paired_said}', 'Last Connected\tNow',
+                                            'Rename\tTest Phone', 'Forget Phone'] and trace[-1].get('cpage') == 2
+                  and trace[-1]['sel'] == 3 and not said, f"{dumped(d, 'rows.txt')} {trace[-1:]} {said}")
+    trace, _, d, _, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'rows @rows.txt'], two)
+    good &= check("The Bluetooth phone not connected: Not connected, last connected Yesterday",
+                  dumped(d, 'rows.txt')[:3] == ['Status\tNot connected', f'Paired\t{paired_said}', 'Last Connected\tYesterday'],
+                  str(dumped(d, 'rows.txt')))
+    trace, stats, d, said, _ = run(['tick 3', 'run 300', 'key centre', 'run 400', 'key centre', 'run 400', 'key play', 'run 300'], two)
+    good &= check("Rename opens the letter strip on the name; submitted it sends carrename ID NAME, the backslash escaped",
+                  said == [f'carrename {CAR_TWO} Back\\\\slash'] and not stats.get('toast_text'), f"{said} {stats.get('toast_text')!r}")
+    to_forget = ['tick 2', 'run 300', 'key centre', 'run 400', 'tick 1', 'run 300', 'key centre', 'run 400']
+    trace, stats, d, said, _ = run(to_forget, two)
+    good &= check('Forget Phone asks on the card first and sends nothing yet', bool(stats.get('card')) and said == [],
+                  f"{stats.get('card')!r} {said}")
+    trace, stats, d, said, _ = run(to_forget + ['key centre', 'run 400'], two)
+    good &= check("The card's Cancel, lit as it opens, sends nothing and stays on the phone's page",
+                  said == [] and not stats.get('card') and trace[-1].get('cpage') == 2, f"{said} {trace[-1:]}")
+    trace, stats, d, said, _ = run(to_forget + ['tick 1', 'run 300', 'key centre', 'run 600'], two)
+    good &= check("The card's Forget Phone sends carforget ID and goes back to Car Remote",
+                  said == [f'carforget {CAR_ONE}'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+    gone = car_text(phones=(bt_phone,))
+    trace, _, d, said, _ = run(['tick 2', 'run 300', 'key centre', 'run 400', 'carfile @gone', 'run 700', 'rows @rows.txt'],
+                               two, files={'gone': gone})
+    good &= check("A phone gone from the file (forgotten elsewhere) closes its page, back on Car Remote's rows without it",
+                  trace[-1].get('cpage') == 1 and dumped(d, 'rows.txt') == ['Car Remote', 'Pair a Phone',
+                                                                             'Back\\slash\tLast seen Yesterday'],
+                  f"{trace[-1:]} {dumped(d, 'rows.txt')}")
+    trace, _, d, _, _ = run(['carfile @two', 'run 700', 'rows @rows.txt'], car_text(), files={'two': two})
+    good &= check('A phone paired while the page is open shows at the next look', dumped(d, 'rows.txt') == want_rows,
+                  str(dumped(d, 'rows.txt')))
+
+    # Pair a Phone: its words, the mode by what the file says
+    pair = ['tick 1', 'run 300', 'key centre', 'run 400']
+    for name, car, mode in (('neither link', car_text(phones=(wifi_phone,), code=CAR_CODE), 0),
+                            ('the Wi-Fi', car_text(phones=(wifi_phone,), code=CAR_CODE, addr=CAR_ADDR), 1),
+                            ('Bluetooth', car_text(phones=(wifi_phone,), ble=1), 1),
+                            ('q2-iroh with no address or relay', car_text(phones=(wifi_phone,), code=CAR_CODE,
+                                                                          iroh=CAR_IROH, ble=1), 1),
+                            ('q2-iroh and the Wi-Fi', car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH,
+                                                               addr=CAR_ADDR), 2)):
+        trace, _, d, said, _ = run(pair, car)
+        good &= check(f'Pair a Phone with {name}: carpair sent, its mode {("the steps", "the code", "the QR code")[mode]}',
+                      said == ['carpair'] and trace[-1].get('cpage') == 3 and trace[-1].get('mode') == mode
+                      and (trace[-1].get('qr', 0) > 0) == (mode == 2) and secret_free(d), f"{said} {trace[-1:]}")
+    qr_car = car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH.lower(), addr=CAR_ADDR)
+    _, _, d, said, pics = run(pair + ['shot @pair.ppm', 'key return', 'run 400'], qr_car)
+    text = f'Q2MUSE:1:{CAR_CODE}:{CAR_IROH}:{CAR_ADDR}:'
+    ok, why = qr_sampled(engine, pics['pair'], text, 20, 58, 180) if pics.get('pair') else (False, 'no picture')
+    good &= check("Its QR code is the payload's text in capitals (Q2MUSE:1:CODE:IROH:ADDR:RELAY), module for module, on "
+                  "the 180 px plate at (20, 58); Return closes it with carpairend", ok and said == ['carpair', 'carpairend']
+                  and secret_free(d), f'{why} {said}')
+    later = car_text(phones=(wifi_phone,), code=CAR_CODE, iroh=CAR_IROH, addr=CAR_ADDR)
+    trace, _, d, _, _ = run(pair + ['carfile @later', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR),
+                            files={'later': later})
+    modes = [t.get('mode') for t in trace if t.get('cpage') == 3]
+    good &= check('Pair a Phone follows the file: the code alone until q2gate has made a code and q2-iroh is up, then '
+                  'the QR code', bool(modes) and modes[0] == 1 and modes[-1] == 2, str(modes[:1] + modes[-1:]))
+    trace, _, d, said, _ = run(pair + ['carfile @paired', 'run 700'], car_text(phones=(wifi_phone,), addr=CAR_ADDR, code=CAR_CODE),
+                               files={'paired': two})
+    good &= check('A phone added to the file while Pair a Phone is up has paired: the page closes with carpairend',
+                  said == ['carpair', 'carpairend'] and trace[-1].get('cpage') == 1, f"{said} {trace[-1:]}")
+
+    # Control Center's Car stop held opens the same page, nothing asked of demo
+    try:
+        trace, stats, d, said, _, _ = VampGeneral(binary, work, lead=['api', 'rest']).run(
+            ['hold return', 'rest', 'tick 1', 'run 50', 'tick 3', 'run 50', 'hold centre', 'run 500', 'rows @rows.txt'],
+            files={'car': two})
+        good &= check("Control Center's Car held opens q2ui's Car Remote, nothing asked of demo",
+                      dumped(d, 'rows.txt') == want_rows and not (d/'ask').exists() and not stats.get('toast_text'),
+                      f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r}")
+    except (RuntimeError, ValueError) as e:
+        good &= check("Control Center's Car held opens q2ui's Car Remote", False, str(e))
     return good
 
 
@@ -10292,6 +10445,8 @@ def main():
             good &= datetime_vamp(binary, work)
         if not only or 'usbvamp' in only:  # General > USB on Vamp OS
             good &= usb_vamp(binary, work)
+        if not only or 'carvamp' in only:  # Settings > Car Remote on Vamp OS
+            good &= car_vamp(binary, engine, work)
         if not only or 'aboutvamp' in only:  # General > About on Vamp OS
             good &= about_vamp(binary, work)
         if not only or 'resetvamp' in only:  # General > Reset Settings on Vamp OS (stand-in only)

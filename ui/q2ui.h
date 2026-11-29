@@ -558,6 +558,10 @@ void timezone_push(void);        /* ... and its Time Zone page */
 void reset_push(void);           /* General > Reset Settings on Vamp OS (page_reset.c) */
 void usb_push(void);             /* General > USB on Vamp OS, also Control Center's USB stop (page_usb.c) */
 void network_push(void);         /* General > Network on Vamp OS (page_network.c) */
+void carremote_push(void);       /* Settings > Car Remote on Vamp OS, also Control Center's Car held (page_carremote.c) */
+int carremote_phone_push(int k); /* ... its k-th phone's page over it: 1, or 0 with no such phone */
+int carremote_pair_push(void);   /* ... its Pair a Phone */
+extern const char *car_file;     /* q2gate's Car Remote file, /tmp/q2ui.car (--car) */
 void localsend_push(void);       /* ... and its LocalSend page, q2sendd up while it is open */
 void streaming_push(void);       /* Settings > Streaming on Vamp OS: the card apps and Configuration (page_stream.c) */
 void stream_config_push(void);   /* ... and its Configuration: Download Ahead, Show in Streaming */

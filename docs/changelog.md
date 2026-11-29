@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Settings > Car Remote is the new UI's own, as is Control Center's Car held: the switch, Pair a Phone with its QR code or code, and each paired phone with its status, when it paired and was last connected, Rename and Forget Phone.
   - New UI (preview): on VampOS, Settings > General > USB is the new UI's own, as is Control Center's USB row: Automatic, Transfer Files, USB Audio, Charge Only and Ask Every Time, with a note on the one picked. With a cable in, the pick takes effect at once, and leaving Transfer Files asks first so a copy is not cut off.
   - New UI (preview): on VampOS, Settings > Streaming lists the apps on your card by name, then Configuration. Press Center on an app to start it; its own pages are not on VampOS yet. Configuration has Download Ahead (Off to 3 songs) and a Show in Streaming switch for each app. TIDAL, Spotify, Tidal Downloads, Internet Radio and AirPlay are not there, as VampOS does not have them, and Stop Streaming Services says "Not on VampOS yet".
   - New UI (preview): on VampOS, Settings > Playback > EQ is the new UI's own, as is Control Center's EQ when you hold it: Simple's switch, stock presets, Reset and Low, Mid and High, and Advanced's Reset to defaults, switch, Balance, Preamp, presets (load, save, rename, delete) and each band's switch, channels, type, frequency, gain and Q. Each change plays at once, with no Apply. EQ per Output shows its setting but says "Not on VampOS yet".
