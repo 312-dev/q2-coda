@@ -31,8 +31,10 @@
  *   - Relay to Computer: config.ini's [Q2POD] BTRELAY, today's switch, written by `relay`, bluealsa started again in
  *     the A2DP source role alone by its run script, and the device paged at the start held while it is on.
  *
- * Its state, /mnt/data/q2btd.state: power, the last device and the codec chosen, `key=value` lines. A unit with no
- * state takes the last device from stock's [SYSSET] BTLINKMAC in /mnt/data/config.ini (read, never written). The
+ * Its state, /mnt/data/vamp/q2btd.state, in VampOS's own folder (on the card in a card boot, docs/vamp-os-base.md#what-a-card-boot-writes):
+ * power, the last device and the codec chosen, `key=value` lines. One at the earlier place, /mnt/data/q2btd.state, is
+ * read when there is none there. A unit with no state takes the last device from stock's [SYSSET] BTLINKMAC in
+ * /mnt/data/config.ini (read, never written). The
  * Q2's Bluetooth name is today's Vamp's record of it, config.ini's [Q2POD] BTNAME, written by `alias` and set as
  * the adapter's Alias each time the radio comes on; a device's own name (`rename`) is BlueZ's Device1.Alias.
  *
@@ -188,8 +190,10 @@ static int is_addr(const char *a) {
         if (i % 3 == 2 ? a[i] != ':' : !isxdigit((unsigned char)a[i])) return 0;
     return 1;
 }
+#define STATE "/mnt/data/vamp/q2btd.state"
 static void state_load(void) {
-    FILE *f = fopen(path("/mnt/data/q2btd.state"), "r");
+    FILE *f = fopen(path(STATE), "r");
+    if (!f) f = fopen(path("/mnt/data/q2btd.state"), "r"); /* where an image before this one kept it */
     char l[200];
     if (!f) { /* none yet: stock's last device, if it names one ([SYSSET] BTLINKMAC) */
         FILE *c = fopen(path("/mnt/data/config.ini"), "r");
@@ -212,11 +216,12 @@ static void state_load(void) {
 }
 static void state_save(void) {
     char tmp[620];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path("/mnt/data/q2btd.state"));
+    mkdir(path("/mnt/data/vamp"), 0755);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path(STATE));
     FILE *f = fopen(tmp, "w");
     if (!f) return say("%s: %s", tmp, strerror(errno));
     fprintf(f, "power=%d\nlast=%s\ncodec=%s\n", power_wanted, last, codec_choice);
-    if (fclose(f) || rename(tmp, path("/mnt/data/q2btd.state"))) say("the state not saved: %s", strerror(errno));
+    if (fclose(f) || rename(tmp, path(STATE))) say("the state not saved: %s", strerror(errno));
 }
 
 /* ---- stock's config.ini, which today's Vamp shares: a key read, and one written with every other byte kept ---- */

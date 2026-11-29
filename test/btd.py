@@ -270,10 +270,10 @@ class Q2:
     def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=(),
                  guest=False, btlim=None, aacp=False):
         self.tmp, self.binary = tmp, binary
-        for d in ('mnt/data', 'run/vamp'):
+        for d in ('mnt/data/vamp', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
         if state is not None:
-            (tmp/'mnt/data/q2btd.state').write_text(state)
+            (tmp/'mnt/data/vamp/q2btd.state').write_text(state)
         if btlim is not None:  # today's Vamp's per-device Volume Limit and Volume Curve file (patch/bt_vol_limit.c)
             (tmp/'mnt/data/q2-btvollimit').write_text(btlim)
         (tmp/'bus.conf').write_text(BUS_CONFIG.format(path=tmp/'bus'))
@@ -417,7 +417,7 @@ def test_power_on_at_start_and_off_kept(q2):
     until(lambda: a.status()['power'] == '1', what='powered')
     assert a.ask('power off') == 'ok'
     assert a.status()['state'] == 'off'
-    assert 'power=0' in (q.tmp/'mnt/data/q2btd.state').read_text()
+    assert 'power=0' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text()
     q.stop_btd()
     n = len(q.out.lines)
     q.start()
@@ -453,11 +453,23 @@ def test_no_reconnect_to_a_last_device_not_paired(q2):
     assert not q.out.has(f'Connect {BUDS}'), 'paged a last device BlueZ holds unpaired'
 
 
+def test_a_state_at_the_earlier_place_is_read_and_saved_in_vamp_s_own_folder(q2):
+    q = q2(state=None)
+    q.stop_btd()
+    (q.tmp/'mnt/data/q2btd.state').write_text(f'power=1\nlast={BUDS}\ncodec=\n')  # where an image before this one kept it
+    q.start()
+    q.out.wait(lambda l: l == f'Connect {BUDS}')
+    assert q.api().ask('power off') == 'ok'
+    new = q.tmp/'mnt/data/vamp/q2btd.state'
+    until(lambda: new.exists() and 'power=0' in new.read_text(), what='the state saved in /mnt/data/vamp')
+    assert (q.tmp/'mnt/data/q2btd.state').read_text() == f'power=1\nlast={BUDS}\ncodec=\n', 'the earlier file read, never written'
+
+
 def test_last_device_from_stock_config_when_no_state(q2):
     q = q2(state=None)
     q.stop_btd()
     (q.tmp/'mnt/data/config.ini').write_text(f'[PLAYSET]\nVOLUME=30\n[SYSSET]\nBTLINKMAC={BUDS}\n')
-    (q.tmp/'mnt/data/q2btd.state').unlink(missing_ok=True)
+    (q.tmp/'mnt/data/vamp/q2btd.state').unlink(missing_ok=True)
     q.start()
     q.out.wait(lambda l: l == f'Connect {BUDS}')
 
@@ -511,7 +523,7 @@ def test_scan_pair_and_a_speaker_gets_the_players_gain(q2):
     q.play.push(volume=50)
     time.sleep(1)
     assert not q.out.has(f'set {SPEAKER} Volume'), "a speaker's own volume was written"
-    assert f'last={SPEAKER}' in (q.tmp/'mnt/data/q2btd.state').read_text()
+    assert f'last={SPEAKER}' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text()
 
 
 def test_agent_refuses_a_pairing_nobody_asked_for(q2):
@@ -726,7 +738,7 @@ def test_relay_holds_the_boot_reconnect_device(q2):
     assert a.ask(f'connect {LAPTOP}') == 'ok'
     q.play.got.wait(lambda l: l == f'output bluetooth soft dev={LAPTOP}')
     time.sleep(0.3)
-    assert f'last={BUDS}' in (q.tmp/'mnt/data/q2btd.state').read_text(), 'the computer became the device paged at the start'
+    assert f'last={BUDS}' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text(), 'the computer became the device paged at the start'
     q.stop_btd()
     q.tell(f'drop {LAPTOP}')
     n = len(q.out.lines)
@@ -737,7 +749,7 @@ def test_relay_holds_the_boot_reconnect_device(q2):
     assert b.ask('relay off') == 'ok'
     assert b.ask('disconnect') == 'ok'
     assert b.ask(f'connect {LAPTOP}') == 'ok'
-    until(lambda: f'last={LAPTOP}' in (q.tmp/'mnt/data/q2btd.state').read_text(), what='the computer saved with the relay off')
+    until(lambda: f'last={LAPTOP}' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text(), what='the computer saved with the relay off')
 
 
 def bluealsa_args(tmp, ini):
@@ -787,7 +799,7 @@ def test_codec_chosen_is_asked_for_and_kept(q2):
     assert a.ask('codec LDAC') == 'ok'
     q.out.wait(lambda l: l == f'SelectCodec {BUDS} LDAC')
     until(lambda: a.status()['codec'] == 'LDAC', what='LDAC')
-    assert 'codec=LDAC' in (q.tmp/'mnt/data/q2btd.state').read_text()
+    assert 'codec=LDAC' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text()
     assert a.ask('disconnect') == 'ok'  # the next connection starts on SBC again, and is moved to LDAC
     n = len(q.out.lines)
     assert a.ask(f'connect {BUDS}') == 'ok'
@@ -1199,7 +1211,7 @@ def test_forget(q2):
     assert a.ask(f'forget {BUDS}') == 'ok'
     q.out.wait(lambda l: l == f'RemoveDevice {BUDS}')
     until(lambda: f.read_text() == f'{SPEAKER} 40\n{SPEAKER} gentle\n', what='its limit and curve lines dropped')
-    assert f'last=\n' in (q.tmp/'mnt/data/q2btd.state').read_text()
+    assert f'last=\n' in (q.tmp/'mnt/data/vamp/q2btd.state').read_text()
     assert not [l for l in a.lines_until_ok('devices') if BUDS in l]
     q.play.got.wait(lambda l: l == 'output dac')
 
