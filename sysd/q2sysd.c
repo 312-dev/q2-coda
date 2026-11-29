@@ -32,6 +32,8 @@
  *     ([SYSSET] STANDBYMODE, SAVEPOWERMODE, docs/sysd.md#auto-standby-and-auto-power-off): Standby, or the power off,
  *     once the Q2 is unused that long, counted as stock's check_to_poweroption counts (music, Car Audio and USB
  *     storage hold both, any cable holds Standby); Auto Power Off with a cable in waits on the charge first.
+ *   - The Sleep Timer (docs/sysd.md#the-sleep-timer): stock's timed power off, held in RAM as stock holds it, ending
+ *     as Auto Power Off ends whatever plays.
  *   - The jacks (docs/sysd.md#the-jacks): PA07 and PA08 read each second, an unplug counted once it lasts and pausing
  *     music that plays.
  *   - Heat (docs/sysd.md#heat): today's Vamp's overheat guardian, its core and PMIC reader linked in from patch/, its
@@ -42,9 +44,9 @@
  *     Standby and at a clean end.
  *
  * Q2SYS/1 on /run/vamp/sys.sock (docs/platform/system.md): screen on|off|toggle, brightness P, battery, usb, usb adb|storage|dac|car,
- * standby, heat, heat cancel, jack, hold drop, watch, caps.
- * --root prefixes every path, --poweroff and --reboot name the commands, --heat-file F gives the temperature in place of the PMIC and --time-scale N runs Auto Standby's and Auto Power Off's
- * times N times faster, for test/sysd.py. */
+ * standby, sleep, sleep SECONDS|off, heat, heat cancel, jack, hold drop, watch, caps.
+ * --root prefixes every path, --poweroff and --reboot name the commands, --heat-file F gives the temperature in place of the PMIC and --time-scale N runs Auto Standby's, Auto Power Off's
+ * and the Sleep Timer's times N times faster, for test/sysd.py. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <ftw.h>
@@ -891,6 +893,9 @@ static int rtc_alarm(long long at) { /* 0 clears it; written as system.c's rtc_a
 }
 static int music_playing(void);
 static void power_off(const char *why);
+static long long sleep_left; /* the Sleep Timer's ms left, already scaled; 0 none (docs/sysd.md#the-sleep-timer) */
+static void sleep_set(int s);
+static int sleep_secs(const char *v);
 
 static int standby(void) {
     long long start = standby_limit ? rtc_now() : 0, alarm = start + STANDBY_LIMIT_H[standby_limit] * 3600LL;
@@ -1325,7 +1330,7 @@ static void client_line(struct client *c, const char *line) {
         c->hello = 1;
         client_say(c, "Q2SYS/1 ok");
     } else if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby heat jack battery battery-history time find click hold about reset watch");
+        client_say(c, "caps screen awake brightness usb usb-dac usb-car standby sleep heat jack battery battery-history time find click hold about reset watch");
     } else if (!strcmp(line, "battery")) {
         char text[160];
         read_battery();
@@ -1392,6 +1397,16 @@ static void client_line(struct client *c, const char *line) {
         if (reset_ask(line + 6)) say("reset %s: /run/vamp/reset not written", line + 6);
     } else if (!strncmp(line, "reset", 5) && (!line[5] || line[5] == ' ')) {
         client_say(c, "err reset");
+    } else if (!strcmp(line, "sleep")) { /* the Sleep Timer: the seconds left, whole ones rounded up, or off */
+        if (sleep_left > 0) client_say(c, "sleep left=%lld", (sleep_left + 999) / 1000);
+        else client_say(c, "sleep off");
+    } else if (!strcmp(line, "sleep off")) {
+        sleep_set(0);
+        client_say(c, "ok");
+    } else if (!strncmp(line, "sleep ", 6)) { /* a new time replaces the one running, as the page's OK does */
+        int s = sleep_secs(line + 6);
+        if (s > 0) sleep_set(s);
+        client_say(c, s > 0 ? "ok" : "err sleep");
     } else if (!strcmp(line, "standby")) {
         client_say(c, "ok"); /* answered first: the write that suspends returns only at the resume */
         standby();
@@ -1516,6 +1531,24 @@ static int charge_wait; /* Auto Power Off came with a cable in: waiting on the c
 
 static int power_held(void) { return music_playing() || car_mode || usb_mode == USB_CAR || usb_mode == USB_STORAGE; }
 
+/* Stock's poweroff_page, where Auto Power Off and the Sleep Timer end: into_poweroff (0x501a48), which also clears
+ * the Sleep Timer, then with no cable the power off, and with one the charge wait */
+static void poweroff_page(const char *why) {
+    power_fresh = 1;
+    sleep_left = 0;
+    if (cable_in != 1) {
+        power_off(why);
+        return;
+    }
+    /* stock's into_poweroff, then the page's own wait: the music and the radios stopped, on until Full or the
+     * cable out; a press still lights the screen and a hold restarts (device_reboot) */
+    say("%s with a cable in: the charge wait", why);
+    ask("/run/vamp/play.sock", "Q2PLAY/1", "pause");
+    if (!card_boot) ask("/run/vamp/net.sock", "Q2NET/1", "off");
+    charge_wait = 1;
+    tell("charge wait");
+}
+
 static void idle_poll(unsigned long long t) {
     long long dt = ticked_at ? (long long)(t - ticked_at) * time_scale : 0;
     ticked_at = t;
@@ -1528,18 +1561,7 @@ static void idle_poll(unsigned long long t) {
     if (!standby_s && !savepower_s) return;
     if (power_held()) return;
     if (savepower_s && (savepower_left -= dt) <= 0) {
-        power_fresh = 1;
-        if (cable_in != 1) {
-            power_off("unused, auto power off");
-            return;
-        }
-        /* stock's into_poweroff, then the page's own wait: the music and the radios stopped, on until Full or the
-         * cable out; a press still lights the screen and a hold restarts (device_reboot) */
-        say("unused, auto power off with a cable in: the charge wait");
-        ask("/run/vamp/play.sock", "Q2PLAY/1", "pause");
-        if (!card_boot) ask("/run/vamp/net.sock", "Q2NET/1", "off");
-        charge_wait = 1;
-        tell("charge wait");
+        poweroff_page("unused, auto power off");
         return;
     }
     if (standby_s && cable_in != 1 && (standby_left -= dt) <= 0) {
@@ -1547,6 +1569,42 @@ static void idle_poll(unsigned long long t) {
         standby();
         use_now(); /* stock's device_standby: the times whole from the resume */
     }
+}
+
+/* ---- the Sleep Timer (docs/sysd.md#the-sleep-timer) ----
+ * Stock's sleepshutdown_page (systemset_sleepshutdown_page_init, 0x4d1224): its hours (0 to 23) and minutes (0 to
+ * 59) become g_sleep_time (0xa4cb84), seconds, with g_sleepflag (0xa4cb88) its switch, both in RAM alone.
+ * check_to_poweroption takes a second off each second whatever plays or is plugged in, and at zero opens
+ * poweroff_page. Here Q2SYS/1 sleep SECONDS, whole minutes from 1 to 23:59 (0:00 never ends on stock), counted on
+ * the 1 s tick by the monotonic clock, which a Standby's suspend stops as it stops demo; at zero "sleep end" told,
+ * q2ui's "Shutdown" toast, and Auto Power Off's end (poweroff_page above). Nothing is saved: a restart forgets it,
+ * as demo's does. */
+#define SLEEP_MAX_S (23 * 3600 + 59 * 60)
+static unsigned long long sleep_ticked;
+
+static void sleep_set(int s) {
+    if (!s && !sleep_left) return;
+    sleep_left = s * 1000ll, sleep_ticked = now_ms();
+    if (s) say("sleep timer: %d s", s), tell("sleep left=%d", s);
+    else say("sleep timer off"), tell("sleep off");
+}
+
+/* "sleep SECONDS"'s number: 1 to 5 digits with no leading 0, a whole minute within the page's range; else -1 */
+static int sleep_secs(const char *v) {
+    size_t n = strspn(v, "0123456789");
+    if (!n || n > 5 || v[n] || *v == '0') return -1;
+    int s = atoi(v);
+    return s >= 60 && s <= SLEEP_MAX_S && !(s % 60) ? s : -1;
+}
+
+static void sleep_poll(unsigned long long t) {
+    if (!sleep_left) return;
+    sleep_left -= (long long)(t - sleep_ticked) * time_scale, sleep_ticked = t;
+    if (sleep_left > 0) return;
+    sleep_left = 0;
+    tell("sleep end");
+    ui_say("toast Shutdown");
+    poweroff_page("the sleep timer");
 }
 
 /* ---- the jacks (docs/sysd.md#the-jacks) ----
@@ -1903,6 +1961,7 @@ int main(int argc, char **argv) {
                 used_at = t; /* a screen that cannot go off is tried again a whole time later */
                 set_screen(0);
             }
+            sleep_poll(t);
             idle_poll(t);
             jack_poll(t);
         }

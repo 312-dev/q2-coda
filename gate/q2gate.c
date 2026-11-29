@@ -350,6 +350,12 @@ static int set(const char *name, int v) {
     if (!strcmp(name, "carmode") && v >= 0 && v <= 1) return ini_set("SYSSET", "CARMODE", v);
     if (!strcmp(name, "ahead") && v >= 0 && v <= 3) return ini_set("Q2POD", "AHEAD", v); /* Download Ahead: q2playd's */
     if (!strcmp(name, "standbylimit") && v >= 0 && v <= 3) return ini_set("Q2POD", "STANDBYLIMIT", v); /* 1, 8, 24 h */
+    /* the Sleep Timer, stock's sleepshutdown_page: its hours and minutes as minutes, 0 off, up to 23:59; q2sysd's to
+     * count, in RAM as stock keeps it (docs/sysd.md#the-sleep-timer) */
+    if (!strcmp(name, "sleep") && v >= 0 && v <= 23 * 60 + 59) {
+        if (v) snprintf(cmd, sizeof cmd, "sleep %d", v * 60);
+        return ask_ok(SYS, v ? cmd : "sleep off", 3);
+    }
     /* USB DAC Charging, as usb_charge.c dac_click writes it, with dac_default's mark that the choice is the owner's
      * (written first, so q2sysd never reads the choice without it) */
     if (!strcmp(name, "dacharge") && v >= 0 && v <= 1) return ini_set("Q2POD", "DACCHARGEOWN", 1) | ini_set("PLAYSET", "USBDAC_CHARGE", v);

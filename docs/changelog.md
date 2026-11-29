@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: the Sleep Timer (up to 23 hours 59 minutes) can be set and powers the Q2 off when it runs out, even with music playing, as stock's does, once the new Settings page uses it; like stock's, it is forgotten at a restart.
   - VampOS: About can show the Q2's serial number, read where stock reads it, once the new About page uses it.
   - VampOS: a message the system shows while the Q2 is still starting (In-Vehicle Mode's Shutdown, a missing temperature sensor, Low Battery) now appears once the screen is up instead of being lost.
   - VampOS: General > USB's choice can be saved and takes effect as on today's Vamp, at once for a cable already in, once the new Settings page uses it; Most Played can grey a server song that cannot play now, as the Library does.

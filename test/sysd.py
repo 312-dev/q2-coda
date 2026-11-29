@@ -933,6 +933,81 @@ def test_usb_storage_holds_auto_power_off(run):
     assert 'charge wait' not in w.lines and not (root/'powered-off').exists()
 
 
+# ---- the Sleep Timer (docs/sysd.md#the-sleep-timer): stock's sleepshutdown_page, kept in RAM ----
+# --time-scale 60 runs a minute as a second
+
+@pytest.mark.parametrize('run', [['--time-scale', '60']], indirect=True)
+def test_the_sleep_timer_powers_off_at_zero_with_music_playing_and_says_shutdown(run):
+    """stock's check_to_poweroption (0x4f3c90) counts g_sleep_time down each second with no hold (music plays on) and
+    at zero opens poweroff_page, Auto Power Off's end; nothing goes in config.ini"""
+    root, _ = run
+    ui = FakeUi(root)
+    w = Watch(root)
+    ini = '[SYSSET]\nSAVEPOWERMODE=0\nLIGHTTIME=6\n'
+    put(root, '/mnt/data/config.ini', ini)
+    put(root, '/tmp/coda-rc.now', 'title=A\nstate=1\nid=1\n')
+    assert ask_sys(root, 'sleep') == 'sleep off'
+    assert ask_sys(root, 'sleep 180') == 'ok'
+    assert until(lambda: 'sleep left=180' in w.lines, 2), w.lines
+    left = ask_sys(root, 'sleep')
+    assert left.startswith('sleep left=') and 60 < int(left.split('=')[1]) <= 180, left
+    time.sleep(1.2)
+    assert not (root/'powered-off').exists(), '180 s scaled is 3 s'
+    assert until_powered_off(root, 4), 'off at zero, music playing or not'
+    assert 'sleep end' in w.lines and 'power off' in w.lines, w.lines
+    assert until(lambda: 'toast Shutdown' in ui.lines, 3), ui.lines
+    assert ask_sys(root, 'sleep') == 'sleep off', 'done: the timer is off'
+    assert read(root, '/mnt/data/config.ini') + '\n' == ini, 'RAM only, as stock keeps it'
+
+
+@pytest.mark.parametrize('run', [['--time-scale', '60']], indirect=True)
+def test_sleep_off_cancels_and_a_new_time_replaces_the_old(run):
+    root, _ = run
+    w = Watch(root)
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nLIGHTTIME=6\n')
+    assert ask_sys(root, 'sleep 120') == 'ok' and ask_sys(root, 'sleep off') == 'ok'
+    assert ask_sys(root, 'sleep') == 'sleep off'
+    assert until(lambda: 'sleep off' in w.lines, 2), w.lines
+    time.sleep(3)
+    assert not (root/'powered-off').exists(), 'cancelled'
+    assert ask_sys(root, 'sleep 60') == 'ok' and ask_sys(root, 'sleep 600') == 'ok'
+    time.sleep(3)
+    assert not (root/'powered-off').exists(), 'the 10 minutes (10 s) replaced the one'
+    assert ask_sys(root, 'sleep 60') == 'ok'
+    assert until_powered_off(root, 4)
+
+
+def test_the_sleep_timer_takes_stock_s_hours_and_minutes_only(run):
+    """the page's selectors: 0 to 23 hours, 0 to 59 minutes, stored as whole minutes in seconds (0x4d07e0); 0:00 never
+    fires (check_to_poweroption counts only a time over 0), so a time is 60 to 86340"""
+    root, _ = run
+    for bad in ('sleep 0', 'sleep 59', 'sleep 61', 'sleep 86400', 'sleep 86341', 'sleep -60', 'sleep 60x', 'sleep x',
+                'sleep  60', 'sleep 0060000000000000000060'):
+        assert ask_sys(root, bad) == 'err sleep', bad
+        assert ask_sys(root, 'sleep') == 'sleep off', bad
+    assert ask_sys(root, 'sleep 86340') == 'ok'
+    assert ask_sys(root, 'sleep') in ('sleep left=86340', 'sleep left=86339')
+    assert ask_sys(root, 'sleep 60') == 'ok' and ask_sys(root, 'sleep') in ('sleep left=60', 'sleep left=59')
+
+
+@pytest.mark.parametrize('run', [['--time-scale', '60', '--reboot', 'touch {root}/rebooted']], indirect=True)
+def test_the_sleep_timer_on_a_cable_waits_for_the_charge_as_auto_power_off_does(run):
+    """poweroff_page with a cable in: into_poweroff (the music and Wi-Fi stopped), then on until Full or the cable out"""
+    root, _ = run
+    play, net = Service(root/'run/vamp/play.sock', 'Q2PLAY/1'), Service(root/'run/vamp/net.sock', 'Q2NET/1')
+    w = Watch(root)
+    put(root, '/mnt/data/config.ini', '[SYSSET]\nLIGHTTIME=6\n[Q2POD]\nUSBPICK=1\n')
+    put(root, '/sys/class/power_supply/battery/status', 'Charging\n')
+    cable(root, 1)
+    time.sleep(1.2)
+    assert ask_sys(root, 'sleep 60') == 'ok'
+    assert until(lambda: 'charge wait' in w.lines, 4), w.lines
+    assert 'pause' in play.lines and net.lines == ['off'] and not (root/'powered-off').exists()
+    assert ask_sys(root, 'sleep') == 'sleep off'
+    cable(root, 0)
+    assert until_powered_off(root, 3), 'the cable out: off'
+
+
 # ---- heat (docs/sysd.md#heat): today's Vamp's guardian, its readings from --heat-file in place of the PMIC ----
 # --time-scale 50: its 5 s tick is 100 ms, the load warning's 60 s 1.2 s, the power-off card's 10 s 0.2 s
 
