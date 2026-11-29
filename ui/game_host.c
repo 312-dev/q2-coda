@@ -8,7 +8,7 @@
  *    stepping when a step says nothing moves; an ENG_CLOCK one then steps once every ENG_SECOND_MS with no input until
  *    ENG_REST_MS past the last input. Between, the loop is asked for another frame (ui_again) or woken (ui_wake_ms).
  *  - Input: the frame's ticks, fast ticks (wheel_steps, the volume's curve as engine.c's accel), keys and a finger as
- *    one record, given to the frame's first step (raw travel, ENG_RAW's, once input.c reports it: eng_host_wheel).
+ *    one record, given to the frame's first step (raw travel, ENG_RAW's: eng_host_wheel, from the page's IN_RING events).
  *  - Drawing: the game's draw straight into the canvas (the same 0xffRRGGBB words as stock's lcd_mem), clipped to the
  *    rect being drawn; a step's eng_dirty rects are ui_mark'd, ENG_RECTS a frame with more joined to the last.
  *    eng_fill, eng_disc and eng_round are engine.c's, line for line.
@@ -282,8 +282,9 @@ void eng_host_tick(int dir, int speed) {
     arm(e);
 }
 
-/* an ENG_RAW game's travel, 200 a turn, clockwise positive. ponytail: ui/input.c has no raw wheel event yet (one is
- * being added for every page that subscribes), so no ENG_RAW game is compiled in and nothing calls this */
+/* an ENG_RAW game's travel, 200 a turn, clockwise positive: the page adds each IN_RING's y (ui/page_games.c), so a
+ * frame's reports are one sum for its first step. ponytail: no game compiled in is ENG_RAW yet; test/ui.py `games`
+ * runs a stand-in (game_rawtest.c) */
 void eng_host_wheel(int units) {
     struct eng *e = en;
     if (!e || !e->running || !(e->game->flags & ENG_RAW)) return;
