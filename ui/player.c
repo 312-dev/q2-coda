@@ -103,8 +103,8 @@ static int list_write(const int *ids, int n) {
     return !ok || rename(tmp, player_list) ? -1 : 0;
 }
 int player_q2list = -1;
-int player_play(const int *ids, int n, int at, int shuffle) {
-    char verb[48];
+int player_play(const int *ids, int n, int at, int shuffle, const char *kind, const char *name) {
+    char verb[640], enc[520]; /* a name of 170 bytes encoded whole: every name passed is shorter (lib.c's 160) */
     player_q2list = -1; /* the caller that played a Q2 playlist says so after (page_library.c s_chosen) */
     if (n > PLAY_MAX) { /* the part of the list round the song chosen */
         int from = at - PLAY_MAX / 2 < 0 ? 0 : at - PLAY_MAX / 2;
@@ -112,7 +112,12 @@ int player_play(const int *ids, int n, int at, int shuffle) {
         ids += from, at -= from, n = PLAY_MAX;
     }
     if (api_play_has("play")) { /* Q2PLAY/1's play takes as many as the FIFO's (q2playd QUEUE_MAX) */
-        snprintf(verb, sizeof verb, "play %d %d %d", at, shuffle, n);
+        /* from=KIND:NAME (playback.md's play), NAME percent-encoded; the list file's path below names no source */
+        api_pct(kind && name ? name : "", enc, sizeof enc);
+        if (kind && *kind)
+            snprintf(verb, sizeof verb, "play %d %d %d from=%s:%s", at, shuffle, n, kind, enc);
+        else
+            snprintf(verb, sizeof verb, "play %d %d %d", at, shuffle, n);
         return api_play_list(verb, ids, n);
     }
     if (list_write(ids, n)) return -1;

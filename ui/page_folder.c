@@ -122,7 +122,9 @@ static void f_chosen(void *ctx, int i) {
     else {
         int at = 0;
         for (int k = 0; k < i; ++k) at += f->row[k].kind == F_SONG;
-        if (!player_play(f->ids, f->songs, at, 0)) ui_push(&page_now, 0); /* the folder's songs, from this one */
+        const char *base = strrchr(f->path, '/'); /* Up Next's From: the folder's own name */
+        if (!player_play(f->ids, f->songs, at, 0, "folder", base && base[1] ? base + 1 : f->path))
+            ui_push(&page_now, 0); /* the folder's songs, from this one */
     }
 }
 static void f_held(void *ctx, int i) {

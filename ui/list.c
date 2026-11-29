@@ -62,6 +62,13 @@
 #define DETAIL_MIN 40  /* a detail with less room than this is dropped (SONG_ARTIST_MIN) */
 #define VALUE_GAP 16   /* between a title and the value after it (KV_GAP) */
 #define MARK_STEP 28   /* a right-column glyph and the gap after it (patch/wifi_rows.c WIFI_GLYPH + WIFI_GLYPH_GAP) */
+/* Up Next's bump arrow (patch/upnext.c upnext_paint): its middle BUMP_DX left of the right column, the words ending
+ * BUMP_ROOM short of it; a bumped row's accent edge EDGE_X in, EDGE_W wide, EDGE_IN short of the row's ends */
+#define BUMP_DX 8
+#define BUMP_ROOM 30
+#define EDGE_X 16
+#define EDGE_W 3
+#define EDGE_IN 6
 #define SEL_INSET 16
 #define SEL_R 8
 /* a ROW_PILL row's pill (patch/upnext.c UN_PILL_*): PILL_H tall, ending PILL_END from the list's right as the platter
@@ -682,6 +689,8 @@ static struct rowc *row_text(ui_list *l, int i) {
         end -= 20;
     else if (r->flags & ROW_GRIP)
         end -= GRIP_W + 6;
+    else if (r->flags & ROW_BUMP) /* the words end BUMP_ROOM short of the right column, as upnext.c's */
+        end = (float)(l->box.x + l->box.w - (SCREEN_W - RIGHT_COL) - l->az_in) - BUMP_ROOM;
     for (int k = 0; k < 3 && r->marks[k]; ++k) end -= MARK_STEP;
     /* Right, and Selected Row on the selection, put the artist on the right column, taking at most half the room
      * from the title (song_rows.c song_fit); a length or the playing song's bars there turn it inline beside them */
@@ -876,6 +885,14 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
         chevron(right - 5, cy + iy, focused ? on : grey ? tok(TOK_TERTIARY) : tok(TOK_CHEVRON));
     else if (r->flags & ROW_GRIP)
         grip(right - 5, cy + iy, focused ? on : tok(TOK_TERTIARY));
+    else if (r->flags & ROW_BUMP) {
+        const image_t *im = icon("bump");
+        if (im)
+            image_draw(im, (rectf_t){ right - BUMP_DX - im->w / 2.0f, cy - im->h / 2.0f + iy, (float)im->w, (float)im->h }, 0, 0,
+                       256, focused ? (long)on : (long)tok(TOK_TERTIARY));
+    }
+    if (r->flags & ROW_EDGE) /* just bumped: an accent edge where it landed */
+        fill_round((rectf_t){ (float)(l->box.x + EDGE_X), y + EDGE_IN + iy, EDGE_W, h - 2 * EDGE_IN }, 1, 0, RGB_ACCENT, 1, 0);
     for (int k = 0; k < 3 && r->marks[k]; ++k) { /* Text Primary, white on the platter, as demo's (wifi_mark) */
         char name[48];
         snprintf(name, sizeof name, "%s_d.", r->marks[k]);

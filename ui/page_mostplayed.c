@@ -55,7 +55,7 @@ static void m_chosen(void *ctx, int i) {
         notice_toast("Not available offline");
         return;
     }
-    if (!player_play(mp.id, mp.n, i, 0)) ui_push(&page_now, 0);
+    if (!player_play(mp.id, mp.n, i, 0, "page", "Most Played")) ui_push(&page_now, 0);
 }
 
 /* its trace for a script: the list's, then the dimmed rows of the first 30, a bit a row (dim=) */

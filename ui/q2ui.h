@@ -507,6 +507,10 @@ enum {
     /* with a value: the chevron too, the value VALUE_CHEVRON_GAP before it (a setting that opens a page of its own:
      * Storage's Downloads and Stream Cache, patch/storage.c st_value) */
     ROW_OPENS = 1 << 19,
+    /* Up Next's (patch/upnext.c upnext_paint): a Playing Next song's bump arrow at the right column, Text Tertiary and
+     * white on the selection, the title ending clear of it; and the accent edge a bumped row shows a moment */
+    ROW_BUMP = 1 << 20,
+    ROW_EDGE = 1 << 21,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -647,6 +651,7 @@ int card_app_name(const char *id, char *out, size_t room);
  * kind=browse): 1, 0 one that serves none (an API 1 service), -1 not on the card; its name into name */
 int card_app_page(const char *id, char *name, size_t room);
 void stream_started(const char *id, const char *answer); /* Q2PKG/1's answer to `start ID` ("" none came): its toast */
+void streaming_stopped(const char *answer); /* Q2PKG/1's answer to `streaming stop`: `ok N` toasts "Streaming stopped" */
 void reset_answered(const char *line); /* ... Q2SYS/1's ok or err to its `reset` (api.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
 void wifi_push(void);            /* Settings > Wi-Fi (page_wifi.c) */
@@ -822,6 +827,8 @@ int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
 int api_pkg_wake(const char *id);     /* Q2PKG/1 `start ID` for Storage, its answer unheard (today's addon_wake); 0 sent */
 int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
+int api_pkg_streaming_stop(void);     /* Q2PKG/1 `streaming stop` (its answer to streaming_stopped); 0 sent */
+int api_play_url(void);               /* Q2PLAY/1's now: a source=url queue playing or paused */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
 void api_pkg_poll(void);              /* Q2PKG/1's lines taken, or it connected if it is not (once a second) */
 int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
@@ -878,7 +885,9 @@ const char *q2lists_name(int i);
 int q2lists_add(int i, int id); /* song id added to the i-th, or a new one (i -1); the outcome a toast; 0 asked */
 
 /* ---- player.c: the player, through demo while demo owns it ---- */
-int player_play(const int *ids, int n, int at, int shuffle); /* the list, starting at its song `at`; 0 sent */
+/* the list, starting at its song `at`; kind and name say where it came from, for Up Next's "From NAME" (Q2PLAY/1's
+ * from=KIND:NAME: kind 1 to 15 letters a-z, name free text; kind 0 names nothing); 0 sent */
+int player_play(const int *ids, int n, int at, int shuffle, const char *kind, const char *name);
 int player_send(const char *verb);                           /* toggle, next, previous, ...; 0 sent */
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */

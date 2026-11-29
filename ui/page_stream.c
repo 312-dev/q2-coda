@@ -21,7 +21,10 @@
  *
  * Configuration (stream_config_push), today's two levels made one (patch/stream_config.c) with what VampOS has words
  * for (VampOS's docs/gate.md, The pipe):
- *  - Stop Streaming Services: no word; Centre toasts NOT_YET and sends nothing.
+ *  - Stop Streaming Services, while Q2PKG/1's caps name `streaming`: a stream's queue (now's source=url) playing or
+ *    paused is stopped first, Q2PLAY/1 `stop` (packages.md: the queue is the UI's, as today's sc_click player_stop),
+ *    then Q2PKG/1 `streaming stop`; its `ok N` toasts today's "Streaming stopped", an err is silent. Without the cap
+ *    Centre toasts NOT_YET and sends nothing.
  *  - Download Ahead, [Q2POD] AHEAD (0 Off, 1 to 3 songs, 2 when absent or not one of those, as patch/stream_state.c
  *    ahead_n), Centre stepping Off, 1, 2, 3 and sending `set ahead N`, which q2playd reads again.
  *  - TIDAL's and Spotify's rows and pages are not there (out of scope), nor the Services header over them.
@@ -242,7 +245,12 @@ static void c_row(void *ctx, int i, ui_row *out) {
 static void c_chosen(void *ctx, int i) {
     (void)ctx;
     if (i == C_STOP) {
-        notice_toast(NOT_YET);
+        if (!api_pkg_has("streaming"))
+            notice_toast(NOT_YET);
+        else {
+            if (api_play_url()) api_play_send("stop");
+            api_pkg_streaming_stop();
+        }
         return;
     }
     if (i == C_AHEAD) {
@@ -259,6 +267,9 @@ static void c_chosen(void *ctx, int i) {
         return;
     list_rows_changed(); /* the Streaming list under this one too: an app hidden or shown there at once */
     ui_mark_all();
+}
+void streaming_stopped(const char *answer) {
+    if (!strncmp(answer, "ok", 2)) notice_toast("Streaming stopped"); /* stream_config.c sc_click's */
 }
 void stream_config_push(void) {
     ui_source src = { .count = c_count, .row = c_row, .chosen = c_chosen, .name = "streamconf" };
