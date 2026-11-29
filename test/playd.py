@@ -932,6 +932,14 @@ def test_conformance_every_command_is_on_the_page():
     conformance.check_coverage('playback.md')
 
 
+def conformance_card(root):
+    """the songs playback.md's transcripts name, as `play paths` takes them"""
+    card_app(root, 'deezer')
+    land(root, '/mnt/mmc/Downloads/one.flac', '/mnt/mmc/Downloads/01 - Title [id] 100%.flac',
+         '/mnt/mmc/Downloads/Bj\u00f6rk \u2013 \u00dcn\u00ef.flac', '/mnt/mmc/.other/song.flac')
+
+
+@pytest.mark.parametrize('prepare', [conformance_card])
 @pytest.mark.parametrize('n', range(len(conformance.blocks('playback.md'))))
 def test_conformance_playback(run, n):
     root, pl = run
@@ -1588,14 +1596,28 @@ def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(run, pau
     """perm/q2perm.h q2perm_bind: q2playd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
     play.sock already owner-only there, then 0660"""
     root, _ = run
-    (where, mode), = pause.seen()
     sock = root/'run/vamp/play.sock'
-    assert where == str(sock)
+    mode = pause.seen(sock)
+    where = str(sock)
     api(root)  # its hello answered: listened on, past the chmod
     if not conformance.socket_mode_kept(sock.parent):
         pytest.skip(conformance.MODE_NOT_KEPT)
     assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
     assert stat.S_IMODE(sock.stat().st_mode) == 0o660
+
+
+@pytest.mark.parametrize('pause', [True], indirect=True)
+@pytest.mark.parametrize('rel', ['tmp/sock_play', 'tmp/q2player.push'])
+def test_the_players_sockets_are_never_open_to_all_between_their_bind_and_their_chmod(run, pause, rel):
+    """perm/q2perm.h q2perm_bind_private: q2playd started under umask 0 and held after each bind (Q2PERM_BIND_PAUSE),
+    /tmp/sock_play and /tmp/q2player.push already owner-only there, then 0600"""
+    root, _ = run
+    sock = root/rel
+    mode = pause.seen(sock)
+    if not conformance.socket_mode_kept(sock.parent):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{sock} was {oct(mode)} between its bind and its chmod'
+    assert stat.S_IMODE(sock.stat().st_mode) == 0o600
 
 
 def test_source_pcm_plays_the_fifo_the_holder_writes(run):
@@ -5476,6 +5498,87 @@ def test_play_paths_refuses_a_path_outside_the_card_s_music(run, why, bad):
     root, pl = run
     a = api(root)
     assert play_paths(a, 0, 0, '/mnt/mmc/Dl/one.flac', bad) == 'err play', why
+    pl.pump()
+    assert pl.songs() == [], 'nothing played'
+
+
+SPACED = '/mnt/mmc/Dl/01 - Title [id] 100%.flac'
+NAMED = '/mnt/mmc/Dl/Bj\u00f6rk \u2013 \u00dcn\u00ef.flac'
+
+
+def encoded_word(p):
+    """a card path as one Q2PLAY/1 word: every byte but letters, digits, / and -._~ percent-encoded, as UTF-8"""
+    return urllib.parse.quote(p, safe='/')
+
+
+def encoded(root):
+    """hostile's files, songs whose names hold a space, a percent sign and non-ASCII, and decoys: folders literally
+    named '%2eother' and '%2e%2e', whose raw paths pass the rule and whose decoded ones are another app's and a .."""
+    hostile(root)
+    land(root, SPACED, NAMED, '/mnt/mmc/%2eother/s.flac', '/mnt/mmc/Dl/%2e%2e/s.flac')
+
+
+ENCODED_HOSTILE = [
+    ('an encoded .. segment', '/mnt/mmc/Dl/%2e%2e/.other/s.flac'),
+    ('an encoded .. and slashes', '/mnt/mmc/Dl/%2e%2e%2f.other%2fs.flac'),
+    ('encoded slashes between segments', '/mnt/mmc/Dl%2f..%2f.other%2fs.flac'),
+    ('an encoded dot folder', '/mnt/mmc/Dl/%2ehidden/s.flac'),
+    ("another app's folder, its dot encoded (a decoy of that name there)", '/mnt/mmc/%2eother/s.flac'),
+    ('an encoded .. over a decoy of that name', '/mnt/mmc/Dl/%2e%2e/s.flac'),
+    ('an encoded leading slash into another app', '%2Fmnt%2Fmmc%2F.other%2Fs.flac'),
+    ('an encoded NUL', '/mnt/mmc/Dl/one.flac%00.mp3'),
+    ('an encoded line end', '/mnt/mmc/Dl/one.flac%0A'),
+    ('a bad hex digit', '/mnt/mmc/Dl/one%zz.flac'),
+    ('one hex digit', '/mnt/mmc/Dl/one.flac%4'),
+    ('a lone % at the end', '/mnt/mmc/Dl/one.flac%'),
+    ('a lone % before a slash', '/mnt/mmc/Dl/%/one.flac'),
+    ('a raw space: no one word', '/mnt/mmc/Dl/one flac'),
+]
+
+
+@pytest.mark.parametrize('prepare', [encoded])
+def test_play_paths_takes_each_path_as_one_percent_encoded_word(run):
+    """docs/platform/playback.md#path-words: a path with a space, a percent sign and a non-ASCII name,
+    sent percent-encoded, plays as the file it names; the queue holds it decoded"""
+    root, pl = run
+    a = api(root)
+    assert play_paths(a, 0, 0, encoded_word(SPACED), encoded_word(NAMED), '/mnt/mmc/Dl/one.flac') == 'ok'
+    pl.pump()
+    assert pl.songs() == [('set-songurl', SPACED)]
+    assert up_next(a) == (0, [SPACED, NAMED, '/mnt/mmc/Dl/one.flac'])
+
+
+@pytest.mark.parametrize('prepare', [encoded])
+@pytest.mark.parametrize('why,bad', ENCODED_HOSTILE, ids=[h[0] for h in ENCODED_HOSTILE])
+def test_play_paths_refuses_an_encoding_that_decodes_to_what_the_rule_refuses(run, why, bad):
+    root, pl = run
+    a = api(root)
+    assert play_paths(a, 0, 0, '/mnt/mmc/Dl/one.flac', bad) == 'err play', why
+    pl.pump()
+    assert pl.songs() == [], 'nothing played'
+
+
+
+
+@pytest.mark.parametrize('prepare', [encoded])
+@pytest.mark.parametrize('song', [SPACED, NAMED], ids=['space and percent', 'non-ASCII'])
+def test_play_folder_takes_its_song_as_one_percent_encoded_word(run, song):
+    root, pl = run
+    a = api(root)
+    a.say(f'play folder {encoded_word(song)} order=name')
+    assert a.line() == 'ok'
+    pl.pump()
+    assert pl.songs()[0] == ('set-songurl', song)
+    assert song in up_next(a)[1]
+
+
+@pytest.mark.parametrize('prepare', [encoded])
+@pytest.mark.parametrize('why,bad', ENCODED_HOSTILE, ids=[h[0] for h in ENCODED_HOSTILE])
+def test_play_folder_refuses_an_encoding_that_decodes_to_what_the_rule_refuses(run, why, bad):
+    root, pl = run
+    a = api(root)
+    a.say(f'play folder {bad}')
+    assert a.line() == 'err play', why
     pl.pump()
     assert pl.songs() == [], 'nothing played'
 

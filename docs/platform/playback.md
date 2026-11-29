@@ -5,8 +5,8 @@
 | Command | Answer |
 | --- | --- |
 | `play AT SHUFFLE N [from=KIND:NAME]`, then N lines of one song id each | `ok` once the N ids are read (`err play` for an N outside 1 to 20000, an AT outside the list or a `from=` of another shape, and then no ids are read). A new queue from the song at AT; SHUFFLE 1 plays that one first and the rest in a random order, each once. `from=` says where the queue came from, for Up Next's "From NAME" heading (`queue list`'s `from=`): KIND a word of 1 to 15 lowercase letters the client chooses (`album`, `playlist`, `artist`, `genre`, `folder`, `search`, `page`, ...), NAME free text, percent-encoded, which may be empty; a bare `from=`, or none, names nothing. A field this service does not know is passed over |
-| `play paths AT SHUFFLE N [app=ID] [from=KIND:NAME]`, then N lines of one card path each | `ok` once the N paths are read: a new queue of those songs, as `play`'s ids are (AT, SHUFFLE and `from=` the same), a card app's songs that need not be in the library ([q2playd: An app's queue](../playd.md#an-apps-queue)). Each must be a song on the card's music: under `/mnt/mmc/`, no `..` segment, no segment led by a dot but the app's own folder first (`.ID`, when `app=ID` names a card app the caller may play for: root any, a package's user its own id alone; never one of the firmware's own folders), the same for the file it resolves to, a file of a kind the player plays. `err play` for a line that is not, a song not there (nothing changes), or as `play`'s head is refused, and for an `app=` the caller may not name, and then no lines are read. A song queued by its path is `id=0` in `now` and in `queue list`; capability word `play-paths` |
-| `play folder SONG [order=name] [app=ID] [from=KIND:NAME]` | `ok`: a card app's `local` row's song ([internals: Card apps](../internals.md#card-apps)): the songs directly in its folder that `play paths` would take, newest first or with `order=name` (the row's `album` context) by name, played from SONG, as today's local row plays its folder. `err play` for a SONG not among them or one `play paths` would refuse; capability word `play-folder` |
+| `play paths AT SHUFFLE N [app=ID] [from=KIND:NAME]`, then N lines of one card path each | `ok` once the N paths are read: a new queue of those songs, as `play`'s ids are (AT, SHUFFLE and `from=` the same), a card app's songs that need not be in the library ([q2playd: An app's queue](../playd.md#an-apps-queue)). Each line is one word, the path percent-encoded as [Q2LIB/1](library.md)'s `folder PATH` is ([Path words](#path-words)). Each decoded path must be a song on the card's music: under `/mnt/mmc/`, no `..` segment, no segment led by a dot but the app's own folder first (`.ID`, when `app=ID` names a card app the caller may play for: root any, a package's user its own id alone; never one of the firmware's own folders), the same for the file it resolves to, a file of a kind the player plays. `err play` for a line that is not, a song not there (nothing changes), or as `play`'s head is refused, and for an `app=` the caller may not name, and then no lines are read. A song queued by its path is `id=0` in `now` and in `queue list`; capability word `play-paths` |
+| `play folder SONG [order=name] [app=ID] [from=KIND:NAME]` | `ok`: a card app's `local` row's song ([internals: Card apps](../internals.md#card-apps)): the songs directly in its folder that `play paths` would take, newest first or with `order=name` (the row's `album` context) by name, played from SONG (one percent-encoded word, [Path words](#path-words)), as today's local row plays its folder. `err play` for a SONG not among them or one `play paths` would refuse; capability word `play-folder` |
 | `queue next N`, `queue last N`, then N lines of one song id each | `ok` once the N ids are read: Play Next puts them after the song playing, Play Last after Playing Next's songs (after the last once 64 are queued), as today's Vamp; with nothing queued they are loaded as the queue, not started. `err queue` while a source or an app's list plays (they keep their own), or with none of the ids taken; `err queue next N` for an N outside 1 to 20000 |
 | `queue drop ID` | `ok`: Delete Song's queue half, after [Q2LIB/1](library.md)'s `delete ID` took the song out of the library ([q2playd: Delete Song](../playd.md#delete-song)): the place playing, which must be song ID's, out of the queue (its other places stay), and the song then at that place started, playing even from a pause, or with the last place deleted the new last; with no song left nothing plays. `err queue drop ID` when ID is not the song playing, while a source or an app's list plays |
 | `queue list FROM N` | Up Next's rows ([q2playd: Up Next](../playd.md#up-next)): `queue at=P total=T next=K wrap=W from=KIND:NAME`, then a `song pos=I id=ID` line for each place FROM to FROM+N-1 there is, in play order (a shuffle's: the places before P are the songs it played, most recent last), then `ok`. P is the place playing (or paused, or where a stopped queue stands), T the queue's length, K how many places after P are Playing Next (the songs `queue next` and `queue last` put there, at most 64): places P+1 to P+K, the ones past P+1 with today's bump arrow. W is 1 when the queue's end starts it again in order (Repeat All): the listing then goes on past T-1 with places 0 to P once more, list places T to T+P, each `song pos=I id=ID again=1` with I its real place, and a song queued by its path ([q2playd: An app's queue](../playd.md#an-apps-queue)) `id=0 path=PATH`, the path percent-encoded, before any `again=1` (the one `queue play` takes); 0 otherwise, a shuffle's next pass included, which is drawn only at its end. `from=` is the last `play`'s, as it named it (KIND, `:`, NAME percent-encoded), or empty (`from=`) for a queue no `play` named: a play without it, Play Next into nothing, a command-queue play, the queue kept at the start; Up Next then heads the rows "Next in Queue", as today's does without a source. An older service's head lacks `wrap=` and `from=` (fields, not commands, so no `caps` word): no lap and no source. `err queue list FROM N` for N outside 1 to 500, a FROM below 0, while a source or an app's list plays. Nothing queued: `queue at=0 total=0 next=0 wrap=0 from=`, `ok`. The listing moves with every `now` a `watch` delivers; Up Next asks again then, as today's takes its rows again once a second |
@@ -73,6 +73,30 @@ A card app's songs by their paths: one off the card's music is refused, its line
 > /mnt/mmc/.other/song.flac
 < err play
 > play folder /mnt/mmc/Downloads/gone.flac order=name
+< err play
+```
+
+<a id="path-words"></a>**Path words.** A path in `play paths` (each of its N lines) and `play folder` is one word with no space in it, the path percent-encoded as Q2LIB/1's `folder PATH` and `m3u PATH` are: `%XX` for a byte, either case of hex, so a space is `%20`, a `%` is `%25` and a non-ASCII name is its UTF-8 bytes (`/` and the letters, digits and `-._~` may stand as they are). It is decoded first, and every rule above is put to the decoded bytes, then to the file they resolve to: an encoded `..` (`%2e%2e`), an encoded slash (`%2F`, a slash like any), a dot folder or another app's (`%2eother`) are refused as the bytes they stand for. Refused with `err play` are a word with a space or control byte as it came, a `%` not followed by two hex digits (Q2LIB/1 would keep it as a `%`; a path is no place to guess) and a byte that decodes to a control one (`%00`, `%0A`). A card app's songs with a space, a percent sign and a non-ASCII name, then the refusals:
+
+```conformance
+> Q2PLAY/1
+< Q2PLAY/1 ok
+> play paths 0 0 2
+> /mnt/mmc/Downloads/01%20-%20Title%20%5Bid%5D%20100%25.flac
+> /mnt/mmc/Downloads/Bj%C3%B6rk%20%E2%80%93%20%C3%9Cn%C3%AF.flac
+< ok
+> play folder /mnt/mmc/Downloads/Bj%C3%B6rk%20%E2%80%93%20%C3%9Cn%C3%AF.flac order=name
+< ok
+> play paths 0 0 1
+> /mnt/mmc/Downloads/%2e%2e/.other/song.flac
+< err play
+> play paths 0 0 1
+> /mnt/mmc/Downloads/one.flac%00.mp3
+< err play
+> play paths 0 0 1
+> /mnt/mmc/Downloads/one%zz.flac
+< err play
+> play folder /mnt/mmc/Downloads/one.flac%
 < err play
 ```
 

@@ -4164,6 +4164,29 @@ static int app_song(const char *p, const char *app) {
     return strlen(p) < sizeof mq.want && card_path(p) && music_rel(p + 9, app) && audio(p) && resolved_ok(p, app);
 }
 
+static int hex_digit(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+/* A card path as Q2PLAY/1's play paths and play folder send it, one word: w's n bytes percent-decoded into a new string,
+ * as Q2LIB/1's folder PATH and m3u PATH are (q2libd.c ldec: %XX, either case of hex), before app_song's rule is put to
+ * the decoded bytes. 0 for a word that is empty or holds a space or control byte as it came, a % not followed by two
+ * hex digits (ldec would keep it as it is: a path is no place to guess), or a byte decoded to a control one (%00 and
+ * %0A among them). An encoded slash is a slash, so %2F and %2E%2E are held to the rule as the bytes they stand for. */
+static char *path_word(const char *w, size_t n) {
+    char *out = malloc(n + 1), *o = out;
+    for (size_t i = 0; out && i < n; ++i) {
+        unsigned char c = (unsigned char)w[i];
+        if (c <= 0x20 || c == 0x7f) return free(out), (char *)0; /* as sent: no space or control byte ends or hides in a word */
+        if (c == '%') {
+            int hi = i + 2 < n ? hex_digit(w[i + 1]) : -1, lo = hi >= 0 ? hex_digit(w[i + 2]) : -1;
+            if (lo < 0) return free(out), (char *)0;
+            c = (unsigned char)(hi << 4 | lo), i += 2;
+            if (c < 0x20 || c == 0x7f) return free(out), (char *)0; /* decoded: a space is a name's, a control byte no one's */
+        }
+        *o++ = (char)c;
+    }
+    if (!out || o == out) return free(out), (char *)0;
+    return *o = 0, out;
+}
+
 /* The app a Q2PLAY/1 caller plays for (a play's app=ID, want; "" none) into out: root (q2ui, for the app whose page it
  * shows) any card app; a package's uid its own id alone, as /mnt/data/vamp/apps records it ("<id> <uid>" a line,
  * docs/platform/packages.md#users-and-groups). -1 for an app it may not name. */
@@ -5103,7 +5126,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (c->want_paths) { /* a play paths' songs, one a line */
-        c->paths[c->got_paths++] = strdup(line);
+        c->paths[c->got_paths++] = path_word(line, strlen(line)); /* 0 for a line that is no word: the play is refused */
         if (c->got_paths < c->want_paths) return;
         int whole = 1, r;
         for (int i = 0; i < c->got_paths; ++i) whole &= c->paths[i] != 0;
@@ -5143,11 +5166,14 @@ static void client_line(struct client *c, char *line) {
     if (!strncmp(line, "play folder ", 12)) { /* play folder SONG [order=name] [app=ID] [from=KIND:NAME] */
         char song[1024], app[16], order[8], mine[16];
         int k = (int)strcspn(line + 12, " "), r = -1;
-        snprintf(song, sizeof song, "%.*s", k, line + 12);
+        char *dec = path_word(line + 12, (size_t)k); /* one percent-encoded word, decoded before the rule is put to it */
         const char *rest = line + 12 + k;
-        if (k && (size_t)k < sizeof song && !play_fields(c, rest) &&
-            !caller_app(c->uid, word_field(rest, "app=", app, sizeof app), mine, sizeof mine))
+        if (dec && strlen(dec) < sizeof song && !play_fields(c, rest) &&
+            !caller_app(c->uid, word_field(rest, "app=", app, sizeof app), mine, sizeof mine)) {
+            snprintf(song, sizeof song, "%s", dec);
             r = play_folder(song, !strcmp(word_field(rest, "order=", order, sizeof order), "name"), mine);
+        }
+        free(dec);
         if (!r) memcpy(qsrc.kind, c->kind, sizeof qsrc.kind), memcpy(qsrc.name, c->name, sizeof qsrc.name);
         client_say(c, !r ? "ok" : r == NO_OUTPUT ? "err nooutput" : "err play");
         return;
@@ -5430,13 +5456,12 @@ static void air_poll(void) {
 
 /* ---- setup ---- */
 
-/* A socket at where: with perm, Vamp API 1's, 0660 and perm's group (perm/q2perm.h q2perm_bind); else 0600, root's */
+/* A socket at where: with perm, Vamp API 1's, 0660 and perm's group (perm/q2perm.h q2perm_bind); else 0600, owner's
+ * alone from its bind (q2perm_bind_private) */
 static int listen_unix(const char *where, int type, int backlog, const char *perm) {
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", where);
     unlink(where);
     int fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
-    if (fd < 0 || (perm ? q2perm_bind(fd, where, path("/etc/group"), perm) : bind(fd, (struct sockaddr *)&a, sizeof a)) ||
+    if (fd < 0 || (perm ? q2perm_bind(fd, where, path("/etc/group"), perm) : q2perm_bind_private(fd, where)) ||
         (type == SOCK_STREAM && listen(fd, backlog))) {
         logf_("%s: %s", where, strerror(errno));
         if (fd >= 0) close(fd);

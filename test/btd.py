@@ -58,7 +58,7 @@ def compile_q2btd(out):
     flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'dbus-1'], capture_output=True, text=True, check=True).stdout.split()
     src = out/'q2btd.c'
     src.write_bytes(SOURCE.read_bytes())
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'ini'), '-o', str(out/'q2btd'), str(src), *flags], check=True)
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', str(ROOT/'ini'), '-I', str(conformance.PERM), '-o', str(out/'q2btd'), str(src), *flags], check=True)
     return out/'q2btd'
 
 
@@ -268,8 +268,8 @@ class Aacp:
 
 class Q2:
     def __init__(self, tmp, binary, devs=(BUDS_DEV,), found=(SPEAKER_FOUND,), state='last=' + BUDS + '\n', ui=False, late=(),
-                 guest=False, btlim=None, aacp=False):
-        self.tmp, self.binary = tmp, binary
+                 guest=False, btlim=None, aacp=False, pause=None):
+        self.tmp, self.binary, self.pause = tmp, binary, pause
         for d in ('mnt/data', 'run/vamp'):
             (tmp/d).mkdir(parents=True, exist_ok=True)
         if state is not None:
@@ -302,7 +302,8 @@ class Q2:
 
     def start(self):
         extra = ['--aacp', str(self.tmp/'a')] if self.aacp else []
-        self.btd = subprocess.Popen([str(self.binary/'q2btd'), '--root', str(self.tmp), *extra], env=self.env, stderr=subprocess.PIPE, text=True)
+        self.btd = subprocess.Popen([str(self.binary/'q2btd'), '--root', str(self.tmp), *extra], env={**self.env, **self.pause.env} if self.pause else self.env,
+                                    stderr=subprocess.PIPE, text=True, **(self.pause.popen if self.pause else {}))
         threading.Thread(target=self.pump, args=(self.btd.stderr, self.log), daemon=True).start()
         end = time.monotonic() + 5
         while not (self.tmp/'run/vamp/bt.sock').exists() and time.monotonic() < end:
@@ -1202,6 +1203,19 @@ def test_forget(q2):
     assert f'last=\n' in (q.tmp/'mnt/data/q2btd.state').read_text()
     assert not [l for l in a.lines_until_ok('devices') if BUDS in l]
     q.play.got.wait(lambda l: l == 'output dac')
+
+
+def test_the_socket_is_never_open_to_all_between_its_bind_and_its_chmod(q2):
+    """perm/q2perm.h q2perm_bind_private: q2btd started under umask 0 and held after its bind (Q2PERM_BIND_PAUSE), its
+    bt.sock.new already owner-only there, then 0600 and renamed to bt.sock"""
+    pause = conformance.BindPause()
+    q = q2(pause=pause)
+    (where, mode), = pause.seen()
+    assert where == str(q.tmp/'run/vamp/bt.sock.new')
+    if not conformance.socket_mode_kept(q.tmp/'run/vamp'):
+        pytest.skip(conformance.MODE_NOT_KEPT)
+    assert mode & 0o077 == 0, f'{where} was {oct(mode)} between its bind and its chmod'
+    assert (q.tmp/'run/vamp/bt.sock').stat().st_mode & 0o777 == 0o600
 
 
 def test_daemons_that_come_back(q2):
