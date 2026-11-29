@@ -772,10 +772,12 @@ static void toggle(float right, float cy, float on, int focused) {
 
 /* An inline slider's track from x0 to x1 on cy, filled to level with its knob there: Track and Accent
  * Blue in the list, #7DA2EA and white on the platter; the knob grows from 12 to 16 px while grabbed. */
-static void slider(float x0, float x1, float cy, float level, int focused, int grabbed) {
+static void slider(float x0, float x1, float cy, float level, int focused, int grabbed, int centre) {
     float kx = x0 + (x1 - x0) * clampf(level, 0, 1), kr = grabbed ? 8 : 6;
     fill_round((rectf_t){ x0, cy - 2, x1 - x0, 4 }, 2, 0, focused ? SLIDER_TRACK_ON : tok(TOK_TRACK), 1, 0);
-    if (kx > x0) fill_round((rectf_t){ x0, cy - 2, kx - x0, 4 }, 2, 0, focused ? 0xffffff : RGB_ACCENT, 1, 0);
+    if (centre) /* a mark at the middle in place of a fill (patch/inline_slider.c track: 2 x 12 px) */
+        fill_round((rectf_t){ (x0 + x1) / 2 - 1, cy - 6, 2, 12 }, 0, 0, focused ? SLIDER_TRACK_ON : tok(TOK_TERTIARY), 1, 0);
+    else if (kx > x0) fill_round((rectf_t){ x0, cy - 2, kx - x0, 4 }, 2, 0, focused ? 0xffffff : RGB_ACCENT, 1, 0);
     if (!focused && ui_light) fill_disc(kx, cy, kr + 1, tok(TOK_TRACK), 1); /* white on white: edged, as iOS's thumb */
     fill_disc(kx, cy, kr, 0xffffff, 1);
 }
@@ -846,7 +848,7 @@ static void row_paint(ui_list *l, int i, float y, int focused, float dy) {
         run_draw(&c->length, right - c->length.w, ty + (h - (float)META_PX) / 2 + META_DY, dim, 256);
         if (r->flags & ROW_PLAYING) level_bars(c->bars_right, cy + iy, focused ? on : RGB_ACCENT);
     } else if (r->flags & ROW_SLIDER) {
-        slider((float)(l->box.x + SLIDER_X), right - SLIDER_END, cy + iy, r->level, focused, i == l->grab);
+        slider((float)(l->box.x + SLIDER_X), right - SLIDER_END, cy + iy, r->level, focused, i == l->grab, r->flags & ROW_CENTRE);
         if (c->value.n) run_draw(&c->value, right - c->value.w, ty + (h - (float)META_PX) / 2, val, 256);
     } else if (c->value.n) {
         float vr = r->flags & ROW_PLAYING ? right - PLAYING_W : right; /* a playlist's artist left of the bars, as a length */

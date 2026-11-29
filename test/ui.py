@@ -1070,7 +1070,10 @@ def sleep_vamp(binary, work):
     good &= check("0:00's OK sends `sleep off` (stock's 0:00 never ends)", sleeps(lines)[:2] == ['sleep', 'sleep off'], str(sleeps(lines)))
     # a timer running: its time left from `sleep`'s answer, or from the watch's line alone
     _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': SleepStandIn(5390)})
-    good &= check("A timer with 5390 s left opens on, its fields 1 and 30 (the minutes rounded up)",
+    good &= check("A timer with 5390 s left opens on, its fields 1 and 29 (the minutes rounded down, as today's page shows "
+                  'the time left)', dumped(d, 'rows.txt') == ['Sleep Timer', 'Hours\t1', 'Minutes\t29', 'OK'], str(dumped(d, 'rows.txt')))
+    _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': SleepStandIn(5459)})
+    good &= check('... and 5459 s (90.98 minutes) opens on 1 and 30, never 31',
                   dumped(d, 'rows.txt') == ['Sleep Timer', 'Hours\t1', 'Minutes\t30', 'OK'], str(dumped(d, 'rows.txt')))
     _, _, d, _, _, _ = at.run(to + ['rows @rows.txt'], sys={'sleep': [], 'watch': ['ok', 'sleep left=600']})
     good &= check("With `sleep` answering nothing, the watch's `sleep left=600` alone shows the switch on at 0:10",
@@ -1760,9 +1763,9 @@ def display_vamp(binary, work):
 # Settings > Playback on Vamp OS (ui/page_playback.c): today's payload's page in its order (patch/nav/rows_settings.c
 # playset_order) with no demo behind it, as a config.ini with none of its keys shows it; USB Audio, Volume and
 # Headphones Required not there
-PLAYSET_VAMP = ['EQ', 'Library', 'Play Mode\tIn Order', 'Gapless', 'Smart Crossfade', 'Memory Playback\tOff',
-                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain\tLow', 'ReplayGain\tOff',
-                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters\tFast Roll-off', 'DSD Output\tD2P']
+PLAYSET_VAMP = ['EQ', 'Library', 'Play Mode', 'Gapless', 'Smart Crossfade', 'Memory Playback',
+                'Resume Songs\t30 min', 'Sleep Timer', 'Max Volume\t100', 'Default Volume', 'Gain\tLow', 'ReplayGain',
+                'Balance\tCenter', 'Mono Audio', 'Swap L/R', 'Digital Filters', 'DSD Output Mode']  # the five choice rows show no value, as today's
 PLAY_MODES = ['In Order', 'Repeat One', 'Shuffle', 'Repeat All']  # [PLAYSET] PLAYMODE 0 to 3 (VampOS's docs/gate.md)
 
 
@@ -1835,16 +1838,25 @@ def playset_vamp(binary, work):
                       '[Q2POD]\nRESUMEMIN=45\n')
     _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=set_ini)
     shown = dumped(d, 'rows.txt')
-    good &= check("config.ini's values shown: Shuffle, Location, 45 min, Max Volume 60, Default Volume's Level 25 under it, "
-                  'Balance L 30%, Gain High, ReplayGain Album, Low Delay Slow, DoP',
-                  all(r in shown for r in ('Play Mode\tShuffle', 'Memory Playback\tLocation', 'Resume Songs\t45 min',
-                                           'Max Volume\t60', 'Balance\tL 30%', 'Gain\tHigh', 'ReplayGain\tAlbum',
-                                           'Digital Filters\tLow Delay Slow', 'DSD Output\tDoP'))
-                  and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t25'], str(shown))
-    _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + '[PLAYSET]\nGAIN=2\nREPLAYGAIN=7\nFILTER=-1\nDSDMODE=3\n')
-    good &= check('A DAC value outside its page\'s rows reads as 0, as q2playd reads it: Low, Off, Fast Roll-off, D2P',
-                  all(r in dumped(d, 'rows.txt') for r in ('Gain\tLow', 'ReplayGain\tOff', 'Digital Filters\tFast Roll-off',
-                                                           'DSD Output\tD2P')), str(dumped(d, 'rows.txt')))
+    good &= check("config.ini's values shown: 45 min, Max Volume 60, Default Volume's Level 25 under it, Balance L 30%, "
+                  'Gain High; the five choice rows show no value (today\'s page shows none)',
+                  all(r in shown for r in ('Resume Songs\t45 min', 'Max Volume\t60', 'Balance\tL 30%', 'Gain\tHigh'))
+                  and shown[shown.index('Default Volume') + 1:][:1] == ['Level\t25']
+                  and all(r in shown for r in ('Play Mode', 'Memory Playback', 'ReplayGain', 'Digital Filters', 'DSD Output Mode')),
+                  str(shown))
+
+    def ticked(label, ini, rows=PLAYSET_VAMP):
+        trace, _, _, _, _ = run(lead + to(label, rows) + ['key centre', 'rest'], config=base + ini)
+        return [t['checked'] for t in trace if 'checked' in t][-1:]
+    got = [ticked(label, set_ini[len(base):], shown) for label in ('Play Mode', 'Memory Playback', 'ReplayGain', 'Digital Filters',
+                                                            'DSD Output Mode')]
+    good &= check("config.ini's choices ticked on their pages: Shuffle, Location, Album, Low Delay Slow Roll-off, DOP",
+                  got == [[2], [2], [2], [3], [1]], str(got))
+    _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + '[PLAYSET]\nGAIN=2\n')
+    got = [ticked(label, '[PLAYSET]\nREPLAYGAIN=7\nFILTER=-1\nDSDMODE=3\n') for label in ('ReplayGain', 'Digital Filters',
+                                                                                          'DSD Output Mode')]
+    good &= check('A DAC value outside its page\'s rows reads as 0, as q2playd reads it: Gain Low, and Off, Fast Roll-off '
+                  'and D2P ticked', 'Gain\tLow' in dumped(d, 'rows.txt') and got == [[0], [0], [0]], f"{got} {dumped(d, 'rows.txt')}")
     for ini, want in (('[Q2POD]\nRESUMEMIN=0\n', 'Off'), ('[Q2POD]\nRESUMEMIN=47\n', '30 min'), ('[Q2POD]\nRESUMEMIN=125\n', '30 min')):
         _, _, d, _, _ = run(lead + ['rows @rows.txt'], config=base + ini)
         good &= check(f"RESUMEMIN {ini.split('=')[1].strip()} reads {want}, as patch/crossfade.c resume_min",
@@ -1855,9 +1867,9 @@ def playset_vamp(binary, work):
                                                  ('Memory Playback', ['Off', 'Track', 'Location'], '', 0, 'Track', 'set memplay 1'),
                                                  ('ReplayGain', ['Off', 'Song', 'Album'], '[PLAYSET]\nREPLAYGAIN=1\n', 1, 'Album',
                                                   'set replaygain 2'),
-                                                 ('Digital Filters', ['Fast Roll-off', 'Slow Roll-off', 'Low Delay Fast', 'Low Delay Slow'],
-                                                  '', 0, 'Low Delay Fast', 'set filter 2'),
-                                                 ('DSD Output', ['D2P', 'DoP', 'Native'], '[PLAYSET]\nDSDMODE=1\n', 1, 'Native',
+                                                 ('Digital Filters', ['Fast Roll-off', 'Slow Roll-off', 'Low Delay Fast Roll-off', 'Low Delay Slow Roll-off'],
+                                                  '', 0, 'Low Delay Fast Roll-off', 'set filter 2'),
+                                                 ('DSD Output Mode', ['D2P', 'DOP', 'Native'], '[PLAYSET]\nDSDMODE=1\n', 1, 'Native',
                                                   'set dsdmode 2')):
         trace, _, d, said, _ = run(lead + to(label) + ['key centre', 'rest', 'rows @a.txt'], config=base + ini)
         marks = [t['checked'] for t in trace if 'checked' in t]
@@ -1886,6 +1898,28 @@ def playset_vamp(binary, work):
         _, _, d, said, _ = run(lines + ['rows @rows.txt'], config=base + ini)
         good &= check(f"{label} grabbed from {ini.split('=')[1].strip() if ini else 'unset'} turned {ticks} says {', '.join(words)}, "
                       f'showing {shown.split(chr(9))[1]}', said == words and shown in dumped(d, 'rows.txt'), f"{said} {dumped(d, 'rows.txt')}")
+
+    # Balance's track has a 12 px mark at its centre and no fill (patch/inline_slider.c track), as today's page draws it;
+    # Max Volume's fills from the left (a 4 px band of the accent at x 210). Balance at L 30% sits four rows under it.
+    held.clear()
+    try:
+        _, pics, _, _, _ = script(binary, work, 60, lead + to('Mono Audio') + ['rest', 'shot @bal.ppm'], '--page', 'home',
+                                  '--api-dir', '@vamp', queue=True, ctl=True, before=services(base + '[PLAYSET]\nBALANCE=-3\n'))
+    finally:
+        for sv in held:
+            sv.close()
+    pic = pics['bal']
+    thin, y = [], 44
+    while y < 300:  # the accent's runs at x 210 a few rows high: a slider's fill, not the platter
+        top = y
+        while y < 300 and pic.at(210, y) == ACCENT:
+            y += 1
+        if 0 < y - top <= 6:
+            thin.append(top + (y - top) / 2)
+        y += 1
+    mark = bool(thin) and any(pic.at(x, int(thin[0] + 4 * ROW_H) - 5) != (0, 0, 0) for x in (236, 237, 238, 239))
+    good &= check('Balance at L 30% has no accent fill (Max Volume\'s is the one band at x 210) and a mark above its centre',
+                  len(thin) == 1 and mark, f'accent bands at {thin}, mark {mark}')
 
     # Default Volume: on, its Level (VOLUME's when BOOTVOLUME is absent) under it, the Level a slider of its own
     _, _, d, said, _ = run(lead + to('Default Volume') + ['key centre', 'run 100', 'rows @rows.txt'], config=base + '[PLAYSET]\nVOLUME=40\n')
@@ -3125,8 +3159,9 @@ def general_vamp(binary, work):
     for label, word, cap in (('Restart', 'reboot', 'reboot'), ('Shut Down', 'power off', 'power-off')):
         to = row_ticks(rows, label) + ['key centre', 'rest']
         _, stats, _, said, sys_lines, _ = page.run(to)
-        good &= check(f'{label}: Centre opens the card, nothing sent yet', bool(stats.get('card')) and not power(sys_lines)
-                      and not said and not stats.get('toast_text'), f"{stats.get('card')!r} {sys_lines}")
+        good &= check(f'{label}: Centre opens the card, nothing sent yet, and the card names no asker (today\'s has no name line)',
+                      bool(stats.get('card')) and stats.get('card_from') == '' and not power(sys_lines)
+                      and not said and not stats.get('toast_text'), f"{stats.get('card')!r} {stats.get('card_from')!r} {sys_lines}")
         _, stats, _, said, sys_lines, pics = page.run(row_ticks(rows, label) + ['shot @before.ppm', 'key centre', 'rest',
                                                                                  'shot @ask.ppm', 'key centre', 'rest'])
         lit = {k: [y for y in range(44, 302) if p.at(55, y) == ACCENT] for k, p in pics.items()}
