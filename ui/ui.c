@@ -234,6 +234,13 @@ void ui_push(const ui_page *p, void *arg) {
     if (from) slide_start(1, from);
     if (stack_hook) stack_hook();
 }
+/* the library read again (lib.c swap_in): each page holding its songs' or groups' numbers keeps their keys (phase 0)
+ * or finds them in the new library (1), the pages under the top too, as Return comes back to them; then all is drawn */
+void ui_relib(int phase) {
+    for (int i = 0; i < depth; ++i)
+        if (stack[i].page->relib) stack[i].page->relib(stack[i].st, phase);
+    if (phase) ui_mark_all();
+}
 void ui_pop(void) {
     if (!depth) return;
     uint32_t *from = depth > 1 && list_motion && !ui_reduce_motion && !still ? snapshot() : 0;
@@ -474,7 +481,7 @@ int ui_dark(void) {
 
 /* a slot given up (ui_unwatch) keeps fd -1, which poll passes over, until ui_watch takes it again: the loop's
  * slots never move under it while it calls them */
-#define WATCHES 16
+#define WATCHES 24
 static int watches;
 static struct {
     int fd;

@@ -254,11 +254,16 @@ typedef struct ui_page {
     void (*select)(void *st, int sel);          /* the selection put back, with no motion */
     /* a script's trace line for the page, "sel=N ..."; 0: the list last stepped's (list_trace) */
     int (*trace)(void *st, char *out, size_t room);
+    /* The library read again (lib.c lib_reload): phase 0 before the swap, while the song and group numbers the page
+     * holds still name their items, to keep their stable keys (ids, an album's first song); phase 1 after it, to find
+     * them again, and with an item gone to drop to its list's top. 0: the page holds no such numbers. */
+    void (*relib)(void *st, int phase);
 } ui_page;
 /* The stack as "name:sel/name:sel", bottom first, as far as its pages say where they are. */
 void ui_route(char *out, size_t room);
 void ui_select_top(int sel);
 void ui_push(const ui_page *p, void *arg);
+void ui_relib(int phase); /* every page on the stack's relib, bottom first (lib.c's swap) */
 void ui_pop(void); /* the top page closes; the last page's pop ends the program */
 void ui_push_still(const ui_page *p, void *arg); /* with no slide: the page moves in itself (a sheet) */
 void ui_pop_still(void);
@@ -295,7 +300,7 @@ void ui_on_pull(void (*fn)(const input_t *e)); /* a finger pulled down from the 
  * demo's click, down its pipe (ui/player.c player_click). */
 void ui_click(int button);
 extern void (*ui_clicker)(int button);
-void ui_watch(int fd, void (*fn)(void)); /* fn when fd is readable (a daemon's message); sixteen at most */
+void ui_watch(int fd, void (*fn)(void)); /* fn when fd is readable (a daemon's message); WATCHES (ui.c) at most */
 void ui_unwatch(int fd);                 /* fd is no longer waited on (a connection that ended) */
 extern const char *ui_backlight;         /* the folder of backlights whose state says the screen is dark */
 int ui_dark(void);                       /* the screen is dark: Q2SYS/1's word, demo's dark=, else the backlight's */
@@ -492,6 +497,12 @@ typedef struct ui_source {
     /* Row i's song, its id as demo's now file names it (ui_now.id), else 0; given, the playing song's row is
      * marked (ROW_PLAYING) and Centre on it opens Now Playing, the song playing on */
     int (*song)(void *ctx, int i);
+    /* The library read again (ui_page.relib, list.c's list page): key, before the swap, row i's key that outlives it
+     * (0: song's id); relib, after it, the rows made again from what the source holds; find, the row now holding
+     * a key (0: the row whose key is it, asked of each). A source with neither song nor key keeps its selection. */
+    int (*key)(void *ctx, int i);
+    void (*relib)(void *ctx);
+    int (*find)(void *ctx, int key);
     void *ctx;
     const char *name; /* the page's name in a route; 0: not kept */
     int pinned; /* rows at the top that stay put while the rest scroll under them (Songs' Shuffle) */
@@ -661,6 +672,14 @@ const char *lib_group_name(int kind, int g);
 const char *lib_group_artist(int g);                  /* an album's artist (its first song's) */
 const int *lib_group_songs(int kind, int g, int *n);  /* the group's songs, as numbers for lib_title */
 int lib_group_of(int kind, int song);                 /* the group a song is in, -1 with none */
+int lib_group_first(int kind, int g);   /* a group's key that outlives a reload: its first song's id (0 none) */
+int lib_group_by_first(int kind, int id); /* ... the group that key names now, -1 when the song is gone */
+/* Read the library again (Q2LIB/1's `changed library`, ui/api.c): on a thread of its own, swapped in between two
+ * frames, the pages finding their songs and albums again (ui_relib); docs/ui-rewrite.md#reading-it-again */
+void lib_reload(void);
+void lib_reload_wait(unsigned ms); /* a script's wait for a read under way, and its swap */
+unsigned lib_generation(void);     /* swaps made since the start: a page's numbers are this generation's */
+void lib_reload_stats(unsigned *reloads, unsigned *load_ms, unsigned *swap_us);
 int lib_song_of(int id); /* the song with row id id, as a number for lib_title; -1 when the library has none */
 int lib_playlists(int *ids, char (*names)[64], int room); /* the playlists, On-The-Go (100) first while it has songs */
 int lib_playlist_songs(int list, int *songs, int room);    /* a playlist's songs in its order, as numbers for lib_title */
@@ -724,6 +743,7 @@ int api_play_live(void);                              /* connected to Q2PLAY/1 *
 unsigned api_play_nows(void); /* moves with every now line Q2PLAY/1 sends, the same or not (Up Next lists again) */
 int api_play_speed(void); /* the play speed Q2PLAY/1's `speed` last answered (0 normal to 3 2x), -1 none yet */
 void api_wait(unsigned ms);                           /* a script's wait for every answer, up to ms */
+void api_lib_wait(unsigned ms); /* ... and for Q2LIB/1's watch lines and the library's read again they ask (lib.c) */
 int api_screen_dark(void);            /* Q2SYS/1's screen: 1 dark, 0 lit, -1 no word (off Vamp OS) */
 int api_sys_send(const char *verb);   /* a command to Q2SYS/1 (`screen on`); 0 sent */
 int api_sys_history(void);            /* `battery history` asked, its rows to page_battery.c; 0 asked */
