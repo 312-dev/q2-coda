@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: the system side of Games, ready for the new Games page: a game's warning sound is heard as on today's Vamp (it sounded as a plain tap), Caller Ten's Deep cuts can leave out every song you have played twice or more (not only your 100 most played), its clips play without counting as plays or showing the answer on a car or in your scrobbles, and a card game such as Buddy can be started with the theme's menus and closed even when it hangs. A card game with its own sound (Groovebox) does not start on VampOS yet.
   - VampOS: the Sleep Timer (up to 23 hours 59 minutes) can be set and powers the Q2 off when it runs out, even with music playing, as stock's does, once the new Settings page uses it; like stock's, it is forgotten at a restart.
   - VampOS: About can show the Q2's serial number, read where stock reads it, once the new About page uses it.
   - VampOS: a message the system shows while the Q2 is still starting (In-Vehicle Mode's Shutdown, a missing temperature sensor, Low Battery) now appears once the screen is up instead of being lost.
