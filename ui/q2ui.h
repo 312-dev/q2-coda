@@ -427,6 +427,9 @@ void notice_toast(const char *text); /* q2ui's own toast, queued as a connection
 void notice_toast_glyph(const char *glyph, const char *text); /* the same, an icon() before its words */
 int notice_ask_local(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
                      void (*done)(int n)); /* q2ui's own question: done told the choice from 1, 0 none, -1 withdrawn; -1 full */
+/* the same with no asker's name above the title (General's Restart and Shut Down, as today's cards have none) */
+int notice_ask_unnamed(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
+                       void (*done)(int n));
 /* the same with a switch row labelled toggle above the answers (Delete Song's "Also delete source file"), on as it
  * opens; Centre on it turns it, and done is told the answer and the switch's state then */
 int notice_ask_switch(const char *title, const char *body, const char *const *choices, int n, int initial, int danger,
@@ -486,6 +489,9 @@ enum {
      * platter becomes the pill and nothing else of the row is lit (Up Next's Playing Next and its Clear, patch/upnext.c
      * UN_PILL_*) */
     ROW_PILL = 1 << 17,
+    /* with ROW_SLIDER: a range about a middle (Balance), its track a 12 px mark at the centre and no fill, as
+     * patch/inline_slider.c track draws it; level still places the knob */
+    ROW_CENTRE = 1 << 18,
 };
 #define DANGER_SEL_L 0xe5e5ea /* the danger platter in Light (Dark's is Off, RGB_OFF) */
 typedef struct {
@@ -794,6 +800,7 @@ int api_radio_send(const char *verb); /* a command to Q2RADIO/1; 0 sent */
 int api_pkg_start(const char *id);    /* Q2PKG/1 `start ID`, its answer to stream_started; 0 sent */
 int api_pkg_stop(const char *id);     /* Q2PKG/1 `stop ID` (its answer to app_stopped); 0 sent */
 int api_pkg_front(const char *id);    /* Q2PKG/1 `front ID` (its answer to app_fronted) or `front -`; 0 sent */
+void api_pkg_poll(void);              /* Q2PKG/1's lines taken, or it connected if it is not (once a second) */
 int api_pkg_has(const char *w);       /* the word w among Q2PKG/1's caps */
 int api_told(char *out, size_t room); /* the status row's states from Q2SYS/1, Q2BT/1 and Q2NET/1 as /tmp/q2ui.status has them; 0 off Vamp OS */
 
@@ -980,17 +987,22 @@ enum { ENTRY_TEXT, ENTRY_NAME, ENTRY_PASSWORD, ENTRY_NUMBER, ENTRY_SEARCH };
 /* Search's form (entry_opts.body, docs/ipod.md#search): the text on a query line at the page's top and under it the
  * results, which their own code keeps (ui/page_search.c). The entry types the text and hands the wheel to the results:
  * a submit, a turn down off the query line or a finger on them; they hand it back with what their event returns. */
+/* The results' room: while the keyboard shows (open), the box between the query line and the keyboard, which a tall
+ * keyboard moves up and a ring keeps inside itself; while it is shut, the screen under the query line, where the
+ * results put what they show only then (Search's tabs) and run to the screen's foot. */
+typedef struct {
+    int open;
+    rect_t box;
+} entry_room;
 enum { ENTRY_KEEP, ENTRY_TO_FIELD, ENTRY_TO_KEYS }; /* the results keep the wheel; it goes to the query line; the keyboard opens */
 typedef struct {
     const char *hint;                     /* the empty text's placeholder */
     void (*changed)(const char *text);    /* the text typed or erased */
     int (*enter)(int how);                /* the wheel offered (how: 0 a submit, 1 a turn down, 2 a finger): 1 taken */
     int (*event)(const input_t *e);       /* the results' while they have the wheel (and a finger on them): ENTRY_* */
-    /* each frame, and the results drawn under the query line: kb_top is the keyboard's top on the screen while it
-     * shows (the results end above it), 0 while it is shut (they run to the screen's foot); y0 is where they start
-     * while it shows (under the query line, which a tall keyboard moves up) */
-    void (*step)(int kb_top, int y0);
-    void (*draw)(rect_t r, int kb_top, int y0);
+    /* each frame, and the results drawn under the query line, in the room the entry gives them (entry_room) */
+    void (*step)(const entry_room *room);
+    void (*draw)(rect_t r, const entry_room *room);
     int (*trace)(char *out, size_t room); /* their part of the trace line, after the entry's */
     void (*close)(void);
 } entry_body;
@@ -1015,11 +1027,21 @@ int entry_hold(void); /* Return held on any page: 1 when the hold is a text entr
 int entry_typing(void); /* the top page is a text entry's (Search's too) and its keyboard shows: its keys are the entry's */
 /* ---- kb.c: which keyboard a text entry opens (ui/kb.h), by the Keyboard setting's number ---- */
 enum { KB_KIND_QWERTY, KB_KIND_GROUPS, KB_KIND_RING, KB_KIND_STRIP, KB_KINDS };
-#define KB_KIND_DEFAULT KB_KIND_STRIP
+#define KB_KIND_DEFAULT KB_KIND_QWERTY
 int config_keyboard(void); /* [Q2POD] KEYBOARD: a KB_KIND_*, else KB_KIND_DEFAULT (config.c) */
-int entry_kb_top(int mode); /* where the keyboard a text entry of `mode` would open now has its top, on the screen */
+int config_keysound(void); /* [Q2POD] KEYSOUND: a keyboard's keys sound (1, and when unset) or not (0) */
+void config_keyboard_set(int kind); /* a choice made on the Keyboard page, at once, until the file is read again */
+void config_keysound_set(int on);
+void keyboard_push(void); /* Settings > General > Keyboard (page_keyboard.c) */
+int kb_built(int kind);   /* q2ui has a keyboard of this KB_KIND_* (kb.c) */
+int entry_key_sounds(void); /* a keyboard that sounds its own keys is typing: Centre's press makes no click of the toolkit's */
+extern const char *api_gate_words; /* the file of q2gate's pipe words (api.c) */
+int api_gate_ticks(void); /* on Vamp OS, q2gate says it takes "tick HZ MS" (the word tick in that file) */
+void player_tick(int hz, int ms); /* a pitched tick asked of the pipe ("tick HZ MS", player.c) */
+void entry_search_room(entry_room *room); /* the room Search's results will have as its entry opens, under the keyboard set now */
+extern int ring_top; /* --ring-top N: the wheel's place (1 to 200) at twelve o'clock, for the Ring keyboard (kb_ring.c) */
 extern const char *kb_trace_file; /* --kb-trace FILE: each touch a keyboard commits, appended; never a password's (kb_qwerty.c) */
-int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting; 0 when there is none of the name */
+int kb_force(const char *name); /* --keyboard NAME: that kind whatever the setting (auto: the setting's again); 0 when there is none of the name */
 /* ---- page_search.c: Search, q2ui's own on Vamp OS over Q2LIB/1's search, artists name= and albums name=
  * (docs/platform/library.md) ---- */
 void search_push(void);
@@ -1081,6 +1103,10 @@ int app_open_named(const char *name); /* "app.ID" (pages.c, --then): app ID at `
  * link waited for, the app put in front, then its page; 0 when an open is under way already */
 int app_open(const char *id, const char *name);
 void app_fronted(const char *id, const char *answer); /* Q2PKG/1's answer to `front ID` ("" none came) */
+const char *app_uicaps(void);                        /* the words of the card-app rows drawn, for Q2PKG/1 `uicaps` */
+void app_status(const char *id, int running);        /* Q2PKG/1's watch: the app ID is running or has stopped */
+void app_local_play(const char *app, const char *path, int by_name); /* a `local` song row: Q2PLAY/1 `play folder PATH [order=name] app=ID` */
+void app_local_open(const char *app, const char *dir, int by_name);  /* a `local` folder row (dir ends in "/"): a page of its songs */
 void app_stopped(const char *id, const char *answer); /* Q2PKG/1's answer to `stop ID` (Retry's restart) */
 void app_net_changed(void);                          /* Q2NET/1 said a new status */
 void app_step(void);                                 /* the loop's: the open's waits, the socket's, the link's hold */

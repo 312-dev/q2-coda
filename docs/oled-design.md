@@ -1562,6 +1562,23 @@ key a bubble 50 by 44 px with 12 px corners in the accent holds the character in
 joined to the key. The wheel's highlight is the same accent key; the key a tap just typed, which the wheel can still
 step, has the accent as a 2 px line round its grey cap, not a fill.
 
+**Groups** (`ui/kb_groups.c`): two rows of four keys over a bottom row, from y 104 to 312 (y 148 under Search), a
+key's cap its box less 3 px a side with 10 px corners in the raised grey, its two to four characters spaced along
+it in Inter Medium 22 Text Primary; the bottom row is the switch, the space, the erase key and the return key, as
+QWERTY's, inside the glass's corners. A pending character has a 2 px line in the accent under it in the text, at
+least 12 px wide, running out from its right over its 900 ms; on its key it alone stays at full strength and the
+group's other characters drop to 40%. The key under a finger or the wheel's highlight is the accent with white ink.
+
+**Ring** (`ui/kb_ring.c`): thirty stops along a track 22 px in from the screen's edge with 58 px corners, a from
+the top middle clockwise, each a character in Inter Regular 19 Text Secondary on the black ground, no cap; then the
+space's bracket, the erase key's tag and the switch (123, abc, #+=) drawn the same, and the return key on a 32 px
+disc in the accent with its mark in white. The lit stop is a 34 px disc in the accent with its character Inter
+Medium 22 white (the return key's turned white with its mark in the accent, as the strip's). The status row is
+hidden while the ring shows. The text is inside it: its label Inter Regular 15 Text Tertiary centred on y 126, the
+text Inter Medium 22 centred on y 156 between x 84 and 291, a 1 px rule in the raised grey on y 174, its note 13 px
+Text Tertiary centred on y 196; Search's query line on y 64 from x 78, its rule from x 54 to 321, and its results
+from y 88 to 276 between x 50 and 325.
+
 Held, Return goes back (the user's, from `mock_hold_back.py` on 2026-11-17): 200 ms into the hold the page
 dims under black at 55% and a `#1C1C1E` card with 22 px corners, centered on y 160 and sized to its line with
 24 px sides and 20 px above and below, shows a 44 px ring (a 4 px `#3A3A3C` track the accent fills clockwise

@@ -11,7 +11,8 @@
  * playback_upcoming has none. Under Shuffle the places before P are the
  * songs it played, most recent last, and stand above the playing song, the list opening on the first row after it. A
  * song row is the song's cover, its title over its artist, titled from q2ui's library by its id ("Unknown Song" for one
- * the library does not hold).
+ * the library does not hold), and a song queued by its path (`id=0 path=PATH` in `queue list`: a card app's, playback.md's An
+ * app's queue) by its file name without the extension, no artist, no cover, as the library has no row for it.
  *
  * Each action sends exactly one word on a connection of its own, then lists again:
  * - Centre on a song: `queue play POS`; on its ok the page closes onto Now Playing, as today's sheet falls away. An
@@ -56,6 +57,7 @@
 #define UN_ASK 100  /* places a `queue list` asks for */
 #define UN_NEAR 20  /* the next places asked once the selection is this near the last row */
 #define UN_PAST 50  /* played songs listed above the playing one under Shuffle */
+#define UN_NAME 64  /* bytes of a path song's file name kept */
 
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
 
@@ -69,6 +71,7 @@ static struct {
     int open, asking, again, append, guessed; /* guessed: the answer's P said the FROM missed once already */
     int lo, n, at, total, next;              /* places lo to lo+n-1 listed; at=, total=, next= */
     int id[UN_ROWS];
+    char name[UN_ROWS][UN_NAME]; /* a place whose id is 0 (a song queued by its path): its file name, no extension */
     int ask_from;
     unsigned nows;                           /* api_play_nows when last asked */
     int rows, kind[UN_ROWS + 4], place[UN_ROWS + 4];
@@ -84,6 +87,7 @@ static struct {
 static struct {
     int at, total, next, n, from;
     int id[UN_ROWS];
+    char name[UN_ROWS][UN_NAME];
 } got;
 
 static int first_place(void) { return now_get()->shuffle == 1 ? (un.at > UN_PAST ? un.at - UN_PAST : 0) : un.at; }
@@ -109,6 +113,8 @@ static void lay_out(void) {
 #undef ROW
     un.rows = k;
 }
+/* a path song's file name at place p, "" for any other */
+static const char *place_name(int p) { return p >= un.lo && p < un.lo + un.n ? un.name[p - un.lo] : ""; }
 static int place_id(int p) { return p >= un.lo && p < un.lo + un.n ? un.id[p - un.lo] : 0; }
 static int row_of_place(int p) {
     for (int i = 0; i < un.rows; ++i)
@@ -129,7 +135,17 @@ static int listed(void *ctx, const char *l) {
     }
     if (l && !strncmp(l, "song ", 5)) {
         int pos = api_field(l, "pos", v, sizeof v) ? atoi(v) : -1, i = pos - got.from;
-        if (i >= 0 && i < UN_ROWS && i == got.n) got.id[got.n++] = api_field(l, "id", v, sizeof v) ? atoi(v) : 0;
+        if (i >= 0 && i < UN_ROWS && i == got.n) {
+            char path[1024];
+            *got.name[got.n] = 0;
+            got.id[got.n] = api_field(l, "id", v, sizeof v) ? atoi(v) : 0;
+            if (!got.id[got.n] && api_field(l, "path", path, sizeof path)) { /* `id=0 path=PATH` (playback.md, An app's queue) */
+                char *slash = strrchr(path, '/'), *dot;
+                snprintf(got.name[got.n], UN_NAME, "%s", slash ? slash + 1 : path);
+                if ((dot = strrchr(got.name[got.n], '.')) && dot > got.name[got.n]) *dot = 0;
+            }
+            ++got.n;
+        }
         return 0;
     }
     int append = un.append;
@@ -147,6 +163,7 @@ static int listed(void *ctx, const char *l) {
     if (append && got.at == un.at && got.total == un.total && got.next == un.next && got.from == un.lo + un.n) {
         int room = UN_ROWS - un.n, take = got.n < room ? got.n : room;
         memcpy(un.id + un.n, got.id, (size_t)take * sizeof *got.id);
+        memcpy(un.name + un.n, got.name, (size_t)take * sizeof *got.name);
         un.n += take;
     } else {
         un.at = got.at, un.total = got.total, un.next = got.next;
@@ -158,6 +175,7 @@ static int listed(void *ctx, const char *l) {
         }
         un.lo = got.from, un.n = got.n;
         memcpy(un.id, got.id, (size_t)got.n * sizeof *got.id);
+        memcpy(un.name, got.name, (size_t)got.n * sizeof *got.name);
     }
     un.guessed = 0;
     int was = un.list ? list_selected(un.list) : -1, first = !un.rows;
@@ -251,7 +269,8 @@ static void u_row(void *ctx, int i, ui_row *out) {
         out->sub = un.now_sub, out->art = now_cover(), out->flags = ROW_PLAYING | ROW_STILL;
         return;
     }
-    out->title = song >= 0 ? lib_title(song) : "Unknown Song";
+    /* ponytail: a path song carried by a lift (Move) shows its place's name, not its own, until the listing after the move */
+    out->title = song >= 0 ? lib_title(song) : !id && *place_name(un.place[i]) ? place_name(un.place[i]) : "Unknown Song";
     out->sub = song >= 0 ? lib_artist(song) : "";
     if (song >= 0) {
         unsigned key = art_key(lib_artist(song), lib_album(song));

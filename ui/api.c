@@ -41,9 +41,12 @@
  * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is the card apps': Streaming's row asks
  * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens, `stop ID` for
  * its Retry on a running app whose socket is gone, and `front -` as it closes (api_pkg_front, api_pkg_stop,
- * ui/page_app.c); each answer, `ok` or an err, goes to stream_started, app_fronted or app_stopped in
- * the order the commands went; one connection dropped with commands out answers each with "". It has no watch, and is connected to
- * only when an app is started, never at the start nor each second as the status row's services are.
+ * ui/page_app.c); each answer, `ok` or an err, goes to stream_started, app_fronted or app_stopped in the order the
+ * commands went; one connection dropped with commands out answers each with "". It is connected at the start and again
+ * whenever it is gone, as the other services are: with `uicaps` in its caps it is sent the words of the card-app rows
+ * q2ui draws (app_uicaps, ui/page_app.c) at each connect, so a q2pkgd started again is told again, and with `watch` it
+ * is watched: its `status ID running|stopped` lines go to app_status (ui/page_app.c) and its `front ID|-` lines are
+ * read and dropped, between the answers to its commands.
  *
  * Q2LIB/1 (q2libd, lib.sock: docs/platform/library.md on feat/vamp-os-base) is watched here for the library's changes
  * alone: its hello and caps, then `watch`; a `changed library` or `changed catalogue` line has ui/lib.c read the
@@ -83,6 +86,7 @@ typedef struct {
 
 static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line),
     radio_line(char *line), pkg_line(char *line), lib_line(char *line);
+static void pkg_hello(void);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
@@ -204,8 +208,8 @@ static char radio_paid(void) {
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
 /* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, 'x'
- * `stop ID`, '-' `front -`): their answers come in that order, a start's to ui/page_stream.c, a front's and a stop's to
- * ui/page_app.c */
+ * `stop ID`, '-' `front -`, 'u' `uicaps`, 'w' `watch`): their answers come in that order, a start's to ui/page_stream.c,
+ * a front's and a stop's to ui/page_app.c, the other two's nowhere */
 #define PKG_PENDING 8
 static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
@@ -219,6 +223,10 @@ static void pkg_answered(const char *answer) {
         app_fronted(id + 1, answer);
     else if (*id == 'x')
         app_stopped(id + 1, answer);
+}
+/* whether a Q2PKG/1 line answers a command: not a watch's `status ID ...` or `front ID` line */
+static int pkg_answers(const char *line) {
+    return strncmp(line, "status ", 7) && strncmp(line, "front ", 6);
 }
 static int radio_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
@@ -325,7 +333,7 @@ static int take(service *s) {
              * `trusted`'s, whose answer is its closing ok */
             if (s->outstanding && (!is_now || s->now_wait) && strncmp(line, "focus lost", 10) && strncmp(line, "guest ", 6) &&
                 strncmp(line, "event ", 6) && strcmp(line, "trusted changed") && (s != &net || net_answers(line)) &&
-                (s != &bt || bt_answers(line)) && (s != &radio || radio_answers(line)) && (s != &sys || sys_answers(line)))
+                (s != &bt || bt_answers(line)) && (s != &radio || radio_answers(line)) && (s != &sys || sys_answers(line)) && (s != &pkg || pkg_answers(line)))
                 --s->outstanding, s->now_wait -= is_now;
             s->line(line);
         }
@@ -382,7 +390,8 @@ static int connect_to(service *s) {
                     : s == &radio ? radio_ready
                     : s == &lib   ? lib_ready
                                   : pkg_ready);
-    if (s != &pkg) command(s, "watch"); /* Q2PKG/1 has no watch: it answers what it is asked */
+    if (s == &pkg) pkg_hello();
+    else command(s, "watch");
     if (s == &guest) command(s, "trusted");
     if (s != &play && s != &pkg && s != &lib) status_told_changed();
     if (s == &lib && lib_was++) lib_reload(); /* changes while it was away are not told again */
@@ -575,12 +584,32 @@ static void radio_line(char *line) {
 /* The status row's and Control Center's states (ui/status.c read_told), in the file's form demo and q2gate write
  * (docs/gate.md, The files): from the services' last lines and config.ini, by q2gate's rules (gate/q2gate.c tick,
  * on feat/vamp-os-base). A slot no service knows yet says what q2gate says: none or 0. 1 when composed. */
+/* Whether q2gate takes "tick HZ MS" down the pipe (a keyboard's key sounds, ui/kb.c): it says so by the word `tick`
+ * in the file of its pipe's words (api_gate_words, /tmp/q2gate.words unless --gate-words: VampOS's docs/gate.md),
+ * apart from its status file, whose text q2ui composes here and keeps to q2gate's byte for byte.
+ * Read when first asked, and again a second apart while the answer is no, for a gate started after q2ui. */
+const char *api_gate_words = "/tmp/q2gate.words";
+int api_gate_ticks(void) {
+    static int has;
+    if (!api_vamp) return 0;
+    static uint64_t looked;
+    uint64_t now = mono_us();
+    if (has || (looked && now - looked < 1000000u)) return has;
+    looked = now ? now : 1;
+    FILE *f = fopen(api_gate_words, "r");
+    char word[32];
+    while (f && fscanf(f, "%31s", word) == 1)
+        if (!strcmp(word, "tick")) has = 1;
+    if (f) fclose(f);
+    return has;
+}
+
 int api_told(char *out, size_t room) {
     static const char *const picks[] = { "Automatic", "Charge Only", "Transfer Files", "USB Audio", "USB Debugging", "Ask Every Time" };
     char state[24] = "", kind[24] = "", output[24] = "", netstate[24] = "";
     if (!api_vamp) return 0;
-    for (int i = 1; i < SERVICES; ++i) /* the radio's is the Radio page's to connect (api_radio_send), q2pkgd's Streaming's */
-        if (services[i]->fd < 0 && services[i] != &radio && services[i] != &pkg) connect_to(services[i]);
+    for (int i = 1; i < SERVICES; ++i) /* the radio's is the Radio page's to connect (api_radio_send) */
+        if (services[i]->fd < 0 && services[i] != &radio) connect_to(services[i]);
     int jack = num(sys_jack, "po", 0) == 1 || num(sys_jack, "bal", 0) == 1;
     api_field(bt_status, "output", output, sizeof output);
     int wired = jack && strcmp(output, "bluetooth"), bton = num(bt_status, "power", 0) == 1;
@@ -731,10 +760,31 @@ void api_lib_wait(unsigned ms) {
 }
 /* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
 static void pkg_line(char *line) {
+    if (!strncmp(line, "status ", 7)) { /* watch: `status ID running` or `status ID stopped` */
+        char id[sizeof *pkg_ids], state[16];
+        if (sscanf(line + 7, "%32s %15s", id, state) == 2) app_status(id, !strcmp(state, "running"));
+        return;
+    }
+    if (!strncmp(line, "front ", 6)) return; /* watch: `front ID` or `front -`: nothing of q2ui's follows the front yet */
     if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
         pkg_answered(line);
     else
         common(&pkg, line);
+}
+static int pkg_cmd(char kind, const char *id, const char *line) {
+    if (pkg_n == PKG_PENDING || command(&pkg, line)) return -1;
+    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%c%s", kind, id);
+    return 0;
+}
+/* what q2ui says to a q2pkgd it has connected to: the words of the rows it draws (app_uicaps, a bare `uicaps` for none),
+ * then `watch`; each only if its caps name the word (a q2pkgd from before them is sent neither) */
+static void pkg_hello(void) {
+    char line[360];
+    if (strstr(pkg.caps, " uicaps ")) {
+        snprintf(line, sizeof line, "uicaps%s%s", *app_uicaps() ? " " : "", app_uicaps());
+        pkg_cmd('u', "", line);
+    }
+    if (strstr(pkg.caps, " watch ")) pkg_cmd('w', "", "watch");
 }
 /* A Q2PKG/1 command of kind ('s', 'f' or '-', pkg_answered's) about id, connected first if it is not and only if its
  * caps name word: 0 sent */
@@ -747,6 +797,14 @@ static int pkg_send(char kind, const char *id, const char *word) {
     if (command(&pkg, cmd)) return -1;
     snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%c%s", kind, id);
     return 0;
+}
+/* Q2PKG/1 every frame (ui/page_app.c app_step): what it has sent taken (a script's frames do not wait on its socket), and
+ * connected again within a second of its loss, so a q2pkgd started again is told the UI's words (pkg_hello) and watched
+ * without waiting for a command */
+void api_pkg_poll(void) {
+    if (!api_vamp) return;
+    if (pkg.fd >= 0) take(&pkg);
+    else connect_to(&pkg);
 }
 /* the word w among Q2PKG/1's caps (connected first if it is not) */
 int api_pkg_has(const char *w) {
@@ -781,7 +839,7 @@ void api_open(void) {
     struct stat st;
     api_vamp = !strcmp(api_choice, "vamp") || (!strcmp(api_choice, "auto") && !stat(api_dir, &st) && S_ISDIR(st.st_mode));
     for (int i = 0; api_vamp && i < SERVICES; ++i)
-        if (services[i] != &pkg) connect_to(services[i]); /* Q2PKG/1 only when Streaming starts an app */
+        connect_to(services[i]);
 }
 
 /* the word w among the playback service's caps: a verb it serves, so one to send it */

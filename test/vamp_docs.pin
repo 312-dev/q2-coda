@@ -1,4 +1,4 @@
 # The feat/vamp-os-base commit whose docs/platform/*.md test/ui.py's Vamp OS stand-ins are written against
 # (vamp_page). Move it only in the change that brings the stand-ins up to the new commit's pages:
 # `test/ui.py vampdocs` says how far the branch has moved past it and which pages differ.
-421f7f1d703844bd8f21a6bae426718e4cee20bd
+c363a7a35d432abcd274f29a2164f5b3216916c8

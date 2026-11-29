@@ -794,19 +794,21 @@ int cc_key(void *win, unsigned key) {
  * q2ui draws a Control Center of its own while it has the screen. The states it shows are added to
  * the status row's in its file (q2ui_gate.c tell): wifi and bton (the switches stock's own pages
  * show), airplay (AirPlay's receiver, which lights its circle), car (Car Remote), smart (Smart
- * Wi-Fi), eq (on in any mode), usb (the USB setting's value), cable (1 while a cable is in: the USB row),
- * bright (the backlight, 0 to 100), vol and volmax (the volume and how high it may go: vol_cap).
- * Its switches come back as "set NAME 0|1" down the pipe the gate gives q2ui alone (q2ui_gate.c
- * ctl, q2ui_cc_set), each flipped as this page's circle flips it; q2ui's Display page sets
- * Light Mode ("set light 0|1|2"), Reduce Motion ("set motion 0|1"), Home's layout ("set home 0|1"), Song Artist
- * ("set songartist 0..3") and Song Length ("set songlength 0..2") the same way, its Playback
- * page Gapless ("set gapless 0|1") and Smart Crossfade ("set xfade 0|1"), and its Control
- * Center's Brightness slider the backlight ("set bright 0..100"), its Wi-Fi page Wi-Fi ("set
- * wifi 0|1") and its Bluetooth page Bluetooth ("set bt 0|1", as stock's own switch row does it);
- * Display reads its settings back from config.ini itself (ui/config.c). */
-/* q2ui's Bluetooth flip that came while the stack was starting (bt_initstatus 1, about 3 s after it is
- * turned on, when stock's switch does nothing): 1 off, 2 on, 0 none; the last one sent stands, and
- * q2ui_cc_poll does it once the stack is up. */
+ * Wi-Fi), eq (on in any mode), usb (the USB setting's value), cable (1 while a cable is in: the USB
+ * row), bright (the backlight, 0 to 100), vol and volmax (the volume and how high it may go:
+ * vol_cap). Its switches come back as "set NAME 0|1" down the pipe the gate gives q2ui alone
+ * (q2ui_gate.c ctl, q2ui_cc_set), each flipped as this page's circle flips it; q2ui's Display page
+ * sets Light Mode ("set light 0|1|2"), Reduce Motion ("set motion 0|1"), Home's layout ("set home
+ * 0|1"), Song Artist ("set songartist 0..3") and Song Length ("set songlength 0..2") the same way,
+ * its Playback page Gapless ("set gapless 0|1") and Smart Crossfade ("set xfade 0|1"), and its
+ * Control Center's Brightness slider the backlight ("set bright 0..100"), its Wi-Fi page Wi-Fi
+ * ("set wifi 0|1"), its Bluetooth page Bluetooth ("set bt 0|1", as stock's own switch row does it),
+ * and its Keyboard page the keyboard a text entry opens on ("set keyboard 0..3", ui/q2ui.h
+ * KB_KIND_*) and Key Sounds ("set keysound 0|1"), which only q2ui reads. Display and Keyboard read
+ * their settings back from config.ini themselves (ui/config.c). */
+/* q2ui's Bluetooth flip that came while the stack was starting (bt_initstatus 1, about 3 s after it
+ * is turned on, when stock's switch does nothing): 1 off, 2 on, 0 none; the last one sent stands,
+ * and q2ui_cc_poll does it once the stack is up. */
 static unsigned char bt_queued __attribute__((section(".scratch")));
 #define BT_STARTING (I(bt_initstatus, 0) > 0) /* below 0 is stock's "abnormal" (BT_ABNORMAL): no start to wait for */
 
@@ -879,6 +881,10 @@ int q2ui_cc_set(const char *name, int on) {
     } else if (!tk_strcmp(name, "nightk") && on >= NS_WARM && on <= NS_COOL && !(on % NS_STEP)) { /* its Warmth */
         night_set(night_on(), on);
         night_save();
+    } else if (!tk_strcmp(name, "keyboard") && on >= 0 && on <= 3) { /* q2ui's Keyboard: its kind */
+        write_int_config(on, "Q2POD", "KEYBOARD");
+    } else if (!tk_strcmp(name, "keysound") && on >= 0 && on <= 1) { /* and its Key Sounds */
+        write_int_config(on, "Q2POD", "KEYSOUND");
     } else
         return -1;
     return 0;

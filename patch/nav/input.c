@@ -349,7 +349,7 @@ unsigned long long ringnav_glyph_stamp(void) { return glyph_ms ? glyph_ms : now_
  * The command waits out the buzzer and the MCU's park (tools/mcu_pwm_clock.c), so it runs on a
  * worker, not the UI thread; a buzzer click while one sounds is dropped, as the buzzer is busy
  * anyway. With the screen off a pass clicks once (tone_dark; ringnav_sleep). While Find My Vamp's
- * jingle plays (findmy.c) the buzzer is its, and neither clicks it.
+ * jingle plays (findmy.c) the buzzer is its, and no click or key tick here sounds it.
  */
 volatile int tone_busy;
 static void *tone_worker(void *on) {
@@ -357,38 +357,56 @@ static void *tone_worker(void *on) {
     tone_busy = 0;
     return 0;
 }
-/* A buzzer click alone (clicker.c clicker_buzzes, nothing mixed), on the same worker and gates as
- * ringnav_buzzer: Radio's dial, whose wheel is read raw (radio_tuner.c fine_turn). */
-int ringnav_piezo(void) {
-    if (findmy_on()) return 0; /* Find My Vamp's jingle has the buzzer (findmy.c) */
-    int listening = g_po_status || g_bal_status || mclGetOutputWay();
-    if (!g_keytone_flag || tone_dark || !clicker_buzzes(listening) || tone_busy) return 0;
+/* The buzzer's worker started on worker(arg): 1 if it runs. */
+static int tone_start(void *(*worker)(void *), void *arg) {
     unsigned long tid;
     tone_busy = 1;
-    if (pthread_create(&tid, 0, tone_worker, (void *)1L)) {
-        tone_busy = 0;
-        return 0;
-    }
+    if (pthread_create(&tid, 0, worker, arg)) return tone_busy = 0, 0;
     pthread_detach(tid);
     tone_dark = !g_backlight_status;
     return 1;
 }
-int ringnav_buzzer(int on) {
+#define LISTENING (g_po_status || g_bal_status || mclGetOutputWay())
+/* A buzzer click alone (clicker.c clicker_buzzes, nothing mixed), on the same worker and gates as
+ * ringnav_buzzer: Radio's dial, whose wheel is read raw (radio_tuner.c fine_turn). */
+int ringnav_piezo(void) {
     if (findmy_on()) return 0; /* Find My Vamp's jingle has the buzzer (findmy.c) */
-    int listening = g_po_status || g_bal_status || mclGetOutputWay();
+    if (!g_keytone_flag || tone_dark || !clicker_buzzes(LISTENING) || tone_busy) return 0;
+    return tone_start(tone_worker, (void *)1L);
+}
+/* The Clicker's route for one click, worker(arg) on the buzzer where it has it: 1 if it started. */
+static int tone_routed(void *(*worker)(void *), void *arg) {
+    if (findmy_on()) return 0; /* Find My Vamp's jingle has the buzzer (findmy.c) */
     if (!g_keytone_flag || tone_dark) return 0;
-    int route = clicker_route(listening);
+    int route = clicker_route(LISTENING);
     if (route & ROUTE_MIXED) tone_dark = !g_backlight_status;
     if (!(route & ROUTE_BUZZER) || tone_busy) return 0;
-    unsigned long tid;
-    tone_busy = 1;
-    if (pthread_create(&tid, 0, tone_worker, (void *)(long)on)) {
-        tone_busy = 0;
-    } else {
-        pthread_detach(tid);
-        tone_dark = !g_backlight_status;
-    }
+    return tone_start(worker, arg);
+}
+int ringnav_buzzer(int on) {
+    tone_routed(tone_worker, (void *)(long)on);
     return 0;
+}
+
+/* A keyboard's key tick, q2ui's "tick HZ MS" (q2ui_gate.c ctl; docs/internals.md#key-tone): here
+ * beside ringnav_buzzer, not in keytick.c, because the buzzer's worker, tone_busy and tone_dark are
+ * this file's. The route is a button's click's, so Off is silent, Speaker quiet while something
+ * listens, and Headphones and Both send the player's button click (it has no pitch for a tick);
+ * where the route has the buzzer, keytick.c's tick of hz for ms plays on it in place of the MCU's
+ * click. hz (800 to 4000) and ms (1 to 20) are packed in the worker's one argument. */
+#define TICK_MS_BITS 5
+static void *tick_worker(void *arg) {
+    unsigned v = (unsigned)(unsigned long)arg;
+    keytick_play(v >> TICK_MS_BITS, v & ((1u << TICK_MS_BITS) - 1));
+    tone_busy = 0;
+    return 0;
+}
+int ringnav_keytick(unsigned hz, unsigned ms) {
+    int kind = clicker_kind, started;
+    clicker_kind = CLICK_KIND_BUTTON;
+    started = tone_routed(tick_worker, (void *)(unsigned long)(hz << TICK_MS_BITS | ms));
+    clicker_kind = kind;
+    return started;
 }
 
 /* on_wm_keydown_before_fun. Stock clicks (buzzeer_switch, which reads g_keytone_flag) on the press,

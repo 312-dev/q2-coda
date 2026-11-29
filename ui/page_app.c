@@ -80,6 +80,7 @@ struct app {
     /* opened by app_open: put in front (`front -` as it goes); no socket before start_until is looked for again at
      * retry_at (its ask's kind and level kept meanwhile); the link held again at hold_at */
     int fronted;
+    int gone;    /* Q2PKG/1's watch said it stopped (app_status): nothing to hold the link for, nothing for Retry to stop */
     int restart; /* Retry's `stop ID` is out: `front ID` goes once it answers (app_stopped) */
     uint64_t start_until, retry_at, hold_at;
 };
@@ -300,7 +301,7 @@ static void l_chosen(void *ctx, int i) {
              * `stop` is asked `front ID` alone */
             if (a->fronted && l->nosock && a->levels == 1) {
                 wait_for(a);
-                if (!api_pkg_stop(a->id)) {
+                if (!a->gone && !api_pkg_stop(a->id)) {
                     a->restart = 1, a->at = l;
                     return;
                 }
@@ -328,7 +329,10 @@ static void l_chosen(void *ctx, int i) {
         a->row = i, a->busy = 0;
         ask(a, A_ACTION, l, r->uri, tail);
     } else if (!strcmp(r->kind, "local")) {
-        if (q2spot_card_path(r->uri)) notice_toast(NOT_YET);
+        if (!q2spot_card_path(r->uri)) return;
+        size_t n = strlen(r->uri);
+        if (n && r->uri[n - 1] == '/') app_local_open(a->id, r->uri, !strcmp(r->context, "album"));
+        else app_local_play(a->id, r->uri, !strcmp(r->context, "album"));
     } else if (!strcmp(r->kind, "search") || !strcmp(r->kind, "field") || !strcmp(r->kind, "remote") ||
                !strcmp(r->kind, "page"))
         notice_toast(NOT_YET);
@@ -535,8 +539,13 @@ void app_stopped(const char *id, const char *answer) {
     api_pkg_front(a->id), a->start_until = ui_time() + START_MS * 1000ull;
     ask(a, A_RELOAD, l, l->op, l->tail);
 }
+const char *app_uicaps(void) { return "sort"; }
+void app_status(const char *id, int running) {
+    if (live && !strcmp(id, live->id)) live->gone = !running;
+}
 void app_step(void) {
     uint64_t now = ui_time(), next = 0;
+    api_pkg_poll();
     if (op.stage == O_NET) {
         if (now >= op.until)
             open_front();
@@ -557,7 +566,7 @@ void app_step(void) {
         if (now >= a->hold_at) {
             char cmd[16];
             snprintf(cmd, sizeof cmd, "hold %d", HOLD_S);
-            api_net_send(cmd);
+            if (!a->gone) api_net_send(cmd);
             a->hold_at = now + HOLD_S * 1000000ull;
         }
         if (!next || a->hold_at < next) next = a->hold_at;

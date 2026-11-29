@@ -7,8 +7,8 @@
  *
  * The timer is q2sysd's, over Q2SYS/1 (VampOS's docs/platform/system.md, docs/sysd.md#the-sleep-timer): `sleep` asked
  * as the page opens, its answer and the watch's `sleep left=S`, `sleep off` and `sleep end` kept by ui/api.c, so the
- * switch is on while a timer runs and its fields show the time left in whole minutes, rounded up. OK sends `sleep
- * SECONDS` (the fields as whole minutes, a new time replacing the one running, as stock's OK does) and closes the
+ * switch is on while a timer runs and its fields show the time left in whole minutes, rounded down as today's page
+ * shows it. OK sends `sleep SECONDS` (the fields as whole minutes, a new time replacing the one running, as stock's OK does) and closes the
  * page; 0:00, which stock's timer never ends, sends `sleep off`. The switch turned off sends `sleep off`; turned on
  * it sends nothing, the fields at 0:00, as stock's switch zeroes the time. Nothing is saved: stock and q2sysd keep the
  * timer in RAM. There is no warning before the power off, as stock shows none; at zero q2sysd itself powers off.
@@ -37,7 +37,7 @@ static void from_service(void) {
     long left = api_sys_sleep_left();
     if (sl.editing) return;
     sl.on = left > 0;
-    long m = left > 0 ? (left + 59) / 60 : 0;
+    long m = left > 0 ? left / 60 : 0; /* whole minutes left, as today's page shows them */
     sl.hours = (int)(m / 60), sl.minutes = (int)(m % 60);
     if (sl.hours > HOURS_MAX) sl.hours = HOURS_MAX, sl.minutes = MINUTES_MAX;
 }

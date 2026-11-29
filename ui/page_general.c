@@ -1,14 +1,16 @@
-/* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
+/* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then Keyboard, q2ui's too
+ * (page_keyboard.c: a text entry's keyboard and its key sounds), then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
  * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
- * page is today's rows in their order but Software Update, which no VampOS service serves: USB (page_usb.c), Date &
- * Time (page_datetime.c), Network (page_network.c) and Reset Settings (page_reset.c) are q2ui's, and a row VampOS has
- * no words for toasts "Not on VampOS yet".
+ * page is today's rows in their order but Software Update, which no VampOS service serves, with Keyboard after Date &
+ * Time: USB (page_usb.c), Date & Time (page_datetime.c), Keyboard, Network (page_network.c) and Reset Settings
+ * (page_reset.c) are q2ui's, and a row VampOS has no words for toasts "Not on VampOS yet".
  *
  * Restart and Shut Down are Q2SYS/1's `reboot` and `power off` (VampOS's docs/platform/system.md,
  * docs/sysd.md#restart-and-shut-down), each asked first as today's (patch/power_rows.c power_ask, the card
  * patch/feedback.c asks[] dresses): "Restart?" or "Shut Down?", Cancel and the verb, the consequential kind (neither
- * loses anything, so no red and no danger card), opening on Cancel, so Centre at once sends nothing. The verb sends
+ * loses anything, so no red and no danger card), opening on Cancel, so Centre at once sends nothing, with no body and
+ * no asker's name above the title (notice_ask_unnamed), as today's cards. The verb sends
  * the word once; the Q2 then restarts or powers off (with a cable in, q2sysd's charge wait), so its `ok` is left
  * unanswered. Only while Q2SYS/1's caps name `reboot` or `power-off`; else each keeps the toast and sends nothing.
  *
@@ -24,7 +26,8 @@
  * firmware its vendor set is checked against, the commit the image was built from (Build, its first 12 digits), and
  * the room on the card and on /mnt/data (Internal), each "Unknown" where the image says none and the card's "No Card"
  * while none is mounted (0 and 0). The songs are the Library's and the Wi-Fi address Q2NET/1 status's ip=. Stock's
- * Serial Number row is not shown: `about` serves `serial=`, but the row stays off until it is released. */
+ * Serial Number is the last row, as today's About ends, `about`'s serial=. It is the device's own: it is shown and
+ * kept in this page's rows alone, never written to a trace, a stats file or a log (the `rows` dump is a test script's). */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -39,7 +42,7 @@ const char *general_card = "/mnt/mmc";
 
 enum { A_PRODUCT, A_FIRMWARE, A_SONGS, A_CAPACITY, A_AVAILABLE, A_WIFI, A_ROWS };
 /* Vamp OS's rows, in their order */
-enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_ROWS };
+enum { V_PRODUCT, V_FIRMWARE, V_BUILD, V_SONGS, V_CAPACITY, V_AVAILABLE, V_DATA_CAP, V_DATA_FREE, V_WIFI, V_SERIAL, V_ROWS };
 static struct {
     char product[32], value[V_ROWS][64];
     int vamp; /* the rows are Vamp OS's (V_*), from `about` */
@@ -84,6 +87,7 @@ void general_about(const char *line) {
     about_room(line, "card_total", "card_free", about.value[V_CAPACITY], about.value[V_AVAILABLE], sizeof about.value[0]);
     /* sysd.md says no "no card" for /mnt/data: 0 there is the image's own say */
     about_room(line, "data_total", "data_free", about.value[V_DATA_CAP], about.value[V_DATA_FREE], sizeof about.value[0]);
+    about_field(line, "serial", about.value[V_SERIAL], sizeof about.value[V_SERIAL]);
     list_rows_changed();
     ui_mark_all();
 }
@@ -119,7 +123,7 @@ static void about_row(void *ctx, int i, ui_row *out) {
     (void)ctx;
     static const char *const titles[] = { 0, "Firmware", "Songs", "Capacity", "Available", "Wi-Fi Address" };
     static const char *const vamp[] = { 0,           "Firmware",          "Build",          "Songs",        "Capacity",
-                                        "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address" };
+                                        "Available", "Internal Capacity", "Internal Available", "Wi-Fi Address", "Serial Number" };
     out->title = !i ? about.product : about.vamp ? vamp[i] : titles[i];
     out->value = about.value[i];
 }
@@ -134,7 +138,7 @@ void about_push(void) {
  * then power_rows' Restart, Shut Down and Reset Settings, docs/ipod.md#settings) but Software Update, each a page of
  * q2ui's where VampOS has the words for it and else a toast ---- */
 #define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
-enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
+enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_KEYBOARD, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
 static int power_asked; /* G_RESTART or G_SHUTDOWN: the one on the card */
 static void power_answered(int n) {
     if (n != 2) return; /* Cancel, Return, the screen off or the timeout: nothing */
@@ -148,21 +152,21 @@ static void power_ask(int row) {
         return;
     }
     power_asked = row;
-    notice_ask_local(row == G_RESTART ? "Restart?" : "Shut Down?", "", row == G_RESTART ? restart : off, 2, 0, -1,
-                     power_answered);
+    notice_ask_unnamed(row == G_RESTART ? "Restart?" : "Shut Down?", "", row == G_RESTART ? restart : off, 2, 0, -1,
+                       power_answered);
 }
 static int count(void *ctx) {
     (void)ctx;
-    return api_vamp ? G_ROWS - 1 : 2;
+    return api_vamp ? G_ROWS - 1 : 3;
 }
 /* Vamp OS's row i: today's but Software Update, which no VampOS service serves (its docs/platform has no update word) */
 static int vamp_row(int i) { return i >= G_UPDATE ? i + 1 : i; }
 static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    static const char *const titles[] = { "About",    "Software Update", "Storage",  "USB",       "Date & Time",
+    static const char *const titles[] = { "About",    "Software Update", "Storage", "USB",     "Date & Time", "Keyboard",
                                           "App Store", "Network",        "Restart", "Shut Down", "Reset Settings" };
-    if (!api_vamp) {
-        out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
+    if (!api_vamp) { /* today's Vamp: About, q2ui's own Keyboard (page_keyboard.c), and demo's page for the rest */
+        out->title = i == 2 ? "More General Settings" : i ? "Keyboard" : "About", out->flags = ROW_CHEVRON;
         return;
     }
     /* Reset Settings in Negative as today's destructive row (power_rows); selected, the danger card's gray */
@@ -172,8 +176,10 @@ static void row(void *ctx, int i, ui_row *out) {
 static void chosen(void *ctx, int i) {
     (void)ctx;
     if (!api_vamp) {
-        if (i)
+        if (i == 2)
             ui_demo_page("systemset/sysset_page");
+        else if (i)
+            keyboard_push();
         else
             about_push();
         return;
@@ -183,6 +189,8 @@ static void chosen(void *ctx, int i) {
         about_push();
     else if (i == G_DATETIME)
         datetime_push();
+    else if (i == G_KEYBOARD)
+        keyboard_push();
     else if (i == G_RESET)
         reset_push();
     else if (i == G_NETWORK)

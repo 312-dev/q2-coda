@@ -15,6 +15,8 @@
  * (The pipe), which q2playd follows at once (VampOS's docs/playd.md, The Playback settings):
  *
  *  - EQ, q2ui's own page over Q2PLAY/1's eq words (ui/page_eq.c), then Library (below).
+ *  - The choice rows (Play Mode, Memory Playback, ReplayGain, Digital Filters, DSD Output Mode) show no value on the
+ *    list, as today's page: the choice is the tick on the row's own page.
  *  - Play Mode, its page of stock's four ([PLAYSET] PLAYMODE: 0 In Order, 1 Repeat One, 2 Shuffle, 3 Repeat All,
  *    "set playmode N"), q2playd reshuffling or unshuffling the queue playing.
  *  - Gapless and Smart Crossfade, as above; q2gate's "set xfade 1" turns Gapless on too, and "set xfade 0" leaves it.
@@ -32,10 +34,12 @@
  *    status output=): stock's row changes nothing on another output and q2gate refuses the word there, so the row
  *    sends nothing, says nothing and keeps its value (VampOS's docs/playd.md, The player's and the DAC's settings).
  *  - ReplayGain (REPLAYGAIN: 0 Off, 1 Song, 2 Album, "set replaygain N"), Digital Filters (FILTER: 0 Fast Roll-off,
- *    1 Slow Roll-off, 2 Low Delay Fast, 3 Low Delay Slow, "set filter N") and DSD Output (DSDMODE: 0 D2P, 1 DoP,
- *    2 Native, "set dsdmode N"): each its value and stock's page of its choices, as Play Mode's.
+ *    1 Slow Roll-off, 2 Low Delay Fast Roll-off, 3 Low Delay Slow Roll-off, "set filter N") and DSD Output Mode
+ *    (DSDMODE: 0 D2P, 1 DOP, 2 Native, "set dsdmode N"): each stock's page of its choices (the names as stock's
+ *    pages show them, read from today's emulator), as Play Mode's.
  *  - Balance ([PLAYSET] BALANCE, -10 to 10, "set balance N"): an inline slider as today's (patch/inline_slider.c
- *    IS_BALANCE), one a tick, its value inline_value_text's words (Center, or a side and its tens).
+ *    IS_BALANCE), one a tick, its value inline_value_text's words (Center, or a side and its tens), its track a mark
+ *    at the centre with no fill (ROW_CENTRE).
  *    Each of the five reads a value outside its page's rows as 0, as q2playd does.
  *  - Mono Audio and Swap L/R ([Q2POD] MONO, SWAPLR, "set mono|swaplr 0|1"), switches.
  *  - USB Audio is hidden: stock's row (config_usbvolmode), which q2gate has no word for and which shows no value
@@ -76,8 +80,8 @@ static const char *const mem_plays[] = { "Off", "Track", "Location" };          
 /* REPLAYGAIN 0 to 2, stock's "Audio" as tools/build.py LABELS renames it; FILTER 0 to 3; DSDMODE 0 to 2 (VampOS's
  * docs/gate.md, The pipe) */
 static const char *const replay_gains[] = { "Off", "Song", "Album" };
-static const char *const filters[] = { "Fast Roll-off", "Slow Roll-off", "Low Delay Fast", "Low Delay Slow" };
-static const char *const dsd_modes[] = { "D2P", "DoP", "Native" };
+static const char *const filters[] = { "Fast Roll-off", "Slow Roll-off", "Low Delay Fast Roll-off", "Low Delay Slow Roll-off" };
+static const char *const dsd_modes[] = { "D2P", "DOP", "Native" };
 #define NO_WANT (-1000) /* want[]'s none: under every value, Balance's -10 too */
 static int want[P_KINDS]; /* a choice made here, until the file has it; NO_WANT none (playback_push) */
 static int clamp(int v, int lo, int hi, int def) { return v < lo || v > hi ? def : v; }
@@ -285,7 +289,7 @@ static void row(void *ctx, int i, ui_row *out) {
         [P_MAXVOL] = "Max Volume", [P_BOOTVOL] = "Default Volume", [P_BOOTLVL] = "Level",
         [P_GAIN] = "Gain",       [P_RGAIN] = "ReplayGain",        [P_BALANCE] = "Balance",
         [P_MONO] = "Mono Audio", [P_SWAP] = "Swap L/R",           [P_FILTER] = "Digital Filters",
-        [P_DSD] = "DSD Output",
+        [P_DSD] = "DSD Output Mode",
     };
     static char resume[12], maxvol[8], level[8], balance[12];
     int k = kind(i), v = value(k);
@@ -296,8 +300,11 @@ static void row(void *ctx, int i, ui_row *out) {
     case P_BOOTVOL:
     case P_MONO:
     case P_SWAP: out->flags = ROW_SWITCH | (v ? ROW_ON : 0); break;
-    case P_PLAYMODE: out->value = play_modes[v], out->flags = ROW_CHEVRON; break;
-    case P_MEMPLAY: out->value = mem_plays[v], out->flags = ROW_CHEVRON; break;
+    case P_PLAYMODE: /* the choice rows show no value, as today's page: it is the tick on their page */
+    case P_MEMPLAY:
+    case P_RGAIN:
+    case P_FILTER:
+    case P_DSD: out->flags = ROW_CHEVRON; break;
     case P_RESUME: /* Off below the least, as the payload's slider page shows it (patch/crossfade.c value) */
         v ? snprintf(resume, sizeof resume, "%d min", v) : snprintf(resume, sizeof resume, "Off");
         out->value = resume, out->flags = ROW_SLIDER;
@@ -311,12 +318,9 @@ static void row(void *ctx, int i, ui_row *out) {
     case P_BALANCE: /* patch/inline_slider.c inline_value_text's words: Center, or a side and its tens */
         v ? snprintf(balance, sizeof balance, "%c %d%%", v < 0 ? 'L' : 'R', (v < 0 ? -v : v) * 10)
           : snprintf(balance, sizeof balance, "Center");
-        out->value = balance, out->flags = ROW_SLIDER, out->level = (float)(v + 10) / 20;
+        out->value = balance, out->flags = ROW_SLIDER | ROW_CENTRE, out->level = (float)(v + 10) / 20;
         break;
     case P_GAIN: out->value = v ? "High" : "Low"; break; /* stock's switch read as its value (patch/nav/row_paint.c paint_gain) */
-    case P_RGAIN: out->value = replay_gains[v], out->flags = ROW_CHEVRON; break;
-    case P_FILTER: out->value = filters[v], out->flags = ROW_CHEVRON; break;
-    case P_DSD: out->value = dsd_modes[v], out->flags = ROW_CHEVRON; break;
     default: out->flags = ROW_CHEVRON;
     }
 }

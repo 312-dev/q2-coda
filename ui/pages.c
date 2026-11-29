@@ -60,6 +60,7 @@ const ui_named ui_pages[] = {
     { "timezone", settings_route, 1, "datetime" },
     { "reset", settings_route, 1, 0 },
     { "usbpick", settings_route, 1, 0 }, /* General's USB */
+    { "keyboard", settings_route, 1, "general" }, /* General's Keyboard (page_keyboard.c) */
     { "network", settings_route, 1, 0 },
     { "localsend", settings_route, 1, "network" },
     { "streaming", settings_route, 1, 0 }, /* Settings' Streaming on Vamp OS (page_stream.c) and its Configuration */
