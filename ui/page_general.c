@@ -1,6 +1,8 @@
 /* Settings > General, q2ui's own (docs/ui-rewrite.md, step 4): About first, q2ui's page, then the
  * rest of demo's General page through the gate (Software Update, Storage, USB, Date & Time, App
- * Store, Network, Restart, Shut Down, Reset).
+ * Store, Network, Restart, Shut Down, Reset). On Vamp OS, which has no demo page behind it, the
+ * page is today's rows in their order: Date & Time is q2ui's (page_datetime.c), and a row VampOS
+ * has no words for toasts "Not on VampOS yet".
  *
  * About lists what demo's lists (patch/nav/chapters_streams_folders.c ringnav_about): the product
  * and this build's version and the stock firmware's, as demo says them (product=, version=,
@@ -69,20 +71,40 @@ void about_push(void) {
     ui_push(&list_page, &src);
 }
 
+/* ---- General: today's Vamp's About and demo's page; Vamp OS's, today's rows (patch/nav/rows_settings.c sysset_order,
+ * then power_rows' Restart, Shut Down and Reset Settings, docs/ipod.md#settings), each a page of q2ui's where VampOS has
+ * the words for it and else a toast ---- */
+#define NOT_YET "Not on VampOS yet" /* ui/main.c ui_demo_page's */
+enum { G_ABOUT, G_UPDATE, G_STORAGE, G_USB, G_DATETIME, G_APPS, G_NETWORK, G_RESTART, G_SHUTDOWN, G_RESET, G_ROWS };
 static int count(void *ctx) {
     (void)ctx;
-    return 2;
+    return api_vamp ? G_ROWS : 2;
 }
 static void row(void *ctx, int i, ui_row *out) {
     (void)ctx;
-    out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
+    static const char *const titles[] = { "About",    "Software Update", "Storage",  "USB",       "Date & Time",
+                                          "App Store", "Network",        "Restart", "Shut Down", "Reset Settings" };
+    if (!api_vamp) {
+        out->title = i ? "More General Settings" : "About", out->flags = ROW_CHEVRON;
+        return;
+    }
+    out->title = titles[i], out->flags = ROW_CHEVRON;
 }
 static void chosen(void *ctx, int i) {
     (void)ctx;
-    if (i)
-        ui_demo_page("systemset/sysset_page");
-    else
+    if (!api_vamp) {
+        if (i)
+            ui_demo_page("systemset/sysset_page");
+        else
+            about_push();
+        return;
+    }
+    if (i == G_ABOUT)
         about_push();
+    else if (i == G_DATETIME)
+        datetime_push();
+    else
+        notice_toast(NOT_YET);
 }
 void general_push(void) {
     ui_source src = { .count = count, .row = row, .chosen = chosen, .name = "general" };

@@ -285,6 +285,7 @@ Every file in `patch/` and `tools/`, and `test/` by group: what it is for, where
 | `page_coverflow.c`  | Cover Flow on VampOS: today's shelf renderer ported, the follow easing, Centre opening an album; its textures from `art.c`, made from Q2LIB/1's `art` into the shared cache | [ui-rewrite: Cover Flow plan](ui-rewrite.md#cover-flow-plan) |
 | `page_about.c`      | Now Playing More's About on VampOS: today's OLED info grid (header, quality line, cells) from Q2LIB/1's `song ID` and `about ID` | [oled-design: Track details](oled-design.md#track-details) |
 | `sidekeys.c`        | Play/Pause, Previous and Next on VampOS: a press's verb, a hold's scan, dark under the Wake setting and Buttons Lock | [Side keys](ui-rewrite.md#side-keys) |
+| `page_datetime.c`   | General > Date & Time on VampOS: Set Time Automatically, 24-Hour Time, Automatic Time Zone and today's zone page, down q2ui's pipe to q2gate | [ui-rewrite: Parity](ui-rewrite.md#parity) |
 | `awake.c`           | Smart Awake on VampOS: a song playing with its lyrics or About in front tells Q2SYS/1 `awake` once a second | [ipod: Display settings](ipod.md#display-settings) |
 | `lockcard.c`        | Buttons Lock's card on VampOS: a held dark press lights the screen with it for 1.5 s, Centre on it the wake | [Side keys](ui-rewrite.md#side-keys) |
 | `strip.c`           | The letter strip, text typed with the wheel or a finger (`strip_edit`): Guest Play's Name, Rename, the hotspot's password and Search's query | [Text entry](oled-design.md#text-entry) |

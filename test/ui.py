@@ -735,7 +735,8 @@ def vamp_missing(binary, work):
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
              'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
-    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page'}  # their Vamp OS runs are their groups'
+    elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
+                 'systemset/sysset_page'}  # their Vamp OS runs are their groups' (General's: datetime)
     good &= check('Each page in ui_demo_today has its Vamp OS run here or in its own group', today == set(opens) | elsewhere,
                   str(sorted(today ^ (set(opens) | elsewhere))))
     for name, (path, lib) in sorted(opens.items()):
@@ -1609,6 +1610,208 @@ def display_keys(binary, work):
             ok = first is None and all(a == 0 for a, _ in bars)
         good &= check(f"CFPOSITION {stored}: {'the Position Bar shows as the covers move, its thumb along with them, and fades' if stored == '1' else 'no Position Bar'}",
                       ok, f'{bars[:2]} {bars[-2:]} {first}')
+    return good
+
+
+# Settings > General on Vamp OS (ui/page_general.c): today's rows in their order (patch/nav/rows_settings.c sysset_order,
+# then power_rows' Restart, Shut Down and Reset Settings), with no demo page behind them
+GENERAL_VAMP = ['About', 'Software Update', 'Storage', 'USB', 'Date & Time', 'App Store', 'Network', 'Restart', 'Shut Down',
+                'Reset Settings']
+GENERAL_NOT_YET = ['Software Update', 'Storage', 'USB', 'App Store', 'Restart', 'Shut Down']  # no word on VampOS: toasts
+# General > Date & Time on Vamp OS (ui/page_datetime.c), as a config.ini with none of its keys shows it
+DATETIME_ROWS = ['Set Time Automatically', '24-Hour Time', 'Automatic Time Zone', 'Time Zone\tUTC']
+
+
+def dumped(d, name):
+    """A script's dump (rows, captions) as its lines; none when it was not written"""
+    return (d/name).read_text().splitlines() if (d/name).exists() else []
+
+
+def row_ticks(rows, label):
+    """the wheel's ticks from a page's first row to the row of that title (a dump's line, its title before a tab), one
+    at a time past a few, slow enough that none accelerates (patch/wheel_accel.h WA_RUN_MS)"""
+    n = [r.split(chr(9))[0] for r in rows].index(label)
+    return ([f'tick {n}'] if n <= 8 else [x for _ in range(n) for x in ('tick 1', 'run 250')]) + ['rest']
+
+
+class VampGeneral:
+    """q2ui on Vamp OS at Settings > General, or a page under it, each step on the way chosen by its row's title in a
+    dump of the page before. run(lines) gives (trace, stats, folder, what went down q2ui's pipe to q2gate, Q2SYS/1's
+    lines, the pictures saved). sys maps Q2SYS/1 commands to their answers over the stand-in's own; net, given, is a
+    Q2NET/1 status line for a stand-in of it."""
+
+    def __init__(self, binary, work, sys=None, net=None, lead=None):
+        self.binary, self.work, self.sys, self.net = binary, work, dict(sys or {}), net
+        self.lead = list(lead) if lead is not None else None
+        if self.lead is None:
+            self.lead = ['api', 'rest']
+            for label in ('Settings', 'General'):
+                self.lead = self.into(label).lead
+
+    def into(self, label, config=''):
+        """the same, one page further: the row of that title on the page this one is at"""
+        d = self.run(['rows @walk.txt'], config=config)[2]
+        return VampGeneral(self.binary, self.work, self.sys, self.net,
+                           self.lead + row_ticks(dumped(d, 'walk.txt'), label) + ['key centre', 'rest'])
+
+    def run(self, lines, config='', code=0, opts=(), sys=None):
+        held = []
+        answers = {'caps': [SYS_CAPS], 'battery': [SYS_BATTERY], 'jack': ['jack po=0 bal=0'], 'screen': ['screen on'],
+                   'watch': ['ok'], **self.sys, **(sys or {})}
+
+        def svc(d):
+            (d/'vamp').mkdir()
+            (d/'config.ini').write_text('[IPOD]\nLIGHT=0\n' + config)
+            held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+            held.append(Service(d/'vamp/sys.sock', 'Q2SYS/1', answers))
+            if self.net:
+                held.append(Service(d/'vamp/net.sock', 'Q2NET/1', {'caps': [NET_CAPS], 'status': [self.net], 'watch': ['ok']}))
+        try:
+            trace, pics, stats, (_, _, d), said = script(self.binary, self.work, 60, self.lead + lines, '--page', 'home',
+                                                          '--api-dir', '@vamp', *opts, code=code, queue=True, ctl=True,
+                                                          before=svc)
+            return trace, stats, d, said, list(held[1].lines), pics
+        finally:
+            for s in held:
+                s.close()
+
+
+def zone_table():
+    """Today's zone table (tools/build.py TIMEZONES, read as a literal) as VampOS names its zones at the pin
+    (tools/vampos.py ZONE_FOR_RULE: a POSIX rule for a zone stock's tzdata had wrong takes its name): (zones, cities),
+    or None when the pin is not in this repository"""
+    import ast
+    tree = ast.parse((ROOT/'tools/build.py').read_text())
+    table = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == 'TIMEZONES' for t in n.targets))
+    vampos = git('show', f'{vamp_pin()}:tools/vampos.py')
+    if vampos.returncode:
+        return None
+    rules = ast.literal_eval(re.search(r'^ZONE_FOR_RULE = (\{.*?\})', vampos.stdout, re.S | re.M).group(1))
+    return [rules.get(tz, tz) for _, tz in table], [label.split(' ', 1)[1] for label, _ in table]
+
+
+def datetime_vamp(binary, work):
+    """Settings > General on Vamp OS, today's rows in their order with no demo page behind them, each VampOS has no word
+    for toasting "Not on VampOS yet"; and its Date & Time, q2ui's own (ui/page_datetime.c): Set Time Automatically and
+    24-Hour Time down q2ui's pipe as VampOS's docs/gate.md (The pipe) words them (`set autotime`, `set clock24`), the
+    second the same setting the status row's clock follows; Automatic Time Zone shown and toasting, as nothing on
+    VampOS honours it; Time Zone, today's zone page (`set timezone N`, the index into today's table), a pick turning
+    Automatic Time Zone off at once as q2gate does in the file."""
+    good = True
+    try:
+        gen = VampGeneral(binary, work)
+        dt = gen.into('Date & Time')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > Date & Time is reached by its rows' titles", False, str(e))
+
+    _, stats, d, said, _, _ = gen.run(['rows @rows.txt'])
+    good &= check("On Vamp OS Settings > General is today's rows in their order, nothing asked of demo, no toast",
+                  dumped(d, 'rows.txt') == GENERAL_VAMP and not (d/'ask').exists() and not stats.get('toast_text') and not said,
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    for label in GENERAL_NOT_YET:
+        _, stats, d, said, sys_lines, _ = gen.run(row_ticks(GENERAL_VAMP, label) + ['key centre', 'run 50'])
+        good &= check(f'General\'s {label} (no word on VampOS) toasts "{NOT_YET}", sends nothing and asks demo for nothing',
+                      stats.get('toast_text') == NOT_YET and said == [] and not (d/'ask').exists()
+                      and not any(x.startswith(('set ', 'reset', 'about')) for x in sys_lines), f"{stats.get('toast_text')!r} {said}")
+
+    _, stats, d, said, _, _ = dt.run(['rows @rows.txt'])
+    good &= check("Date & Time on Vamp OS is q2ui's own: Set Time Automatically, 24-Hour Time, Automatic Time Zone and Time "
+                  'Zone (UTC with no key), nothing sent, no toast', dumped(d, 'rows.txt') == DATETIME_ROWS
+                  and not stats.get('toast_text') and not said and not (d/'ask').exists(),
+                  f"{dumped(d, 'rows.txt')} {stats.get('toast_text')!r} {said}")
+    for config, zone in (('[SYSSET]\nTIMEZONE=7\n', 'New York'), ('[SYSSET]\nTIMEZONE=44\n', 'Shanghai'),
+                         ('[SYSSET]\nTIMEZONE=-1\n', 'Shanghai')):
+        _, _, d, _, _, _ = dt.run(['rows @rows.txt'], config=config)
+        good &= check(f'{config.split(chr(10))[1]} shows Time Zone {zone} (an index past the table, or under 0, is 22, as q2sysd '
+                      'takes it)', dumped(d, 'rows.txt')[3:] == [f'Time Zone\t{zone}'], str(dumped(d, 'rows.txt')))
+    # the switches: each Centre its gate.md word, from the file's value (a switch's state is in no dump: the word says it)
+    for label, word, config, a, b in (('Set Time Automatically', 'autotime', '', 0, 1),
+                                      ('Set Time Automatically', 'autotime', '[SYSSET]\nAUTOSYNCTIME=0\n', 1, 0),
+                                      ('Set Time Automatically', 'autotime', '[SYSSET]\nAUTOSYNCTIME=2\n', 1, 0),
+                                      ('24-Hour Time', 'clock24', '', 0, 1), ('24-Hour Time', 'clock24', '[SYSSET]\nTIME24H=0\n', 1, 0)):
+        _, stats, _, said, _, _ = dt.run(row_ticks(DATETIME_ROWS, label) + ['key centre', 'run 50', 'key centre', 'run 50'],
+                                         config=config)
+        good &= check(f"{label} with {config.strip().replace(chr(10), ' ') or 'no key'}: Centre sends `set {word} {a}`, then `set {word} {b}`, "
+                      'shown at once, no toast', said == [f'set {word} {a}', f'set {word} {b}'] and not stats.get('toast_text'),
+                      str(said))
+    _, stats, d, said, sys_lines, _ = dt.run(row_ticks(DATETIME_ROWS, 'Automatic Time Zone') + ['key centre', 'run 50'])
+    good &= check(f'Automatic Time Zone\'s Centre toasts "{NOT_YET}" and sends nothing: nothing on VampOS looks the zone up',
+                  stats.get('toast_text') == NOT_YET and said == [] and not any(x.startswith('set ') for x in sys_lines),
+                  f"{stats.get('toast_text')!r} {said}")
+    _, _, d, _, _, _ = dt.run(row_ticks(DATETIME_ROWS, 'Automatic Time Zone') + ['captions @caps.txt'])
+    good &= check("No caption carries over from today's Vamp (its Automatic Time Zone names a lookup VampOS has not got)",
+                  dumped(d, 'caps.txt') == ['', '', '', ''], str(dumped(d, 'caps.txt')))
+
+    # 24-Hour Time and the status row's clock read the same setting: on unless TIME24H is 0
+    at = 1700000000
+    t = time.localtime(at)
+    h12, h24 = f'{(t.tm_hour + 11) % 12 + 1}:{t.tm_min:02d}', f'{t.tm_hour:02d}:{t.tm_min:02d}'
+    to24 = row_ticks(DATETIME_ROWS, '24-Hour Time')
+
+    def band(pic):
+        return [pic.at(x, y) for y in range(8, 34) for x in range(10, 140)]
+    refs = {}
+    try:
+        for form in (h12, h24):
+            refs[form] = band(dt.run(to24 + ['shot @row.ppm'], opts=('--clock', form))[5]['row'])
+        for stored, on in ((None, 1), ('0', 0), ('1', 1), ('2', 1)):
+            config = f'[SYSSET]\nTIME24H={stored}\n' if stored else ''
+            _, _, _, said, _, pics = dt.run(to24 + ['shot @row.ppm', 'key centre', 'run 50'], config=config,
+                                            opts=('--clock-at', str(at)))
+            form = h24 if on else h12
+            good &= check(f"With {config.strip().replace(chr(10), ' ') or 'no TIME24H'} 24-Hour Time reads {'on' if on else 'off'} (its Centre "
+                          f"`set clock24 {1 - on}`) and the status row's clock agrees, {form}",
+                          said == [f'set clock24 {1 - on}'] and band(pics['row']) == refs[form] and refs[h12] != refs[h24],
+                          f"{said} {sum(p != q for p, q in zip(band(pics['row']), refs[form]))} px differ")
+    except (RuntimeError, KeyError) as e:
+        good &= check("24-Hour Time and the status row's clock agree", False, str(e))
+
+    # the zone page: today's, the saved zone first and ticked, every zone its city and its offset now
+    table = zone_table()
+    into = row_ticks(DATETIME_ROWS, 'Time Zone') + ['key centre', 'rest']
+    trace, _, d, said, _, _ = dt.run(into + ['rows @zones.txt'], config='[SYSSET]\nTIMEZONE=7\n')
+    zones = [r.split('\t') for r in dumped(d, 'zones.txt')]
+    marks = [(t['sel'], t['checked']) for t in trace if 'checked' in t]
+    good &= check("Time Zone opens today's zone page: New York (TIMEZONE 7) first, ticked and selected, then every other "
+                  "zone of today's table once, each with its offset now (UTC-5, UTC+5:30), nothing sent",
+                  table is not None and zones[:1] and zones[0][0] == 'New York' and marks[-1:] == [(0, 7)]
+                  and sorted(z[0] for z in zones) == sorted(table[1])
+                  and all(len(z) == 2 and re.fullmatch(r'UTC[+-]\d{1,2}(:\d\d)?', z[1]) for z in zones) and not said,
+                  f'{zones[:2]} {marks[-1:]} {len(zones)} {said}')
+    rows = [z[0] for z in zones]
+    try:
+        trace, _, _, said, _, _ = dt.run(into + row_ticks(rows, 'Tokyo') + ['key centre', 'run 100'], config='[SYSSET]\nTIMEZONE=7\n')
+        marks = [t['checked'] for t in trace if 'checked' in t]
+        good &= check('Tokyo picked says `set timezone 23` (its index in the table), ticked at once, the page stays',
+                      said == ['set timezone 23'] and marks[-1:] == [23] and 'checked' in trace[-1], f'{said} {marks[-1:]}')
+        # a zone picked by hand turns Automatic Time Zone off at once, as q2gate writes AUTOZONE 0 first: the page
+        # after the pick is the one the file with both says
+        back = into + row_ticks(rows, 'Tokyo') + ['key centre', 'run 100', 'key return', 'rest', 'rows @rows.txt', 'shot @after.ppm']
+        _, _, d, said, _, pics = dt.run(back, config='[SYSSET]\nTIMEZONE=7\n')
+        off = dt.run(row_ticks(DATETIME_ROWS, 'Time Zone') + ['shot @after.ppm'], config='[SYSSET]\nTIMEZONE=23\n[Q2POD]\nAUTOZONE=0\n')[5]
+        on = dt.run(row_ticks(DATETIME_ROWS, 'Time Zone') + ['shot @after.ppm'], config='[SYSSET]\nTIMEZONE=23\n')[5]
+        good &= check('Back on Date & Time after the pick, Time Zone reads Tokyo and Automatic Time Zone is off, the page as '
+                      'the file q2gate writes (TIMEZONE 23, AUTOZONE 0) shows it',
+                      dumped(d, 'rows.txt')[3:] == ['Time Zone\tTokyo'] and pics['after'].rgb == off['after'].rgb
+                      and off['after'].rgb != on['after'].rgb, f"{dumped(d, 'rows.txt')} {said}")
+    except (RuntimeError, ValueError, KeyError) as e:
+        good &= check('A zone picked on the zone page', False, str(e))
+
+    # the table and the words against the trees they come from: today's tools/build.py and VampOS's docs at the pin
+    src = (ROOT/'ui/page_datetime.c').read_text()
+
+    def c_list(name):
+        return re.findall(r'"([^"]*)"', src.split(f'{name}[] = {{', 1)[1].split('};', 1)[0])
+    good &= check("ui/page_datetime.c's zones and cities are today's table (tools/build.py TIMEZONES), its zones named as "
+                  "VampOS's tools/vampos.py names them at the pin", table is not None and (c_list('zones'), c_list('cities')) == table,
+                  '' if table is None else f'{len(c_list("zones"))} {len(table[0])}')
+    gate = git('show', f'{vamp_pin()}:docs/gate.md').stdout
+    sysd = git('show', f'{vamp_pin()}:docs/sysd.md').stdout
+    if gate:
+        good &= check('gate.md has the words the page sends, and sysd.md the defaults it shows (43 UTC, 22 past the table)',
+                      '`set autotime`, `clock24`, `autozone` (0, 1), `timezone`' in gate and 'honoured by none' in gate
+                      and 'is 22, Asia/Shanghai' in sysd and '43 (UTC' in sysd, '')
     return good
 
 
@@ -8874,6 +9077,8 @@ def main():
             good &= display_vamp(binary, work)
         if not only or 'displaykeys' in only:  # Display's config.ini keys honoured on Vamp OS
             good &= display_keys(binary, work)
+        if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
+            good &= datetime_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:
