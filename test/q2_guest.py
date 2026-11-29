@@ -17,6 +17,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import q2dbus_bus  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CC = ['cc', '-Wall', '-Wextra', '-Werror']
 PHONE, SAM, CAR = 'AA:BB:CC:DD:EE:01', 'AA:BB:CC:DD:EE:02', '11:22:33:44:55:66'
@@ -59,7 +62,8 @@ class Rig:
 <allow user="*"/></policy></busconfig>''')
         self.procs.append(S.Popen(['dbus-daemon', f'--config-file={conf}', '--nofork', '--nopidfile']))
         self.env = {**os.environ, 'DBUS_SYSTEM_BUS_ADDRESS': f'unix:path={d}/bus'}
-        self.wait(lambda: (d / 'bus').exists(), 'the bus is up')
+        # the socket file is there from bind(), before listen(): wait for the bus to answer (q2dbus_bus.answers)
+        self.wait(lambda: q2dbus_bus.answers(d / 'bus'), 'the bus is up', timeout=30)
         fake = ROOT / 'test/guest/fake_bluez.py'
         for role in ('main', 'sink'):
             os.mkfifo(d / f'{role}.ctl')
@@ -218,9 +222,12 @@ def hotspot_script(d):
     log.write_text('')
     ap = int((hs / 'ap.pid').read_text())
     check('stop: exits 0', run('stop').returncode == 0)
-    time.sleep(0.2)
-    check('... the access point killed', not pathlib.Path(f'/proc/{ap}').exists()
-          or pathlib.Path(f'/proc/{ap}/stat').read_text().split()[2] == 'Z')
+    def gone():
+        return not pathlib.Path(f'/proc/{ap}').exists() or pathlib.Path(f'/proc/{ap}/stat').read_text().split()[2] == 'Z'
+    end = time.monotonic() + 20  # the kill is the stand-in's to finish: wait for it, not 0.2 s
+    while not gone() and time.monotonic() < end:
+        time.sleep(0.02)
+    check('... the access point killed', gone())
     check('... wlan1 down, the pid files gone', 'ifconfig wlan1 down' in log.read_text() and not (hs / 'ap.pid').exists())
     check('check with nothing running: 1', run('check').returncode == 1)
 
