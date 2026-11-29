@@ -1815,6 +1815,51 @@ def datetime_vamp(binary, work):
     return good
 
 
+# Q2SYS/1 `about`'s answer as docs/platform/system.md shapes it: a beta's version, a commit, a card and /mnt/data
+SYS_ABOUT = ('about product=Vamp version=9.8.7%20beta%202 firmware=V1.36 commit=0123456789abcdef0123456789abcdef01234567 '
+             'card_total=64000000000 card_free=12345678901 data_total=209715200 data_free=104857600')
+ABOUT_VAMP = ['Vamp\t9.8.7 beta 2', 'Firmware\tV1.36', 'Build\t0123456789ab', 'Songs\t60', 'Capacity\t64.00 GB',
+              'Available\t12.34 GB', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB', 'Wi-Fi Address\t10.0.0.2']
+
+
+def about_vamp(binary, work):
+    """General > About on Vamp OS (ui/page_general.c): Q2SYS/1 `about` asked as it opens, its answer shown (the product
+    and version, the stock firmware, the commit as Build, the card's room and /mnt/data's as Internal), "Unknown" where
+    the image says none and "No Card" for a card not mounted; the songs the Library's and the Wi-Fi address Q2NET/1
+    status's ip=; no Serial Number row (`about` serves none, and it stays off until released)."""
+    good = True
+    try:
+        about = VampGeneral(binary, work, sys={'about': [SYS_ABOUT]}, net=NET_ON).into('About')
+    except (RuntimeError, ValueError) as e:
+        return check("On Vamp OS Home > Settings > General > About is reached by its rows' titles", False, str(e))
+    _, stats, d, said, sys_lines, _ = about.run(['api', 'rest', 'rows @rows.txt'])
+    good &= check("About on Vamp OS asks Q2SYS/1 `about` once and shows its answer: Vamp and its version, Firmware, Build "
+                  "(the commit's first 12), Songs, the card's Capacity and Available, Internal Capacity and Available "
+                  "(/mnt/data), Wi-Fi Address from Q2NET/1; nothing else sent, no toast",
+                  dumped(d, 'rows.txt') == ABOUT_VAMP and sys_lines.count('about') == 1 and not said
+                  and not stats.get('toast_text'), f"{dumped(d, 'rows.txt')} {sys_lines.count('about')} {said}")
+    good &= check('No Serial Number row (held off: `about` serves no serial)',
+                  not any(r.lower().startswith('serial') for r in dumped(d, 'rows.txt')), str(dumped(d, 'rows.txt')))
+    plain = SYS_ABOUT.replace('version=9.8.7%20beta%202', 'version=none') \
+        .replace('commit=0123456789abcdef0123456789abcdef01234567', 'commit=none') \
+        .replace('card_total=64000000000 card_free=12345678901', 'card_total=0 card_free=0')
+    _, _, d, _, _, _ = VampGeneral(binary, work, sys={'about': [plain]}, lead=about.lead).run(['api', 'rest', 'rows @rows.txt'])
+    rows = dumped(d, 'rows.txt')
+    good &= check('Where the image says none the row reads Unknown, a card not mounted (0 and 0) No Card, '
+                  'and with no Q2NET/1 address Wi-Fi Address reads Not connected',
+                  rows == ['Vamp\tUnknown', 'Firmware\tV1.36', 'Build\tUnknown', 'Songs\t60', 'Capacity\tNo Card',
+                           'Available\tNo Card', 'Internal Capacity\t0.20 GB', 'Internal Available\t0.10 GB',
+                           'Wi-Fi Address\tNot connected'], str(rows))
+    page = vamp_page('system')
+    if page:
+        shape = re.search(r'^< ~ (about .*)$', page, re.M)
+        good &= check("The stand-in's answer has system.md's shape (its example's pattern), `about` among SYS_CAPS, and no "
+                      'serial field in the word', shape is not None and re.fullmatch(shape.group(1), SYS_ABOUT) is not None
+                      and re.fullmatch(shape.group(1), plain) is not None and ' about ' in SYS_CAPS + ' '
+                      and 'serial=' not in page.split('| `about` |', 1)[1].split('\n', 1)[0], '')
+    return good
+
+
 def clicks(binary, work):
     """The key click: q2ui reads the wheel and keys itself, so demo's click for them (Key Tone, the Clicker's route:
     patch/q2ui_gate.c ctl) is asked for down q2ui's pipe, "click 0" for a tick and "click 1" for a press, as demo would
@@ -9079,6 +9124,8 @@ def main():
             good &= display_keys(binary, work)
         if not only or 'datetime' in only:  # Settings > General and its Date & Time on Vamp OS
             good &= datetime_vamp(binary, work)
+        if not only or 'aboutvamp' in only:  # General > About on Vamp OS
+            good &= about_vamp(binary, work)
         if not only or 'librarymedia' in only:
             good &= library_media(binary, work)
         if not only or 'sidekeys' in only:

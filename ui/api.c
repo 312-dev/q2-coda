@@ -10,7 +10,8 @@
  * the now file's shuffle and repeat while `now` has no such fields. A word the service gains later is used at once.
  *
  * Q2SYS/1's Battery History (`battery history`'s rows and the watch's `history` lines) and In-Vehicle Mode's countdown
- * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c.
+ * (`carmode off left=N`, `carmode cancelled`) go to ui/page_battery.c, and `about`'s answer to General's About
+ * (ui/page_general.c general_about).
  * Q2SYS/1 (the battery's cable and the jacks), Q2BT/1 and Q2NET/1 (their `status`) are watched for the status row's
  * and Control Center's states, which demo and q2gate write to /tmp/q2ui.status: api_told composes the same text from
  * them and config.ini, by q2gate's rules, and ui/status.c reads it in that file's place. Q2BT/1's status also names the
@@ -153,7 +154,7 @@ static int bt_answers(const char *line) {
 static char sys_owed[32];
 static int sys_owing;
 static void sys_owe(const char *cmd) {
-    static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps" };
+    static const char *const valued[] = { "battery", "jack", "screen", "usb", "heat", "time", "find state", "caps", "about" };
     for (unsigned i = 0; i < sizeof valued / sizeof *valued; ++i)
         if (!strcmp(cmd, valued[i])) return;
     if (sys_owing < (int)sizeof sys_owed) sys_owed[sys_owing++] = !strcmp(cmd, "battery history") ? 'h' : 'k';
@@ -404,6 +405,9 @@ static void sys_line(char *line) {
         return;
     } else if (!strcmp(line, "carmode cancelled")) {
         battery_carmode(-1);
+        return;
+    } else if (!strncmp(line, "about ", 6)) { /* `about`'s answer: About's system values */
+        general_about(line);
         return;
     }
     if (common(&sys, line)) return;

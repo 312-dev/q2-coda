@@ -546,6 +546,7 @@ void battery_carmode(int left);               /* a watch's `carmode off left=N`,
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
+void general_about(const char *line); /* Q2SYS/1 `about`'s answer, its values (api.c) */
 void datetime_push(void);        /* General > Date & Time on Vamp OS (page_datetime.c) */
 void timezone_push(void);        /* ... and its Time Zone page */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
