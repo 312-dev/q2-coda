@@ -769,6 +769,39 @@ def vamp_missing(binary, work):
         finally:
             for s in held:
                 s.close()
+    good &= cc_vamp(binary, work)
+    return good
+
+
+def cc_vamp(binary, work):
+    """Control Center on Vamp OS has no AirPlay circle (ui/page_control.c stop_shown): VampOS has no AirPlay receiver.
+    The circles after it close up a cell each, the block's last cell empty; the wheel goes from Bluetooth to Car, and a
+    tap where AirPlay stood today is Car's."""
+    good = True
+    held = []
+
+    def svc(d):
+        (d/'vamp').mkdir()
+        held.append(Service(d/'vamp/play.sock', 'Q2PLAY/1', {'caps': [SIDE_CAPS], 'now': [PLAY_NOW]}))
+    told = cc_told(work)
+    lines = ['api', 'rest', 'hold return', 'rest', 'shot @open.ppm', 'tick 1', 'run 50', 'tick 1', 'run 50', 'tick 1', 'run 50',
+             'touch 66 134', 'lift', 'run 100']
+    try:
+        trace, pics, stats, _, said = script(binary, work, 60, lines, '--page', 'home', '--api-dir', '@vamp', '--told', told,
+                                         code=None, queue=True, ctl=True, before=svc)
+        lit = [pics['open'].at(x + 15, y) for x, y in CIRCLES]
+        good &= check("On Vamp OS Control Center has no AirPlay circle: Wi-Fi, Bluetooth / Car, Smart Wi-Fi / EQ, each a "
+                      "circle lit or not, and the block's last cell empty",
+                      all(c in (ACCENT, OFF) for c in lit[:5]) and lit[5] == RAISED, str(lit))
+        good &= check("... the wheel goes from Bluetooth to Car (stop 3), and a tap in the second row's first cell flips Car "
+                      "on (no car word on Vamp OS's stand-in: off), the sheet staying",
+                      trace[-1]['sel'] == 3 and said == ['set car 1'] and stats.get('top') == 'control',
+                      f"{trace[-1]['sel']} {said} {stats.get('top')}")
+    except RuntimeError as e:
+        good &= check('On Vamp OS Control Center opens with Return held', False, str(e))
+    finally:
+        for s in held:
+            s.close()
     return good
 
 

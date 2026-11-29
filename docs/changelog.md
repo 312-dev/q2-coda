@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - New UI (preview): on VampOS, Control Center has no AirPlay circle, as VampOS has no AirPlay receiver: Car, Smart Wi-Fi and EQ move up a place.
   - New UI (preview): on VampOS, Settings > Playback > EQ looks as the old page does: Simple and Advanced are tabs at its top, reached by turning up past a tab's first row, Previous and Next or a tap switching between them, and Simple's Low, Mid and High are the old page's upright sliders: turn to one, press Center to hold it and turn to set it, or drag it with a finger. Advanced shows the old page's graph of the EQ's sound over its rows, and on a band's page you can hold Center on Frequency or Q to type it in.
   - New UI (preview): on VampOS, Settings > General > USB is the new UI's own, as is Control Center's USB row: Automatic, Transfer Files, USB Audio, Charge Only, Ask Every Time and USB Debugging, with a note on the one picked. With a cable in, the pick takes effect at once, and leaving Transfer Files while a computer has the card asks first so a copy is not cut off.
   - New UI (preview): on VampOS, Settings > Car Remote is the new UI's own, as is Control Center's Car held: the switch, Pair a Phone with its QR code or code, and each paired phone with its status, when it paired and was last connected, Rename and Forget Phone.
