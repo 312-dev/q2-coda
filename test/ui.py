@@ -722,8 +722,9 @@ def vamp_missing(binary, work):
     """On Vamp OS there is no demo to open a page q2ui has not got (ui/pages.c ui_demo_missing): a row naming one
     says so in a toast and q2ui stays where it is, rather than ending with code 3 for runsv to start it again in place
     (VampOS's etc/sv/q2ui/finish). Every demo page any ui/*.c names is in that one table, so none is missed. Each gap
-    the owner meets is opened by its name and its rows' labels (Home > Games) and seen to toast, and the Sleep Timer, q2ui's
-    own on Vamp OS, from Settings > Playback and from Settings > Battery seen to open; what Vamp OS leaves out is seen to be absent (General's Software
+    the owner meets is opened by its name and its rows' labels and seen to toast, and each page q2ui has of its own
+    there (ui_demo_today: Home > Games among them; the Sleep Timer from Settings > Playback and from Settings > Battery)
+    is seen to open; what Vamp OS leaves out is seen to be absent (General's Software
     Update, Control Center's AirPlay circle)."""
     good = True
     named = set()
@@ -738,7 +739,8 @@ def vamp_missing(binary, work):
     # ui_demo_today's pages: on Vamp OS the row that names one opens q2ui's own page, no toast (each one is tried here)
     opens = {'folder_page': (['Folders'], {'caps': [LIB_CAPS], 'folder': folder_answer(FOLDER_TREE)}),
              'podcasts_page': (['Library', 'Podcasts'], media_lib()), 'audiobooks_page': (['Library', 'Audiobooks'], media_lib()),
-             'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']})}
+             'era_page': (['Library', 'Years'], {'caps': [LIB_CAPS], 'decades': ['decade year=1990 albums=1', 'ok']}),
+             'games_page': (['Games'], {'caps': [LIB_CAPS]})}
     elsewhere = {'systemset/powermanager_page', 'controls_page', 'mostplayed_page', 'ratings_page',
                  'playset/playset_page', 'systemset/sysset_page', 'playset/equalizer_page', 'stream_page', 'usbpick_page',
                  'carremote_page', 'systemset/sleepshutdown_page'}  # their Vamp OS runs are their groups' (playset_page's
@@ -756,7 +758,7 @@ def vamp_missing(binary, work):
 
     # the owner's gaps on Vamp OS, each by the name the owner sees and the rows that lead to it, every row found by its
     # label: opened, each says it is not there yet and stays, sending nothing and asking demo for nothing
-    for path in (['Games'], ['Settings', 'Playback', 'Sleep Timer'], ['Settings', 'Battery', 'Sleep Timer']):
+    for path in (['Settings', 'Playback', 'Sleep Timer'], ['Settings', 'Battery', 'Sleep Timer']):
         opens_own = path[-1] == 'Sleep Timer'  # q2ui's page over Q2SYS/1's sleep words (ui/page_sleep.c)
         try:
             page = VampGeneral(binary, work, lead=['api', 'rest'])
@@ -784,6 +786,73 @@ def vamp_missing(binary, work):
     except (RuntimeError, ValueError) as e:
         good &= check('On Vamp OS General is reached by its rows\' labels', False, str(e))
     good &= cc_vamp(binary, work)
+    return good
+
+
+GAMES_FIXTURE = ROOT/'test/fixtures/games/sudoku'  # the payload's own files (test/fw/test_game_sudoku.py writes them)
+
+
+def games(binary, work):
+    """Games on Vamp OS (ui/page_games.c, ui/game_host.c, docs/ui-rewrite.md#games): Home > Games opens q2ui's chooser,
+    the Evening Puzzle's two-line row; the game, patch/game_sudoku.c compiled in as it is, opened on the puzzle the
+    payload kept (the fixture's before/, written by the payload's own save code under test/fw) resumes it, and Return's
+    menu holds it and writes game-sudoku and game-sudoku.run byte for byte as the payload does from the same state
+    (after/); the menu's rows; Return held goes Home, not to Control Center; a question on the card holds the game."""
+    good = True
+    out = lib_walk(binary, work, ['Games'], {'caps': [LIB_CAPS]})
+    good &= check('On Vamp OS Home > Games opens q2ui\'s chooser: the Evening Puzzle\'s row, its kind on the second line',
+                  [r.split('\t')[0] for r in out['rows']] == ['Evening Puzzle'] and out['subs'] == ['Number puzzle']
+                  and out['stats'].get('top') == 'list', f"{out['rows']} {out['subs']} {out['stats'].get('top')}")
+
+    def kept(d):
+        (d/'games').mkdir()
+        for f in (GAMES_FIXTURE/'before').iterdir():
+            shutil.copy(f, d/'games'/f.name)
+    opts = ('--page', 'games', '--games', '@games', '--games-icons', str(ROOT/'assets/games/icons'))
+    try:
+        trace, pics, stats, (_, _, d) = script(binary, work, 0, ['rest', 'shot @games.ppm', 'key centre', 'run 100',
+                                                                  'shot @puzzle.ppm', 'key return', 'run 100', 'shot @menu.ppm'],
+                                                *opts, queue=True, before=kept, code=None)
+        files = {f.name: f.read_bytes() for f in (d/'games').iterdir()}
+        want = {f.name: f.read_bytes() for f in (GAMES_FIXTURE/'after').iterdir()}
+        good &= check('The Evening Puzzle opens on the puzzle the payload kept, and Return\'s menu holds it: game-sudoku and '
+                      'game-sudoku.run are the payload\'s own bytes from the same state',
+                      files == want, str({k: (len(files.get(k, b'')), files.get(k) == v) for k, v in want.items()}))
+        good &= check("... the menu's trace: paused (2), Continue lit",
+                      bool(trace) and trace[-1].get('game') == 'sudoku' and trace[-1].get('paused') == 2 and
+                      trace[-1].get('sel') == 0, str(trace[-1:]))
+        if os.environ.get('Q2_GAMES_KEEP'):  # the pictures, for a comparison with today's page (page_shot.py)
+            for name in pics:
+                shutil.copy(d/f'{name}.ppm', pathlib.Path(os.environ['Q2_GAMES_KEEP'])/f'q2ui-{name}.ppm')
+    except (RuntimeError, ValueError, OSError) as e:
+        good &= check('The Evening Puzzle opens on the kept puzzle and is held by Return\'s menu', False, str(e))
+    # the menu's wheel: Quit, then Centre: the chooser again
+    try:
+        trace, _, stats, _ = script(binary, work, 0, ['rest', 'key centre', 'run 100', 'key return', 'run 100', 'tick 1',
+                                                       'tick 1', 'run 50', 'key centre', 'run 100'],
+                                    *opts, queue=True, before=kept, code=None)
+        good &= check("The menu's wheel goes Continue, Restart, Quit and Centre on Quit is the chooser again",
+                      any(r.get('sel') == 2 and r.get('paused') == 2 for r in trace) and stats.get('top') == 'list',
+                      f"{[r.get('sel') for r in trace if 'paused' in r][-3:]} {stats.get('top')}")
+    except (RuntimeError, ValueError) as e:
+        good &= check("The menu's Quit", False, str(e))
+    # Return held in a game: Home (today's), never Control Center; the game written as it goes
+    try:
+        trace, _, stats, (_, _, d) = script(binary, work, 0, ['rest', 'key centre', 'run 100', 'down return', 'hold return',
+                                                              'let return', 'run 600'],
+                                            *opts, queue=True, before=kept, code=None)
+        good &= check('Return held in a game goes Home, not to Control Center, and the game is written as it closes',
+                      stats.get('top') == 'home' and (d/'games/game-sudoku.run').exists(), str(stats.get('top')))
+    except (RuntimeError, ValueError) as e:
+        good &= check('Return held in a game', False, str(e))
+    # a question on the card holds the game (paused 1: Paused, Play/Pause: resume)
+    try:
+        trace, _, _, _ = script(binary, work, 0, ['rest', 'key centre', 'run 100', 'notice ask g-1 T B Yes', 'run 200'],
+                                *opts, queue=True, before=kept, code=None)
+        good &= check('A question on the card holds the game: paused (1)', bool(trace) and trace[-1].get('paused') == 1,
+                      str(trace[-1:]))
+    except (RuntimeError, ValueError) as e:
+        good &= check('A question holds the game', False, str(e))
     return good
 
 
@@ -11412,6 +11481,8 @@ def main():
             good &= danger_card(binary, work, ('--page', 'home'))
         if not only or 'dark' in only:
             good &= screen_dark(binary, work)
+        if not only or 'games' in only:  # Home > Games and the Evening Puzzle on Vamp OS
+            good &= games(binary, work)
         if not only or 'vampmissing' in only:
             good &= vamp_missing(binary, work)
         if not only or 'vampset' in only:
