@@ -165,6 +165,7 @@ def run(binary, shim, tmp_path, config, prepare):
     env = dict(os.environ, LD_PRELOAD=str(shim), Q2_IOCTL_LOG=str(tmp_path/'dac.log'), Q2_DAC_LOG=str(tmp_path/'dacpower.log'))
     p = subprocess.Popen([str(binary), '--root', str(tmp_path)], stderr=subprocess.PIPE, env=env)
     player = Player(tmp_path)
+    player.proc = p  # for a test that ends q2playd itself
     wait_for(tmp_path/'tmp/coda-rc.cmdq', 5)  # made after the player's socket, which Player waited for
     yield tmp_path, player
     p.terminate()
@@ -3950,6 +3951,27 @@ def test_thirty_seconds_with_nothing_playing_power_the_dac_off_and_play_powers_i
     fifo(root, 'resume')
     pl.pump()
     assert dac_calls(root)[3:] == ['1c 0', '1a 1'], dac_calls(root)
+
+
+
+def test_the_end_powers_a_powered_dac_off_after_the_queue_is_kept(run):
+    """stock's into_poweroff and device_reboot power the DAC off (mclSetDacPwr(0)) before the power goes or the restart:
+    here at q2playd's end (rcK's SIGTERM), after the volume and Memory Playback are saved, while a song plays"""
+    root, pl = run
+    jacks(root, 1, 0)
+    play_list(root, [1], 0)
+    pl.pump()
+    assert dac_calls(root) == ['1c 0', '1a 1'], dac_calls(root)
+    pl.proc.terminate()
+    assert pl.proc.wait(5) == 0
+    assert dac_calls(root) == ['1c 0', '1a 1', '1a 0'], dac_calls(root)
+
+
+def test_the_end_leaves_a_dac_never_powered_alone(run):
+    root, pl = run
+    pl.proc.terminate()
+    assert pl.proc.wait(5) == 0
+    assert dac_calls(root) == [], 'nothing to power off: no ioctl'
 
 
 # ---- Key Tone (docs/playd.md#key-tone) ----
