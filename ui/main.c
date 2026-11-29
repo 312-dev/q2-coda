@@ -191,11 +191,11 @@ static void parse(int argc, char **argv) {
         else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
             kb_trace_file = v, ++i;
         else if (!strcmp(a, "--strip-thin")) { /* Search's letter strip without the letters that cannot follow the text (kb_strip.c) */
-            if (strcmp(v, "on") && strcmp(v, "off")) return fprintf(stderr, "q2ui: --strip-thin takes on or off\n"), 2;
+            if (strcmp(v, "on") && strcmp(v, "off")) fprintf(stderr, "q2ui: --strip-thin takes on or off\n"), exit(2);
             kb_strip_thin = !strcmp(v, "on"), ++i;
         }
         else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
-            if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
+            if (!kb_force(v)) fprintf(stderr, "q2ui: no keyboard named %s\n", v), exit(2);
             ++i;
         }
         else if (!strcmp(a, "--notices"))
