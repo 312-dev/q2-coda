@@ -48,6 +48,7 @@ static void input_logged(const input_t *e, unsigned char by) {
 static struct {
     const ui_page *page;
     void *st;
+    int ring; /* the page asks for the wheel raw (ui_page.ring as it opened, then ui_ring_ask) */
 } stack[STACK];
 static int depth, quit, quit_code, again;
 static uint64_t wake_at, last_shown_us;
@@ -137,6 +138,10 @@ void ui_wake_ms(unsigned ms) {
 int ui_depth(void) { return depth; }
 void *ui_top(void) { return depth ? stack[depth - 1].st : 0; }
 const char *ui_top_name(void) { return depth ? stack[depth - 1].page->name : ""; }
+int ui_ring_wanted(void) { return depth && stack[depth - 1].ring; }
+void ui_ring_ask(int on) {
+    if (depth) stack[depth - 1].ring = on != 0;
+}
 void ui_route(char *out, size_t room) {
     size_t at = 0;
     *out = 0;
@@ -229,11 +234,18 @@ void ui_push(const ui_page *p, void *arg) {
     if (depth == STACK) return;
     if (depth && stack[depth - 1].page->covered) stack[depth - 1].page->covered(stack[depth - 1].st);
     uint32_t *from = depth && list_motion && !ui_reduce_motion && !still ? snapshot() : 0;
-    stack[depth].page = p, stack[depth].st = p->open ? p->open(arg) : 0;
+    stack[depth].page = p, stack[depth].st = p->open ? p->open(arg) : 0, stack[depth].ring = p->ring;
     ++depth;
     ui_mark_all();
     if (from) slide_start(1, from);
     if (stack_hook) stack_hook();
+}
+/* the library read again (lib.c swap_in): each page holding its songs' or groups' numbers keeps their keys (phase 0)
+ * or finds them in the new library (1), the pages under the top too, as Return comes back to them; then all is drawn */
+void ui_relib(int phase) {
+    for (int i = 0; i < depth; ++i)
+        if (stack[i].page->relib) stack[i].page->relib(stack[i].st, phase);
+    if (phase) ui_mark_all();
 }
 void ui_pop(void) {
     if (!depth) return;
@@ -345,6 +357,8 @@ int ui_frame(const input_t *in, int n) {
     again = 0;
     if (wake_at && ui_time() >= wake_at) wake_at = 0;
     for (int i = 0; i < n && depth && !quit; ++i) {
+        /* the wheel raw is the page's that asked: one read before that page closed is nobody's */
+        if (in[i].type == IN_RING && !ui_ring_wanted()) continue;
         if (in[i].type == IN_TICK) ++ui_stats.ticks;
         const ui_page *top = stack[depth - 1].page;
         int own = top->own && top->own(stack[depth - 1].st, &in[i]); /* a game's press: no click, hold or pull */
@@ -380,6 +394,7 @@ int ui_frame(const input_t *in, int n) {
     awake_step();
     notice_step();
     q2spot_step(); /* a card app's ask past its deadline (q2spot.c), whichever page is on top */
+    app_step();    /* ... and its open's waits and its link's hold (page_app.c) */
     wait_step();
     if (stack[depth - 1].page->step) stack[depth - 1].page->step(stack[depth - 1].st);
     if (slide.dir) {
@@ -478,7 +493,7 @@ int ui_dark(void) {
 
 /* a slot given up (ui_unwatch) keeps fd -1, which poll passes over, until ui_watch takes it again: the loop's
  * slots never move under it while it calls them */
-#define WATCHES 16
+#define WATCHES 24
 static int watches;
 static struct {
     int fd;

@@ -294,8 +294,10 @@ static void centre(struct now_st *s) {
  * a menu sheet headed by the song, with the rows of today's More (patch/onlinematch.c more_rows, stock's PLAYMORE_ROWS)
  * that Vamp API 1 serves, in today's order:
  * - AirPlay while an AirPlay speaker plays (Q2PLAY/1 now's speaker=), the speaker its value as today's "AirPlay: NAME"
- *   reads under a set_text theme (patch/airplay.c airplay_more); Centre on it does nothing more, as Vamp OS has no
- *   AirPlay app page to open;
+ *   reads under a set_text theme (patch/airplay.c airplay_more); Centre on it opens the AirPlay sender's page as
+ *   today's air_open does (airplay_open: ui/page_app.c app_open, as Streaming's row), when the card's .airplay serves
+ *   pages (page_stream.c card_app_page); one that serves none (an API 1 service) says "AirPlay has no page here", and
+ *   none on the card today's "Install AirPlay in System settings \xe2\x86\x92 App Store";
  * - Add to Playlist while Q2LIB/1's caps name `playlist-add`: Centre on it asks for the Q2's own playlists (ui/q2lists.c)
  *   and opens a picker of New Playlist and them by name in the sheet; a pick sends `playlist add new ID` or `playlist
  *   add q2=N ID` and a toast says how it went in today's words ("Added to Gym", "Already in Gym"). Today's row opens
@@ -336,7 +338,7 @@ static const char *const speeds[] = { "1x", "1.25x", "1.5x", "2x" };
 static struct {
     menu_t m, pick, lists;
     menu_row rows[MORE_KINDS], picks[4], to[1 + Q2LISTS_MAX];
-    int kind[MORE_KINDS], id, song, sel;
+    int kind[MORE_KINDS], id, sel; /* id: the song More is of, looked up again as a row is picked */
     char title[160], album[160], line[330];
 } nm;
 static void more_open(void);
@@ -409,11 +411,27 @@ static void lists_ready(int ok) {
     nm.lists = (menu_t){ nm.title, nm.line, now_cover(), nm.to, k, list_picked, 0, 0, 0 };
     menu_push(&nm.lists);
 }
+/* More's AirPlay row (patch/airplay.c air_open): the sender's page, or why there is none */
+#define AIR_ID "airplay"
+static void airplay_open(void) {
+    char name[48];
+    int page = card_app_page(AIR_ID, name, sizeof name);
+    if (page < 0)
+        notice_toast("Install AirPlay in System settings \xe2\x86\x92 App Store");
+    else if (!page)
+        notice_toast("AirPlay has no page here");
+    else if (!api_pkg_has("front"))
+        notice_toast("Not on VampOS yet");
+    else
+        app_open(AIR_ID, name);
+}
 static void more_picked(void *ctx, int i) {
     (void)ctx;
     const ui_now *n = now_get();
     int kind = nm.kind[i];
-    if (kind == MORE_DELETE) {
+    if (kind == MORE_AIRPLAY) {
+        airplay_open();
+    } else if (kind == MORE_DELETE) {
         static const char *const answers[] = { "Cancel", "Delete" };
         del.id = nm.id;
         notice_ask_switch("Delete This Song?", "", answers, 2, 0, 1, "Also delete source file", 0, delete_answered);
@@ -422,7 +440,9 @@ static void more_picked(void *ctx, int i) {
     } else if (kind == MORE_LYRICS) lyrics_fetch(nm.id);
     else if (kind == MORE_ALBUM_LYRICS) lyrics_fetch_album(nm.album);
     else if (kind == MORE_ALBUM || kind == MORE_ARTIST) {
-        int g = nm.song >= 0 ? lib_group_of(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, nm.song) : -1;
+        /* the song looked up as the row is picked: the library may have been read again since More opened */
+        int song = nm.id > 0 ? lib_song_of(nm.id) : -1;
+        int g = song >= 0 ? lib_group_of(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, song) : -1;
         if (g >= 0) group_songs_push(kind == MORE_ALBUM ? LIB_ALBUM : LIB_ARTIST, g);
     } else if (kind == MORE_AB) { /* the switch turned (off takes both points away), and More open again on it */
         if (ab_on || n->ab_a >= 0) api_play_send("ab off"), ab_on = 0;
@@ -443,7 +463,7 @@ static void more_open(void) {
     const ui_now *n = now_get();
     int k = 0, sel = 0, want = nm.sel;
     nm.id = n->id, nm.sel = -1;
-    nm.song = n->id > 0 ? lib_song_of(n->id) : -1;
+    int song = n->id > 0 ? lib_song_of(n->id) : -1;
     snprintf(nm.title, sizeof nm.title, "%s", n->title);
     snprintf(nm.album, sizeof nm.album, "%s", n->album);
     snprintf(nm.line, sizeof nm.line, "%s \xc2\xb7 %s", n->artist, n->album);
@@ -458,8 +478,8 @@ static void more_open(void) {
         MORE_ROW(MORE_LYRICS, "Get Lyrics", "menu_download-simple");
         if (*n->album) MORE_ROW(MORE_ALBUM_LYRICS, "Get Album Lyrics", "menu_cloud-arrow-down");
     }
-    if (nm.song >= 0 && lib_group_of(LIB_ALBUM, nm.song) >= 0) MORE_ROW(MORE_ALBUM, "Look up Album", "menu_vinyl-record");
-    if (nm.song >= 0 && lib_group_of(LIB_ARTIST, nm.song) >= 0)
+    if (song >= 0 && lib_group_of(LIB_ALBUM, song) >= 0) MORE_ROW(MORE_ALBUM, "Look up Album", "menu_vinyl-record");
+    if (song >= 0 && lib_group_of(LIB_ARTIST, song) >= 0)
         MORE_ROW(MORE_ARTIST, "Look up Artist", "menu_microphone-stage");
     if (api_play_has("ab") && !n->stream) MORE_ROW(MORE_AB, "AB Repeat", 0);
     if (api_play_has("speed")) {

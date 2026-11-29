@@ -14,6 +14,8 @@
  *    (ui_dark), a question comes on the card (notice_up), a page is pushed over it (Control Center) or it closes. A
  *    pause the owner did not ask for shows "Paused" and "Play/Pause: resume"; Play/Pause or Centre resumes. A
  *    real-time game opened on its game in progress waits so; a turn-based one (ENG_STILL) runs at once.
+ *  - An ENG_RAW game's wheel: the page asks for the raw wheel (ui_ring_ask) while the game runs and adds each IN_RING's
+ *    travel into the game (eng_host_wheel); held, it stops asking at once (ring_ask) so the menu's wheel is ticks.
  *
  * ponytail: of the engine's games only the Evening Puzzle is compiled in (Pop Stall, Cabin Solitaire and Ember
  * Garden want their art files on the image and eng_text; Caller Ten the library and Q2PLAY/1's clips), and the
@@ -45,15 +47,22 @@ static void bar(void) {
     int hide = full() && gs.paused == RUN;
     if (hide != ui_status_hidden) ui_status_hidden = hide, ui_mark_all();
 }
+/* The ring is asked for while an ENG_RAW game runs, and at once not when it is held (its menu up, a question, the
+ * screen dark, a page over it) so the menu's wheel is ticks alone again. Only while the game's page is on top. */
+static void ring_ask(void) {
+    if (gs.game && !strcmp(ui_top_name(), "game")) ui_ring_ask(gs.paused == RUN && (gs.game->flags & ENG_RAW) != 0);
+}
 static void hold(int paused) {
     eng_host_hold();
     gs.paused = paused;
+    ring_ask();
     ui_mark_all();
     bar();
 }
 static void run(void) {
     gs.paused = RUN;
     eng_host_run();
+    ring_ask();
     ui_mark_all();
     bar();
 }
@@ -126,6 +135,7 @@ static void g_event(void *st, const input_t *e) {
             eng_host_key(e->value, 0);
         break;
     case IN_TICK: eng_host_tick(e->value, e->speed); break;
+    case IN_RING: eng_host_wheel(e->y); break; /* clockwise positive, as ENG_RAW's wheel is: no sign to turn */
     case IN_TOUCH_DOWN:
     case IN_TOUCH_MOVE:
     case IN_TOUCH_UP: eng_host_touch(e->type, e->x, e->y); break;
@@ -179,8 +189,10 @@ static void g_draw(void *st, rect_t r) {
 
 static int g_trace(void *st, char *out, size_t room) {
     (void)st;
-    return snprintf(out, room, "sel=%d game=%s paused=%d live=%d", gs.choice, gs.game->slug, gs.paused,
-                    eng_host_live());
+    int n = snprintf(out, room, "sel=%d game=%s paused=%d live=%d ring=%d", gs.choice, gs.game->slug, gs.paused,
+                     eng_host_live(), ui_ring_wanted());
+    if (gs.game == &eng_rawtest && n > 0 && (size_t)n < room) n += rawtest_trace(out + n, room - (size_t)n);
+    return n;
 }
 
 static const ui_page page_game = { "game", g_open, g_event, g_step, g_draw, g_close, 0, 0, 0, g_trace,
@@ -196,13 +208,21 @@ static void c_row(void *ctx, int i, ui_row *out) {
     out->art = icons[i];
     out->flags = ROW_CHEVRON;
 }
-static void c_chosen(void *ctx, int i) {
-    (void)ctx;
-    const struct eng_game *game = games[i];
+static void game_open(const struct eng_game *game) {
     int open = eng_host_open(game, game->flags & ENG_FULL ? SCREEN_H : SCREEN_H - status_rect().h);
     if (!open) return; /* no memory for its state: the list stays */
     ui_push_still(&page_game, (void *)game);
+    ring_ask(); /* an ENG_RAW game's page opens asking, a page's own `ring` being fixed */
     if (open > 1 && !(game->flags & ENG_STILL)) hold(HELD); /* a real-time game resumed waits paused */
+}
+
+static void c_chosen(void *ctx, int i) { (void)ctx, game_open(games[i]); }
+
+/* the test stand-in ENG_RAW game (game_rawtest.c), over Home as the chooser's row would open it: no game compiled in
+ * is ENG_RAW yet, and the wheel's path wants one under test */
+int games_raw_push(void) {
+    game_open(&eng_rawtest);
+    return !strcmp(ui_top_name(), "game");
 }
 
 int games_game_push(int k) {

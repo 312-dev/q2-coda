@@ -33,6 +33,12 @@ static int song(void *ctx, int i) {
     return i ? lib_ids()[i - 1] : 0;
 }
 
+/* the row of the song with id key, as the library read again finds it (list.c lp_relib) */
+static int find(void *ctx, int key) {
+    (void)ctx;
+    return lib_song_of(key) + 1;
+}
+
 /* Centre held on a song: its hold menu (page_library.c song_menu) */
 static void held(void *ctx, int i) {
     (void)ctx;
@@ -41,6 +47,6 @@ static void held(void *ctx, int i) {
 
 void songs_push(void) {
     icon("shuffle"); /* the Shuffle row's glyph loaded now: a draw reads no file */
-    ui_source src = { .count = count, .row = row, .chosen = chosen, .held = held, .song = song, .name = "songs", .pinned = 1, .letters = 1 };
+    ui_source src = { .count = count, .row = row, .chosen = chosen, .held = held, .song = song, .find = find, .name = "songs", .pinned = 1, .letters = 1 };
     ui_push(&list_page, &src);
 }

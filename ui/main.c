@@ -52,6 +52,9 @@
  * (ui/page_stream.c), and --app-socks the folder of their browse sockets (/tmp: ui/q2spot.c); a test names its own.
  * --games is the folder of the games' saves (/mnt/data: ui/game_host.c), --games-icons their rows' icons
  * (/usr/share/q2games/icons: ui/page_games.c), --games-seed a fixed seed for their levels and deals (a test's).
+ * --keyboard strip|qwerty holds a text entry's keyboard on that kind whatever the Keyboard setting says (ui/kb.c),
+ * and --kb-trace FILE appends each touch a keyboard commits, never a password's, for tuning its touch model
+ * (ui/kb_qwerty.c).
  * --then now opens Now Playing over the pages come back to: the gate's, when the page of demo's
  * that q2ui left for ended on demo's Now Playing (a Search result played; patch/q2ui_gate.c). --then app.ID opens
  * card app ID's page over them (ui/page_app.c), a test's way in until Streaming opens it.
@@ -176,6 +179,12 @@ static void parse(int argc, char **argv) {
             games_seed = (unsigned)strtoul(v, 0, 0), ++i;
         else if (!strcmp(a, "--then"))
             opt.then = v, ++i;
+        else if (!strcmp(a, "--kb-trace")) /* each touch a keyboard commits, appended (kb_qwerty.c trace_tap): a tuning aid */
+            kb_trace_file = v, ++i;
+        else if (!strcmp(a, "--keyboard")) { /* a text entry's keyboard, over the Keyboard setting (kb.c) */
+            if (!kb_force(v)) return fprintf(stderr, "q2ui: no keyboard named %s\n", v), 2;
+            ++i;
+        }
         else if (!strcmp(a, "--notices"))
             notice_socket = v, ++i;
         else if (!strcmp(a, "--apps"))
@@ -315,11 +324,15 @@ static void write_stats(void) {
         }
         fputc(']', f);
     }
+    unsigned reloads, load_ms, swap_us; /* the library read again (lib.c lib_reload) */
+    lib_reload_stats(&reloads, &load_ms, &swap_us);
+    fprintf(f, ",\n \"lib_generation\": %u, \"lib_reloads\": %u, \"lib_load_ms\": %u, \"lib_swap_us\": %u", lib_generation(),
+            reloads, load_ms, swap_us);
     fputs(",\n \"input_log\": [", f);
     for (unsigned i = 0, o = 0; i < UI_INPUT_LOG; ++i) {
         const struct ui_input_rec *r = &ui_input_log[(ui_input_log_at + i) % UI_INPUT_LOG];
         if (!r->kind) continue;
-        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmu"[r->kind < 10 ? r->kind : 0], r->x, r->y, r->by);
+        fprintf(f, "%s\"%c %d,%d %c ", o++ ? ", " : "", "-twkKhldmur"[r->kind < 11 ? r->kind : 0], r->x, r->y, r->by);
         for (const char *c = r->page; *c; ++c) /* a page's trace is its own words and numbers: no quote can be in it */
             fputc(*c == '"' || *c == '\\' ? '_' : *c, f);
         fputc('"', f);
@@ -401,10 +414,10 @@ static void wake_screen(void) {
 }
 
 /* Return held on any page: Control Center, unless it is on top already (a finger pulled down from the top edge is
- * page_control.c's control_pull), or the hold is the letter strip's (strip_hold: its card closes its page) */
+ * page_control.c's control_pull), or the hold is a text entry's (entry_hold: its card closes its page) */
 static void control_center(void) {
     char route[256];
-    if (strip_hold()) return;
+    if (entry_hold()) return;
     ui_route(route, sizeof route);
     const char *last = strrchr(route, '/') ? strrchr(route, '/') + 1 : route;
     if (strncmp(last, "control:", 8)) control_push();
@@ -419,6 +432,8 @@ static void first_page(void) {
         ui_push(&page_now, 0), ui_push_still(&page_lyrics, 0); /* no slide: Now Playing has not stepped yet */
     else if (!strcmp(opt.page, "depth"))
         ui_push(&page_depth, 0);
+    else if (!strcmp(opt.page, "ring"))
+        ui_push(&page_ring, 0);
     else if (!strcmp(opt.page, "gallery"))
         gallery_push();
     else if (!strcmp(opt.page, "card"))
@@ -427,6 +442,8 @@ static void first_page(void) {
         coverflow_push();
     else if (!strcmp(opt.page, "games"))
         ui_push(&page_home, 0), games_push(); /* Games' chooser over Home, as Home's row opens it */
+    else if (!strcmp(opt.page, "rawgame"))
+        ui_push(&page_home, 0), games_raw_push(); /* the test ENG_RAW game (game_rawtest.c), over Home */
     else
         songs_push();
 }
@@ -552,7 +569,10 @@ static int key_code(const char *name) {
  * networks FILE and btdevices FILE (the same for demo's Wi-Fi networks and Bluetooth devices) |
  * carfile FILE (q2gate's Car Remote file is FILE from here on, as q2gate writing it anew) |
  * notice COMMAND (a Q2UI/1 command, as a connection's: its answers go to the trace, "said ...") |
+ * sleep MS (MS of real time, the script's clock stopped: a stand-in acting on its own time) |
  * api (every answer Vamp OS's services and card apps owe in, up to 2 s of real time each; ui/api.c, ui/q2spot.c) | told FILE (the status row's states) |
+ * library N (Q2LIB/1's watch read, real time, until the library has been read again N times since the start or 5 s
+ * have gone: then "lib gen=G songs=S" in the trace; lib.c lib_reload) |
  * touch X Y | move X Y | lift (a finger on the upright screen, as ui/input.c reads hyn_ts) |
  * swipe X0 Y0 X1 Y1 MS (a finger down, moved a frame at a time over MS, lifted) |
  * spin N DPS (N ticks, one a frame, the wheel turning at DPS degrees a second; a tick's is 0) |
@@ -568,6 +588,7 @@ static void script_side(const char *what) { /* a side key taken or its verb sent
 static int script(const char *path) {
     FILE *f = fopen(path, "r");
     char line[400], arg[320];
+    static int wx = 100; /* the script's thumb on the wheel (wheel N U), kept between its lines */
     int tx = 0, ty = 0, tx1, ty1, tms; /* a finger's: lift is where it last was */
     if (!f) return 2;
     fb_vsync = 0;
@@ -596,15 +617,14 @@ static int script(const char *path) {
                 script_frame(&in, 1);
             }
         } else if (sscanf(line, "wheel %d %d", &tx, &ty) == 2) {
-            static int wx = 100;
             for (int i = 0; i <= tx; ++i) { /* down at wx, then ty units a frame for tx frames */
                 if (i) wx = ((wx - ty - 1) % 200 + 200) % 200 + 1;
-                input_t in[8];
-                script_frame(in, input_wheel_feed(wx, 1, (unsigned)(fake_us / 1000u), in, 8));
+                input_t in[12];
+                script_frame(in, input_wheel_feed(wx, 1, (unsigned)(fake_us / 1000u), in, 12));
             }
         } else if (!strncmp(line, "wheel lift", 10)) {
             input_t in[8];
-            script_frame(in, input_wheel_feed(100, 0, (unsigned)(fake_us / 1000u), in, 8));
+            script_frame(in, input_wheel_feed(wx, 0, (unsigned)(fake_us / 1000u), in, 8)); /* lifted where it was */
         } else if (sscanf(line, "tug %319s", arg) == 1) {
             input_t in = { IN_TUG, 0, (float)atof(arg), ms };
             script_frame(&in, 1);
@@ -643,6 +663,13 @@ static int script(const char *path) {
             search_wait(2000);
             lib_ask_wait(2000);
             q2spot_wait(2000); /* a card app's (ui/q2spot.c) */
+        } else if (sscanf(line, "library %319s", arg) == 1) {
+            unsigned want = (unsigned)atoi(arg);
+            for (uint64_t end = mono_us() + 5000000u; lib_generation() < want && mono_us() < end;) api_lib_wait(5);
+            if (trace) fprintf(trace, "t=%llu lib gen=%u songs=%d\n", (unsigned long long)fake_us, lib_generation(), lib_songs());
+            script_frame(0, 0); /* the swap's frame */
+        } else if (sscanf(line, "sleep %319s", arg) == 1) {
+            usleep((useconds_t)atoi(arg) * 1000u); /* real time passes, the clock stopped: a peer's own time to act */
         } else if (sscanf(line, "told %319s", arg) == 1) {
             FILE *o = fopen(arg, "w"); /* the status row's states as it reads them */
             if (o) fputs(status_told_text(), o), fclose(o);

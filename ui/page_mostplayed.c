@@ -71,6 +71,33 @@ static int m_trace(void *st, char *out, size_t room) {
 }
 static ui_page mp_page;
 
+/* the rows of n counted songs (ids, their plays, away), each the library's song by its id, one it has not left out
+ * (no title to show) */
+static void rows_from(const int *id, const int *plays, const unsigned char *away, int n) {
+    int had = 0;
+    for (int k = 0; k < n; ++k) {
+        int song = lib_song_of(id[k]);
+        if (song < 0) continue; /* not in q2ui's library: no title to show */
+        int i = had++;
+        const char *artist = lib_artist(song);
+        mp.id[i] = id[k], mp.song[i] = song, mp.plays[i] = plays[k], mp.away[i] = away[k];
+        /* library_lists.c most_played's detail: the artist, if tagged, and the play count */
+        snprintf(mp.sub[i], sizeof mp.sub[i], *artist ? "%s \xc2\xb7 %d play%s" : "%s%d play%s", artist, mp.plays[i],
+                 mp.plays[i] == 1 ? "" : "s");
+    }
+    mp.n = had;
+}
+/* the library read again (docs/ui-rewrite.md#reading-it-again): the rows made again from the ids they hold, the
+ * list's selection kept on its song (list.c lp_relib) */
+static void m_relib(void *ctx) {
+    (void)ctx;
+    static int id[MP_TOP], plays[MP_TOP];
+    static unsigned char away[MP_TOP];
+    int n = mp.n;
+    memcpy(id, mp.id, sizeof id), memcpy(plays, mp.plays, sizeof plays), memcpy(away, mp.away, sizeof away);
+    rows_from(id, plays, away, n);
+}
+
 /* ---- plays ---- */
 static int plays_said(void *ctx, const char *l) {
     (void)ctx;
@@ -89,17 +116,8 @@ static int plays_said(void *ctx, const char *l) {
         return 1;
     }
     mp.n = 0;
-    for (int k = 0; k < got.n; ++k) {
-        int song = lib_song_of(got.id[k]);
-        if (song < 0) continue; /* not in q2ui's library: no title to show */
-        int i = mp.n++;
-        const char *artist = lib_artist(song);
-        mp.id[i] = got.id[k], mp.song[i] = song, mp.plays[i] = got.plays[k], mp.away[i] = got.away[k];
-        /* library_lists.c most_played's detail: the artist, if tagged, and the play count */
-        snprintf(mp.sub[i], sizeof mp.sub[i], *artist ? "%s \xc2\xb7 %d play%s" : "%s%d play%s", artist, mp.plays[i],
-                 mp.plays[i] == 1 ? "" : "s");
-    }
-    ui_source src = { .count = m_count, .row = m_row, .chosen = m_chosen, .song = m_song, .row_h = 52 };
+    rows_from(got.id, got.plays, got.away, got.n);
+    ui_source src = { .count = m_count, .row = m_row, .chosen = m_chosen, .song = m_song, .relib = m_relib, .row_h = 52 };
     if (!mp_page.step) mp_page = list_page, mp_page.trace = m_trace;
     ui_push(&mp_page, &src);
     return 1;

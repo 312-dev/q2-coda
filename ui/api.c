@@ -38,10 +38,18 @@
  * Playing for Home and Control Center (page_radio.c radio_owner). It is connected at the start and then only when the
  * page speaks to it, not every second as the status row's services are.
  *
- * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is Streaming's (ui/page_stream.c): a
- * card app's row asks `start ID` (api_pkg_start) and each answer, `ok` or an err, goes to stream_started in the order
- * the starts went; one connection dropped with starts out answers each with "". It has no watch, and is connected to
+ * Q2PKG/1 (q2pkgd, pkg.sock: docs/platform/packages.md on feat/vamp-os-base) is the card apps': Streaming's row asks
+ * `start ID` (api_pkg_start) where its caps have no `front`, and a card app's page `front ID` as it opens, `stop ID` for
+ * its Retry on a running app whose socket is gone, and `front -` as it closes (api_pkg_front, api_pkg_stop,
+ * ui/page_app.c); each answer, `ok` or an err, goes to stream_started, app_fronted or app_stopped in
+ * the order the commands went; one connection dropped with commands out answers each with "". It has no watch, and is connected to
  * only when an app is started, never at the start nor each second as the status row's services are.
+ *
+ * Q2LIB/1 (q2libd, lib.sock: docs/platform/library.md on feat/vamp-os-base) is watched here for the library's changes
+ * alone: its hello and caps, then `watch`; a `changed library` or `changed catalogue` line has ui/lib.c read the
+ * library again (lib_reload, docs/ui-rewrite.md#reading-it-again), and so does a connection made again after one
+ * lost, as a write may have come between. The watch's lyrics lines are ui/lyrics.c's, on its own connections, and
+ * passed over here; every other ask of Q2LIB/1 is ui/libask.c's, page_search.c's or lyrics.c's.
  *
  * A service that goes away (runsv restarts it) is connected to again at the next verb or the next change of the now
  * file, at most once a second. Everything runs in the loop's thread: the socket is ui_watch'd. */
@@ -74,15 +82,17 @@ typedef struct {
 } service;
 
 static void play_line(char *line), sys_line(char *line), bt_line(char *line), net_line(char *line), guest_line(char *line),
-    radio_line(char *line), pkg_line(char *line);
+    radio_line(char *line), pkg_line(char *line), lib_line(char *line);
 static service play = { .proto = "Q2PLAY/1", .sock = "play.sock", .fd = -1, .line = play_line },
                sys = { .proto = "Q2SYS/1", .sock = "sys.sock", .fd = -1, .line = sys_line },
                bt = { .proto = "Q2BT/1", .sock = "bt.sock", .fd = -1, .line = bt_line },
                net = { .proto = "Q2NET/1", .sock = "net.sock", .fd = -1, .line = net_line },
                guest = { .proto = "Q2GUEST/1", .sock = "guest.sock", .fd = -1, .line = guest_line },
                radio = { .proto = "Q2RADIO/1", .sock = "radio.sock", .fd = -1, .line = radio_line },
-               pkg = { .proto = "Q2PKG/1", .sock = "pkg.sock", .fd = -1, .line = pkg_line };
-static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pkg };
+               pkg = { .proto = "Q2PKG/1", .sock = "pkg.sock", .fd = -1, .line = pkg_line },
+               lib = { .proto = "Q2LIB/1", .sock = "lib.sock", .fd = -1, .line = lib_line };
+static service *const services[] = { &play, &sys, &bt, &net, &guest, &radio, &pkg, &lib };
+static int lib_was; /* Q2LIB/1 has been watched before: a connection made again reads the library again */
 #define SERVICES (int)(sizeof services / sizeof *services)
 
 /* the status lines the system, Bluetooth and network services last said (their `battery`, `jack` and `status`).
@@ -193,15 +203,22 @@ static char radio_paid(void) {
 }
 /* whether a Q2RADIO/1 line answers a command: not a station line (stations' answer ends at its ok), a list event, or a
  * watch's status line */
-/* the apps whose Q2PKG/1 `start` is out, oldest first: its answers come in that order (ui/page_stream.c) */
+/* the Q2PKG/1 commands out, oldest first, each the app it names after its kind ('s' `start ID`, 'f' `front ID`, 'x'
+ * `stop ID`, '-' `front -`): their answers come in that order, a start's to ui/page_stream.c, a front's and a stop's to
+ * ui/page_app.c */
 #define PKG_PENDING 8
-static char pkg_ids[PKG_PENDING][32];
+static char pkg_ids[PKG_PENDING][33];
 static int pkg_n;
 static void pkg_answered(const char *answer) {
     char id[sizeof *pkg_ids];
     snprintf(id, sizeof id, "%s", pkg_ids[0]);
     memmove(pkg_ids, pkg_ids + 1, (size_t)--pkg_n * sizeof *pkg_ids);
-    stream_started(id, answer);
+    if (*id == 's')
+        stream_started(id + 1, answer);
+    else if (*id == 'f')
+        app_fronted(id + 1, answer);
+    else if (*id == 'x')
+        app_stopped(id + 1, answer);
 }
 static int radio_answers(const char *line) {
     if (!strncmp(line, "status ", 7)) return radio_owing && radio_owed[0] == 's';
@@ -257,8 +274,8 @@ static void drop(service *s) {
     if (s == &net) *net_status = 0, net_owing = 0, net_waited = 0, wifi_net_line('s', "");
     if (s == &guest) *guest_status = 0, guest_owing = 0, guest_changed(guest_status);
     if (s == &radio) *radio_status = 0, radio_owing = 0, radio_said('s', "");
-    while (s == &pkg && pkg_n) pkg_answered(""); /* each start still out: no answer will come */
-    if (s != &play && s != &pkg) status_told_changed();
+    while (s == &pkg && pkg_n) pkg_answered(""); /* each command still out: no answer will come */
+    if (s != &play && s != &pkg && s != &lib) status_told_changed();
 }
 static int send_raw(service *s, const char *text, size_t n) {
     for (size_t at = 0; at < n;) {
@@ -322,6 +339,7 @@ static void net_ready(void) { take(&net); }
 static void guest_ready(void) { take(&guest); }
 static void radio_ready(void) { take(&radio); }
 static void pkg_ready(void) { take(&pkg); }
+static void lib_ready(void) { take(&lib); }
 
 /* connected, the hello, caps and the first state answered (within 500 ms), then `watch` asked; 0 done */
 static int connect_to(service *s) {
@@ -340,19 +358,19 @@ static int connect_to(service *s) {
     /* the hello, caps and the first state, all answered before the first page is drawn, so it starts as with demo */
     char hello[64];
     snprintf(hello, sizeof hello, "%s\ncaps\n%s", s->proto,
-             s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : s == &pkg ? "" : "status\n");
+             s == &play ? "now\n" : s == &sys ? "battery\njack\nscreen\n" : s == &pkg || s == &lib ? "" : "status\n");
     if (send_raw(s, hello, strlen(hello))) return -1;
     if (s == &guest) guest_owing = 0, guest_owe('o'), guest_owe('o'), guest_owe('s'); /* the hello, caps, status */
     if (s == &net) net_owing = 0, net_owe('o'), net_owe('o'), net_owe('s');
     if (s == &bt) bt_owing = 0, bt_owe('o'), bt_owe('o'), bt_owe('s');
     if (s == &radio) radio_owing = 0, radio_owe('o'), radio_owe('o'), radio_owe('s');
     if (s == &sys) sys_owing = 0; /* the hello's and caps' answers are common()'s, the rest lines of their own */
-    s->outstanding = s == &sys ? 5 : s == &pkg ? 2 : 3, s->now_wait = s == &play;
+    s->outstanding = s == &sys ? 5 : s == &pkg || s == &lib ? 2 : 3, s->now_wait = s == &play;
     for (uint64_t end = t + 500000u; s->fd >= 0 && s->outstanding && mono_us() < end;) {
         struct pollfd p = { s->fd, POLLIN, 0 };
         if (poll(&p, 1, (int)((end - mono_us()) / 1000u) + 1) > 0) take(s);
     }
-    if (s->fd < 0 || !*s->caps) {
+    if (s->fd < 0 || (!*s->caps && s != &lib)) { /* Q2LIB/1's watch needs no caps: its other words are libask.c's */
         fprintf(stderr, "q2ui: %s/%s did not answer %s\n", api_dir, s->sock, s->proto);
         return drop(s), -1;
     }
@@ -362,10 +380,12 @@ static int connect_to(service *s) {
                     : s == &net   ? net_ready
                     : s == &guest ? guest_ready
                     : s == &radio ? radio_ready
+                    : s == &lib   ? lib_ready
                                   : pkg_ready);
     if (s != &pkg) command(s, "watch"); /* Q2PKG/1 has no watch: it answers what it is asked */
     if (s == &guest) command(s, "trusted");
-    if (s != &play && s != &pkg) status_told_changed();
+    if (s != &play && s != &pkg && s != &lib) status_told_changed();
+    if (s == &lib && lib_was++) lib_reload(); /* changes while it was away are not told again */
     return 0;
 }
 
@@ -492,6 +512,7 @@ static void net_line(char *line) {
         snprintf(net_status, sizeof net_status, "%s", line);
         status_told_changed();
         wifi_net_line('s', line);
+        app_net_changed(); /* a card app's open waiting for the link (ui/page_app.c) */
     } else if (!strncmp(line, "ap ", 3) && owed == 'a')
         wifi_net_line('a', line);
     else if (!strncmp(line, "network ", 8) && owed == 'n')
@@ -690,6 +711,24 @@ int api_radio_send(const char *verb) {
     return command(&radio, verb);
 }
 
+/* Q2LIB/1's watch: either file written again reads the library again; the rest (watch's ok, the lyrics lines) passed
+ * over */
+static void lib_line(char *line) {
+    if (!strcmp(line, "changed library") || !strcmp(line, "changed catalogue")) lib_reload();
+    else common(&lib, line);
+}
+/* the Q2LIB/1 watch connected, and every line it has sent taken, for a script's wait (main.c's `library N`): its
+ * reads waited on through ms of real time each */
+void api_lib_wait(unsigned ms) {
+    if (!api_vamp) return;
+    if (lib.fd < 0) connect_to(&lib);
+    for (uint64_t end = mono_us() + (uint64_t)ms * 1000u; lib.fd >= 0 && mono_us() < end;) {
+        struct pollfd p = { lib.fd, POLLIN, 0 };
+        if (poll(&p, 1, 5) <= 0) break;
+        take(&lib);
+    }
+    lib_reload_wait(ms);
+}
 /* A start's ok or err, handed to Streaming in the order the starts went; any other line is common()'s */
 static void pkg_line(char *line) {
     if (pkg_n && (!strcmp(line, "ok") || !strncmp(line, "err ", 4)))
@@ -697,18 +736,32 @@ static void pkg_line(char *line) {
     else
         common(&pkg, line);
 }
-/* Q2PKG/1 `start ID` (connected first if it is not, and only if its caps name start): its answer goes to
- * ui/page_stream.c stream_started as it comes; 0 sent */
-int api_pkg_start(const char *id) {
+/* A Q2PKG/1 command of kind ('s', 'f' or '-', pkg_answered's) about id, connected first if it is not and only if its
+ * caps name word: 0 sent */
+static int pkg_send(char kind, const char *id, const char *word) {
     char cmd[48];
-    if (!api_vamp || pkg_n == PKG_PENDING || strlen(id) >= sizeof *pkg_ids || (pkg.fd < 0 && connect_to(&pkg)) ||
-        !strstr(pkg.caps, " start "))
+    if (!api_vamp || pkg_n == PKG_PENDING || strlen(id) >= sizeof *pkg_ids - 1 || (pkg.fd < 0 && connect_to(&pkg)) ||
+        !api_pkg_has(word))
         return -1;
-    snprintf(cmd, sizeof cmd, "start %s", id);
+    snprintf(cmd, sizeof cmd, "%s %s", word, id);
     if (command(&pkg, cmd)) return -1;
-    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%s", id);
+    snprintf(pkg_ids[pkg_n++], sizeof *pkg_ids, "%c%s", kind, id);
     return 0;
 }
+/* the word w among Q2PKG/1's caps (connected first if it is not) */
+int api_pkg_has(const char *w) {
+    char word[40];
+    if (!api_vamp || (pkg.fd < 0 && connect_to(&pkg))) return 0;
+    snprintf(word, sizeof word, " %s ", w);
+    return strstr(pkg.caps, word) != 0;
+}
+/* Q2PKG/1 `start ID`: its answer goes to ui/page_stream.c stream_started as it comes; 0 sent */
+int api_pkg_start(const char *id) { return pkg_send('s', id, "start"); }
+/* Q2PKG/1 `stop ID` (docs/platform/packages.md), its answer to ui/page_app.c app_stopped; 0 sent */
+int api_pkg_stop(const char *id) { return pkg_send('x', id, "stop"); }
+/* Q2PKG/1 `front ID` (docs/platform/packages.md#the-app-in-front), its answer to ui/page_app.c app_fronted; "-" none
+ * in front, its answer unheard; 0 sent */
+int api_pkg_front(const char *id) { return pkg_send(*id == '-' ? '-' : 'f', id, "front"); }
 
 /* Battery History's rows asked of Q2SYS/1, as its page opens (page_battery.c); 0 asked */
 int api_sys_history(void) { return api_sys_has("battery-history") ? api_sys_send("battery history") : -1; }
@@ -768,6 +821,7 @@ int api_play_list(const char *head, const int *ids, int n) {
  * position is the line's second, counted from when the line came. */
 int api_now_overlay(ui_now *n) {
     if (api_vamp && play.fd < 0) connect_to(&play);
+    if (api_vamp && lib.fd < 0) connect_to(&lib); /* the library's watch, again within the second of losing it */
     if (!pl.live) return 0;
     snprintf(n->title, sizeof n->title, "%s", pl.title);
     snprintf(n->artist, sizeof n->artist, "%s", pl.artist);

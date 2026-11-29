@@ -19,7 +19,7 @@
  *    asks wake_any whether a dark press lights the screen and keeps these keys through the quiet after a wake
  *    (side_dark_keep).
  *
- * The pages that keep them: the letter strip (ui/strip.c: Previous and Next move its cursor, Play/Pause submits),
+ * The pages that keep them: a text entry (ui/entry.c: Previous and Next move its cursor, Play/Pause submits),
  * the guest's Now Playing (ui/guest.c: the three go to the guest's phone), a list's editor (ui/page_edit.c:
  * Play/Pause shows or hides a row) and Radio (ui/page_radio.c: Play/Pause pauses the tuner, Previous and Next seek or
  * move the ZIP entry's digit; its stations list keeps them too) and a game (ui/page_games.c: the three are the game's
@@ -64,8 +64,8 @@ static int side_key(int key) { return key == KEY_UI_PLAY || key == KEY_UI_NEXT |
 /* the page on top keeps key for itself */
 static int keeps(int key) {
     const char *top = ui_top_name();
-    /* Search keeps Previous and Next (its cursor, its results' and tabs'), and Play/Pause while the strip shows */
-    if (!strcmp(top, "search")) return key != KEY_UI_PLAY || strip_typing();
+    /* Search keeps Previous and Next (its cursor, its results' and tabs'), and Play/Pause while its keyboard shows */
+    if (!strcmp(top, "search")) return key != KEY_UI_PLAY || entry_typing();
     /* the EQ keeps Previous and Next while the wheel is on its tabs, which they switch (page_eq.c) */
     if (!strcmp(top, "eq")) return key != KEY_UI_PLAY && eq_on_tabs();
     return !strcmp(top, "strip") || !strcmp(top, "guestnp") || !strcmp(top, "radio") || !strcmp(top, "radiolist") ||
