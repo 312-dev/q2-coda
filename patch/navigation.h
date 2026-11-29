@@ -1256,6 +1256,10 @@ void clicker_step(void);
 int clicker_route(int listening), clicker_buzzes(int listening);
 /* input.c: one buzzer click alone, as a wheel's would be, for a wheel read raw (radio_tuner.c) */
 int ringnav_piezo(void);
+/* input.c: a keyboard's key tick by the Clicker's route (q2ui_gate.c); keytick.c: the tick on the
+ * buzzer, on its worker */
+int ringnav_keytick(unsigned hz, unsigned ms);
+void keytick_play(unsigned hz, unsigned ms);
 /* menu_modal.c: the menu sheet (docs/oled-design.md#menus) */
 enum { MM_ACTION, MM_SETTING, MM_CHOICE, MM_SWITCH }; /* modal_row's how */
 int modal_row_w(void);
