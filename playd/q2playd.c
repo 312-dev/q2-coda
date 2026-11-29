@@ -43,6 +43,13 @@
  * keeps in /mnt/data/peq-active, read and written as it reads and writes it */
 int eq_load_from(const char *path, eq_state *s), eq_save_to(const char *path, const eq_state *s);
 int eq_auto_level(eq_state *s);
+/* and the presets on the card, Equalizer APO text, as the editor reads and writes them (patch/peq.h) */
+void peq_default(peq_preset *p), eq3_bands(peq_preset *p, const double gain[3]);
+int peq_number(const char *s, double *out), peq_load(const char *path, peq_preset *out);
+int peq_import_file(const char *path, peq_preset *out, peq_error *error);
+int peq_export_file(const char *path, const peq_preset *p, int replace);
+int peq_save_file(const char *path, const char *magic, const void *data, unsigned size);
+double peq_headroom(const peq_preset *p);
 
 #define QUEUE_MAX 20000  /* ids one play may queue (q2ui's PLAY_MAX, coda_rc_shim.c CR_LIST_MAX) */
 #define CLIENTS 8        /* Q2PLAY/1 connections at once */
@@ -827,20 +834,28 @@ static int eq_mode(void) {
     return s.mode;
 }
 
-/* peq_ui.c eq_toggle and eq_commit: on, PEQ as the EQ page's Enabled switch turns it on (a mode on already stays);
- * off, Off; the hold the open page's. Saved with PEQ's Auto as the cut for every rate, the stock switch's [PLAYSET]
- * EQFLAG written (today's Vamp's boot puts the filter in only when it is set) and the player told with stock's call.
- * -1 when the state is not saved: nothing changes. */
-static int eq_switch(int on) {
-    eq_state s;
-    eq_load_from(path(eq_rel), &s);
-    if ((s.mode != EQ_OFF) == on) return 0;
-    s.mode = on ? EQ_PEQ : EQ_OFF, s.hold = 0;
-    eq_auto_level(&s);
-    if (!eq_save_to(path(eq_rel), &s)) return -1;
-    ini_set("PLAYSET", "EQFLAG", on);
-    player_send("mcl-seteq", "0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|1");
+/* peq_ui.c eq_commit: s, changed from was as read, saved with PEQ's Auto as the cut for every rate, the stock
+ * switch's [PLAYSET] EQFLAG written when on and off change (today's Vamp's boot puts the filter in only when it is
+ * set) and, with tell, the player told with stock's call, on which it loads the state saved (player/dsp.c
+ * dsp_eq_changed). A state that ends as it was is not written and not told, so a file today's editor saved stays as
+ * it is byte for byte. -1 when the state is not saved: nothing changes. */
+static int eq_commit(const eq_state *was, eq_state *s, int tell) {
+    eq_auto_level(s);
+    if (!memcmp(was, s, sizeof *s)) return 0;
+    if (!eq_save_to(path(eq_rel), s)) return -1;
+    if ((was->mode != EQ_OFF) != (s->mode != EQ_OFF)) ini_set("PLAYSET", "EQFLAG", s->mode != EQ_OFF);
+    if (tell) player_send("mcl-seteq", "0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|0.000000|1");
     return 0;
+}
+
+/* peq_ui.c eq_toggle: on, PEQ as the EQ page's Enabled switch turns it on (a mode on already stays); off, Off; the
+ * hold the open page's */
+static int eq_switch(int on) {
+    eq_state was, s;
+    eq_load_from(path(eq_rel), &was);
+    if ((was.mode != EQ_OFF) == on) return 0;
+    s = was, s.mode = on ? EQ_PEQ : EQ_OFF, s.hold = 0;
+    return eq_commit(&was, &s, 1);
 }
 
 /* peq_ui.c peq_boot, at the start: Off's comparison preamp (hold) belongs to a page, which cannot survive a restart,
@@ -4051,6 +4066,340 @@ static void unfield(char *out, size_t room, const char *in, size_t len) {
     out[j] = 0;
 }
 
+/* ---- EQ bands and presets (docs/playd.md#eq-bands-and-presets): the EQ page's rows, as patch/peq_ui.c has them ----
+ * Each word is the editor's action on its draft and then Apply (peq_ui.c action, apply), or Simple's control, on the
+ * state saved in /mnt/data/peq-active, so a client holds any draft of its own. */
+static const char *eq_dir_rel = "/mnt/mmc/EQ", *eq_saved_rel = "/mnt/data/peq-presets";
+/* peq_ui.c stock_names and stock_gains: reset_user_eq's genre presets (modes 4-11) in dB over the ten default bands */
+static const char eq_stock_names[][10] = {"Pop", "Rock", "Dance", "Blues", "Metal", "Vocal", "Classical", "Jazz"};
+static const signed char eq_stock_gains[][10] = {
+    {3, 1, 0, -2, -4, -4, -2, 0, 1, 2}, {-2, 0, 2, 4, -2, -2, 0, 0, 4, 4}, {-2, 3, 4, 1, -2, -2, 0, 0, 4, 4},
+    {-2, 0, 2, 1, 0, 0, 0, 0, -2, -4},  {-6, 0, 0, 0, 0, 0, 2, 0, 2, 0},   {-4, 0, 2, 1, 0, 0, 0, 0, -4, -6},
+    {0, 3, 3, 2, 0, 0, 0, 0, 1, 1},     {0, 0, 0, 2, 2, 2, 0, 1, 2, 2}};
+#define EQ_STOCKS (int)(sizeof eq_stock_names / sizeof *eq_stock_names)
+
+/* the preset last loaded and its PEQ as applied since (peq_ui.c ui.applied and ui.named): its name stands while the
+ * saved PEQ is still that one, and goes once anything else changed it. In RAM, as today's: a restart forgets it. */
+static struct { char name[256]; peq_preset peq; } eq_named;
+
+static const char *eq_name(const eq_state *s) {
+    peq_preset p = s->peq;
+    p.bypass = eq_named.peq.bypass; /* the switch is live state, not the preset (page_load) */
+    if (eq_named.name[0] && memcmp(&p, &eq_named.peq, sizeof p)) eq_named.name[0] = 0;
+    return eq_named.name;
+}
+
+/* v in the fewer digits of %.15g and %.17g that read back as v (patch/peq.c decimal) */
+static const char *eq_num(char *s, double v) {
+    double back;
+    snprintf(s, 32, "%.15g", v);
+    if (!peq_number(s, &back) || back != v) snprintf(s, 32, "%.17g", v);
+    return s;
+}
+
+/* the picker's rows (peq_ui.c picks[]): first + step * row, from row lo up to rows; 1 when text is one of them */
+static int eq_pick(const char *text, double first, double step, int lo, int rows, double *v) {
+    if (!peq_number(text, v)) return 0;
+    double r = (*v - first) / step;
+    return r >= lo && r < rows && r == (int)r;
+}
+
+/* peq_ui.c preset_name: trailing spaces and dots dropped, as FAT drops them, and leading spaces; 0 if that is empty,
+ * starts with a dot or holds a character the card's FAT cannot */
+static const char *eq_preset_name(char *text) {
+    size_t n = strlen(text);
+    while (n && (text[n - 1] == ' ' || text[n - 1] == '.')) text[--n] = 0;
+    const char *t = text;
+    while (*t == ' ') ++t;
+    if (strpbrk(t, "/\\:*?\"<>|")) return 0;
+    return *t && *t != '.' ? t : 0;
+}
+
+static int eq_names_cmp(const void *a, const void *b) { return strcmp(a, b); }
+
+/* peq_ui.c list_files(PEQ_FOLDER, ".txt"): the card's presets, file names with the extension in any case, sorted
+ * as strcmp sorts them; the count, the names in *out (free them) */
+static int eq_files(char (**out)[256]) {
+    int n = 0, cap = 0;
+    char (*names)[256] = 0;
+    DIR *d = opendir(path(eq_dir_rel));
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        size_t l = strlen(e->d_name);
+        if ((e->d_type != DT_REG && e->d_type != DT_UNKNOWN) || l <= 4 || l >= 256 || strcasecmp(e->d_name + l - 4, ".txt")) continue;
+        if (n == cap) {
+            void *more = realloc(names, (size_t)(cap = cap ? cap * 2 : 128) * sizeof *names);
+            if (!more) break;
+            names = more;
+        }
+        memcpy(names[n++], e->d_name, l + 1);
+    }
+    if (d) closedir(d);
+    if (n) qsort(names, (size_t)n, sizeof *names, eq_names_cmp);
+    *out = names;
+    return n;
+}
+
+/* the card's file of preset name (q2eq_preset's match: the name as given, ".txt" in any case) into file; 0 if none */
+static int eq_find(const char *name, char *file, size_t room) {
+    char (*names)[256];
+    int n = eq_files(&names), found = 0;
+    size_t l = strlen(name);
+    for (int i = 0; i < n && !found; ++i)
+        if (!strncmp(names[i], name, l) && !strcasecmp(names[i] + l, ".txt"))
+            found = 1, snprintf(file, room, "%s%s/%s", root, eq_dir_rel, names[i]);
+    free(names);
+    return found;
+}
+
+/* peq_ui.c write_out: earlier firmware's binary presets (the .peq files of /mnt/data/peq-presets) written out to
+ * the card once, .written marking it done, the binaries kept; a text preset of the same name stays unless it reads whole and
+ * differs (the binary is then that file's import with a Preamp picked since) */
+static void eq_write_out(void) {
+    char mark[700], from[700], to[700];
+    DIR *d;
+    struct dirent *e;
+    int ok = 1;
+    snprintf(mark, sizeof mark, "%s%s/.written", root, eq_saved_rel);
+    if (!access(mark, F_OK) || !card_mounted() || !(d = opendir(path(eq_saved_rel)))) return;
+    mkdir(path(eq_dir_rel), 0700);
+    while ((e = readdir(d))) {
+        size_t n = strlen(e->d_name);
+        peq_preset p, text;
+        peq_error err;
+        if (n <= 4 || n >= 256 || strcmp(e->d_name + n - 4, ".peq")) continue;
+        snprintf(from, sizeof from, "%s%s/%s", root, eq_saved_rel, e->d_name);
+        snprintf(to, sizeof to, "%s%s/%.*s.txt", root, eq_dir_rel, (int)n - 4, e->d_name);
+        if (!peq_load(from, &p)) continue;
+        p.bypass = 0;
+        if (p.automatic != 2) p.automatic = 1; /* never picked is Auto, as the editor takes it */
+        if (!access(to, F_OK) && (!peq_import_file(to, &text, &err) || err.skipped || !memcmp(&text, &p, sizeof p))) continue;
+        ok &= peq_export_file(to, &p, 1);
+    }
+    closedir(d);
+    if (ok) peq_save_file(mark, 0, "", 0);
+}
+
+/* peq_ui.c apply(0) after an edit of the draft: the PEQ saved as edited, the mode kept, bypass the draft's (clear
+ * while PEQ plays), the player told; the name loaded stays the applied one */
+static int eq_apply(const eq_state *was, eq_state *s) {
+    eq_name(was); /* a name stale before the edit stays gone */
+    s->peq.bypass = s->mode != EQ_PEQ;
+    if (eq_commit(was, s, 1)) return -1;
+    eq_named.peq = s->peq;
+    return 0;
+}
+
+/* peq_ui.c remember_preamp: a Preamp pick sticks to the card's preset it was loaded from, automatic and preamp alone,
+ * written out again by peq_export; not a stock preset, nor a file with lines the parser left out */
+static void eq_remember_preamp(const peq_preset *now) {
+    char file[700];
+    peq_preset p;
+    peq_error e;
+    snprintf(file, sizeof file, "%s%s/%s.txt", root, eq_dir_rel, eq_named.name);
+    if (!eq_named.name[0] || !peq_import_file(file, &p, &e) || e.skipped) return;
+    p.automatic = now->automatic, p.preamp = now->preamp;
+    peq_export_file(file, &p, 1);
+}
+
+static void eq_state_say(struct client *c) {
+    eq_state s;
+    char a[32], b[32], d[32], name[800];
+    eq_load_from(path(eq_rel), &s);
+    field(name, sizeof name, eq_name(&s), 1);
+    client_say(c, "eq on=%d mode=%s preamp=%s auto=%d balance=%s bands=%d name=%s", s.mode != EQ_OFF,
+               s.mode == EQ_PEQ ? "peq" : s.mode == EQ_3 ? "3eq" : "off", eq_num(a, s.peq.preamp), s.peq.automatic != 2,
+               eq_num(b, s.peq.balance), s.peq.count, name);
+    for (int i = 0; i < s.peq.count; ++i) {
+        const peq_band *x = &s.peq.bands[i];
+        char q[32];
+        client_say(c, "band i=%d on=%d type=%d freq=%s gain=%s q=%s", i, x->enabled, x->type, eq_num(a, x->frequency),
+                   eq_num(b, x->gain), eq_num(q, x->q));
+    }
+    char p[32];
+    client_say(c, "eq3 low=%s mid=%s high=%s preamp=%s", eq_num(a, s.eq3.bands[0].gain), eq_num(b, s.eq3.bands[1].gain),
+               eq_num(d, s.eq3.bands[2].gain), eq_num(p, s.eq3.preamp));
+    client_say(c, "ok");
+}
+
+/* eq band I [on=E] [type=T] [freq=F] [gain=G] [q=Q]: Advanced's band screen, its rows as q2eq presses them (peq_ui.c
+ * q2eq_poll): a row past the ten only one past the last used, opening it counting it; a gain one of the picker's rows
+ * on a gained type, which turns an off band on; frequency and Q typed values, clamped as the editor clamps them; a new
+ * type brings a Q past its own down. Then Apply. */
+static int eq_band(const char *args) {
+    int b, n, on = -1, type = -1;
+    double freq = 0, q = 0, gain = 0;
+    unsigned seen = 0;
+    eq_state was, s;
+    if (sscanf(args, "%d%n", &b, &n) != 1 || b < 0 || b >= PEQ_BANDS) return -1;
+    for (const char *p = args + n; *p;) {
+        static const char *const keys[] = {"on", "type", "freq", "gain", "q"};
+        char k[8], v[40];
+        int m, i = 0;
+        if (*p != ' ' || sscanf(p, " %7[a-z]=%39[^ ]%n", k, v, &m) != 2) return -1;
+        p += m;
+        while (i < 5 && strcmp(k, keys[i])) ++i;
+        if (i == 5 || seen & 1u << i) return -1;
+        seen |= 1u << i;
+        if (i < 2) { /* a digit: on 0 off, 1 both channels, 2 left, 3 right; a type PEQ_* */
+            if (!isdigit((unsigned char)v[0]) || v[1] || v[0] - '0' >= (i ? PEQ_TYPES : 4)) return -1;
+            *(i ? &type : &on) = v[0] - '0';
+        } else if (i == 3 ? !eq_pick(v, 24, -0.5, 0, 97, &gain) : !peq_number(v, i == 2 ? &freq : &q)) return -1;
+    }
+    if (!seen) return -1;
+    eq_load_from(path(eq_rel), &was);
+    s = was;
+    if (b >= 10 && b > s.peq.count) return -1;
+    peq_band *x = &s.peq.bands[b];
+    if (type >= 0) x->type = type, x->q = x->q > PEQ_Q_MAX(type) ? PEQ_Q_MAX(type) : x->q;
+    if (seen & 4) x->frequency = freq < 20 ? 20 : freq > 20000 ? 20000 : freq;
+    if (seen & 16) x->q = q < 0.1 ? 0.1 : q > PEQ_Q_MAX(x->type) ? PEQ_Q_MAX(x->type) : q;
+    if (seen & 8) {
+        if (!PEQ_GAINED(x->type)) return -1;
+        x->gain = gain, x->enabled = x->enabled ? x->enabled : 1; /* picking a gain is using the band */
+    }
+    if (on >= 0) x->enabled = on;
+    if (s.peq.count <= b) s.peq.count = b + 1;
+    return eq_apply(&was, &s);
+}
+
+/* eq preamp P|auto (Advanced's Preamp picker: Auto, or 12 to -24 dB in 0.5 dB rows) and eq balance B (-12 to 12, above
+ * 0 the left quieter), then Apply; a preamp pick is also remembered in the card's preset loaded */
+static int eq_level(const char *what, const char *v) {
+    eq_state was, s;
+    double x;
+    int preamp = !strcmp(what, "preamp");
+    if (preamp ? strcmp(v, "auto") && !eq_pick(v, 12.5, -0.5, 1, 74, &x) : !eq_pick(v, -12, 0.5, 0, 49, &x)) return -1;
+    eq_load_from(path(eq_rel), &was);
+    s = was;
+    if (!preamp) s.peq.balance = x;
+    else if (!strcmp(v, "auto")) s.peq.automatic = 1, s.peq.preamp = peq_headroom(&s.peq);
+    else s.peq.automatic = 2, s.peq.preamp = x;
+    if (eq_apply(&was, &s)) return -1;
+    if (preamp) eq_remember_preamp(&s.peq);
+    return 0;
+}
+
+/* eq 3eq L M H: Simple's three sliders, -6 to 6 dB in 0.5 dB steps (e3_take, e3_set, e3_done): over a playing PEQ the
+ * 3EQ takes over (e3_switch); the gains saved as eq3_bands with their cut as the preamp (e3_preset), the player told
+ * only while the 3EQ plays (e3_flush) */
+static int eq_3eq(const char *args) {
+    char v[3][32];
+    double g[3];
+    int n = 0;
+    eq_state was, s;
+    if (sscanf(args, "%31s %31s %31s%n", v[0], v[1], v[2], &n) != 3 || args[n]) return -1;
+    for (int i = 0; i < 3; ++i)
+        if (!eq_pick(v[i], -6, 0.5, 0, 25, &g[i])) return -1;
+    eq_load_from(path(eq_rel), &was);
+    s = was;
+    if (s.mode == EQ_PEQ) s.mode = EQ_3, s.hold = 0;
+    eq3_bands(&s.eq3, g), s.eq3.preamp = peq_headroom(&s.eq3);
+    return eq_commit(&was, &s, s.mode == EQ_3 || s.hold);
+}
+
+/* eq reset: Advanced's Reset (peq_default, Auto, no name), then Apply */
+static int eq_reset(void) {
+    eq_state was, s;
+    eq_load_from(path(eq_rel), &was);
+    s = was;
+    peq_default(&s.peq);
+    if (eq_apply(&was, &s)) return -1;
+    eq_named.name[0] = 0;
+    return 0;
+}
+
+/* eq mode off|3eq|peq: Off with no hold (the page is not open to compare), Simple's switch on (the 3EQ, its preset
+ * made again from its gains: e3_switch), Advanced's Enabled (PEQ) */
+static int eq_set_mode(const char *m) {
+    eq_state was, s;
+    eq_load_from(path(eq_rel), &was);
+    s = was, s.hold = 0;
+    if (!strcmp(m, "off")) s.mode = EQ_OFF;
+    else if (!strcmp(m, "peq")) s.mode = EQ_PEQ;
+    else if (!strcmp(m, "3eq")) {
+        double g[3] = {s.eq3.bands[0].gain, s.eq3.bands[1].gain, s.eq3.bands[2].gain};
+        s.mode = EQ_3, eq3_bands(&s.eq3, g), s.eq3.preamp = peq_headroom(&s.eq3);
+    } else return -1;
+    return eq_commit(&was, &s, 1);
+}
+
+/* eq preset ...: list, load card=NAME or stock=NAME, save NAME [replace], rename OLD NEW, delete NAME; names
+ * percent-encoded. Answers for itself. */
+static void eq_preset(struct client *c, const char *line) {
+    const char *a = line + 10; /* past "eq preset " */
+    char name[256], other[256], file[700], to[700], enc[800];
+    eq_state was, s;
+#define SAY(...) do { client_say(c, __VA_ARGS__); return; } while (0)
+    if (!strcmp(a, "list")) {
+        char (*names)[256];
+        eq_write_out();
+        int n = eq_files(&names);
+        for (int i = 0; i < n; ++i) names[i][strlen(names[i]) - 4] = 0, field(enc, sizeof enc, names[i], 1), client_say(c, "preset card=%s", enc);
+        free(names);
+        for (int i = 0; i < EQ_STOCKS; ++i) client_say(c, "preset stock=%s", eq_stock_names[i]);
+        client_say(c, "ok");
+        return;
+    }
+    if (!strncmp(a, "load card=", 10) || !strncmp(a, "load stock=", 11)) {
+        int stock = a[5] == 's', k = -1;
+        peq_preset p;
+        peq_error e;
+        memset(&e, 0, sizeof e);
+        unfield(name, sizeof name, a + (stock ? 11 : 10), strlen(a + (stock ? 11 : 10)));
+        if (stock) {
+            for (int i = 0; i < EQ_STOCKS && k < 0; ++i)
+                if (!strcasecmp(eq_stock_names[i], name)) k = i;
+            if (k < 0) SAY("err %s", line);
+            peq_default(&p); /* Stock presets' row: their gains on the default bands, a band with a gain on, Auto */
+            for (int i = 0; i < 10; ++i) p.bands[i].enabled = (p.bands[i].gain = eq_stock_gains[k][i]) != 0;
+            p.automatic = 1;
+            snprintf(name, sizeof name, "%s", eq_stock_names[k]);
+        } else if (!eq_find(name, file, sizeof file)) SAY("err %s", line);
+        else if (!peq_import_file(file, &p, &e)) {
+            field(enc, sizeof enc, e.reason ? e.reason : "", 1);
+            SAY("err eq preset load line=%u why=%s", e.line, enc);
+        }
+        eq_load_from(path(eq_rel), &was);
+        s = was, s.peq = p; /* load_draft, then Apply: Auto's cut by eq_commit */
+        if (eq_apply(&was, &s)) SAY("err %s", line);
+        snprintf(eq_named.name, sizeof eq_named.name, "%s", name);
+        field(enc, sizeof enc, e.skipped ? e.what : "", 1);
+        SAY("eq loaded skipped=%u what=%s", e.skipped, enc);
+    }
+    if (!strncmp(a, "save ", 5)) { /* save_candidate: the PEQ saved, as Equalizer APO text */
+        const char *sp = strchr(a + 5, ' ');
+        int replace = sp && !strcmp(sp, " replace");
+        const char *t;
+        if (sp && !replace) SAY("err %s", line);
+        unfield(name, sizeof name, a + 5, sp ? (size_t)(sp - a - 5) : strlen(a + 5));
+        if (!card_mounted() || !(t = eq_preset_name(name))) SAY("err %s", line);
+        snprintf(file, sizeof file, "%s%s/%s.txt", root, eq_dir_rel, t);
+        eq_load_from(path(eq_rel), &s);
+        mkdir(path(eq_dir_rel), 0700);
+        int r = peq_export_file(file, &s.peq, replace);
+        SAY(r == 2 ? "err exists" : r ? "ok" : "err %s", line);
+    }
+    if (!strncmp(a, "rename ", 7)) { /* rename_preset: a name another preset has refused, its own in another case not */
+        const char *sp = strchr(a + 7, ' '), *t;
+        if (!sp || strchr(sp + 1, ' ')) SAY("err %s", line);
+        unfield(name, sizeof name, a + 7, (size_t)(sp - a - 7)), unfield(other, sizeof other, sp + 1, strlen(sp + 1));
+        if (!eq_find(name, file, sizeof file) || !(t = eq_preset_name(other))) SAY("err %s", line);
+        if (!strcmp(t, name)) SAY("ok");
+        snprintf(to, sizeof to, "%s%s/%s.txt", root, eq_dir_rel, t);
+        if (strcasecmp(t, name) && !access(to, F_OK)) SAY("err exists");
+        if (rename(file, to)) SAY("err %s", line);
+        if (!strcmp(eq_named.name, name)) snprintf(eq_named.name, sizeof eq_named.name, "%s", t);
+        SAY("ok");
+    }
+    if (!strncmp(a, "delete ", 7)) { /* Delete's YES: the file alone, the EQ playing as it is */
+        unfield(name, sizeof name, a + 7, strlen(a + 7));
+        SAY(eq_find(name, file, sizeof file) && !unlink(file) ? "ok" : "err %s", line);
+    }
+    client_say(c, "err %s", line);
+#undef SAY
+}
+
 static void tell_holder(const char *why) {
     if (cl[src.holder].fd >= 0) client_say(&cl[src.holder], "focus lost why=%s", why);
 }
@@ -4386,7 +4735,7 @@ static void client_line(struct client *c, char *line) {
         return;
     }
     if (!strcmp(line, "caps")) { /* Vamp API 1's capability words (docs/platform/README.md#capabilities) */
-        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear");
+        client_say(c, "caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset");
     } else if (!strcmp(line, "retry")) {
         client_say(c, stream_retry() ? "err retry" : "ok");
     } else if (!strncmp(line, "source ", 7)) {
@@ -4436,6 +4785,20 @@ static void client_line(struct client *c, char *line) {
         client_say(c, "speed mode=%d folder=%d", q.loaded ? sp.mode : 0, q.loaded && speed_folder(q.file, folder));
     } else if (sscanf(line, "speed %d%n", &a, &n) == 1 && !line[n]) {
         client_say(c, speed_set(a) ? "err %s" : "ok", line);
+    } else if (!strcmp(line, "eq state")) {
+        eq_state_say(c);
+    } else if (!strncmp(line, "eq band ", 8)) {
+        client_say(c, eq_band(line + 8) ? "err %s" : "ok", line);
+    } else if (!strncmp(line, "eq preamp ", 10) || !strncmp(line, "eq balance ", 11)) {
+        client_say(c, eq_level(line[3] == 'p' ? "preamp" : "balance", strchr(line + 3, ' ') + 1) ? "err %s" : "ok", line);
+    } else if (!strncmp(line, "eq 3eq ", 7)) {
+        client_say(c, eq_3eq(line + 7) ? "err %s" : "ok", line);
+    } else if (!strncmp(line, "eq mode ", 8)) {
+        client_say(c, eq_set_mode(line + 8) ? "err %s" : "ok", line);
+    } else if (!strcmp(line, "eq reset")) {
+        client_say(c, eq_reset() ? "err %s" : "ok", line);
+    } else if (!strncmp(line, "eq preset ", 10)) {
+        eq_preset(c, line);
     } else if (!strcmp(line, "eq")) {
         int m = eq_mode();
         client_say(c, "eq on=%d mode=%s", m != EQ_OFF, m == EQ_PEQ ? "peq" : m == EQ_3 ? "3eq" : "off");

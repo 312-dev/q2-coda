@@ -38,11 +38,86 @@
 | `click wheel`, `click button`, `click beep` | `ok`: the Clicker's click mixed into what the player plays ([q2playd: Key Tone](../playd.md#key-tone)); whoever holds the player (the queue or a source); `err click` with no player |
 | `eq` | `eq on=O mode=M`: O 1 while an EQ plays; M `off`, `3eq` (the three-band EQ) or `peq` (the parametric EQ) |
 | `eq on`, `eq off` | `ok`: the EQ switch, Control Center's EQ circle ([q2playd: The EQ switch](../playd.md#the-eq-switch)). `on` plays the parametric EQ, or keeps an EQ already playing; `off` plays none. `err eq on` or `err eq off` when the state cannot be saved |
+| `eq state` | The EQ page's state ([q2playd: EQ bands and presets](../playd.md#eq-bands-and-presets)): `eq on=O mode=M preamp=P auto=A balance=B bands=N name=NAME` (the parametric EQ's preamp in dB, A 1 on Auto, its balance in dB, above 0 the left quieter, N its bands in use, NAME the preset last loaded while it is still what is saved, else empty), then `band i=I on=E type=T freq=F gain=G q=Q` for each band in use (E 0 off, 1 both channels, 2 left, 3 right; T 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch, 7 all pass), then `eq3 low=L mid=M high=H preamp=P` (the three-band EQ's gains and its cut), then `ok`. Numbers in the fewest digits that read back exactly |
+| `eq band I [on=E] [type=T] [freq=F] [gain=G] [q=Q]` | `ok`: band I (0 to 29; past the tenth only one past the last in use, which it then counts) changed and applied: G a 0.5 dB step from -24 to 24 on a peaking or shelf band, which turns an off band on; F clamped to 20 to 20000 Hz and Q to 0.1 to 10 (a notch's 30). `err eq band ...` for anything else, nothing changed |
+| `eq preamp P`, `eq preamp auto`, `eq balance B` | `ok`: the parametric EQ's preamp (12 to -24 dB in 0.5 dB steps, or Auto, the cut for every rate) or balance (-12 to 12 in 0.5 dB steps); a preamp is also kept in the card's preset last loaded. `err ...` for another value |
+| `eq 3eq L M H` | `ok`: the three-band EQ's gains, each -6 to 6 dB in 0.5 dB steps; over a parametric EQ playing the three-band EQ takes over. `err eq 3eq ...` for another value |
+| `eq mode M` | `ok`: M `off`, `3eq` or `peq` plays. `err eq mode M` for another M |
+| `eq reset` | `ok`: the parametric EQ back to its defaults (ten bands off, Auto) |
+| `eq preset list` | `preset card=NAME` for each of the card's presets (`/mnt/mmc/EQ/NAME.txt`, Equalizer APO text), then `preset stock=NAME` for the Q2's eight, then `ok` |
+| `eq preset load card=NAME`, `eq preset load stock=NAME` | `eq loaded skipped=N what=W`: the preset is the parametric EQ's, the mode kept; N lines of the file left out, the first named W. `err eq preset load line=L why=W` for a file that does not read, `err eq preset load ...` for no such preset |
+| `eq preset save NAME [replace]` | `ok`: the parametric EQ saved as `/mnt/mmc/EQ/NAME.txt`; `err exists` for a name taken without `replace`, `err eq preset save ...` with no card or for a name the card cannot hold |
+| `eq preset rename OLD NEW`, `eq preset delete NAME` | `ok`; `err exists` for a NEW another preset has, `err ...` for no such preset or a name the card cannot hold |
 | `speed` | `speed mode=M folder=F`: the song playing's play speed, M 0 normal, 1 1.25, 2 1.5 and 3 2 times; F 1 when its folder keeps it, 0 for a song with no folder (a stream). `speed mode=0 folder=0` with nothing playing |
 | `speed M` | `ok`: the song playing at M (0 to 3) from now on, and every song in its folder from their start, as today's Vamp keeps it ([q2playd: Speed](../playd.md#speed)); a song with no folder takes it for itself alone. `err speed M` for another M, with nothing playing, or when the folder's speed cannot be saved |
 | `ab a [S]`, `ab b [S]`, `ab off` | `ok`: A-B Repeat, as today's Now Playing More sets it ([q2playd: A-B Repeat](../playd.md#a-b-repeat)): point A, then point B, at S seconds into the song or, with no S, the second playing; from then on the song plays from B back to A, again and again, until `ab off`, another song, a stop or a source clears both. `err ab ...` with nothing loaded, while a source plays, for B with no A or not after A, or for S past the song's length |
 | (any start) | `err nooutput` for a `play`, a `resume` or `toggle` from a pause or a stop, `next`, `previous` or a `source` with nothing to play to: neither jack, no Bluetooth headset, no car ([q2playd: Headphones Required](../playd.md#headphones-required)). Nothing changes, and the service itself shows the owner "Connect headphones or Bluetooth to play" (Q2UI/1 `toast`), so a client does not toast it again. A `pause` always passes |
-| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear` |
+| `caps` | `caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset` |
+
+The EQ page:
+
+```conformance
+> Q2PLAY/1
+< Q2PLAY/1 ok
+> eq state
+< eq on=0 mode=off preamp=0 auto=1 balance=0 bands=10 name=
+< band i=0 on=0 type=0 freq=31 gain=0 q=1.41
+< band i=1 on=0 type=0 freq=63 gain=0 q=1.41
+< band i=2 on=0 type=0 freq=125 gain=0 q=1.41
+< band i=3 on=0 type=0 freq=250 gain=0 q=1.41
+< band i=4 on=0 type=0 freq=500 gain=0 q=1.41
+< band i=5 on=0 type=0 freq=1000 gain=0 q=1.41
+< band i=6 on=0 type=0 freq=2000 gain=0 q=1.41
+< band i=7 on=0 type=0 freq=4000 gain=0 q=1.41
+< band i=8 on=0 type=0 freq=8000 gain=0 q=1.41
+< band i=9 on=0 type=0 freq=16000 gain=0 q=1.41
+< eq3 low=0 mid=0 high=0 preamp=0
+< ok
+> eq band 5 gain=3 freq=1200
+< ok
+> eq band 5 gain=3.25
+< err eq band 5 gain=3.25
+> eq preamp 1.5
+< ok
+> eq preamp 13
+< err eq preamp 13
+> eq balance -2
+< ok
+> eq mode peq
+< ok
+> eq
+< eq on=1 mode=peq
+> eq 3eq 2 0 -1.5
+< ok
+> eq
+< eq on=1 mode=3eq
+> eq mode off
+< ok
+> eq mode loud
+< err eq mode loud
+> eq reset
+< ok
+> eq preset list
+< preset stock=Pop
+< preset stock=Rock
+< preset stock=Dance
+< preset stock=Blues
+< preset stock=Metal
+< preset stock=Vocal
+< preset stock=Classical
+< preset stock=Jazz
+< ok
+> eq preset load stock=Rock
+< eq loaded skipped=0 what=
+> eq preset load card=Nothing
+< err eq preset load card=Nothing
+> eq preset save Mine
+< err eq preset save Mine
+> eq preset rename Mine Yours
+< err eq preset rename Mine Yours
+> eq preset delete Mine
+< err eq preset delete Mine
+```
 
 The Ratings lists:
 
@@ -195,7 +270,7 @@ The holder is told, by a line between answers, when it loses the player for any 
 > Q2PLAY/1
 < Q2PLAY/1 ok
 > caps
-< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear
+< caps play toggle pause resume next previous seek scan volume stop now watch source focus output rating rate like album click eq queue mode speed retry ab plays rated queue-list queue-move queue-remove queue-play queue-clear eq-state eq-mode eq-band eq-preamp eq-balance eq-3eq eq-reset eq-preset
 > now
 < ~ now title= artist= album= state=0 pos=0 len=0 volume=\d+ id=0 shuffle=\d repeat=\d wait=0 down=0 ab_a=-1 ab_b=-1 source= have=0 total=0 reason= speaker=
 > retry

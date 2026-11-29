@@ -1,7 +1,7 @@
 #ifndef Q2_PEQ_TYPES_H
 #define Q2_PEQ_TYPES_H
 /* The EQ's presets and state as stored and passed around: peq.h's types that need nothing of the
- * platform, so the q2eq helper (q2eq.c, docs/adb.md#q2eq) shares them with demo. */
+ * platform, so the q2eq helper (q2eq.c, docs/adb.md#q2eq) and VampOS's q2playd share them with demo. */
 
 #define PEQ_BANDS 30 /* 10 per side plus 10 shared, as L/R APO files use */
 /* A band's type (docs/internals.md#parametric-eq): the RBJ Audio EQ Cookbook's biquads, in the
@@ -38,5 +38,14 @@ typedef struct {
     int mode, hold;
     peq_preset peq, eq3;
 } eq_state;
+
+/* Why peq_parse failed, at line; or, when it loads, what it left out: skipped lines, the first at
+ * line, reason as a failure would give it, and what a word or two naming it for a message. */
+typedef struct {
+    unsigned line;
+    const char *reason;
+    unsigned skipped;
+    char what[24];
+} peq_error;
 
 #endif

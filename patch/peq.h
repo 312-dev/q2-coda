@@ -103,15 +103,6 @@ static inline int ink_vgcanvas_set_fill_linear_gradient(void *vg, float sx, floa
 #define EQ_OUTPUTS                                                                                 \
     PEQ_ROOT "/mnt/data/peq-outputs" /* EQ per Output: an eq_state per output, and owner */
 #define EQ_DEVICES 32                /* Bluetooth devices remembered at once */
-
-/* Why peq_parse failed, at line; or, when it loads, what it left out: skipped lines, the first at
- * line, reason as a failure would give it, and what a word or two naming it for a message. */
-typedef struct {
-    unsigned line;
-    const char *reason;
-    unsigned skipped;
-    char what[24];
-} peq_error;
 typedef struct {
     double b0, b1, b2, a1, a2;
 } peq_coeff;

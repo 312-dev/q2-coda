@@ -102,6 +102,7 @@ class Player:
         self.s.settimeout(0.05)
         self.got, self.buf = [], b''
         self.info = '0|0|0|0|FLAC|16'
+        self.root, self.eq_seen = root, []  # the EQ state on disk as each mcl-seteq came, which q2player reads then
 
     def pump(self, seconds=0.3):
         end = time.monotonic() + seconds
@@ -121,6 +122,9 @@ class Player:
                     self.say('media-info', self.info)
                 else:
                     self.got.append((name, arg))
+                    if name == 'mcl-seteq':  # player/dsp.c dsp_eq_changed: q2player loads the state on disk now
+                        p = self.root/'mnt/data/peq-active'
+                        self.eq_seen.append(p.read_bytes() if p.exists() else None)
             self.buf = self.buf[self.buf.rfind(b'}') + 1:]
 
     def say(self, name, arg):
@@ -4079,6 +4083,417 @@ def test_an_eq_state_not_saved_is_an_error_and_nothing_changes(run):
     assert not (root/'mnt/data/peq-active').exists() and ini_key(root, 'EQFLAG') is None
     pl.pump()
     assert not [g for g in pl.got if g[0] == 'mcl-seteq']
+
+
+# ---- EQ bands and presets (docs/playd.md#eq-bands-and-presets) ----
+
+class PeqError(C.Structure):  # patch/peq.h
+    _fields_ = [('line', C.c_uint), ('reason', C.c_char_p), ('skipped', C.c_uint), ('what', C.c_char * 24)]
+
+
+@pytest.fixture(scope='session')
+def peq(level):
+    """patch/peq.c's own reading and writing, from the same library: what the editor makes of a file"""
+    level.peq_import_file.argtypes = [C.c_char_p, C.POINTER(Preset), C.POINTER(PeqError)]
+    level.peq_export.argtypes, level.peq_export.restype = [C.POINTER(Preset), C.c_char_p, C.c_uint], C.c_uint
+    level.eq_effective.argtypes = [C.POINTER(EqState), C.POINTER(Preset)]
+    level.peq_default.argtypes = [C.POINTER(Preset)]
+    level.eq3_bands.argtypes = [C.POINTER(Preset), C.POINTER(C.c_double * 3)]
+    return level
+
+
+def num(v):
+    """patch/peq.c decimal: the fewer digits of %.15g and %.17g that read back as v"""
+    s = f'{v:.15g}'
+    return s if float(s) == v else f'{v:.17g}'
+
+
+def effective(lib, data):
+    """what q2player plays from a Q2PEQ03 record (patch/peq.c eq_effective, player/dsp.c)"""
+    assert data[:8] == b'Q2PEQ03\0'
+    out = Preset()
+    lib.eq_effective(C.byref(EqState.from_buffer_copy(data[8:])), C.byref(out))
+    return out
+
+
+def told(pl):
+    pl.pump()
+    return [g for g in pl.got if g[0] == 'mcl-seteq']
+
+
+def today(mode=EQ_PEQ):
+    """an EQ state today's editor could have saved: three PEQ bands of each kind, a picked preamp, a balance, a 3EQ"""
+    s = eq_boost(mode, automatic=2, preamp=-4.5)
+    s.peq.count, s.peq.balance, s.peq.bypass = 3, 1.5, 0
+    s.peq.bands[1] = Band(2, 1, 120.0, -3.5, 0.71)
+    s.peq.bands[2] = Band(0, 3, 15000.0, 0.0, 0.7071)
+    for i in range(3, 30):
+        s.peq.bands[i] = Band(0, 0, 1000.0, 0.0, 1.41)  # peq_default's unused rows, as every saved state has them
+    return s
+
+
+def state_lines(a):
+    a.say('eq state')
+    out = []
+    while not out or out[-1] not in ('ok',) and not out[-1].startswith('err'):
+        out.append(a.line())
+    return out
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_eq_state_reads_today_s_record_and_leaves_it_as_it_was(run):
+    """the owner's /mnt/data/peq-active, as today's editor saved it: every field read, and the file untouched"""
+    root, pl = run
+    before = (root/'mnt/data/peq-active').read_bytes()
+    a = api(root)
+    assert state_lines(a) == [
+        'eq on=1 mode=peq preamp=-4.5 auto=0 balance=1.5 bands=3 name=',
+        'band i=0 on=1 type=0 freq=1000 gain=6 q=1',
+        'band i=1 on=2 type=1 freq=120 gain=-3.5 q=0.71',
+        'band i=2 on=0 type=3 freq=15000 gain=0 q=0.7071',
+        'eq3 low=0 mid=0 high=0 preamp=0',
+        'ok']
+    assert (root/'mnt/data/peq-active').read_bytes() == before
+
+
+def test_eq_state_with_none_saved_is_the_editor_s_defaults(run):
+    """eq_load's defaults (peq_default, a flat 3EQ): ten bands off at the graphic EQ's frequencies, Auto"""
+    root, pl = run
+    lines = state_lines(api(root))
+    assert lines[0] == 'eq on=0 mode=off preamp=0 auto=1 balance=0 bands=10 name='
+    assert lines[1:11] == [f'band i={i} on=0 type=0 freq={f} gain=0 q=1.41'
+                           for i, f in enumerate((31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000))]
+    assert lines[11:] == ['eq3 low=0 mid=0 high=0 preamp=0', 'ok']
+    assert not (root/'mnt/data/peq-active').exists(), 'a read writes nothing'
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_a_band_change_is_saved_every_other_byte_kept_and_the_player_plays_it(run, peq):
+    """peq_ui.c action's band rows then Apply (apply, eq_commit): the band's fields as picked and typed, the preset
+    otherwise as it was, the mode kept; q2player told with stock's call and the state it then loads plays the band"""
+    root, pl = run
+    a = api(root)
+    a.say('eq band 1 type=2 freq=2500 gain=4 q=0.9 on=3')
+    assert a.line() == 'ok'
+    want = today()
+    want.peq.bands[1] = Band(3, 2, 2500.0, 4.0, 0.9)
+    assert bytes(eq_read(root)) == bytes(want), 'that band alone changed'
+    assert told(pl) == [SETEQ]
+    heard = effective(peq, pl.eq_seen[-1])
+    assert (heard.bypass, heard.count, heard.preamp, heard.balance) == (0, 3, -4.5, 1.5)
+    assert tuple(getattr(heard.bands[1], f) for f, _ in Band._fields_) == (3, 2, 2500.0, 4.0, 0.9)
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, eq_boost(EQ_PEQ, automatic=1))])
+def test_a_band_change_on_auto_saves_auto_s_cut_for_every_rate(run, level):
+    """follow_auto: a band edit on Auto keeps the preamp the cut the editor would save"""
+    root, pl = run
+    a = api(root)
+    a.say('eq band 0 gain=9')
+    assert a.line() == 'ok'
+    want = eq_boost()
+    want.peq.bands[0].gain = 9.0
+    s = eq_read(root)
+    assert (s.peq.automatic, s.peq.preamp, s.peq.bands[0].gain) == (1, level.peq_headroom(C.byref(want.peq)), 9.0)
+    assert s.peq.preamp < -6
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_band_values_are_the_editor_s(run):
+    """picks: a gain is a 0.5 dB row from -24 to 24, on a gained type alone, and turns an off band on; frequency and
+    Q are typed values clamped as the editor clamps them (20 to 20000 Hz, Q 0.1 to 10, a notch's 30); a row past the
+    ten is offered only one past the last used, and opening it counts it"""
+    root, pl = run
+    a = api(root)
+    for bad in ('eq band 0 gain=3.25', 'eq band 0 gain=24.5', 'eq band 2 gain=3', 'eq band 0', 'eq band 30 on=1',
+                'eq band 11 on=1', 'eq band 0 type=8', 'eq band 0 on=4', 'eq band 0 freq=x', 'eq band 0 loud=1'):
+        a.say(bad)
+        assert a.line() == f'err {bad}', bad
+    assert told(pl) == [], 'nothing refused reached the player'
+    for line in ('eq band 0 freq=5 q=50', 'eq band 2 type=6 q=30', 'eq band 3 gain=-2', 'eq band 9 on=1', 'eq band 10 on=1'):
+        a.say(line)
+        assert a.line() == 'ok', line
+    s = eq_read(root)
+    assert (s.peq.bands[0].frequency, s.peq.bands[0].q) == (20.0, 10.0)
+    assert (s.peq.bands[2].type, s.peq.bands[2].q) == (6, 30.0)
+    assert (s.peq.bands[3].enabled, s.peq.bands[3].gain, s.peq.count) == (1, -2.0, 11), 'a gain picked uses the band'
+    a.say('eq band 2 type=0')
+    assert a.line() == 'ok'
+    assert eq_read(root).peq.bands[2].q == 10.0, "moving off a notch brings Q to 10"
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_preamp_and_balance_are_the_picker_s_rows(run, level):
+    root, pl = run
+    a = api(root)
+    for bad in ('eq preamp 12.5', 'eq preamp -24.5', 'eq preamp 1.25', 'eq balance 12.5', 'eq balance x'):
+        a.say(bad)
+        assert a.line() == f'err {bad}', bad
+    a.say('eq preamp 12')
+    assert a.line() == 'ok'
+    assert (eq_read(root).peq.automatic, eq_read(root).peq.preamp) == (2, 12.0)
+    a.say('eq balance -12')
+    assert a.line() == 'ok'
+    assert eq_read(root).peq.balance == -12.0
+    a.say('eq preamp auto')
+    assert a.line() == 'ok'
+    s = eq_read(root)
+    assert (s.peq.automatic, s.peq.preamp) == (1, level.peq_headroom(C.byref(s.peq)))
+    assert len(told(pl)) == 3
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_the_3eq_s_gains_take_over_from_a_playing_peq(run, peq, level):
+    """e3_take then e3_set and e3_done: a slider taken while PEQ plays turns the 3EQ on (e3_switch), the gains saved
+    as eq3_bands with their cut as the preamp (e3_preset), PEQ's preset kept"""
+    root, pl = run
+    a = api(root)
+    for bad in ('eq 3eq 6.5 0 0', 'eq 3eq 0 0.25 0', 'eq 3eq 1 2'):
+        a.say(bad)
+        assert a.line() == f'err {bad}', bad
+    a.say('eq 3eq 2 -1.5 6')
+    assert a.line() == 'ok'
+    want = Preset()
+    peq.eq3_bands(C.byref(want), C.byref((C.c_double * 3)(2, -1.5, 6)))
+    want.preamp = level.peq_headroom(C.byref(want))
+    s = eq_read(root)
+    assert s.mode == EQ_3 and bytes(s.eq3) == bytes(want) and bytes(s.peq) == bytes(today().peq)
+    assert told(pl) == [SETEQ] and bytes(effective(peq, pl.eq_seen[-1]))[8:] == bytes(want)[8:]
+    a.say('eq')
+    assert a.line() == 'eq on=1 mode=3eq'
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today(EQ_OFF))])
+def test_the_3eq_s_gains_with_the_eq_off_are_saved_and_not_heard(run):
+    """e3_flush: the player is told only while the 3EQ plays"""
+    root, pl = run
+    a = api(root)
+    a.say('eq 3eq 1 1 1')
+    assert a.line() == 'ok'
+    s = eq_read(root)
+    assert s.mode == EQ_OFF and [s.eq3.bands[i].gain for i in range(3)] == [1.0, 1.0, 1.0]
+    assert told(pl) == []
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today(EQ_OFF))])
+def test_eq_mode_picks_which_eq_plays(run):
+    """Advanced's Enabled (PEQ, the 3EQ off) and Simple's switch (the 3EQ, PEQ off; Off with no hold, as with the
+    page closed): saved, EQFLAG following on and off, the player told"""
+    root, pl = run
+    a = api(root)
+    for line, mode, flag in (('eq mode 3eq', EQ_3, '1'), ('eq mode peq', EQ_PEQ, '1'), ('eq mode off', EQ_OFF, '0')):
+        a.say(line)
+        assert a.line() == 'ok'
+        s = eq_read(root)
+        assert (s.mode, s.hold, ini_key(root, 'EQFLAG')) == (mode, 0, flag), line
+    assert len(told(pl)) == 3
+    a.say('eq mode loud')
+    assert a.line() == 'err eq mode loud'
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_a_change_that_changes_nothing_writes_nothing(run):
+    root, pl = run
+    p = root/'mnt/data/peq-active'
+    before = p.read_bytes()
+    os.utime(p, (1, 1))
+    a = api(root)
+    for line in ('eq band 0 gain=6', 'eq preamp -4.5', 'eq mode peq', 'eq balance 1.5'):
+        a.say(line)
+        assert a.line() == 'ok', line
+    assert p.read_bytes() == before and p.stat().st_mtime == 1 and told(pl) == []
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_eq_reset_is_the_editor_s_reset_applied(run, peq):
+    root, pl = run
+    a = api(root)
+    a.say('eq reset')
+    assert a.line() == 'ok'
+    want = Preset()
+    peq.peq_default(C.byref(want))
+    want.bypass, want.automatic = 0, 1  # the switch's bypass is kept; Auto's cut of a flat preset is 0
+    s = eq_read(root)
+    assert s.mode == EQ_PEQ and bytes(s.peq) == bytes(want)
+
+
+PRESET = ('# a made-up preset\nDevice: Speakers\nPreamp: -3 dB\nFilter 1: ON PK Fc 200 Hz Gain 2.5 dB Q 1.2\n'
+          'Filter 2: ON HSC Fc 8000 Hz Gain -1 dB Q 0.7\n')
+
+
+def card(root, files=None, mounted=True):
+    """the card: /mnt/mmc/EQ's presets, and its mount line in /proc/mounts"""
+    (root/'mnt/mmc/EQ').mkdir(parents=True, exist_ok=True)
+    for name, text in (files or {}).items():
+        (root/'mnt/mmc/EQ'/name).write_bytes(text.encode() if isinstance(text, str) else text)
+    (root/'proc').mkdir(exist_ok=True)
+    (root/'proc/mounts').write_text('/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n' if mounted else '')
+
+
+def preset_lines(a):
+    a.say('eq preset list')
+    out = []
+    while not out or out[-1] != 'ok' and not out[-1].startswith('err'):
+        out.append(a.line())
+    return out
+
+
+STOCKS = ['Pop', 'Rock', 'Dance', 'Blues', 'Metal', 'Vocal', 'Classical', 'Jazz']
+
+
+@pytest.mark.parametrize('prepare', [lambda root: card(root, {'Bright.txt': PRESET, 'a warm.TXT': PRESET, 'notes.md': 'x'})])
+def test_the_preset_list_is_the_card_s_txt_files_then_stock_s_eight(run):
+    """list_files(PEQ_FOLDER, ".txt"): the extension in any case, sorted as strcmp sorts them; then stock_names"""
+    root, pl = run
+    (root/'mnt/mmc/EQ/sub.txt').mkdir()
+    assert preset_lines(api(root)) == ['preset card=Bright', 'preset card=a%20warm',
+                                       *(f'preset stock={n}' for n in STOCKS), 'ok']
+
+
+@pytest.mark.parametrize('prepare', [lambda root: (card(root, {'Warm Room.txt': PRESET}), eq_write(root, today(EQ_OFF)))])
+def test_a_card_preset_loads_as_the_editor_reads_it_and_applies(run, peq):
+    """Presets' row then Apply: peq_import_file's preset, Auto's cut where it has none picked, the switch's bypass
+    kept, the mode kept (Off here: saved, nothing heard); its name the state's; the file on the card untouched"""
+    root, pl = run
+    a = api(root)
+    want, e = Preset(), PeqError()
+    assert peq.peq_import_file(str(root/'mnt/mmc/EQ/Warm Room.txt').encode(), C.byref(want), C.byref(e))
+    assert e.skipped == 1 and e.what
+    a.say('eq preset load card=Warm%20Room')
+    assert a.line() == f'eq loaded skipped=1 what={e.what.decode()}'
+    want.bypass = 1  # apply's draft.bypass: PEQ is not what plays
+    s = eq_read(root)
+    assert s.mode == EQ_OFF and bytes(s.peq) == bytes(want) and want.automatic == 2 and want.preamp == -3.0
+    assert (root/'mnt/mmc/EQ/Warm Room.txt').read_text() == PRESET
+    assert state_lines(a)[0] == 'eq on=0 mode=off preamp=-3 auto=0 balance=0 bands=2 name=Warm%20Room'
+    a.say('eq mode peq')
+    assert a.line() == 'ok'
+    assert len(told(pl)) == 2, 'the load and the switch'
+    heard = effective(peq, pl.eq_seen[-1])
+    assert (heard.bypass, heard.count, heard.bands[0].frequency, heard.bands[0].gain) == (0, 2, 200.0, 2.5)
+
+
+@pytest.mark.parametrize('prepare', [lambda root: (card(root, {'Bad.txt': 'Filter 1: ON PK Fc 200 Hz Gain 99 dB Q 1\n'}),
+                                                   eq_write(root, today()))])
+def test_a_preset_that_does_not_read_says_why_and_changes_nothing(run):
+    root, pl = run
+    before = (root/'mnt/data/peq-active').read_bytes()
+    a = api(root)
+    a.say('eq preset load card=Bad')
+    assert re.fullmatch(r'err eq preset load line=1 why=\S+', a.line())
+    a.say('eq preset load card=Missing')
+    assert a.line() == 'err eq preset load card=Missing'
+    a.say('eq preset load stock=Disco')
+    assert a.line() == 'err eq preset load stock=Disco'
+    assert (root/'mnt/data/peq-active').read_bytes() == before and told(pl) == []
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_a_stock_preset_loads_reset_user_eq_s_gains(run, peq, level):
+    """stock_gains' Rock over peq_default's ten bands, a band on where it has a gain, Auto"""
+    root, pl = run
+    a = api(root)
+    a.say('eq preset load stock=rock')
+    assert a.line() == 'eq loaded skipped=0 what='
+    want = Preset()
+    peq.peq_default(C.byref(want))
+    for k, g in enumerate((-2, 0, 2, 4, -2, -2, 0, 0, 4, 4)):
+        want.bands[k].gain, want.bands[k].enabled = g, int(g != 0)
+    want.bypass, want.automatic = 0, 1
+    want.preamp = level.peq_headroom(C.byref(want))
+    assert bytes(eq_read(root).peq) == bytes(want)
+    assert state_lines(a)[0].endswith(' name=Rock')
+    assert told(pl) == [SETEQ]
+
+
+@pytest.mark.parametrize('prepare', [lambda root: (card(root, {'Warm.txt': PRESET}), eq_write(root, today()))])
+def test_a_preamp_pick_is_written_to_the_card_preset_it_came_from(run, peq):
+    """remember_preamp: automatic and preamp alone, the file written out again by peq_export; not for a file with
+    lines the parser left out (here: Device), which stays as it is"""
+    root, pl = run
+    clean = PRESET.replace('Device: Speakers\n', '')
+    (root/'mnt/mmc/EQ/Warm.txt').write_text(clean)
+    a = api(root)
+    a.say('eq preset load card=Warm')
+    assert a.line() == 'eq loaded skipped=0 what='
+    a.say('eq preamp auto')
+    assert a.line() == 'ok'
+    p, e = Preset(), PeqError()
+    assert peq.peq_import_file(str(root/'mnt/mmc/EQ/Warm.txt').encode(), C.byref(p), C.byref(e))
+    assert (p.automatic, p.preamp) == (1, eq_read(root).peq.preamp)
+    text = C.create_string_buffer(4096)
+    n = peq.peq_export(C.byref(p), text, 4096)
+    assert (root/'mnt/mmc/EQ/Warm.txt').read_bytes() == text.raw[:n]
+
+
+@pytest.mark.parametrize('prepare', [lambda root: eq_write(root, today())])
+def test_a_save_writes_the_preset_playing_as_equalizer_apo_text(run, peq):
+    """save_candidate: peq_export_file of the preset, a name taken asked to be replaced (Replace), a name with a
+    character FAT cannot hold refused (preset_name); none without the card"""
+    root, pl = run
+    card(root, mounted=False)
+    a = api(root)
+    a.say('eq preset save Mine')
+    assert a.line() == 'err eq preset save Mine', 'no card'
+    card(root)
+    for bad in ('eq preset save a%2Fb', 'eq preset save .hidden', 'eq preset save %20'):
+        a.say(bad)
+        assert a.line() == f'err {bad}', bad
+    a.say('eq preset save My%20Room.')
+    assert a.line() == 'ok'
+    text = C.create_string_buffer(4096)
+    n = peq.peq_export(C.byref(today().peq), text, 4096)
+    assert (root/'mnt/mmc/EQ/My Room.txt').read_bytes() == text.raw[:n], 'trailing dots dropped, as FAT drops them'
+    a.say('eq preset save My%20Room')
+    assert a.line() == 'err exists'
+    a.say('eq band 0 gain=1')
+    assert a.line() == 'ok'
+    a.say('eq preset save My%20Room replace')
+    assert a.line() == 'ok'
+    assert (root/'mnt/mmc/EQ/My Room.txt').read_bytes() != text.raw[:n]
+
+
+@pytest.mark.parametrize('prepare', [lambda root: card(root, {'One.txt': PRESET, 'Two.txt': PRESET})])
+def test_rename_and_delete_act_on_the_card_s_files(run):
+    """rename_preset (a name taken, another case of its own allowed) and Delete's YES"""
+    root, pl = run
+    a = api(root)
+    a.say('eq preset load card=One')
+    assert a.line().startswith('eq loaded ')
+    a.say('eq preset rename One Two')
+    assert a.line() == 'err exists'
+    a.say('eq preset rename One a%3Ab')
+    assert a.line() == 'err eq preset rename One a%3Ab'
+    a.say('eq preset rename One First%20One')
+    assert a.line() == 'ok'
+    assert sorted(p.name for p in (root/'mnt/mmc/EQ').iterdir()) == ['First One.txt', 'Two.txt']
+    assert state_lines(a)[0].endswith(' name=First%20One'), "the applied preset's name follows"
+    a.say('eq preset rename Two two')
+    assert a.line() == 'ok'
+    a.say('eq preset delete two')
+    assert a.line() == 'ok'
+    a.say('eq preset delete two')
+    assert a.line() == 'err eq preset delete two'
+    assert sorted(p.name for p in (root/'mnt/mmc/EQ').iterdir()) == ['First One.txt']
+
+
+def legacy(root, preset):
+    (root/'mnt/data/peq-presets').mkdir(parents=True)
+    (root/'mnt/data/peq-presets/Old.peq').write_bytes(b'Q2PEQ02\0' + bytes(preset))
+
+
+@pytest.mark.parametrize('prepare', [lambda root: (legacy(root, today().peq), card(root))])
+def test_earlier_binary_presets_are_written_out_to_the_card_once(run, peq):
+    """write_out: each /mnt/data/peq-presets/*.peq as EQ/<name>.txt (bypass 0, never picked as Auto), .written
+    marking it done, the binaries kept"""
+    root, pl = run
+    assert 'preset card=Old' in preset_lines(api(root))
+    p = today().peq
+    p.bypass = 0
+    text = C.create_string_buffer(4096)
+    n = peq.peq_export(C.byref(p), text, 4096)
+    assert (root/'mnt/mmc/EQ/Old.txt').read_bytes() == text.raw[:n]
+    assert (root/'mnt/data/peq-presets/.written').exists() and (root/'mnt/data/peq-presets/Old.peq').exists()
 
 
 # ---- a song played while it arrives (docs/playd.md#a-song-played-while-it-arrives) ----

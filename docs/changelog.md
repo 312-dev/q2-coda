@@ -1,6 +1,7 @@
 # Changelog
 
 - **Unreleased (q2-coda)**:
+  - VampOS: the EQ's bands, preamp, balance, the three-band EQ's sliders and the presets (your card's EQ folder and the eight built-in ones: load, save, rename, delete) can now be read and changed and are heard at once, from the same files today's Vamp keeps, once the new EQ page uses them.
   - VampOS: Settings' Reset Settings, About's version and storage, Date & Time, Screen Off Time, DLNA, Wi-Fi Transfer, Folder Root and the rest of Display can now be saved and take effect as on today's Vamp, once the new Settings pages use them; Reset removes the same files today's does, and never your music.
   - VampOS: a song whose file lists its album artist (or a sort name) before its album no longer shows the album artist as its album; the same for artist, title, composer, track and disc numbers. The library is read again once by itself to correct songs already listed.
   - VampOS: Standby Limit, In-Vehicle Mode's shutdown 10 seconds after the car's power goes, and USB DAC Charging now work as on today's Vamp; they were saved but did nothing.
