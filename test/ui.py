@@ -1792,7 +1792,7 @@ class EqStandIn:
 
 
 # Settings > Playback > EQ on Vamp OS (ui/page_eq.c) as the stand-in's default state shows it: Simple, then Advanced
-EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0.0 dB', 'Mid\t0.0 dB', 'High\t0.0 dB', 'Advanced']
+EQ_SIMPLE = ['Enabled', 'Presets', 'Reset', 'Low\t0', 'Mid\t0', 'High\t0', 'Advanced']
 EQ_ADVANCED = (['Reset to defaults', 'Enabled', 'EQ per Output\tOff', 'Balance\tCenter', 'Preamp\tAuto', 'Presets']
                + [f'{i + 1}  Peaking {f} Hz\tOff' for i, f in enumerate([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 1000])])
 EQ_PRESETS = ['Stock presets', 'Save editor preset', 'Rename a preset', 'Delete a preset']
@@ -1871,12 +1871,12 @@ def eq_vamp(binary, work):
     played.bands[11].update(on=1, type=6, freq=50, q=30)
     out = run(lead + ['rows @rs.txt'] + to('Advanced', EQ_SIMPLE) + ['key centre', 'rest', 'rows @ra.txt'], eq=played,
               config='[IPOD]\nLIGHT=0\n[Q2POD]\nEQOUTPUT=1\n')
-    want_a = (['Reset to defaults', 'Enabled', 'EQ per Output\tOn', 'Balance\tR 1.0 dB', 'Preamp\t-3.5 dB', 'Presets\tRock',
+    want_a = (['Reset to defaults', 'Enabled', 'EQ per Output\tOn', 'Balance\tR 1', 'Preamp\t-3.5', 'Presets\tRock',
                '1  Peaking 31 Hz\t+3.0 dB', '2  Low pass 63 Hz L\tOn'] + EQ_ADVANCED[8:15] + ['10  Peaking 16000 Hz\tOff',
                '11  Peaking 1000 Hz\tOff', '12  Notch 50 Hz\tOn', '13  Peaking 1000 Hz\tOff'])
-    good &= check("`eq state`'s values shown: Simple's Presets the PEQ playing (Rock) and its gains, Advanced's Balance R 1.0 dB, "
-                  'Preamp -3.5 dB, EQ per Output On, the bands to one past the 12 in use',
-                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1.0 dB', 'Mid\t0.0 dB', 'High\t-1.5 dB', 'Advanced']
+    good &= check("`eq state`'s values shown: Simple's Presets the PEQ playing (Rock) and its gains, Advanced's Balance R 1, "
+                  'Preamp -3.5, EQ per Output On, the bands to one past the 12 in use',
+                  out['rows'].get('rs') == ['Enabled', 'Presets\tRock', 'Reset', 'Low\t+1', 'Mid\t0', 'High\t-1.5', 'Advanced']
                   and out['rows'].get('ra') == want_a, f"{out['rows'].get('rs')} {out['rows'].get('ra')}")
 
     # the switches: Simple's on (the 3EQ), Advanced's on (the PEQ) and off
@@ -1890,9 +1890,9 @@ def eq_vamp(binary, work):
     out = run(lead + to('Low', EQ_SIMPLE) + ['key centre', 'run 50', 'tick 2', 'run 50', 'tick -1', 'run 50', 'key centre', 'run 50']
               + ['tick 2', 'rest', 'key centre', 'run 50', 'tick 3', 'run 50', 'key centre', 'run 50', 'rows @rs.txt'], eq=high)
     good &= check('Low grabbed and turned 2 then -1 says eq 3eq 0.5 0 5.5, eq 3eq 1 0 5.5, eq 3eq 0.5 0 5.5; High at 5.5 turned 3 '
-                  'says eq 3eq 0.5 0 6 alone, showing +6.0 dB',
+                  'says eq 3eq 0.5 0 6 alone, showing +6',
                   out['words'][1:] == ['eq 3eq 0.5 0 5.5', 'eq 3eq 1 0 5.5', 'eq 3eq 0.5 0 5.5', 'eq 3eq 0.5 0 6']
-                  and 'High\t+6.0 dB' in out['rows'].get('rs', []), f"{out['words']} {out['rows'].get('rs')}")
+                  and 'High\t+6' in out['rows'].get('rs', []), f"{out['words']} {out['rows'].get('rs')}")
     out = run(lead + to('Reset', EQ_SIMPLE) + ['key centre', 'run 100', 'key centre', 'run 100'], eq=EqStandIn(eq3=[2, 0, 0]))
     good &= check("Simple's Reset with Low at 2 says eq 3eq 0 0 0 once, and again with all at 0 nothing",
                   out['words'][1:] == ['eq 3eq 0 0 0'], str(out['words']))
@@ -1901,10 +1901,10 @@ def eq_vamp(binary, work):
     out = run(adv + to('Balance', EQ_ADVANCED) + ['key centre', 'run 50', 'tick -3', 'run 50', 'key centre', 'run 50', 'tick 1',
                                                    'rest', 'key centre', 'run 50', 'tick -2', 'run 50', 'tick 2', 'run 50',
                                                    'key centre', 'run 50', 'rows @ra.txt'])
-    good &= check('Balance turned -3 says eq balance -0.5, -1, -1.5 (L 1.5 dB); Preamp from Auto -2 then 2 says eq preamp 12, '
+    good &= check('Balance turned -3 says eq balance -0.5, -1, -1.5 (L 1.5); Preamp from Auto -2 then 2 says eq preamp 12, '
                   '11.5, 12 and eq preamp auto', out['words'][1:] == ['eq balance -0.5', 'eq balance -1', 'eq balance -1.5',
                                                                       'eq preamp 12', 'eq preamp 11.5', 'eq preamp 12', 'eq preamp auto']
-                  and 'Balance\tL 1.5 dB' in out['rows'].get('ra', []) and 'Preamp\tAuto' in out['rows'].get('ra', []),
+                  and 'Balance\tL 1.5' in out['rows'].get('ra', []) and 'Preamp\tAuto' in out['rows'].get('ra', []),
                   f"{out['words']} {out['rows'].get('ra')}")
     low = EqStandIn(preamp=-24, auto=0, balance=12)
     out = run(adv + to('Balance', EQ_ADVANCED) + ['key centre', 'run 50', 'tick 2', 'run 50', 'key centre', 'run 50', 'tick 1',
@@ -1912,7 +1912,7 @@ def eq_vamp(binary, work):
     good &= check('Balance at 12 turned up and Preamp at -24 turned down say nothing', out['words'][1:] == [], str(out['words']))
 
     # a band's page
-    band = ['Band 1', 'Band', 'Type\tPeaking', 'Frequency\t98 Hz', 'Gain\t0.0 dB', 'Q\t1.41']
+    band = ['Band 1', 'Band', 'Type\tPeaking', 'Frequency\t98', 'Gain\t0', 'Q\t1.41']
     def one():  # a stand-in of its own each run: a run's changes stay in it
         s = EqStandIn()
         s.bands[0].update(freq=98)
@@ -1935,8 +1935,11 @@ def eq_vamp(binary, work):
               + ['key centre', 'rest', 'rows @rd.txt'], eq=one())
     good &= check("The band's switch says on=1, Channels on=2 (Left), Type's Notch type=6, its page gone and Gain with it",
                   out['words'][1:] == ['eq band 0 on=1', 'eq band 0 on=2', 'eq band 0 type=6']
-                  and out['rows'].get('rd') == ['Band 1', 'Band', 'Channels\tLeft', 'Type\tNotch', 'Frequency\t98 Hz', 'Q\t1.41'],
+                  and out['rows'].get('rd') == ['Band 1', 'Band', 'Channels\tLeft', 'Type\tNotch', 'Frequency\t98', 'Q\t1.41'],
                   f"{out['words']} {out['rows'].get('rd')}")
+    out = run(adv + to('10  Peaking 16000 Hz', EQ_ADVANCED) + ['key centre', 'rest', 'rows @rb.txt'])
+    good &= check("A slider's value fits its room: band 10's Frequency reads 16000, no unit", 'Frequency\t16000' in out['rows'].get('rb', []),
+                  str(out['rows'].get('rb')))
     out = run(adv + to('EQ per Output', EQ_ADVANCED) + ['key centre', 'run 100'])
     good &= check(f'EQ per Output toasts "{NOT_YET}" and sends nothing', out['stats'].get('toast_text') == NOT_YET and out['words'][1:] == [],
                   f"{out['stats'].get('toast_text')!r} {out['words']}")

@@ -21,10 +21,11 @@
  *  - Enabled (on while the PEQ plays; on `eq mode peq`, off `eq mode off`).
  *  - EQ per Output: [Q2POD] EQOUTPUT as its value; Centre toasts NOT_YET and sends nothing (q2playd
  * has no swap: VampOS's docs/playd.md, EQ bands and presets).
- *  - Balance (-12 to 12 dB in 0.5 steps, `eq balance B`; "R 1.0 dB" is the left 1 dB quieter, as
- * today's row says it) and Preamp (Auto past +12, then 12 to -24 dB in 0.5 steps, `eq preamp
- * P|auto`): inline sliders where today's pickers are. ponytail: Auto shows no cut, as `eq state`
- * names Auto's dB only as `preamp=`, which its docs do not say is the cut; today's row reads "Auto
+ *  - Balance (-12 to 12 dB in 0.5 steps, `eq balance B`; "R 1" is the left 1 dB quieter, as
+ * today's "R 1.0 dB" says it; a slider's value holds no unit, see db()) and Preamp (Auto past +12,
+ * then 12 to -24 dB in 0.5 steps, `eq preamp P|auto`): inline sliders where today's pickers are.
+ * ponytail: Auto shows no cut, as `eq state` names Auto's dB only as `preamp=`, which its docs do
+ * not say is the cut; today's row reads "Auto
  * (-3.5 dB)".
  *  - Presets (the PEQ's name as its value): Stock presets, Save editor preset (the letter strip, a
  * free "Manual NN" typed for it; `eq preset save NAME`, and `err exists` the danger card's Replace,
@@ -76,7 +77,7 @@ static const char *const cap_words[] = { "eq-state",   "eq-mode", "eq-band",  "e
                                          "eq-balance", "eq-3eq",  "eq-reset", "eq-preset" };
 static const char *const types[] = {
     "Peaking", "Low shelf", "High shelf", "Low pass", "High pass", "Band pass", "Notch", "All pass"
-};                           /* peq_ui.c's, type 0 to 7 */
+}; /* peq_ui.c's, type 0 to 7 */
 #define GAINED(t) ((t) <= 2) /* peaking and shelves alone take a gain */
 
 typedef struct {
@@ -132,7 +133,7 @@ static int say(const char *fmt, ...) {
 }
 static double qmax(int type) {
     return type == 6 ? 30 : 10;
-}                              /* a notch's Q runs to 30 (PEQ_Q_MAX) */
+} /* a notch's Q runs to 30 (PEQ_Q_MAX) */
 static int shown_bands(void) { /* ten, then one past the last in use, at most 30 */
     int n = eq.count + 1 > EQ_ALWAYS ? eq.count + 1 : EQ_ALWAYS;
     return n > EQ_BANDS ? EQ_BANDS : n;
@@ -192,23 +193,27 @@ static void read_caps(void) {
 }
 
 /* ---- the values as rows show them ---- */
-static char *db(char *s, size_t n, int h) { /* "+3.5 dB", "0.0 dB" */
-    snprintf(s, n, h ? "%+.1f dB" : "0.0 dB", h / 2.0);
+/* An inline slider's value has the room of "+1.0 dB" (list.c SLIDER_END), so the dB sliders show
+ * their number alone, as few digits as it takes ("+3.5", "-24", "0"), the row's title naming what
+ * it is; today's pickers say "dB". So does Frequency, in Hz ("12500" where "12.5 kHz" would be cut
+ * short) */
+static char *db(char *s, size_t n, int h) {
+    snprintf(s, n, h ? "%+g" : "0", h / 2.0);
     return s;
 }
 static char *balance_text(char *s, size_t n,
-                          int h) { /* today's: "R 1.0 dB" the left 1 dB quieter */
+                          int h) { /* today's words: "R 1" the left 1 dB quieter */
     if (!h)
         snprintf(s, n, "Center");
     else
-        snprintf(s, n, "%c %.1f dB", h > 0 ? 'R' : 'L', fabs(h / 2.0));
+        snprintf(s, n, "%c %g", h > 0 ? 'R' : 'L', fabs(h / 2.0));
     return s;
 }
 static char *preamp_text(char *s, size_t n) {
     if (eq.autop)
         snprintf(s, n, "Auto");
     else
-        snprintf(s, n, "%.1f dB", eq.preamp / 2.0);
+        snprintf(s, n, "%g", eq.preamp / 2.0);
     return s;
 }
 /* a slider's place in its range, 0 to 1 */
@@ -502,7 +507,8 @@ static void b_row(void *ctx, int i, ui_row *out) {
         out->title = "Type", out->value = types[b->type], out->flags = ROW_CHEVRON;
         break;
     case B_FREQ:
-        snprintf(freq, sizeof freq, "%.0f Hz", b->freq);
+        snprintf(freq, sizeof freq, "%.0f",
+                 b->freq); /* in Hz, the unit left out as the dB sliders' */
         out->title = "Frequency", out->value = freq, out->flags = slide,
         out->level = freq_level(b->freq);
         break;
