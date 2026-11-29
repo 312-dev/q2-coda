@@ -7,12 +7,17 @@
  * "Albums need a year tag" under it (demo's empty state is a glyph and words over the page: ponytail, as Playlists').
  * A decade: Play All, its album count under it, and Shuffle, "Every song, shuffled", then its albums, each with
  * "Artist • 1989" under it (the year alone with no artist) and the chevron. Centre on an album opens its songs, the
- * Library's own page of the album its first song is in (today's opens its tracks in Cover Flow); Play All plays the
- * decade's albums' songs in the page's order from the first, each album's in its own order, and Shuffle shuffles them
- * in the library's order, each opening Now Playing. A failed answer toasts "Years unavailable", as today's.
+ * Library's own page of the album its first song is in (today's opens its tracks in Cover Flow). Play All plays the
+ * decade's songs as today's era_decade_songs queues them, Q2LIB/1's `songs decade=D` in the order q2libd sends them
+ * (the albums in the page's order, each by disc, track and path), from the first, and Shuffle plays the same songs
+ * shuffled by the player, each opening Now Playing. A server song the answer says cannot play now (`away=1`, q2libd's
+ * Songs that cannot play) is left out of what plays; a decade with nothing to play toasts "Storage unavailable", as
+ * today's, and one whose every song is away "Not available offline", as Most Played's away row. A failed answer
+ * toasts "Years unavailable", as today's.
  *
- * A decade's albums are asked YEARS_CHUNK at a time, the next as soon as a whole one has come, as Folder view's
- * (page_folder.c). One decade's page is open at a time, as one is today (era.albums).
+ * A decade's albums are asked YEARS_CHUNK at a time and its songs SONGS_CHUNK at a time (q2libd's most), the next as
+ * soon as a whole one has come, as Folder view's (page_folder.c). One decade's page is open at a time, as one is
+ * today (era.albums), and one Play All or Shuffle is asked at a time.
  *
  * ponytail: an album here is q2libd's group (name and album artist, and its folder with no album artist) and its songs
  * q2ui's own album of its first song, which groups by name and album artist alone: two untagged albums of one name in
@@ -27,6 +32,8 @@
 #define DECADES 32 /* q2libd sends 32 at most (ERA_DECADES) */
 #define YEARS_CHUNK 200
 #define DECADE_ALBUMS 20000
+#define SONGS_CHUNK 500   /* Q2LIB/1's most a page (library.md's Pages) */
+#define DECADE_SONGS 20000 /* Q2PLAY/1's play takes 20000 ids at most */
 
 static struct {
     int n, year[DECADES], albums[DECADES], asking;
@@ -60,26 +67,53 @@ static void d_row(void *ctx, int i, ui_row *out) {
     else if (i == 1) out->title = "Shuffle", out->sub = "Every song, shuffled";
     else out->title = dc.v[i - 2].name, out->sub = dc.v[i - 2].sub, out->flags = ROW_CHEVRON;
 }
-static int by_number(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
-/* the decade's songs as numbers for lib_title, album by album; their count */
-static int decade_songs(int **out) {
-    int n = 0, room = 0, *songs = 0, *seen = calloc((size_t)(lib_groups(LIB_ALBUM) + 1), sizeof *seen);
-    for (int a = 0; seen && a < dc.n; ++a) {
-        int song = lib_song_of(dc.v[a].first), g = song >= 0 ? lib_group_of(LIB_ALBUM, song) : -1, k;
-        if (g < 0 || seen[g]++) continue; /* an album q2ui groups with one listed already: its songs are in */
-        const int *of = lib_group_songs(LIB_ALBUM, g, &k);
-        if (n + k > room) {
-            room = (n + k) * 2;
-            int *more = realloc(songs, (size_t)room * sizeof *songs);
-            if (!more) break;
-            songs = more;
+/* ---- Play All and Shuffle: the decade's songs, Q2LIB/1's songs decade=D ---- */
+static struct {
+    int asking, shuffle, n, cap, from, got, away; /* from: the next page's first line; got: the lines the page being
+                                                   * read has brought; away: the songs left out */
+    int *ids;
+} ds;
+static void ask_songs(void);
+static int s_said(void *ctx, const char *l) {
+    (void)ctx;
+    char v[16];
+    if (l && !strncmp(l, "song ", 5)) {
+        ++ds.got;
+        if (api_field(l, "away", v, sizeof v) && !strcmp(v, "1")) {
+            ++ds.away; /* cannot play now: left out of the queue */
+            return 0;
         }
-        memcpy(songs + n, of, (size_t)k * sizeof *songs);
-        n += k;
+        if (ds.n == ds.cap && ds.n < DECADE_SONGS) {
+            int cap = ds.cap ? ds.cap * 2 : 256, *more = realloc(ds.ids, (size_t)cap * sizeof *more);
+            if (more) ds.ids = more, ds.cap = cap;
+        }
+        if (ds.n < ds.cap && ds.n < DECADE_SONGS && api_field(l, "id", v, sizeof v) && atoi(v) > 0) ds.ids[ds.n++] = atoi(v);
+        return 0;
     }
-    free(seen);
-    *out = songs;
-    return n;
+    ds.asking = 0;
+    if (!l || strcmp(l, "ok")) {
+        notice_toast("Years unavailable");
+        return 1;
+    }
+    if (ds.got == SONGS_CHUNK && ds.n < DECADE_SONGS) { /* a whole page: there may be more */
+        ds.from += ds.got;
+        ask_songs();
+        return 1;
+    }
+    if (!ds.n) notice_toast(ds.away ? "Not available offline" : "Storage unavailable");
+    else if (!player_play(ds.ids, ds.n, 0, ds.shuffle))
+        ui_push(&page_now, 0);
+    return 1;
+}
+static void ask_songs(void) {
+    char cmd[64];
+    snprintf(cmd, sizeof cmd, "songs decade=%d from=%d count=%d", dc.decade, ds.from, SONGS_CHUNK);
+    ds.got = 0;
+    if (lib_ask(cmd, s_said, 0)) {
+        notice_toast("Years unavailable");
+        return;
+    }
+    ds.asking = 1;
 }
 static void d_chosen(void *ctx, int i) {
     (void)ctx;
@@ -89,16 +123,9 @@ static void d_chosen(void *ctx, int i) {
         else notice_toast("Album not found");
         return;
     }
-    int *songs, n = decade_songs(&songs);
-    if (!n) {
-        free(songs);
-        notice_toast("Storage unavailable");
-        return;
-    }
-    if (i == 1) qsort(songs, (size_t)n, sizeof *songs, by_number); /* the library's order, shuffled by the player */
-    for (int k = 0; k < n; ++k) songs[k] = lib_ids()[songs[k]];
-    if (!player_play(songs, n, 0, i == 1)) ui_push(&page_now, 0);
-    free(songs);
+    if (ds.asking) return;
+    ds.n = ds.from = ds.away = 0, ds.shuffle = i == 1;
+    ask_songs();
 }
 static void decade_counted(void) {
     snprintf(dc.count, sizeof dc.count, dc.n == 1 ? "%d album" : "%d albums", dc.n);

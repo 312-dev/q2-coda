@@ -170,6 +170,7 @@ struct now_st {
     uint64_t stuck_at;
     run_t ns_run;      /* the words in the times row's middle (ns_draw), laid out for ns_text */
     char ns_text[64];
+    char right_s[16]; /* the right-hand time as last drawn, for a script's trace */
 };
 
 /* Every glyph a draw may use, in either mode and either theme, loaded now: a draw reads no file (icon() loads a glyph
@@ -974,7 +975,12 @@ static void n_draw(void *st, rect_t r) {
     run_make(&s->left, FACE_REGULAR, TYPE(16), text, -1);
     run_draw(&s->left, BAR_X, TIMES_Y, tok(TOK_PRIMARY), 256);
     if (n->len_s) {
-        clock_text(text, sizeof text, n->len_s - pos / 1000, 1);
+        /* Track Time (patch/np_bar.c np_time_total): the time left, or the song's length with no minus */
+        if (config_np_total())
+            clock_text(text, sizeof text, n->len_s, 0);
+        else
+            clock_text(text, sizeof text, n->len_s - pos / 1000, 1);
+        snprintf(s->right_s, sizeof s->right_s, "%s", text);
         run_make(&s->right, FACE_REGULAR, TYPE(16), text, -1);
         run_draw(&s->right, BAR_X + BAR_W - s->right.w, TIMES_Y, tok(TOK_PRIMARY), 256);
     }
@@ -987,14 +993,15 @@ static int n_where(void *st, char *name, size_t room) {
     return -1;
 }
 /* a script's trace line: the Centre cycle (scrubbing, its place in s, the ring's stage), the volume bar, and a server
- * song loading (NS_*: its server down, Retry and Skip shown, the spinner's spoke, the words beside it percent-encoded) */
+ * song loading (NS_*: its server down, Retry and Skip shown, the spinner's spoke, the words beside it percent-encoded),
+ * and the right-hand time as drawn (none before a length) */
 static int n_trace(void *st, char *out, size_t room) {
     const struct now_st *s = st;
     char words[200];
     api_pct(s->ns_text, words, sizeof words);
-    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d ns=%s",
+    return snprintf(out, room, "sel=-1 scrub=%d to=%d stage=%d vol_touch=%d vol_shown=%d vol_want=%d stuck=%d err=%d spin=%d ns=%s right=%s",
                     s->scrub, s->scrub_to, s->stage, s->vol_touch, s->volume_at != 0, s->vol_want, s->stuck, s->err, s->spin,
-                    words);
+                    words, *s->right_s ? s->right_s : "none");
 }
 const ui_page page_now = {
     "now", n_open, n_event, n_step, n_draw, n_close, 0, n_where, 0, n_trace

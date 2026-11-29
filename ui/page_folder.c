@@ -7,7 +7,8 @@
  * them. Centre on a folder opens it; on an M3U opens its songs in the file's order, Q2LIB/1's `m3u PATH`, drawn as a
  * folder's (stock's folder_enter on a playlist row lists its songs as a level); on a song plays the level's songs from
  * it (stock's folder play) and opens Now Playing; Centre held on a song is the Library's song menu. Return steps back up, and from the folder first opened
- * leaves the page, as today's root exit. A level with nothing listed is one greyed row, No Folders (No SD Card when
+ * leaves the page, as today's root exit. With today's Folder Root set, Home's Folders opens in it over the card's
+ * root (folders_home_push), so Return climbs to the card before it leaves, as today's (docs/internals.md#folder-root). A level with nothing listed is one greyed row, No Folders (No SD Card when
  * the card itself is not there): demo's empty state is a glyph and words over the page (ponytail, as Playlists').
  *
  * The rows are asked FOLDER_CHUNK at a time (`from=`, `count=`), each next chunk as soon as a whole one has come, so a
@@ -35,7 +36,9 @@ struct folder_st {
     int asking, closed; /* an answer coming; the page gone, so its end frees this */
     int pushed;         /* the page is open */
     int media;          /* FOLDER_CARD, _PODCASTS, _AUDIOBOOKS, _M3U: the word asked, and what `err none` says */
+    int quiet;          /* Folder Root's, opened over the card's root: a first answer that fails opens nothing, says nothing */
     char path[1024];
+    char then[1024];    /* the card's root's: Folder Root's folder, opened over it once it has opened */
     frow *row;
     int n, cap, got; /* rows, room, and rows the chunk being read has brought */
     int *ids, songs; /* the songs' ids in the rows' order, for the player */
@@ -129,6 +132,7 @@ static void f_held(void *ctx, int i) {
 
 /* ---- the answer ---- */
 static void ask_chunk(struct folder_st *f);
+static void folder_push_over(const char *path);
 static void open_page(struct folder_st *f) {
     f->pushed = 1;
     ui_source src = { .count = f_count, .row = f_row, .chosen = f_chosen, .held = f_held, .song = f_song, .ctx = f };
@@ -184,6 +188,8 @@ static int f_said(void *ctx, const char *l) {
             notice_toast("Can't open the playlist");
         } else if (none && f->media) {
             notice_toast(f->media == FOLDER_PODCASTS ? "No Podcasts folder on the card" : "No Audiobooks folder on the card");
+        } else if (f->quiet && !ok) {
+            /* Folder Root gone since media named it: the card's root, under it, stays */
         } else if (ok || none) {
             if (none) f->got = -1; /* no such folder: the card's root missing says No SD Card */
             open_page(f);
@@ -193,6 +199,7 @@ static int f_said(void *ctx, const char *l) {
             folder_free(f);
             return 1;
         }
+        if (*f->then) folder_push_over(f->then);
     } else
         list_rows_changed();
     if (ok && f->got == FOLDER_CHUNK && f->n < FOLDER_ROWS) ask_chunk(f); /* a whole chunk: there may be more */
@@ -215,7 +222,7 @@ static void ask_chunk(struct folder_st *f) {
     f->got = 0;
     if (lib_ask(cmd, f_said, f)) {
         if (!f->pushed) {
-            notice_toast("Can't open the folder");
+            if (!f->quiet) notice_toast("Can't open the folder");
             folder_free(f);
         }
         return;
@@ -223,11 +230,45 @@ static void ask_chunk(struct folder_st *f) {
     f->asking = 1;
 }
 
-void folder_push(const char *path, int media) {
+static struct folder_st *folder_new(const char *path, int media) {
     struct folder_st *f = calloc(1, sizeof *f);
-    if (!f) return;
+    if (!f) return 0;
     snprintf(f->path, sizeof f->path, "%s", path);
     f->media = media;
     keep(f, ""); /* offset 0: the empty string */
+    return f;
+}
+void folder_push(const char *path, int media) {
+    struct folder_st *f = folder_new(path, media);
+    if (f) ask_chunk(f);
+}
+/* Folder Root's folder over the card's root, quiet when it fails (the card's root stays) */
+static void folder_push_over(const char *path) {
+    struct folder_st *f = folder_new(path, FOLDER_CARD);
+    if (!f) return;
+    f->quiet = 1;
     ask_chunk(f);
+}
+
+/* Home's Folders on Vamp OS (docs/internals.md#folder-root): Q2LIB/1's media names today's Folder Root, when it is
+ * set and there, as `media kind=root path=P`; Folders then opens the card's root and P over it, so Return climbs
+ * from P to the card and leaves from there, as today's. No such line, a failed media or no media in caps: the card's
+ * root alone, as before. */
+static int root_said(void *ctx, const char *l) {
+    static char root[1024];
+    char kind[16];
+    (void)ctx;
+    if (l && !strncmp(l, "media ", 6)) {
+        if (!*root && api_field(l, "kind", kind, sizeof kind) && !strcmp(kind, "root") && !api_field(l, "path", root, sizeof root))
+            *root = 0;
+        return 0;
+    }
+    struct folder_st *f = folder_new(CARD_ROOT, FOLDER_CARD);
+    if (f && l && !strcmp(l, "ok") && *root) snprintf(f->then, sizeof f->then, "%s", root);
+    *root = 0;
+    if (f) ask_chunk(f);
+    return 1;
+}
+void folders_home_push(void) {
+    if (!lib_has("media") || lib_ask("media", root_said, 0)) folder_push(CARD_ROOT, FOLDER_CARD);
 }

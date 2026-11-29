@@ -340,6 +340,8 @@ static void l_chosen(void *ctx, int i) {
         years_push(); /* Years q2ui's own over Q2LIB/1's decades (page_years.c) */
     else if (api_vamp && lib_rows[k].letter == 'm' && api_play_has("plays"))
         mostplayed_push(); /* Most Played q2ui's own over Q2PLAY/1's plays (page_mostplayed.c) */
+    else if (api_vamp && lib_rows[k].letter == 'r' && api_play_has("rated"))
+        ratings_push(); /* Ratings q2ui's own over Q2PLAY/1's rated (page_ratings.c) */
     else if (api_vamp && (k == LIB_PODCASTS || k == LIB_AUDIOBOOKS))
         folder_push(media_path[k - LIB_PODCASTS], k == LIB_PODCASTS ? FOLDER_PODCASTS : FOLDER_AUDIOBOOKS);
     else if (lib_rows[k].demo)

@@ -465,6 +465,8 @@ typedef struct {
     const char *lead;      /* small text in the leading column (a track number) */
     const image_t *icon;   /* a 20 px glyph leading the row, inked as the text */
     const image_t *art;    /* leading art of a two-line row */
+    int stars;             /* a two-line row's rating: five RATE_PX glyphs leading its second line, filled to this
+                            * many (oled_rate_on, the rest oled_rate_off), inked as the title; 0 none (list.c) */
     unsigned flags;
     float level;           /* ROW_SLIDER: its fill, 0 to 1 */
     /* 20 px glyphs at the right column, from it leftwards (a network's signal, then its lock), by the
@@ -508,6 +510,7 @@ extern const char *config_file;
 extern const char *library_order_file; /* demo's Edit Library order (ui/page_library.c) */
 extern int config_light_forced, config_motion_forced; /* --light, --reduce-motion */
 int config_int(const char *section, const char *key, int def);
+int config_text(const char *section, const char *key, char *out, size_t room); /* its text, trimmed; 1 there */
 void config_open(void);      /* read it, and again whenever it is written */
 void config_read(void);
 void config_light_now(void); /* Light Mode's Auto at this hour */
@@ -523,10 +526,16 @@ int config_song_length(void); /* [IPOD] SONGLENGTH */
 /* Wheel Sensitivity's range and step (patch/playback.h WHEEL_PCT_MIN, patch/crossfade.c's slider steps) */
 enum { WHEEL_PCT_MIN = 10, WHEEL_PCT_MAX = 200, WHEEL_PCT_STEP = 10, WHEEL_PCT_DEFAULT = 50 };
 int config_wheel_pct(void); /* [Q2POD] WHEELSENSITIVITY: WHEEL_PCT_MIN to _MAX in tens, else WHEEL_PCT_DEFAULT */
+int config_np_total(void);  /* [IPOD] NPTIME 1: Now Playing's right-hand time is the length, not the time left */
+int config_battery_pct(void); /* [IPOD] BATTERY 1: the status row's battery is its percentage, not the slim battery */
+int config_smart_awake(void); /* [IPOD] KEEPLIT: Smart Awake, on unless 0 */
+int config_cf_position(void); /* [Q2POD] CFPOSITION 1: Cover Flow's Position Bar */
+void awake_step(void);        /* Smart Awake's `awake` to Q2SYS/1, once a second while it holds (awake.c) */
 void controls_push(void);     /* Settings > Controls (page_controls.c) */
 void buttons_lock_push(void); /* ... and its Buttons Lock */
 void fb_warm(int kelvin);        /* Night Shift's warming of every pixel turned to the panel; 0 off (fb.c) */
 void display_push(void);         /* Settings > Display (page_display.c) */
+void light_time_push(void);      /* ... and its Screen Off Time, on Vamp OS */
 /* ---- page_battery.c: Settings > Battery on Vamp OS, its Standby page and Battery History ---- */
 void battery_push(void);
 void standby_push(void);
@@ -536,6 +545,8 @@ void battery_history_done(int ok);            /* its closing ok (1) or err (0) *
 void battery_history_event(const char *line); /* a watch's `history at=S level=P rows=N` */
 void battery_carmode(int left);               /* a watch's `carmode off left=N`, or -1 its `carmode cancelled` */
 void playback_push(void);        /* Settings > Playback (page_playback.c) */
+void play_mode_push(void);       /* ... its Play Mode and Memory Playback pages, on Vamp OS */
+void memory_play_push(void);
 void general_push(void);         /* Settings > General and its About (page_general.c) */
 void about_push(void);           /* General > About (page_general.c) */
 int settings_route(const char *name); /* a page of Settings' by its route name (page_settings.c); 0 none */
@@ -740,6 +751,7 @@ void lib_ask_wait(unsigned ms);                           /* a script's wait for
 int lib_has(const char *w);                               /* the word w among Q2LIB/1's caps */
 int play_ask(const char *cmd, lib_reader read, void *ctx); /* the same of Q2PLAY/1 on a connection of its own */
 void mostplayed_push(void); /* the Library's Most Played on Vamp OS (page_mostplayed.c) */
+void ratings_push(void);    /* the Library's Ratings on Vamp OS (page_ratings.c) */
 /* ---- q2lists.c: the Q2's own playlists (stock's database.db) through Q2LIB/1 ---- */
 #define Q2LISTS_MAX 100 /* q2=0 to 99 */
 int q2lists_ask(void (*done)(int ok)); /* `playlists` asked; done told once its answer ends (1 its ok); 0 asked */
@@ -754,6 +766,7 @@ int player_send(const char *verb);                           /* toggle, next, pr
 int player_enqueue(const int *ids, int n, int next);           /* the songs added as Play Next (1) or Play Last (0); 0 sent */
 extern const char *player_queue, *player_list;               /* the FIFO and the list file (a test's are its own) */
 int player_set(const char *name, int value); /* a setting of demo's, down q2ui's own pipe; 0 sent */
+int player_set_word(const char *name, const char *word); /* "set NAME WORD" ("set NAME" for ""); 0 sent */
 void player_click(int button);               /* demo's key click for a tick (0) or a press (1), down the same pipe */
 int player_line(const char *verb, const char *arg); /* "scan", "join" a network, "btscan", "btlink" a MAC...: the same pipe; 0 sent */
 /* the Q2 playlist (q2=N) q2ui last started the queue from, -1 another list: Delete Song's q2=N (page_now.c) */
@@ -910,9 +923,11 @@ int list_selected_y(const ui_list *l, int *h);
 /* ---- page_coverflow.c: Cover Flow, q2ui's own on Vamp OS (docs/ui-rewrite.md#cover-flow-plan) ---- */
 extern const ui_page page_coverflow;
 void coverflow_push(void); /* the selected row's top on the screen where the bar rests; its height */
+void coverflow_push_albums(const int *groups, int n); /* the shelf of those albums alone, in that order (Ratings' Albums) */
 /* ---- page_folder.c: Folder view, q2ui's own on Vamp OS over Q2LIB/1's folder (docs/platform/library.md) ---- */
 enum { FOLDER_CARD, FOLDER_PODCASTS, FOLDER_AUDIOBOOKS, FOLDER_M3U };
 void folder_push(const char *path, int media); /* path's rows: a card folder's, Podcasts' or Audiobooks', or an M3U's songs */
+void folders_home_push(void); /* Home's Folders: at Folder Root (Q2LIB/1's media kind=root) over the card's root, else the card's root */
 /* ---- page_years.c: Library > Years, q2ui's own on Vamp OS over Q2LIB/1's decades (docs/platform/library.md) ---- */
 void years_push(void);
 
